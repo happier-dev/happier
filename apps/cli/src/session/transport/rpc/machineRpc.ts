@@ -175,6 +175,8 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     | 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>;
   externalActionMachineInstallationId?: string;
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
+  /** The target must admit the original Action input before it is lowered to a launch request. */
+  requireTargetAction?: true;
   /** Pool launches require the real daemon Account-group owner, even on a Machine the Account owns. */
   poolAuthoring?: SessionSpawnNewActionAuthoringInputV2;
 }>): Promise<ActionExecuteResult | null> {
@@ -219,7 +221,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   if (!target.access) return null;
   const profile = await profilePromise;
   const pool = params.context?.sessionCreationDefaults?.multiProviderPool;
-  if (target.access.custodian.accountId === profile.id && !pool && !params.poolAuthoring) return null;
+  if (target.access.custodian.accountId === profile.id && !params.requireTargetAction && !pool && !params.poolAuthoring) return null;
   // Raw public V2 input carries no authenticated source Session/permission witness.
   // A nonhuman caller must retain its original authority through the existing
   // signed Action carrier rather than upgrading to a full Account bootstrap.

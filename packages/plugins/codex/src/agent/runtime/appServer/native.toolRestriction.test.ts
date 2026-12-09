@@ -23,7 +23,8 @@ describe('Codex tool restriction launch boundaries', () => {
         backendMode: 'appServer', providerSessionId: 'thread-1', appServerTransport: 'daemonProxy',
       } },
     });
-    await expect(openCodexNativeAppServerSession(request, {} as AgentSessionRuntimeContext))
+    const beforeLaunch = { services: { exec: { readEnvironment: () => ({}) } } } as AgentSessionRuntimeContext;
+    await expect(openCodexNativeAppServerSession(request, beforeLaunch))
       .rejects.toMatchObject({ code: 'agent_startup_transport_failed', retryable: false });
   });
 
@@ -40,6 +41,21 @@ describe('Codex tool restriction launch boundaries', () => {
       },
     }, unavailableContext)).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_transport',
       diagnostic: { code: 'codex_tool_restriction_unsupported_transport', severity: 'error' } });
+  });
+
+  it('refuses Restricted Cloud resume before accessing the vendor CLI or credentials', async () => {
+    const context = {} as AgentSessionRuntimeContext;
+    await expect(openCodexNativeAppServerSession({
+      kind: 'resume', sessionId: 'restricted-cloud', cwd: '/workspace',
+      providerSessionId: '5db9d20b-19f9-41b8-a786-0f42369fd81d',
+      configuration,
+      runtimeDescriptorV1: {
+        v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' },
+      },
+    }, context)).rejects.toMatchObject({
+      code: 'codex_tool_restriction_unsupported_transport',
+      diagnostic: { code: 'codex_tool_restriction_unsupported_transport', severity: 'error' },
+    });
   });
 
 });

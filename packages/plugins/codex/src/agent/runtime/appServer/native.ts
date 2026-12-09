@@ -74,6 +74,7 @@ import { readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanit
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
+import { createCodexCloudTurn } from './cloudExec.js';
 
 type CodexSharedAppServer = NonNullable<Awaited<ReturnType<typeof createCodexSharedAppServer>>>;
 
@@ -405,7 +406,7 @@ function createSanitizedNativeStartupError(error: unknown, phase: 'client_start'
     const message = toolRestrictionCode === 'codex_tool_restriction_unsupported_runtime'
       ? CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY
       : toolRestrictionCode === 'codex_tool_restriction_unsupported_transport'
-      ? 'Codex daemon proxy cannot apply tool confinement to its already-running server. Open a new Session.'
+      ? 'This Codex transport cannot enforce the requested native tool policy. Open a new Session.'
       : 'Codex cannot enforce the requested native tool policy for this configuration.';
     const sanitized = new PluginError({ code: toolRestrictionCode, message: `${toolRestrictionCode}: ${message}`,
       details: { v: 1, agentId: 'codex', source: readCodexAppServerRuntimeIssueSource(failure),
@@ -1004,29 +1005,44 @@ export async function openCodexNativeAppServerSession(
   goalProjection?: CodexGoalProjection,
   bindSessionCatalog?: CodexSessionCatalogBinder,
 ): Promise<AgentSessionRuntime> {
-  const processEnv = readLaunchEnvironment(request, context.services.exec);
-  const initialProviderBinding = parseCodexProviderBindingEngineConfigV1(
-    Object.prototype.hasOwnProperty.call(request, 'providerBinding')
-      ? (request as unknown as Readonly<Record<string, unknown>>).providerBinding
-      : null,
-  ) ?? readCodexNativeUpstreamConfig(processEnv);
   const runtimeDescriptor = request.runtimeDescriptorV1
     ? readCanonicalCodexAgentRuntimeDescriptorV1(request.runtimeDescriptorV1)
     : null;
+  const cloud = runtimeDescriptor?.appServerTransport === 'cloud';
+  if (cloud && request.kind !== 'resume') {
+    throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
+      message: 'The Codex Cloud transport requires an existing Cloud thread.' });
+  }
   const appServerTransport = request.kind === 'resume'
     && runtimeDescriptor?.backendMode === 'appServer'
     && runtimeDescriptor.providerSessionId === request.providerSessionId
     && runtimeDescriptor.appServerTransport === 'daemonProxy'
     ? 'daemonProxy' as const
     : null;
-  if (appServerTransport === 'daemonProxy' && processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
-    throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
-      message: 'The already-running Codex server cannot apply the selected Connected Account. Open a new Session for this model source.' });
-  }
-  if (appServerTransport === 'daemonProxy' && request.configuration?.unlistedTools === 'deny') {
+  const configuration = request.configuration;
+  if (((cloud || appServerTransport === 'daemonProxy') && configuration?.unlistedTools === 'deny')
+    || (cloud && (configuration?.workspaceWrites === 'deny' || (configuration?.permissionIntent.value ?? 'default') !== 'default'))) {
     throw createSanitizedNativeStartupError(new PluginError({
       code: 'codex_tool_restriction_unsupported_transport',
     }), 'client_start');
+  }
+  const processEnv = readLaunchEnvironment(request, context.services.exec);
+  if (request.kind === 'resume' && cloud) {
+    const open = context.session.services.firstTurnAttachment;
+    if (!open || request.providerBinding || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
+      throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
+        message: 'Codex Cloud resume requires the native Cloud login and a host that supports first-turn attachment.' });
+    }
+    return open({ request, turn: createCodexCloudTurn(request, context, processEnv) });
+  }
+  const initialProviderBinding = parseCodexProviderBindingEngineConfigV1(
+    Object.prototype.hasOwnProperty.call(request, 'providerBinding')
+      ? (request as unknown as Readonly<Record<string, unknown>>).providerBinding
+      : null,
+  ) ?? readCodexNativeUpstreamConfig(processEnv);
+  if (appServerTransport === 'daemonProxy' && processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
+    throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
+      message: 'The already-running Codex server cannot apply the selected Connected Account. Open a new Session for this model source.' });
   }
   const codeModePreference = appServerTransport === 'daemonProxy' ? {} : await readCodeModePreference(context, request.configuration);
   const launchPreparation = appServerTransport === 'daemonProxy'

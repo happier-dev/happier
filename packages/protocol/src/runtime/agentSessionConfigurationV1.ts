@@ -47,7 +47,9 @@ const AgentSessionConfigurationSnapshotCoreV1Schema = lazyZodSchema(() => z.stri
     TimestampedAgentValueV1Schema(AgentConfigurationScalarV1Schema),
   ),
   /** Stable provider-owned continuation identity; never an opaque credential payload. */
-  providerSessionResume: z.optional(AgentSessionProviderResumeV1Schema),
+  providerSessionResume: z.optional(z.extend(AgentSessionProviderResumeV1Schema, {
+    source: z.optional(z.literal('cloud')),
+  })),
 }));
 
 export const AgentSessionConfigurationSnapshotV1Schema = lazyZodSchema(() => withStrictJsonInput(AgentSessionConfigurationSnapshotCoreV1Schema));

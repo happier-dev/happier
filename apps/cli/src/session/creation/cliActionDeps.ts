@@ -1,4 +1,5 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -394,6 +395,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       ]);
       const poolAuthoring = readSessionCreationPoolAuthoring(input.context?.sessionCreationDefaults);
       const reviewedOpinionSpawn = input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start';
+      const cloudResume = input.configuration?.providerSessionResume?.source === 'cloud';
+      const machineAdmission = input.context?.machineAdmission;
+      if (cloudResume && machineAdmission && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId) {
+        return { type: 'error', code: 'permission_denied', retryable: false };
+      }
+      const needsTargetAction = cloudResume && params.sessionSpawnDirectTargetTransport?.machineId !== input.executionTarget.machineId;
       if (!continuation && input.admittedInput && params.credentials
         && params.credentials.credentialProvenance !== 'api_token'
         && isSameActionHomeId(input.admittedInput.executionTarget.serverId)
@@ -403,11 +410,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           : await resolveLiveDaemonControlTargetForServer(projectHomeId).catch(() => null);
         const ownsRequestedMachine = localDaemon?.accountId === readAccountIdFromToken(params.credentials.token)
           && localDaemon?.machineId === input.executionTarget.machineId;
-        if (!ownsRequestedMachine) {
+        if (needsTargetAction || !ownsRequestedMachine) {
           try {
             const { dispatchRequesterSessionSpawnNewRpc } = await import("@/session/transport/rpc/machineRpc");
             const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: params.credentials, input: input.admittedInput,
               context: input.context, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
+              ...(needsTargetAction ? { requireTargetAction: true } : {}),
               serverIdentityId: params.serverIdentityId ?? input.context?.serverIdentityId,
               ...(poolAuthoring && !input.context?.externalActionExecutionAuthorization
                 ? { poolAuthoring: { ...poolAuthoring, executionTarget: input.executionTarget, creationKey: input.creationKey } } : {}),
@@ -424,6 +432,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           }
         }
       }
+      if (needsTargetAction) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
       const preparedPreset = await readPreparedPresetPlacement(input.context);
       if (preparedPreset?.placement.kind === 'remote') {
         const context = input.context;
@@ -1041,6 +1050,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const { backendTarget } = resolvedAgentTarget;
       const { permissionMode, modelSelection, connectedServices } = defaults;
       configurationSnapshot = launchRoute.configuration;
+      if (cloudResume && !areSameAgentRoutingIdentity(resolvedAgentTarget.agentId, 'codex')) {
+        return { type: 'error', code: 'invalid_input', retryable: false };
+      }
       const retainsConfiguration = sourceContext !== undefined || configurationSnapshot?.providerSessionResume !== undefined;
       const selectedApprovalProfileId = retainsConfiguration ? approvalProfileId : defaults.approvalProfileId;
       const selectedApprovalProfileTeamOrGroupDerived = defaults.approvalProfileTeamOrGroupDerived;
@@ -1475,7 +1487,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                 ...(callerInputConstraints ? { credentialInputConstraints: callerInputConstraints } : {}),
               }, account: poolLaunchAccountAdmission } } : {}),
           ...(input.agentArgs !== undefined ? { agentArgs: input.agentArgs } : {}),
-          ...(birthContext?.runtimeDescriptorV1 ? { runtimeDescriptorV1: birthContext.runtimeDescriptorV1 } : {}),
+          ...(cloudResume ? { runtimeDescriptorV1: {
+            v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' },
+          } } : birthContext?.runtimeDescriptorV1 ? { runtimeDescriptorV1: birthContext.runtimeDescriptorV1 } : {}),
           sessionCreationTag,
           ...(replaySeededCreation ? { replaySeededCreation } : {}),
           ...(sourceContext ? { sourceContext } : {}),

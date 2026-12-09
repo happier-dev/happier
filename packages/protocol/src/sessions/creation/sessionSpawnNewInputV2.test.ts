@@ -22,6 +22,38 @@ const input = {
 } as const;
 
 describe('SessionSpawnNewInputV2Schema', () => {
+  it('admits explicit Cloud resume only with the first follow-up in the same Action', () => {
+    const schema = sessionSpawnInput.SessionSpawnNewActionInputV2Schema;
+    const providerSessionResume = {
+      kind: 'provider_session.v1',
+      providerSessionId: '5db9d20b-19f9-41b8-a786-0f42369fd81d',
+      source: 'cloud',
+    } as const;
+    const cloud = { ...input, configuration: {
+      mode: { value: null, updatedAtMs: 0 },
+      model: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: null, updatedAtMs: 0 },
+      options: {},
+      providerSessionResume,
+    } };
+    const firstInput = { text: 'What did we decide about the cache?' };
+    expect(schema.parse({ ...cloud, initialInput: firstInput })).toMatchObject({
+      configuration: { providerSessionResume }, initialInput: firstInput,
+    });
+    expect(schema.safeParse(cloud).success).toBe(false);
+    expect(schema.safeParse({ ...cloud, initialInput: { text: '  ' } }).success).toBe(false);
+    const { source: _source, ...localResume } = providerSessionResume;
+    expect(schema.parse({ ...cloud, configuration: { ...cloud.configuration, providerSessionResume: localResume } }))
+      .toMatchObject({ configuration: { providerSessionResume: localResume } });
+  });
+
+  it('retains the literal selected POSIX folder in the ordinary spawn contract', () => {
+    const request = { ...input, directory: { kind: 'path', path: '/workspace/project ' } };
+    expect(SessionSpawnNewInputV2Schema.parse(request)).toEqual(request);
+    expect(sessionSpawnInput.SessionServerStartSpawnDraftV1Schema.parse(request).directory)
+      .toEqual({ kind: 'path', path: '/workspace/project' });
+    expect(SessionSpawnNewInputV2Schema.safeParse({ ...request, directory: { kind: 'path', path: '   ' } }).success).toBe(false);
+  });
   it('retains the exact Team model source alongside retained V1 and omitted controls', () => {
     const modelSelection = { v: 2 as const, updatedAt: 42, ref: { source: 'team_resource' as const,
       agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model', resourceId: 'resource-1',

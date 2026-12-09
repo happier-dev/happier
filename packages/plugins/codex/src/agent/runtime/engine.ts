@@ -23,6 +23,7 @@ import {
 import { createCodexNativeSessionControls, type CodexSessionCatalogBinder } from './controls.js';
 import { createCodexGoalProjection, type CodexGoalProjection } from './appServer/work/goalProjection.js';
 import { codexHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
+import { readCanonicalCodexAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 
 export {
   codexExternalSessionsContribution,
@@ -106,6 +107,9 @@ async function openCodexSession(
   goalProjection: CodexGoalProjection,
   bindSessionCatalog: CodexSessionCatalogBinder,
 ): Promise<AgentSessionRuntime> {
+  if (readCanonicalCodexAgentRuntimeDescriptorV1(request.runtimeDescriptorV1)?.appServerTransport === 'cloud') {
+    return await openCodexNativeAppServerSession(request, context);
+  }
   const selectedBackendMode = readCodexBackendMode(request);
   // Fresh host-function Sessions require the native implementation. Retained
   // Sessions keep their captured backend identity when resuming or forking.
@@ -164,6 +168,9 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
       async resolveTerminalPresentation(selection) {
         const backendMode = readCodexBackendMode(selection);
         const source = selection.runtimeDescriptorV1;
+        if (readCanonicalCodexAgentRuntimeDescriptorV1(source)?.appServerTransport === 'cloud') {
+          return { kind: 'none', runtimeDescriptorV1: source };
+        }
         const startingMode = selection.requestedHost === 'herdr'
           || selection.requestedHost === 'zellij'
           || selection.requestedHost === 'tmux'

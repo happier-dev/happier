@@ -22,7 +22,8 @@ import type {
 import type { AgentRuntimeProtocolComposers } from './acp.js';
 import type { Disposable } from '../lifecycle.js';
 import type { JsonValue } from '../identity.js';
-import type { AgentPermissionIntent, AgentSessionMcpLaunchConfig } from './session.js';
+import type { AgentPermissionIntent, AgentSessionMcpLaunchConfig, AgentSessionOpenRequest, AgentSessionRuntime } from './session.js';
+import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { SessionRuntimeWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type {
   AgentModelOptionOverrideRule,
@@ -707,6 +708,15 @@ export type AgentSessionSubagentObservationPublisher = Readonly<{
  * bag rather than duplicating it.
  */
 export type AgentSessionHostServices = Readonly<{
+  /** Resumes a provider that accepts attachment and the first prompt as one operation. */
+  firstTurnAttachment?(input: Readonly<{
+    request: Extract<AgentSessionOpenRequest, { kind: 'resume' }>;
+    turn(input: Readonly<{ providerSessionId: string; text: string; signal: AbortSignal }>): Promise<
+      | Readonly<{ kind: 'completed'; providerSessionId: string; messages: readonly string[] }>
+      | Readonly<{ kind: 'failed'; providerSessionId: string; messages: readonly string[]; diagnostic: PluginDiagnosticData }>
+      | Readonly<{ kind: 'refused' | 'unconfirmed'; diagnostic: PluginDiagnosticData }>
+    >;
+  }>): AgentSessionRuntime;
   /** Optional, content-free Session progress detail through the existing awareness publication. */
   publishWorkStatus?(status: SessionRuntimeWorkStatusV1 | null): void;
   nativeLaunch?: AgentNativeLaunchQualifier;

@@ -1,7 +1,7 @@
 export const CODEX_BACKEND_MODES = ['acp', 'appServer'] as const;
 
 export type CodexBackendMode = (typeof CODEX_BACKEND_MODES)[number];
-export type CodexAppServerTransport = 'daemonProxy';
+export type CodexAppServerTransport = 'daemonProxy' | 'cloud';
 
 export function normalizeCodexBackendMode(value: unknown): CodexBackendMode | null {
   if (typeof value !== 'string') return null;
@@ -131,7 +131,7 @@ function normalizeCodexHome(value: unknown): CanonicalCodexAgentRuntimeDescripto
 }
 
 function normalizeCodexAppServerTransport(value: unknown): CodexAppServerTransport | null {
-  return value === 'daemonProxy' ? value : null;
+  return value === 'daemonProxy' || value === 'cloud' ? value : null;
 }
 
 function normalizeCodexConnectedServiceFields(params: Readonly<{

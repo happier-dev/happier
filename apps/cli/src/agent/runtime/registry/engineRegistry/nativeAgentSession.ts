@@ -139,6 +139,7 @@ import {
     type AgentSessionCapabilities,
 } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { createFirstTurnAttachmentRuntime } from './firstTurnAttachment';
 import type {
     BackendExecutionSurfaces,
     EngineResolutionAgent,
@@ -5887,6 +5888,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     toolsDelivery: resolveAgentToolsDelivery(identity.agentId),
                     subagents: readAgentSessionSubagentObservationPublisher(services),
                 }), nativeLaunch,
+                firstTurnAttachment: (input) => createFirstTurnAttachmentRuntime(input, signal),
                 // Read before the Session's first Agent launch consumes the hand-off.
                 ...(hasSessionHolderAdoptToken() ? { adoptsHeldAgent: true as const }
                     // A new Session started under remote control gets its first prompt through
