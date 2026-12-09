@@ -147,29 +147,63 @@ function packIntervalLanes(intervals: readonly IntervalTimelineInterval[], markO
   gap: number): PackedLane[] {
   const lanes = new Map<string, Map<string, IntervalTimelineInterval[]>>();
   for (const interval of intervals) {
-    const lane = lanes.get(interval.lane ?? '') ?? new Map<string, IntervalTimelineInterval[]>();
-    lanes.set(interval.lane ?? '', lane);
+    const laneKey = interval.lane ?? '';
+    let lane = lanes.get(laneKey);
+    if (!lane) {
+      lane = new Map<string, IntervalTimelineInterval[]>();
+      lanes.set(laneKey, lane);
+    }
     const key = interval.track ?? interval.id;
-    lane.set(key, [...(lane.get(key) ?? []), interval]);
+    let bucket = lane.get(key);
+    if (!bucket) {
+      bucket = [];
+      lane.set(key, bucket);
+    }
+    bucket.push(interval);
   }
-  return [...lanes.entries()].map(([label, runs]) => {
-    const spans = [...runs.values()].flatMap((all) => {
-      const members = all.filter((member) => markOf(member) !== null);
-      if (members.length === 0) return [];
-      const marks = members.map((member) => markOf(member)!);
-      return [{ start: Math.min(...marks.map((mark) => mark.from)), end: Math.max(...marks.map((mark) => mark.to)), members }];
-    }).sort((a, b) => a.start - b.start);
+  const packed: PackedLane[] = [];
+  for (const [label, runs] of lanes.entries()) {
+    const spans: { start: number; end: number; members: IntervalTimelineInterval[] }[] = [];
+    for (const all of runs.values()) {
+      const members: IntervalTimelineInterval[] = [];
+      let start = 0;
+      let end = 0;
+      for (const member of all) {
+        const mark = markOf(member);
+        if (mark === null) continue;
+        if (members.length === 0) {
+          start = mark.from;
+          end = mark.to;
+        } else {
+          if (mark.from < start || Number.isNaN(mark.from)) start = mark.from;
+          if (mark.to > end || Number.isNaN(mark.to)) end = mark.to;
+        }
+        members.push(member);
+      }
+      if (members.length > 0) spans.push({ start, end, members });
+    }
+    spans.sort((a, b) => a.start - b.start);
     const tracks: { end: number; members: IntervalTimelineInterval[] }[] = [];
     for (const span of spans) {
       const track = tracks.find((candidate) => candidate.end + gap <= span.start);
-      if (track) { track.end = span.end; track.members.push(...span.members); }
-      else tracks.push({ end: span.end, members: [...span.members] });
+      if (track) {
+        track.end = span.end;
+        for (const member of span.members) track.members.push(member);
+      } else {
+        tracks.push({ end: span.end, members: span.members });
+      }
     }
-    const first = [...runs.values()][0]?.[0];
+    if (tracks.length === 0) continue;
+    const first = runs.values().next().value?.[0];
     // Texture last, so a wait reads on top of the run it interrupts.
-    return { label, ...(first?.laneTitle ? { title: first.laneTitle } : {}), ...(first?.laneDetail ? { detail: first.laneDetail } : {}),
-      tracks: tracks.map((track) => [...track.members].sort((a, b) => Number(a.pattern === 'hatched') - Number(b.pattern === 'hatched'))) };
-  }).filter((lane) => lane.tracks.length > 0);
+    packed.push({
+      label,
+      ...(first?.laneTitle ? { title: first.laneTitle } : {}),
+      ...(first?.laneDetail ? { detail: first.laneDetail } : {}),
+      tracks: tracks.map((track) => track.members.sort((a, b) => Number(a.pattern === 'hatched') - Number(b.pattern === 'hatched'))),
+    });
+  }
+  return packed;
 }
 
 /** A track's selectable runs, in order: its witnessed spans and points, never the waits drawn over them. */
@@ -250,11 +284,19 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   // Beside its bar a row's label column is as wide as its longest label, up to the waterfall's column: two "Turn 1" rows
   // start their bars beside their names, not a third of the way across the card (C93-18). A row that leads with a
   // glyph, a flag or an identifier in the code face keeps the full column, whose ink this estimate cannot measure.
-  const rowLabelWidth = props.intervals.some((interval) => interval.glyph || interval.flag || interval.identifier)
-    ? HAPPIER_DATA_METRICS.intervalRowLabelWidthPx
-    : Math.min(HAPPIER_DATA_METRICS.intervalRowLabelWidthPx, Math.ceil(Math.max(0, ...props.intervals.map((interval) =>
-      (interval.depth ?? 0) * HAPPIER_DATA_METRICS.blockGapPx + `${interval.labelLead ? `${interval.labelLead} ` : ''}${interval.label}`.length
-        * (text.body.fontSize ?? props.theme.typography.body.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm)) + HAPPIER_DATA_METRICS.columnGapPx));
+  const rowLabelWidth = (() => {
+    const bodyCharWidth = (text.body.fontSize ?? props.theme.typography.body.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm;
+    let maxWidth = 0;
+    for (const interval of props.intervals) {
+      if (interval.glyph || interval.flag || interval.identifier) {
+        return HAPPIER_DATA_METRICS.intervalRowLabelWidthPx;
+      }
+      const labelLength = (interval.labelLead ? interval.labelLead.length + 1 : 0) + interval.label.length;
+      const estimated = (interval.depth ?? 0) * HAPPIER_DATA_METRICS.blockGapPx + labelLength * bodyCharWidth;
+      if (estimated > maxWidth) maxWidth = estimated;
+    }
+    return Math.min(HAPPIER_DATA_METRICS.intervalRowLabelWidthPx, Math.ceil(maxWidth) + HAPPIER_DATA_METRICS.columnGapPx);
+  })();
   // Consumer ticks between the ends, dropped where their label would crowd an end or the previous tick.
   const axisTicks = (() => {
     if (!validDomainFor(props.domain) || !props.ticks) return [];

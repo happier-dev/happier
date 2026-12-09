@@ -91,6 +91,68 @@ function styleOf(
   return Object.keys(next).length === 0 ? null : next;
 }
 
+const EMPTY_FIND_RANGES: readonly FindTextRange[] = Object.freeze([]);
+
+/**
+ * Normalizes Find ranges once into sorted, disjoint, non-empty intervals where `current` wins on overlap.
+ * Already-sorted disjoint ranges (the common Find output) pass through in a single O(R) scan with no copy.
+ */
+function normalizeFindRanges(ranges: readonly FindTextRange[] | undefined): readonly FindTextRange[] {
+  if (!ranges || ranges.length === 0) return EMPTY_FIND_RANGES;
+  let alreadyNormalized = true;
+  let prevEnd = -Infinity;
+  for (let i = 0; i < ranges.length; i += 1) {
+    const range = ranges[i]!;
+    if (range.end <= range.start || range.start < prevEnd) {
+      alreadyNormalized = false;
+      break;
+    }
+    prevEnd = range.end;
+  }
+  if (alreadyNormalized) return ranges;
+
+  const events: { pos: number; deltaAll: number; deltaCurrent: number }[] = [];
+  for (let i = 0; i < ranges.length; i += 1) {
+    const range = ranges[i]!;
+    if (range.end <= range.start) continue;
+    if (range.current) {
+      events.push({ pos: range.start, deltaAll: 0, deltaCurrent: 1 });
+      events.push({ pos: range.end, deltaAll: 0, deltaCurrent: -1 });
+    } else {
+      events.push({ pos: range.start, deltaAll: 1, deltaCurrent: 0 });
+      events.push({ pos: range.end, deltaAll: -1, deltaCurrent: 0 });
+    }
+  }
+  if (events.length === 0) return EMPTY_FIND_RANGES;
+  events.sort((a, b) => a.pos - b.pos);
+
+  const merged: FindTextRange[] = [];
+  let activeAll = 0;
+  let activeCurrent = 0;
+  let i = 0;
+  while (i < events.length) {
+    const pos = events[i]!.pos;
+    while (i < events.length && events[i]!.pos === pos) {
+      activeAll += events[i]!.deltaAll;
+      activeCurrent += events[i]!.deltaCurrent;
+      i += 1;
+    }
+    if (i < events.length && (activeAll > 0 || activeCurrent > 0)) {
+      const nextPos = events[i]!.pos;
+      if (nextPos > pos) {
+        const current = activeCurrent > 0;
+        const prev = merged[merged.length - 1];
+        if (prev && prev.end === pos && prev.current === current) {
+          merged[merged.length - 1] = { start: prev.start, end: nextPos, current };
+        } else {
+          merged.push({ start: pos, end: nextPos, current });
+        }
+      }
+    }
+  }
+  return merged;
+}
+
 /**
  * Terminal output as safe styled text (plan 02 §7): SGR colours and weights from the shared read-only tokenizer,
  * drawn in the theme's inks so a red error reads in light and dark. It never renders HTML, never follows OSC
@@ -133,15 +195,48 @@ export function AnsiText({
     }),
     [palette, theme],
   );
+  const normalizedRanges = useMemo(() => normalizeFindRanges(ranges), [ranges]);
   const children: ReactNode[] = [];
+  let rangeIndex = 0;
+  let prevTokenEnd = -Infinity;
+
+  const pushPiece = (
+    tokenText: string,
+    tokenStart: number,
+    from: number,
+    to: number,
+    style: HappierPortableStyle | null,
+    mark: HappierPortableStyle | null,
+  ) => {
+    const piece = tokenText.slice(from - tokenStart, to - tokenStart);
+    children.push(
+      mark || style ? (
+        <HappierText
+          key={`${from}`}
+          style={[style, mark]}
+          {...(mark === marks.current
+            ? { testID: 'find-match-current' }
+            : {})}
+        >
+          {piece}
+        </HappierText>
+      ) : (
+        piece
+      ),
+    );
+  };
+
   for (const token of tokenized.tokens) {
     const style = styleOf(theme, token.style);
     const start = token.start - base;
     const end = token.end - base;
-    const hits = (ranges ?? []).filter(
-      (range) => range.end > start && range.start < end,
-    );
-    if (hits.length === 0) {
+    if (start < prevTokenEnd) rangeIndex = 0;
+    prevTokenEnd = end;
+
+    while (rangeIndex < normalizedRanges.length && normalizedRanges[rangeIndex]!.end <= start) {
+      rangeIndex += 1;
+    }
+    if (rangeIndex >= normalizedRanges.length || normalizedRanges[rangeIndex]!.start >= end) {
       children.push(
         style ? (
           <HappierText key={start} style={style}>
@@ -153,40 +248,31 @@ export function AnsiText({
       );
       continue;
     }
-    // Split the token at each match edge; the current match wins where matches overlap.
-    const edges = new Set<number>([start, end]);
-    for (const hit of hits) {
-      edges.add(Math.max(start, hit.start));
-      edges.add(Math.min(end, hit.end));
+
+    // Walk overlapping sorted disjoint ranges in O(T + R); current precedence is already resolved.
+    let cursor = start;
+    let idx = rangeIndex;
+    while (idx < normalizedRanges.length) {
+      const hit = normalizedRanges[idx]!;
+      if (hit.start >= end) break;
+      const hitFrom = Math.max(start, hit.start);
+      const hitTo = Math.min(end, hit.end);
+      if (hitFrom > cursor) {
+        pushPiece(token.text, start, cursor, hitFrom, style, null);
+      }
+      if (hitTo > hitFrom) {
+        pushPiece(token.text, start, hitFrom, hitTo, style, hit.current ? marks.current : marks.all);
+      }
+      cursor = hitTo;
+      if (hit.end <= end) {
+        idx += 1;
+        rangeIndex = idx;
+      } else {
+        break;
+      }
     }
-    const points = [...edges].sort((a, b) => a - b);
-    for (let index = 0; index < points.length - 1; index += 1) {
-      const from = points[index]!;
-      const to = points[index + 1]!;
-      if (to <= from) continue;
-      const covering = hits.filter((hit) => hit.start <= from && hit.end >= to);
-      const mark =
-        covering.length === 0
-          ? null
-          : covering.some((hit) => hit.current)
-            ? marks.current
-            : marks.all;
-      const piece = token.text.slice(from - start, to - start);
-      children.push(
-        mark || style ? (
-          <HappierText
-            key={`${from}`}
-            style={[style, mark]}
-            {...(mark === marks.current
-              ? { testID: 'find-match-current' }
-              : {})}
-          >
-            {piece}
-          </HappierText>
-        ) : (
-          piece
-        ),
-      );
+    if (cursor < end) {
+      pushPiece(token.text, start, cursor, end, style, null);
     }
   }
   return (

@@ -17,6 +17,12 @@ export type UsageCoachRemedySession = Readonly<{
     agentTarget: AgentExecutionTargetV1 | null;
 }>;
 
+let sessionModelSelectionIntentReadSchema: typeof SessionModelSelectionIntentV1Schema | null = null;
+function getSessionModelSelectionIntentReadSchema(): typeof SessionModelSelectionIntentV1Schema {
+    sessionModelSelectionIntentReadSchema ??= createStoredReadSchema(SessionModelSelectionIntentV1Schema);
+    return sessionModelSelectionIntentReadSchema;
+}
+
 export function buildUsageCoachRemedies(input: Readonly<{
     findings: readonly UsageCoachFinding[];
     composition: readonly UsagePromptComposition[];
@@ -37,6 +43,54 @@ export function buildUsageCoachRemedies(input: Readonly<{
         const matches = compositionById.get(row.evidenceId);
         if (matches) matches.push(index); else compositionById.set(row.evidenceId, [index]);
     }
+
+    type ReadyMcpCatalog = Extract<McpServerCatalogSnapshotV1, { status: 'ready' }>;
+    let mcpUsageByEvidenceId: Map<string, number[]> | null = null;
+    let catalogBindingsById: Map<string, ReadyMcpCatalog['catalog']['bindings'][number]> | null = null;
+    let catalogServersById: Map<string, ReadyMcpCatalog['catalog']['servers'][number]> | null = null;
+    let forceIncludeServerIdsBySession: Map<UsageCoachRemedySession, ReadonlySet<string> | null> | null = null;
+
+    const getMcpUsageByEvidenceId = () => {
+        if (!mcpUsageByEvidenceId) {
+            mcpUsageByEvidenceId = new Map<string, number[]>();
+            const mcpUsage = input.mcpUsage;
+            if (mcpUsage) {
+                for (let index = 0; index < mcpUsage.length; index += 1) {
+                    const row = mcpUsage[index]!;
+                    const matches = mcpUsageByEvidenceId.get(row.evidenceId);
+                    if (matches) matches.push(index); else mcpUsageByEvidenceId.set(row.evidenceId, [index]);
+                }
+            }
+        }
+        return mcpUsageByEvidenceId;
+    };
+
+    const getCatalogIndexes = (catalog: ReadyMcpCatalog) => {
+        if (!catalogBindingsById || !catalogServersById) {
+            catalogBindingsById = new Map();
+            for (const binding of catalog.catalog.bindings) {
+                if (!catalogBindingsById.has(binding.id)) catalogBindingsById.set(binding.id, binding);
+            }
+            catalogServersById = new Map();
+            for (const server of catalog.catalog.servers) {
+                if (!catalogServersById.has(server.id)) catalogServersById.set(server.id, server);
+            }
+        }
+        return { bindingsById: catalogBindingsById, serversById: catalogServersById };
+    };
+
+    const getSessionForceIncludeServerIds = (session: UsageCoachRemedySession): ReadonlySet<string> | null => {
+        forceIncludeServerIdsBySession ??= new Map();
+        const cached = forceIncludeServerIdsBySession.get(session);
+        if (cached !== undefined) return cached;
+        const selection = readSessionMcpSelectionV1FromMetadata(session.ownerMetadata);
+        const set = selection && selection.forceIncludeServerIds.length > 0
+            ? new Set(selection.forceIncludeServerIds)
+            : null;
+        forceIncludeServerIdsBySession.set(session, set);
+        return set;
+    };
+
     const proposals: UsageCoachAdmittedRemedy[] = [];
     for (const finding of input.findings) {
         if (finding.currentness === 'current' && finding.detectorId === 'model_misfit' && finding.modelComparison && input.accountId) {
@@ -48,7 +102,7 @@ export function buildUsageCoachRemedies(input: Readonly<{
             // The active runtime coordinator/runId is not projected here. Only this real
             // inactive V1 intent owner can supply an exact Apply and Undo condition.
             if (!metadata || metadata.modelSelectionIntentV2 !== undefined) continue;
-            const intent = createStoredReadSchema(SessionModelSelectionIntentV1Schema).safeParse(metadata.modelSelectionIntentV1);
+            const intent = getSessionModelSelectionIntentReadSchema().safeParse(metadata.modelSelectionIntentV1);
             const target = session.agentTarget;
             if (!intent.success || !intent.data.selection || !target
                 || buildBackendTargetKeyV2(target) !== observed.agentTargetKey
@@ -68,24 +122,52 @@ export function buildUsageCoachRemedies(input: Readonly<{
             if (!catalog || catalog.status !== 'ready' || catalog.authority !== 'active' || typeof catalog.revision !== 'number'
                 || finding.evidence.some(ref => ref.kind !== 'mcp_usage')) continue;
             const evidenceIds = [...new Set(finding.evidence.map(ref => ref.id))];
-            const records = selectLatestUsageMcpBindingWindows((input.mcpUsage ?? []).filter(row => evidenceIds.includes(row.evidenceId)));
+            const mcpUsage = input.mcpUsage;
+            let matchedUsage: UsageMcpBindingUsage[];
+            if (!mcpUsage || mcpUsage.length === 0) {
+                matchedUsage = [];
+            } else {
+                const usageByEvidenceId = getMcpUsageByEvidenceId();
+                if (evidenceIds.length === 1) {
+                    const indices = usageByEvidenceId.get(evidenceIds[0]!);
+                    matchedUsage = indices ? indices.map(index => mcpUsage[index]!) : [];
+                } else {
+                    const matchedIndices: number[] = [];
+                    for (const id of evidenceIds) {
+                        const indices = usageByEvidenceId.get(id);
+                        if (indices) {
+                            for (const index of indices) matchedIndices.push(index);
+                        }
+                    }
+                    matchedIndices.sort((a, b) => a - b);
+                    matchedUsage = matchedIndices.map(index => mcpUsage[index]!);
+                }
+            }
+            const records = selectLatestUsageMcpBindingWindows(matchedUsage);
             if (!records.length || records.length !== evidenceIds.length
                 || new Set(records.map(row => row.evidenceId)).size !== records.length
                 || records.some(row => row.v !== 2 || row.coverage !== 'complete')) continue;
             const sources = [...new Set(records.map(row => row.sessionId))].map(id => sessionsById.get(id) ?? []);
             if (sources.some(sessions => sessions.length !== 1 || sessions[0]!.serverId !== input.serverId
                 || sessions[0]!.access?.capabilities.submitAgentInput !== true)) continue;
-            const bindingIds = [...new Set(records.flatMap(row => row.bindings.map(binding => binding.bindingId)))];
-            const candidates = bindingIds.flatMap(bindingId => {
-                const witnessed = records.flatMap(row => row.bindings.filter(binding => binding.bindingId === bindingId));
-                const binding = catalog.catalog.bindings.find(binding => binding.id === bindingId);
-                const server = binding && catalog.catalog.servers.find(server => server.id === binding.serverId);
+            const witnessedByBindingId = new Map<string, UsageMcpBindingUsage['bindings'][number][]>();
+            for (const row of records) {
+                for (const binding of row.bindings) {
+                    const bucket = witnessedByBindingId.get(binding.bindingId);
+                    if (bucket) bucket.push(binding); else witnessedByBindingId.set(binding.bindingId, [binding]);
+                }
+            }
+            const { bindingsById, serversById } = getCatalogIndexes(catalog);
+            const candidates: ReadyMcpCatalog['catalog']['bindings'][number][] = [];
+            for (const [bindingId, witnessed] of witnessedByBindingId.entries()) {
+                const binding = bindingsById.get(bindingId);
+                const server = binding && serversById.get(binding.serverId);
                 if (!binding?.enabled || !server || witnessed.some(row => row.toolCallCount > 0 || row.serverId !== server.id
-                    || row.serverRevision !== server.updatedAt || row.bindingRevision !== binding.updatedAt)) return [];
-                if (sources.some(sessions => readSessionMcpSelectionV1FromMetadata(sessions[0]!.ownerMetadata)
-                    ?.forceIncludeServerIds.includes(server.id))) return [];
-                return [binding];
-            });
+                    || row.serverRevision !== server.updatedAt || row.bindingRevision !== binding.updatedAt)) continue;
+                if (sources.some(sessions => getSessionForceIncludeServerIds(sessions[0]!)?.has(server.id) === true)) continue;
+                candidates.push(binding);
+                if (candidates.length > 1) break;
+            }
             // One exact target is actionable; a multi-binding finding needs another observation.
             if (candidates.length !== 1) continue;
             const candidate = candidates[0]!;
@@ -98,7 +180,7 @@ export function buildUsageCoachRemedies(input: Readonly<{
         if (finding.currentness !== 'current' || !['duplicated_instructions', 'context_bloat'].includes(finding.detectorId)) continue;
         const evidenceIds = [...new Set(finding.evidence.map(ref => ref.id))];
         if (finding.evidence.some(ref => ref.kind !== 'composition')) continue;
-        const records = [...new Set(evidenceIds)].flatMap(id => compositionById.get(id) ?? [])
+        const records = evidenceIds.flatMap(id => compositionById.get(id) ?? [])
             .sort((a, b) => a - b).map(index => input.composition[index]!);
         if (records.length !== evidenceIds.length || new Set(records.map(row => row.evidenceId)).size !== records.length) continue;
         const sessionIds = new Set(records.map(row => row.sessionId));
