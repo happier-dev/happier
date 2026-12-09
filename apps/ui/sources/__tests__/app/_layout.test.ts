@@ -4,7 +4,9 @@ import renderer, { act } from 'react-test-renderer';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { getStateFromPath } from 'expo-router/build/react-navigation/core/index';
 import { getRoutes } from 'expo-router/build/getRoutes';
-import { getReactNavigationConfig } from 'expo-router/build/getReactNavigationConfig';
+import { getNavigationConfig } from 'expo-router/build/getLinkingConfig';
+import { createSeededRootState } from 'expo-router/build/global-state/createSeededNavigationState';
+import { withLoadedLayouts } from 'expo-router/build/layoutAnchor';
 import type { RequireContext } from 'expo-router/build/types';
 
 
@@ -503,14 +505,19 @@ describe('RootLayout stack options', () => {
             id: 'app-layout-link-state',
         }) as RequireContext;
         const routes = getRoutes(context, { skipGenerated: true, importMode: 'sync' });
-        const app = routes?.children.find(route => route.route === '(app)');
-        expect(app).toBeDefined();
-        const config = getReactNavigationConfig(app ?? null, true);
-        const state = getStateFromPath('/new?draftId=owned-draft', config);
+        if (!routes) throw new Error('Expo Router did not discover the root layout');
+        const config = getNavigationConfig(routes, true, { sitemap: false, notFound: false });
+        // SDK 58 startup loads layout anchors before completing the URL's partial state.
+        const getInitialAppState = async (href: string) => {
+            const initialState = await withLoadedLayouts(() =>
+                createSeededRootState(getStateFromPath(href, config), routes));
+            return initialState.routes[0]?.state?.routes.find(route => route.name === '(app)')?.state;
+        };
+        const state = await getInitialAppState('/new?draftId=owned-draft');
         expect(state?.routes.map(route => route.name)).toEqual(['index', 'new/index']);
         expect(state?.index).toBe(1);
         expect(state?.routes[1]?.params).toMatchObject({ draftId: 'owned-draft' });
-        expect(getStateFromPath('/', config)?.routes.map(route => route.name)).toEqual(['index']);
+        expect((await getInitialAppState('/'))?.routes.map(route => route.name)).toEqual(['index']);
     });
 
     it('keeps root stack screen options stable across unchanged renders', async () => {
