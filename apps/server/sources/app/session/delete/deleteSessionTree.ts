@@ -24,6 +24,15 @@ export class SessionDeleteConditionLostError extends Error {
     }
 }
 
+export type PreloadedSessionDeleteFacts = Readonly<{
+    grantedAccountIds: readonly string[];
+    followEdges: readonly Readonly<{ destinationSessionId: string }>[];
+    managerEdges: readonly Readonly<{ sourceSessionId: string | null; destinationSessionId: string }>[];
+    hasWorkflowFollowEdge: boolean;
+    runnerActivation: Readonly<{ id: string; creatorAccountId: string; machineId: string }> | null;
+    cursorLocksAcquired: boolean;
+}>;
+
 export async function deleteSessionTree(
     tx: Tx,
     params: {
@@ -33,28 +42,33 @@ export async function deleteSessionTree(
         reason: 'user_request' | 'retention_policy' | 'account_erasure';
         sessionDeleteWhere?: Prisma.SessionWhereInput;
         afterSessionWriteBoundary?: () => Promise<void>;
+        preloaded?: PreloadedSessionDeleteFacts;
     },
 ): Promise<{
     deletedMessages: number;
     deletedReports: number;
     deletedAccessKeys: number;
 }> {
-    const [grantedAccountIds, followEdges, managerEdges] = await Promise.all([
-        resolveSessionGrantedAccountIdsInTx(tx, { sessionId: params.sessionId }),
-        tx.sessionFollowEdge.findMany({
-            where: { sourceSessionId: params.sessionId },
-            select: { destinationSessionId: true },
-        }),
-        tx.sessionFollowEdge.findMany({
-            where: { relation: 'manager', OR: [{ sourceSessionId: params.sessionId }, { destinationSessionId: params.sessionId }] },
-            select: { sourceSessionId: true, destinationSessionId: true },
-        }),
-    ]);
-    await acquireSessionAccountCursorLocksInTx(tx, [
-        params.sessionId,
-        ...followEdges.map(edge => edge.destinationSessionId),
-        ...managerEdges.filter(hasSessionFollowSessionSource).flatMap(edge => [edge.sourceSessionId, edge.destinationSessionId]),
-    ], grantedAccountIds, { includeLifecyclePublications: true });
+    const [grantedAccountIds, followEdges, managerEdges] = params.preloaded
+        ? [params.preloaded.grantedAccountIds, params.preloaded.followEdges, params.preloaded.managerEdges]
+        : await Promise.all([
+            resolveSessionGrantedAccountIdsInTx(tx, { sessionId: params.sessionId }),
+            tx.sessionFollowEdge.findMany({
+                where: { sourceSessionId: params.sessionId },
+                select: { destinationSessionId: true },
+            }),
+            tx.sessionFollowEdge.findMany({
+                where: { relation: 'manager', OR: [{ sourceSessionId: params.sessionId }, { destinationSessionId: params.sessionId }] },
+                select: { sourceSessionId: true, destinationSessionId: true },
+            }),
+        ]);
+    if (!params.preloaded?.cursorLocksAcquired) {
+        await acquireSessionAccountCursorLocksInTx(tx, [
+            params.sessionId,
+            ...followEdges.map(edge => edge.destinationSessionId),
+            ...managerEdges.filter(hasSessionFollowSessionSource).flatMap(edge => [edge.sourceSessionId, edge.destinationSessionId]),
+        ], grantedAccountIds, { includeLifecyclePublications: true });
+    }
     // PostgreSQL's ordinary Session lock is NO KEY UPDATE, compatible with a
     // new binding's FK KEY SHARE. Upgrade this exact parent before the native
     // policy publication so an already-accepted row cannot hide until cascade.
@@ -83,12 +97,23 @@ export async function deleteSessionTree(
     }
     await params.afterSessionWriteBoundary?.();
 
-    const counts = await deleteSessionTranscriptChildren(tx, params.sessionId);
+    const counts = await deleteSessionTranscriptChildren(
+        tx,
+        params.sessionId,
+        params.preloaded ? { runnerActivation: params.preloaded.runnerActivation } : undefined,
+    );
 
-    await invalidateSessionFollowDestinationsForSessionDeleteInTx(tx, {
-        sessionId: params.sessionId,
-    });
-    await invalidateSessionManagerForSessionDeleteInTx(tx, { sessionId: params.sessionId });
+    if (followEdges.length > 0) {
+        await invalidateSessionFollowDestinationsForSessionDeleteInTx(tx, {
+            sessionId: params.sessionId,
+        });
+    }
+    if (managerEdges.length > 0) {
+        await invalidateSessionManagerForSessionDeleteInTx(tx, {
+            sessionId: params.sessionId,
+            prefetchedEdges: managerEdges,
+        });
+    }
     // "Allow for this Session" ends with its Session.
     await deleteSessionApprovalConsentsInTx(tx, { sessionId: params.sessionId });
 
@@ -96,18 +121,20 @@ export async function deleteSessionTree(
         by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },
         where: { sessionId: params.sessionId, teamCredentialResourceId: { not: null } },
     });
-    const [workflowEdge] = await tx.sessionFollowEdge.findMany({
-        where: { destinationSessionId: params.sessionId, relation: 'follower', sourceWorkflowRunId: { not: null } },
-        select: { destinationSessionId: true },
-        take: 1,
-    });
+    const hasWorkflowFollowEdge = params.preloaded !== undefined
+        ? params.preloaded.hasWorkflowFollowEdge
+        : (await tx.sessionFollowEdge.findMany({
+            where: { destinationSessionId: params.sessionId, relation: 'follower', sourceWorkflowRunId: { not: null } },
+            select: { destinationSessionId: true },
+            take: 1,
+        })).length > 0;
     const deletedSession = await tx.session.deleteMany({
         where: sessionWhere,
     });
     if (deletedSession.count !== 1) {
         throw new SessionDeleteConditionLostError();
     }
-    if (workflowEdge) await markWorkflowFollowReceiversChangedInTx(tx, [params.actorAccountId]);
+    if (hasWorkflowFollowEdge) await markWorkflowFollowReceiversChangedInTx(tx, [params.actorAccountId]);
 
     await refreshTeamCredentialUsageCountersInTx(tx, {
         resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
@@ -126,15 +153,21 @@ export async function deleteSessionTree(
 }
 
 /** Remove persisted transcripts and the exact Machine sockets that could publish their content. */
-export async function deleteSessionTranscriptChildren(tx: Tx, sessionId: string): Promise<{
+export async function deleteSessionTranscriptChildren(
+    tx: Tx,
+    sessionId: string,
+    preloaded?: Readonly<{ runnerActivation: Readonly<{ id: string; creatorAccountId: string; machineId: string }> | null }>,
+): Promise<{
     deletedMessages: number;
     deletedReports: number;
     deletedAccessKeys: number;
 }> {
-    const runnerActivation = await tx.ephemeralRunnerActivation.findFirst({
-        where: { sessionId: sessionId, state: 'materialized' },
-        select: { id: true, creatorAccountId: true, machineId: true },
-    });
+    const runnerActivation = preloaded !== undefined
+        ? preloaded.runnerActivation
+        : await tx.ephemeralRunnerActivation.findFirst({
+            where: { sessionId: sessionId, state: 'materialized' },
+            select: { id: true, creatorAccountId: true, machineId: true },
+        });
 
     await deleteSessionMessageReactionsInTx(tx, sessionId);
     const deletedMessages = await tx.sessionMessage.deleteMany({

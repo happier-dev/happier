@@ -76,7 +76,7 @@ export async function deleteOwnedSession(
                 params.ownerAccountId ? [params.ownerAccountId] : [],
                 { includeLifecyclePublications: true },
             );
-            return await deleteSessionWithRecipientsInTx(tx, params);
+            return await deleteSessionWithRecipientsInTx(tx, params, { outerCursorLocksAcquired: true });
         }, {
             isolationLevel: 'ReadCommitted',
             transactionClass: 'session-delete',
@@ -100,6 +100,7 @@ export async function deleteOwnedSession(
 export async function deleteSessionWithRecipientsInTx(
     tx: Tx,
     params: DeleteSessionWithRecipientsParams,
+    options?: Readonly<{ outerCursorLocksAcquired?: boolean }>,
 ): Promise<DeleteOwnedSessionResult> {
     const session = await loadSessionDeleteRecipients(tx, {
         sessionId: params.sessionId,
@@ -134,20 +135,33 @@ export async function deleteSessionWithRecipientsInTx(
     // recipient does. Transcript publication does not narrow this set: a
     // collaborator who cannot receive content still has a local Session row
     // that must be retired.
-    const recipientAccountIds = new Set<string>(
-        await resolveSessionGrantedAccountIdsInTx(tx, { sessionId: params.sessionId }),
-    );
+    const grantedAccountIds = await resolveSessionGrantedAccountIdsInTx(tx, { sessionId: params.sessionId });
+    const recipientAccountIds = new Set<string>(grantedAccountIds);
     recipientAccountIds.add(session.accountId);
 
-    const [followEdges, managerEdges, runnerActivation] = await Promise.all([
-        tx.sessionFollowEdge.findMany({ where: { sourceSessionId: params.sessionId }, select: { destinationSessionId: true } }),
-        tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: params.sessionId }, { destinationSessionId: params.sessionId }] },
-            select: { sourceSessionId: true, destinationSessionId: true } }),
-        tx.ephemeralRunnerActivation.findFirst({ where: { sessionId: params.sessionId, state: 'materialized' }, select: { creatorAccountId: true } }),
+    const [allEdges, runnerActivation] = await Promise.all([
+        tx.sessionFollowEdge.findMany({
+            where: { OR: [{ sourceSessionId: params.sessionId }, { destinationSessionId: params.sessionId }] },
+            select: { relation: true, sourceSessionId: true, destinationSessionId: true, sourceWorkflowRunId: true },
+        }),
+        tx.ephemeralRunnerActivation.findFirst({
+            where: { sessionId: params.sessionId, state: 'materialized' },
+            select: { id: true, creatorAccountId: true, machineId: true },
+        }),
     ]);
-    const relationRecipients = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: [
-        ...followEdges.map(edge => edge.destinationSessionId), ...managerEdges.filter(hasSessionFollowSessionSource).flatMap(edge => [edge.sourceSessionId, edge.destinationSessionId]),
-    ] });
+    const followEdges = allEdges.filter((edge) => edge.sourceSessionId === params.sessionId);
+    const managerEdges = allEdges.filter((edge) => edge.relation === 'manager');
+    const hasWorkflowFollowEdge = allEdges.some((edge) =>
+        edge.destinationSessionId === params.sessionId
+        && edge.relation === 'follower'
+        && edge.sourceWorkflowRunId !== null);
+    const relationSessionIds = [
+        ...followEdges.map((edge) => edge.destinationSessionId),
+        ...managerEdges.filter(hasSessionFollowSessionSource).flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]),
+    ];
+    const relationRecipients = relationSessionIds.length > 0
+        ? await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: relationSessionIds })
+        : new Map<string, readonly string[]>();
     await acquireAccountChangePublicationLocksInTx(tx, [...recipientAccountIds, ...[...relationRecipients.values()].flat(),
         ...await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { sessionIds: [params.sessionId] }),
         ...(runnerActivation ? [runnerActivation.creatorAccountId] : [])]);
@@ -183,6 +197,14 @@ export async function deleteSessionWithRecipientsInTx(
         actorAccountId: session.accountId,
         reason: params.reason,
         sessionDeleteWhere: Object.keys(sessionDeleteWhere).length > 0 ? sessionDeleteWhere : undefined,
+        preloaded: {
+            grantedAccountIds,
+            followEdges,
+            managerEdges,
+            hasWorkflowFollowEdge,
+            runnerActivation,
+            cursorLocksAcquired: options?.outerCursorLocksAcquired === true && relationSessionIds.length === 0,
+        },
         afterSessionWriteBoundary: async () => {
             if (session.archivedAt === null && session.managedCreationId) {
                 await applyManagedCreationScopeEndInTx(tx, { managedId: session.managedCreationId, accountId: session.accountId,

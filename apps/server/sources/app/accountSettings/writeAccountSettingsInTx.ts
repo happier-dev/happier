@@ -172,12 +172,77 @@ export async function writeAccountSettingsInTx(
         return { status: "authentication_stale" };
     }
     const mode = currentAccount.currentness.encryptionMode;
-    const profileTransferControl = await readReservedAccountScopedKvRowWithModeInTx(input.tx, {
-        accountId: input.accountId,
-        mode,
-        physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
-        domain: profileTransferDomain,
-    });
+    const isPlainV2Candidate = mode === "plain"
+        && input.next.kind === "v2"
+        && (!input.next.content || input.next.content.t === "plain");
+    const canPreloadCatalogReadsWithTransfer = isPlainV2Candidate
+        && input.expectedProfileTransferRevision === undefined
+        && currentAccount.settingsVersion === input.expectedVersion;
+
+    const configurationsKey = buildConnectedAccountCatalogPhysicalKeyV1('configurations');
+    const purposesKey = buildConnectedAccountCatalogPhysicalKeyV1('purposes');
+
+    const computePlainSourceChecks = (
+        content: AccountSettingsStoredContentEnvelope | null,
+    ) => {
+        const currentSettings = content?.t === 'plain' ? content.v : {};
+        const nextSettings = input.next.kind === 'v2' && input.next.content?.t === 'plain' ? input.next.content.v : {};
+        const profilesOrSecretBindingsChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'profiles')
+            || !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'secretBindingsByProfileId');
+        const acpSourceChanged = Object.hasOwn(currentSettings, 'acpCatalogSettingsV1') !== Object.hasOwn(nextSettings, 'acpCatalogSettingsV1')
+            || (Object.hasOwn(currentSettings, 'acpCatalogSettingsV1')
+                && !pluginJsonValuesEqual(currentSettings.acpCatalogSettingsV1, nextSettings.acpCatalogSettingsV1));
+        const providerChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'providerSettingsV1');
+        const mcpChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'mcpServersSettingsV1');
+        const configurationsChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountServiceConfigurationsV1');
+        const purposesChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountPurposeBindingsV1');
+        const catalogReads: Array<Readonly<{ physicalKey: string; domain: ReservedAccountScopedKvRowDomain<unknown> }>> = [];
+        if (acpSourceChanged) catalogReads.push({ physicalKey: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, domain: configuredAgentCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
+        if (providerChanged) catalogReads.push({ physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, domain: providerConnectionsRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
+        if (mcpChanged) catalogReads.push({ physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, domain: mcpServerCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
+        if (configurationsChanged) catalogReads.push({ physicalKey: configurationsKey, domain: connectedAccountCatalogRowDomain('configurations') as ReservedAccountScopedKvRowDomain<unknown> });
+        if (purposesChanged) catalogReads.push({ physicalKey: purposesKey, domain: connectedAccountCatalogRowDomain('purposes') as ReservedAccountScopedKvRowDomain<unknown> });
+        return {
+            currentSettings,
+            nextSettings,
+            profilesOrSecretBindingsChanged,
+            acpSourceChanged,
+            providerChanged,
+            mcpChanged,
+            configurationsChanged,
+            purposesChanged,
+            catalogReads,
+        };
+    };
+
+    const preloadedPlainContent: AccountSettingsStoredContentEnvelope | null | undefined = canPreloadCatalogReadsWithTransfer
+        ? openPlainAccountSettingsDbValue({
+            accountId: input.accountId,
+            dbValue: currentAccount.settings,
+        })
+        : undefined;
+    const preloadedPlainChecks = preloadedPlainContent !== undefined
+        ? computePlainSourceChecks(preloadedPlainContent)
+        : undefined;
+
+    const entryKvRows = preloadedPlainChecks && preloadedPlainChecks.catalogReads.length > 0
+        ? await readReservedAccountScopedKvRowsWithModeInTx(input.tx, {
+            accountId: input.accountId,
+            mode,
+            items: [
+                { physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY, domain: profileTransferDomain as ReservedAccountScopedKvRowDomain<unknown> },
+                ...preloadedPlainChecks.catalogReads,
+            ],
+        })
+        : undefined;
+    const profileTransferControl = (entryKvRows
+        ? entryKvRows.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY)!
+        : await readReservedAccountScopedKvRowWithModeInTx(input.tx, {
+            accountId: input.accountId,
+            mode,
+            physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
+            domain: profileTransferDomain,
+        })) as Awaited<ReturnType<typeof readProfileTransferControlInTx>>;
     const transferRejection = profileTransferAuthorityRejection(profileTransferControl, input.expectedProfileTransferRevision);
     if (transferRejection) return transferRejection;
     if (input.next.kind === "v1" && mode === "plain") {
@@ -201,14 +266,16 @@ export async function writeAccountSettingsInTx(
     }
 
     const currentContent: AccountSettingsStoredContentEnvelope | null =
-        mode === "plain"
-            ? openPlainAccountSettingsDbValue({
-                accountId: input.accountId,
-                dbValue: currentAccount.settings,
-            })
-            : currentAccount.settings
-                ? { t: "encrypted", c: currentAccount.settings }
-                : null;
+        preloadedPlainContent !== undefined
+            ? preloadedPlainContent
+            : mode === "plain"
+                ? openPlainAccountSettingsDbValue({
+                    accountId: input.accountId,
+                    dbValue: currentAccount.settings,
+                })
+                : currentAccount.settings
+                    ? { t: "encrypted", c: currentAccount.settings }
+                    : null;
     if (currentAccount.settingsVersion !== input.expectedVersion) {
         return {
             status: "version_mismatch",
@@ -222,83 +289,81 @@ export async function writeAccountSettingsInTx(
         };
     }
 
-    const validateSourceAuthority = async (
-        tx: Tx,
+    const plainChecks = mode === 'plain' && input.next.kind === 'v2'
+        ? (preloadedPlainChecks ?? computePlainSourceChecks(currentContent))
+        : null;
+
+    const evaluatePlainSourceAuthority = (
         control: Awaited<ReturnType<typeof readProfileTransferControlInTx>>,
-    ): Promise<Readonly<{ status: 'invalid_content' | 'storage_unavailable' }> | null> => {
-        if (mode === 'plain' && input.next.kind === 'v2') {
-            const currentSettings = currentContent?.t === 'plain' ? currentContent.v : {};
-            const nextSettings = input.next.content?.t === 'plain' ? input.next.content.v : {};
-            if (control.status === 'present' && control.envelope.t === 'plain'
-                && control.envelope.v.phase === 'active'
-                && (!isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'profiles')
-                    || !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'secretBindingsByProfileId'))) {
-                return { status: 'invalid_content' };
-            }
-            const acpSourceChanged = Object.hasOwn(currentSettings, 'acpCatalogSettingsV1') !== Object.hasOwn(nextSettings, 'acpCatalogSettingsV1')
-                || (Object.hasOwn(currentSettings, 'acpCatalogSettingsV1')
-                    && !pluginJsonValuesEqual(currentSettings.acpCatalogSettingsV1, nextSettings.acpCatalogSettingsV1));
-            const providerChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'providerSettingsV1');
-            const mcpChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'mcpServersSettingsV1');
-            const configurationsChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountServiceConfigurationsV1');
-            const purposesChanged = !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'connectedAccountPurposeBindingsV1');
-
-            const catalogReads: Array<Readonly<{ physicalKey: string; domain: ReservedAccountScopedKvRowDomain<unknown> }>> = [];
-            if (acpSourceChanged) catalogReads.push({ physicalKey: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, domain: configuredAgentCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-            if (providerChanged) catalogReads.push({ physicalKey: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, domain: providerConnectionsRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-            if (mcpChanged) catalogReads.push({ physicalKey: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, domain: mcpServerCatalogRowDomain as ReservedAccountScopedKvRowDomain<unknown> });
-            const configurationsKey = buildConnectedAccountCatalogPhysicalKeyV1('configurations');
-            const purposesKey = buildConnectedAccountCatalogPhysicalKeyV1('purposes');
-            if (configurationsChanged) catalogReads.push({ physicalKey: configurationsKey, domain: connectedAccountCatalogRowDomain('configurations') as ReservedAccountScopedKvRowDomain<unknown> });
-            if (purposesChanged) catalogReads.push({ physicalKey: purposesKey, domain: connectedAccountCatalogRowDomain('purposes') as ReservedAccountScopedKvRowDomain<unknown> });
-
-            if (catalogReads.length > 0) {
-                const catalogs = await readReservedAccountScopedKvRowsWithModeInTx(tx, {
-                    accountId: input.accountId,
-                    mode,
-                    items: catalogReads,
-                });
-                if (acpSourceChanged) {
-                    const catalog = catalogs.get(ACP_CATALOG_ACCOUNT_ROW_KEY_V1)!;
-                    if (catalog.status !== 'present' && catalog.status !== 'deleted' && catalog.status !== 'absent') return { status: 'storage_unavailable' };
-                    if (catalog.status === 'present') {
-                        const content = catalog.envelope as StoredAcpCatalogContentV1;
-                        if (content.t === 'plain' && openAcpCatalogContentV1({ mode: 'plain', material: null, content }).status !== 'opened') {
-                            return { status: 'invalid_content' };
-                        }
-                    }
-                    if (catalog.status !== 'absent' && !isAccountSettingsSourceRetainedOrRemoved(currentSettings, nextSettings, 'acpCatalogSettingsV1')) {
+        catalogs: ReadonlyMap<string, Awaited<ReturnType<typeof readReservedAccountScopedKvRowWithModeInTx>>> | undefined,
+    ): Readonly<{ status: 'invalid_content' | 'storage_unavailable' }> | null => {
+        if (!plainChecks) return null;
+        if (control.status === 'present' && control.envelope.t === 'plain'
+            && control.envelope.v.phase === 'active'
+            && plainChecks.profilesOrSecretBindingsChanged) {
+            return { status: 'invalid_content' };
+        }
+        if (plainChecks.catalogReads.length > 0 && catalogs) {
+            if (plainChecks.acpSourceChanged) {
+                const catalog = catalogs.get(ACP_CATALOG_ACCOUNT_ROW_KEY_V1)!;
+                if (catalog.status !== 'present' && catalog.status !== 'deleted' && catalog.status !== 'absent') return { status: 'storage_unavailable' };
+                if (catalog.status === 'present') {
+                    const content = catalog.envelope as StoredAcpCatalogContentV1;
+                    if (content.t === 'plain' && openAcpCatalogContentV1({ mode: 'plain', material: null, content }).status !== 'opened') {
                         return { status: 'invalid_content' };
                     }
                 }
-                for (const key of [
-                    ...(providerChanged ? [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1] : []),
-                    ...(mcpChanged ? [MCP_SERVER_CATALOG_ACCOUNT_KEY_V1] : []),
-                    ...(configurationsChanged ? [configurationsKey] : []),
-                    ...(purposesChanged ? [purposesKey] : []),
-                ]) {
-                    const catalog = catalogs.get(key)!;
-                    if (catalog.status === 'present' || catalog.status === 'deleted') return { status: 'invalid_content' };
-                    if (catalog.status !== 'absent') return { status: 'storage_unavailable' };
+                if (catalog.status !== 'absent' && !isAccountSettingsSourceRetainedOrRemoved(plainChecks.currentSettings, plainChecks.nextSettings, 'acpCatalogSettingsV1')) {
+                    return { status: 'invalid_content' };
                 }
+            }
+            for (const key of [
+                ...(plainChecks.providerChanged ? [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1] : []),
+                ...(plainChecks.mcpChanged ? [MCP_SERVER_CATALOG_ACCOUNT_KEY_V1] : []),
+                ...(plainChecks.configurationsChanged ? [configurationsKey] : []),
+                ...(plainChecks.purposesChanged ? [purposesKey] : []),
+            ]) {
+                const catalog = catalogs.get(key)!;
+                if (catalog.status === 'present' || catalog.status === 'deleted') return { status: 'invalid_content' };
+                if (catalog.status !== 'absent') return { status: 'storage_unavailable' };
             }
         }
         return null;
     };
-    const sourceRejection = await validateSourceAuthority(input.tx, profileTransferControl);
-    if (sourceRejection) return sourceRejection;
 
-    beforeAccountChangePublication(input.tx, [input.accountId], async (tx) => {
-        const currentControl = await readReservedAccountScopedKvRowWithModeInTx(tx, {
+    const entryCatalogs = plainChecks && plainChecks.catalogReads.length > 0
+        ? (entryKvRows ?? await readReservedAccountScopedKvRowsWithModeInTx(input.tx, {
             accountId: input.accountId,
             mode,
-            physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
-            domain: profileTransferDomain,
+            items: plainChecks.catalogReads,
+        }))
+        : undefined;
+    const sourceRejection = evaluatePlainSourceAuthority(profileTransferControl, entryCatalogs);
+    if (sourceRejection) return sourceRejection;
+
+    // Recheck at terminal publication only when this write actually depends on
+    // a mutable profile-transfer revision or a transferred legacy catalog root.
+    // Ordinary preference writes already proved profile-transfer storage
+    // readability at entry and depend on neither.
+    const needsPublicationAuthorityRecheck = input.expectedProfileTransferRevision !== undefined
+        || (plainChecks !== null && (plainChecks.profilesOrSecretBindingsChanged || plainChecks.catalogReads.length > 0));
+    if (needsPublicationAuthorityRecheck) {
+        beforeAccountChangePublication(input.tx, [input.accountId], async (tx) => {
+            const items: Array<Readonly<{ physicalKey: string; domain: ReservedAccountScopedKvRowDomain<unknown> }>> = [
+                { physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY, domain: profileTransferDomain as ReservedAccountScopedKvRowDomain<unknown> },
+                ...(plainChecks?.catalogReads ?? []),
+            ];
+            const rows = await readReservedAccountScopedKvRowsWithModeInTx(tx, {
+                accountId: input.accountId,
+                mode,
+                items,
+            });
+            const currentControl = rows.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY)! as Awaited<ReturnType<typeof readProfileTransferControlInTx>>;
+            const rejection = profileTransferAuthorityRejection(currentControl, input.expectedProfileTransferRevision)
+                ?? evaluatePlainSourceAuthority(currentControl, rows);
+            if (rejection) throw new AccountSettingsPublicationConflict(rejection);
         });
-        const rejection = profileTransferAuthorityRejection(currentControl, input.expectedProfileTransferRevision)
-            ?? await validateSourceAuthority(tx, currentControl);
-        if (rejection) throw new AccountSettingsPublicationConflict(rejection);
-    });
+    }
 
     const nextSettingsDbValue =
         input.next.kind === "v1"

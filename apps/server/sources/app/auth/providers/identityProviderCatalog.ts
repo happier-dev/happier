@@ -62,7 +62,9 @@ import { resolveWorkosPlatformConfig, resolveWorkosPlatformRuntimeMetadata } fro
 import { resolveTeamProviderKindDeploymentAvailability } from "./teamProviderDeploymentCeiling";
 import {
     listTeamIdentityConnectionsInTx,
+    listTeamIdentityConnectionsWithProvidersInTx,
     readTeamIdentityConnectionsByIdInTx,
+    readTeamIdentityConnectionsByProviderIdsInTx,
     readTeamIdentityConnectionInTx,
     teamIdentityConnectionReferenceKey,
     type TeamIdentityConnectionView,
@@ -500,6 +502,10 @@ export async function listProviderDescriptorsInTx(
     admittedHome?: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>,
     readCapture?: TeamAuthenticationReadCapture,
     snapshot: DeploymentProviderSnapshot = resolveDeploymentProviderSnapshot(env),
+    preloadedTeamConnections?: Readonly<{
+        connections: readonly TeamIdentityConnectionView[];
+        providers: ReadonlyMap<string, IdentityProviderInstanceReadResult>;
+    }>,
 ): Promise<readonly ProviderDescriptorResolution[]> {
     const policy = resolveAuthPolicyFromEnv(env);
     const deploymentIds = snapshot.modules.flatMap((module) => {
@@ -543,12 +549,9 @@ export async function listProviderDescriptorsInTx(
     }, readCapture);
     const homeWorkosIds = homeInstances.flatMap(resolved => resolved.status === "ready" && resolved.instance.kind === "workos_sso"
         ? [resolved.instance.id] : []);
-    const workosRows = readCapture ? readCapture.connections.filter(row => row.teamId === null && homeWorkosIds.includes(row.providerInstanceId))
-        : (await Promise.all(portableQueryChunks({ values: homeWorkosIds, bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.teamIdentityConnection.findMany({
-        where: { teamId: null, providerInstanceId: { in: [...ids] } }, select: { id: true, providerInstanceId: true },
-    })))).flat();
-    const homeWorkosReads = await readTeamIdentityConnectionsByIdInTx(tx, {
-        references: workosRows.map(row => ({ id: row.id, teamId: null })),
+    const { rows: workosRows, reads: homeWorkosReads } = await readTeamIdentityConnectionsByProviderIdsInTx(tx, {
+        teamId: null,
+        providerInstanceIds: homeWorkosIds,
         providers: new Map(homeInstances.flatMap(resolved => resolved.status === "ready" ? [[resolved.instance.id, resolved] as const] : [])),
     }, readCapture);
     const workosRowsByProvider = new Map<string, (typeof workosRows)[number][]>();
@@ -624,7 +627,7 @@ export async function listProviderDescriptorsInTx(
                 }
                 return null;
             }))).filter((item): item is ProviderDescriptorResolution => item !== null)
-        : await listTeamManagedProviderDescriptorsInTx(tx, env, context, snapshot, policy, home);
+        : await listTeamManagedProviderDescriptorsInTx(tx, env, context, snapshot, policy, home, preloadedTeamConnections);
     return Object.freeze([...deployment, ...managed]);
 }
 
@@ -742,10 +745,13 @@ async function listTeamManagedProviderDescriptorsInTx(
     snapshot: ReturnType<typeof resolveDeploymentProviderSnapshot>,
     policy: ReturnType<typeof resolveAuthPolicyFromEnv>,
     home: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>,
+    preloaded?: Readonly<{
+        connections: readonly TeamIdentityConnectionView[];
+        providers: ReadonlyMap<string, IdentityProviderInstanceReadResult>;
+    }>,
 ): Promise<readonly ProviderDescriptorResolution[]> {
-    const connections = await listTeamIdentityConnectionsInTx(tx, { teamId: context.teamId });
+    const { connections, providers } = preloaded ?? await listTeamIdentityConnectionsWithProvidersInTx(tx, { teamId: context.teamId });
     const platform = resolveWorkosPlatformRuntimeMetadata(env);
-    const providers = await readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: connections.map(connection => connection.providerInstanceId) });
     const githubMetadata = await resolveManagedGitHubIdentityProviderRuntimeMetadataBatchInTx(tx, {
         home,
         inputs: connections.flatMap(connection => {

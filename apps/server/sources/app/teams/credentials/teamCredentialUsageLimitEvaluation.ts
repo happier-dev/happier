@@ -330,6 +330,7 @@ export async function evaluateResourcesFromDatabaseInTx(
         requests: readonly TeamCredentialUsageDatabaseEvaluationRequest[];
         now: Date;
         sourceEndMs?: number;
+        onMaxObservedAtMs?: (maxObservedAtMs: number) => void;
     }>,
 ): Promise<Map<string, TeamCredentialUsageLimitEvaluation>> {
     const results = new Map<string, TeamCredentialUsageLimitEvaluation>();
@@ -372,7 +373,15 @@ export async function evaluateResourcesFromDatabaseInTx(
         }
     }
     const resourceRows = [...resourceRowsById.values()];
-    const sessionIds = [...new Set(resourceRows.flatMap((row) => row.sessionId ? [row.sessionId] : []))];
+    const needsGroupAttributions = requestsWithLimits.some((request) =>
+        request.limits.some((limit) => limit.subjectKind === 'team_group'));
+    const needsNonRequestMetrics = requestsWithLimits.some((request) =>
+        request.limits.some((limit) => limit.metric !== 'inference_requests'));
+    const needsSessionReplay = needsNonRequestMetrics
+        || resourceRows.some((row) => row.isCumulative || row.source !== TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE);
+    const sessionIds = needsSessionReplay
+        ? [...new Set(resourceRows.flatMap((row) => row.sessionId ? [row.sessionId] : []))]
+        : [];
     const replayRowsById = new Map(resourceRowsById);
     const groupRows: Array<{ usageEventId: string; teamGroupId: string }> = [];
     await Promise.all([
@@ -386,6 +395,7 @@ export async function evaluateResourcesFromDatabaseInTx(
             }
         })(),
         (async () => {
+            if (!needsGroupAttributions) return;
             for (const ids of portableQueryChunks({
                 values: [...resourceRowsById.keys()], bindingsPerValue: 1, fixedBindings: 2,
             })) {
@@ -396,6 +406,14 @@ export async function evaluateResourcesFromDatabaseInTx(
             }
         })(),
     ]);
+    if (input.onMaxObservedAtMs) {
+        let maxObservedAtMs = -Infinity;
+        for (const row of replayRowsById.values()) {
+            const observedAtMs = row.observedAt.getTime();
+            if (observedAtMs > maxObservedAtMs) maxObservedAtMs = observedAtMs;
+        }
+        input.onMaxObservedAtMs(maxObservedAtMs);
+    }
     const groupAdmissionsByEventId = new Map<string, Map<string, number>>();
     for (const row of groupRows) {
         const usageEvent = resourceRowsById.get(row.usageEventId);
@@ -438,22 +456,24 @@ export async function evaluateResourcesFromDatabaseInTx(
     const { bucketAttributions } = resolveScopedUsageContributions(
         [...replayRowsById.values()].map((row) => toScopedUsageEventRowWithEvidence(row, normalizeEvidence(row))),
     );
-    const turnReferenceMap = new Map<string, { sessionId: string; turnId: string }>();
-    for (const row of bucketAttributions) {
-        if (row.sessionId && row.turnId) {
-            const key = compositeKey2(row.sessionId, row.turnId);
-            if (!turnReferenceMap.has(key)) turnReferenceMap.set(key, { sessionId: row.sessionId, turnId: row.turnId });
-        }
-    }
-    const turnReferences = [...turnReferenceMap.values()];
     const turnStartedAtByKey = new Map<string, number>();
-    for (const references of portableQueryChunks({ values: turnReferences, bindingsPerValue: 2, fixedBindings: 2 })) {
-        const turns = await tx.sessionTurn.findMany({
-            where: { OR: [...references] },
-            select: { sessionId: true, turnId: true, startedAt: true },
-        });
-        for (const turn of turns) {
-            turnStartedAtByKey.set(compositeKey2(turn.sessionId, turn.turnId), Number(turn.startedAt));
+    if (needsNonRequestMetrics) {
+        const turnReferenceMap = new Map<string, { sessionId: string; turnId: string }>();
+        for (const row of bucketAttributions) {
+            if (row.sessionId && row.turnId) {
+                const key = compositeKey2(row.sessionId, row.turnId);
+                if (!turnReferenceMap.has(key)) turnReferenceMap.set(key, { sessionId: row.sessionId, turnId: row.turnId });
+            }
+        }
+        const turnReferences = [...turnReferenceMap.values()];
+        for (const references of portableQueryChunks({ values: turnReferences, bindingsPerValue: 2, fixedBindings: 2 })) {
+            const turns = await tx.sessionTurn.findMany({
+                where: { OR: [...references] },
+                select: { sessionId: true, turnId: true, startedAt: true },
+            });
+            for (const turn of turns) {
+                turnStartedAtByKey.set(compositeKey2(turn.sessionId, turn.turnId), Number(turn.startedAt));
+            }
         }
     }
     const events: TeamCredentialUsageLimitEvent[] = [];

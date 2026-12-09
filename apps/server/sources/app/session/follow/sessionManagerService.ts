@@ -303,9 +303,16 @@ export async function applySessionArchiveTransitionToManagerInTx(tx: Tx, input: 
     await invalidateSessionRelationProjectionsInTx(tx, sessionEdges.flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]));
 }
 
-export async function invalidateSessionManagerForSessionDeleteInTx(tx: Tx, input: Readonly<{ sessionId: string }>): Promise<void> {
-    const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
+export async function invalidateSessionManagerForSessionDeleteInTx(
+    tx: Tx,
+    input: Readonly<{
+        sessionId: string;
+        prefetchedEdges?: readonly Readonly<{ sourceSessionId: string | null; destinationSessionId: string }>[];
+    }>,
+): Promise<void> {
+    const edges = input.prefetchedEdges ?? await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true } });
+    if (edges.length === 0) return;
     await publishPendingManagerNoticesInTx(tx, edges.filter(hasSessionFollowSessionSource)
         .filter(edge => edge.destinationSessionId === input.sessionId && edge.sourceSessionId !== input.sessionId)
         .map(edge => edge.sourceSessionId));

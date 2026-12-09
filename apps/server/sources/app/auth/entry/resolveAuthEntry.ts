@@ -27,7 +27,8 @@ import {
     resolveTeamActorContextInTx,
 } from '@/app/teams/actorContext';
 import { isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
-import { listTeamIdentityConnectionsInTx } from '@/app/teams/identity/teamIdentityConnectionLifecycle';
+import { listTeamIdentityConnectionsInTx, listTeamIdentityConnectionsWithProvidersInTx } from '@/app/teams/identity/teamIdentityConnectionLifecycle';
+import { readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from '@/app/home/governance/governancePolicy';
 import {
     readDirectorySourceCompletedEvidenceAllowedByIdsInTx,
     resolveDirectorySourceProviderKind,
@@ -366,6 +367,7 @@ async function resolveHomeCompanyChoicesByEmail(
     const publishedIds = new Set(projectHomeAuthenticationActions(homeMethods, request)
         .filter((action) => action.presentation.providerKind === 'workos_sso')
         .map((action) => action.methodId));
+    if (publishedIds.size === 0) return { status: 'unavailable' };
     const connections = await inReadSnapshot(async (tx) =>
         (await listTeamIdentityConnectionsInTx(tx, { teamId: null }))
             .filter((connection) => connection.state === 'connected'
@@ -379,13 +381,19 @@ async function resolveHomeCompanyChoicesByEmail(
     if (!platform.available) return { status: 'unavailable' };
     const adapter = createWorkosAdministrationAdapter(platform.client);
     try {
-        const matching = await Promise.all(connections.map(async (connection) => {
-            const reference = connection.externalReference;
-            if (reference.kind !== 'workos_sso' || reference.organizationId === null) return null;
-            const domains = await adapter.getVerifiedOrganizationDomains(reference.organizationId);
-            return domains.includes(domain) ? connection : null;
-        }));
-        const matches = matching.filter((connection) => connection !== null);
+        const uniqueOrganizationIds = [...new Set(connections.flatMap((connection) => (
+            connection.externalReference.kind === 'workos_sso' && connection.externalReference.organizationId !== null
+                ? [connection.externalReference.organizationId]
+                : []
+        )))];
+        const domainsByOrganizationId = new Map(await Promise.all(uniqueOrganizationIds.map(async (organizationId) => (
+            [organizationId, await adapter.getVerifiedOrganizationDomains(organizationId)] as const
+        ))));
+        const matches = connections.filter((connection) => (
+            connection.externalReference.kind === 'workos_sso'
+            && connection.externalReference.organizationId !== null
+            && (domainsByOrganizationId.get(connection.externalReference.organizationId)?.includes(domain) ?? false)
+        ));
         if (matches.length === 0) return { status: 'unavailable' };
         return await inReadSnapshot(async (tx) => {
             const current = await listTeamIdentityConnectionsInTx(tx, { teamId: null });
@@ -456,6 +464,7 @@ async function projectTeamConnectionActionsInTx(
         teamId: string;
         policy: ResolvedTeamAuthenticationPolicyInTx;
         directoryBindingOnly: boolean;
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
     }>,
 ): Promise<Readonly<{
     available: readonly TeamConnectionAuthenticateActionV1[];
@@ -472,10 +481,17 @@ async function projectTeamConnectionActionsInTx(
         ? new Set(resolution.choices.flatMap((choice) =>
             choice.reference.kind === 'team_connection' ? [choice.reference.connectionId] : []))
         : undefined;
-    const [connections, descriptors] = await Promise.all([
-        listTeamIdentityConnectionsInTx(tx, { teamId: input.teamId }),
-        listProviderDescriptorsInTx(tx, input.env, { kind: 'team', teamId: input.teamId }),
-    ]);
+    const loadedConnections = await listTeamIdentityConnectionsWithProvidersInTx(tx, { teamId: input.teamId });
+    const connections = loadedConnections.connections;
+    const descriptors = await listProviderDescriptorsInTx(
+        tx,
+        input.env,
+        { kind: 'team', teamId: input.teamId },
+        input.homeGovernancePolicy,
+        undefined,
+        undefined,
+        loadedConnections,
+    );
     const directorySources = input.directoryBindingOnly
         ? await tx.teamDirectorySource.findMany({
             where: { teamId: input.teamId },
@@ -546,10 +562,11 @@ async function resolveTeamAuthEntry(
     return await inReadSnapshot(async (tx) => {
         const teamContext = await resolveTeamAuthEntryContextInTx(tx, { teamId });
         if (teamContext === null) return unavailableTeamProjection('entry_not_available');
-        const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { env, emailDeliveryReady });
+        const homeGovernancePolicy = await readHomeGovernancePolicyInTx(tx);
+        const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { env, emailDeliveryReady, homeGovernancePolicy });
         const homeMethods = homeAvailability.effectiveHome;
         const policy = await resolveTeamAuthenticationPolicyInTx(tx, {
-            env, teamId, policy: teamContext.authenticationPolicy, emailDeliveryReady, homeAvailability,
+            env, teamId, policy: teamContext.authenticationPolicy, emailDeliveryReady, homeAvailability, homeGovernancePolicy,
         });
         if (!hasUsableTeamAuthentication(policy)) {
             return unavailableTeamProjection(
@@ -610,6 +627,7 @@ async function resolveTeamAuthEntry(
             teamId,
             policy,
             directoryBindingOnly: provisionedNonMember,
+            homeGovernancePolicy,
         });
         if (provisionedNonMember && teamActions.length === 0) {
             return unavailableTeamProjection('directory_delayed');
@@ -651,11 +669,12 @@ async function resolveInvitationAuthEntryInTx(
     preview?: TeamInvitationPreviewV1,
 ): Promise<AuthEntryProjectionV1> {
     const admission = { kind: 'team_invitation' as const };
-    const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { env, emailDeliveryReady, admission });
+    const homeGovernancePolicy = await readHomeGovernancePolicyInTx(tx);
+    const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { env, emailDeliveryReady, admission, homeGovernancePolicy });
     const homeMethods = homeAvailability.effectiveHome;
     const policy = await resolveTeamAuthenticationPolicyInTx(tx, {
         env, teamId: invitation.team.teamId, policy: invitation.authenticationPolicy,
-        admission, emailDeliveryReady, homeAvailability,
+        admission, emailDeliveryReady, homeAvailability, homeGovernancePolicy,
     });
     const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal);
 
@@ -696,6 +715,7 @@ async function resolveInvitationAuthEntryInTx(
         teamId: invitation.team.teamId,
         policy,
         directoryBindingOnly: false,
+        homeGovernancePolicy,
     });
     const projection = {
         v: 1,

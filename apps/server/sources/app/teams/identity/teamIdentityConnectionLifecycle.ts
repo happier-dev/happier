@@ -311,6 +311,73 @@ export async function readTeamIdentityConnectionsByIdInTx<TeamId extends string 
     return new Map(entries);
 }
 
+/** Reads connections by provider ids in one query and projects them through the canonical lifecycle owner. */
+export async function readTeamIdentityConnectionsByProviderIdsInTx<TeamId extends string | null>(
+    tx: Tx,
+    input: Readonly<{
+        teamId: TeamId;
+        providerInstanceIds: readonly string[];
+        providers?: ReadonlyMap<string, IdentityProviderInstanceReadResult>;
+    }>,
+    capture?: TeamAuthenticationReadCapture,
+): Promise<Readonly<{
+    rows: readonly Readonly<{ id: string; providerInstanceId: string }>[];
+    reads: ReadonlyMap<string, TeamIdentityConnectionReadResult<TeamId>>;
+}>> {
+    const uniqueIds = [...new Set(input.providerInstanceIds)];
+    if (uniqueIds.length === 0) return { rows: [], reads: new Map() };
+    const wantedProviders = new Set(uniqueIds);
+    const rows = capture
+        ? capture.connections.filter((row) => row.teamId === input.teamId && wantedProviders.has(row.providerInstanceId))
+        : (await Promise.all(portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 2 }).map((ids) =>
+            tx.teamIdentityConnection.findMany({
+                where: { teamId: input.teamId, providerInstanceId: { in: [...ids] } },
+                select: connectionSelect,
+            }),
+        ))).flat();
+    if (rows.length === 0) return { rows: [], reads: new Map() };
+    const providerReads = input.providers ?? await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
+        ids: rows.map((row) => row.providerInstanceId),
+    }, capture);
+    const conflicts = await findConflictingWorkosProviderIdsInTx(tx, {
+        providerInstanceIds: [...providerReads.values()].flatMap((result) =>
+            result.status === "ready" && result.instance.kind === "workos_sso" ? [result.instance.id] : []),
+    }, capture);
+    const entries: Array<readonly [string, TeamIdentityConnectionReadResult<TeamId>]> = rows.map((row) => {
+        const key = teamIdentityConnectionReferenceKey({ id: row.id, teamId: input.teamId });
+        const providerRead = providerReads.get(row.providerInstanceId.trim().toLowerCase());
+        if (providerRead?.status !== "ready") return [key, { status: "unreadable" as const }] as const;
+        const provider = providerRead.instance;
+        if (conflicts.has(provider.id)) return [key, { status: "unreadable" as const }] as const;
+        const ownerMatches = provider.owner.kind === "home"
+            || (provider.owner.kind === "team" && provider.owner.teamId === row.teamId);
+        const connection = ownerMatches ? projectConnection({ provider, row: { ...row, teamId: input.teamId } }) : null;
+        return [key, connection
+            ? { status: "ready" as const, connection }
+            : { status: "unreadable" as const }] as const;
+    });
+    return {
+        rows: rows.map((row) => ({ id: row.id, providerInstanceId: row.providerInstanceId })),
+        reads: new Map(entries),
+    };
+}
+
+/** Lists connections and exposes the provider presentations already read during projection. */
+export async function listTeamIdentityConnectionsWithProvidersInTx<TeamId extends string | null>(
+    tx: Tx,
+    input: Readonly<{ teamId: TeamId }>,
+): Promise<Readonly<{
+    connections: readonly TeamIdentityConnectionView<TeamId>[];
+    providers: ReadonlyMap<string, IdentityProviderInstanceReadResult>;
+}>> {
+    const rows = await readConnectionRowsForScopesInTx(tx, input.teamId);
+    const providerReads = await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
+        ids: rows.map((row) => row.providerInstanceId),
+    });
+    const connections = await projectListedConnectionsFromProvidersInTx(tx, rows, () => input.teamId, providerReads);
+    return { connections, providers: providerReads };
+}
+
 export async function listTeamIdentityConnectionsInTx<TeamId extends string | null>(
     tx: Tx,
     input: Readonly<{ teamId: TeamId }>,
@@ -353,6 +420,15 @@ async function projectListedConnectionsInTx<RowTeamId extends string | null, Tea
     const providerReads = await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
         ids: rows.map((row) => row.providerInstanceId),
     });
+    return await projectListedConnectionsFromProvidersInTx(tx, rows, projectTeamId, providerReads);
+}
+
+async function projectListedConnectionsFromProvidersInTx<RowTeamId extends string | null, TeamId extends string | null>(
+    tx: Tx,
+    rows: readonly ConnectionRow<RowTeamId>[],
+    projectTeamId: (row: ConnectionRow<RowTeamId>) => TeamId,
+    providerReads: ReadonlyMap<string, IdentityProviderInstanceReadResult>,
+): Promise<TeamIdentityConnectionView<TeamId>[]> {
     const conflicts = await findConflictingWorkosProviderIdsInTx(tx, {
         providerInstanceIds: [...providerReads.values()].flatMap((result) =>
             result.status === "ready" && result.instance.kind === "workos_sso" ? [result.instance.id] : []),

@@ -74,29 +74,47 @@ async function lockResourcesInTx(tx: Tx, resourceIds: readonly string[]): Promis
     }
 }
 
-/** The native upsert takes only this accounting row's ordinary write lock. */
-async function lockTeamCredentialUsageCounterInTx(tx: Tx,
-    identity: TeamCredentialUsageCounterIdentity, accountId: string): Promise<void> {
+/** Batch sorted accounting-row locks into chunked dialect-neutral upserts. */
+async function lockTeamCredentialUsageCountersInTx(
+    tx: Tx,
+    identities: readonly TeamCredentialUsageCounterIdentity[],
+): Promise<void> {
+    if (identities.length === 0) return;
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
     const quote = (name: string) => prismaRuntime.raw(dialect === 'mysql' ? '`' + name + '`' : '"' + name + '"');
     const keepPayload = dialect === 'mysql'
         ? prismaRuntime.sql`ON DUPLICATE KEY UPDATE ${quote('validUntilMs')} = VALUES(${quote('validUntilMs')})`
         : prismaRuntime.sql`ON CONFLICT (${quote('recordKey')}) DO UPDATE SET ${quote('validUntilMs')} = excluded.${quote('validUntilMs')}`;
-    await tx.$executeRaw(prismaRuntime.sql`
-        INSERT INTO ${quote('UsageAccountingProjection')}
-            (${quote('recordKey')}, ${quote('accountId')}, ${quote('kind')}, ${quote('itemKey')}, ${quote('subjectHash')},
-                ${quote('observedAtMs')}, ${quote('validFromMs')}, ${quote('validUntilMs')}, ${quote('payload')})
-        VALUES (${teamCredentialUsageCounterKey(identity)}, ${accountId}, ${kind}, ${usageAccountingProjectionKey([identity.resourceId])}, ${usageAccountingProjectionKey([identity.limitId])},
-            ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketEndMs)}, ${'null'})
-        ${keepPayload}`);
+    for (const chunk of portableQueryChunks({ values: identities, bindingsPerValue: 9, fixedBindings: 0 })) {
+        const tuples = chunk.map((identity) => prismaRuntime.sql`(${teamCredentialUsageCounterKey(identity)}, ${identity.custodianAccountId}, ${kind}, ${usageAccountingProjectionKey([identity.resourceId])}, ${usageAccountingProjectionKey([identity.limitId])}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketEndMs)}, ${'null'})`);
+        await tx.$executeRaw(prismaRuntime.sql`
+            INSERT INTO ${quote('UsageAccountingProjection')}
+                (${quote('recordKey')}, ${quote('accountId')}, ${quote('kind')}, ${quote('itemKey')}, ${quote('subjectHash')},
+                    ${quote('observedAtMs')}, ${quote('validFromMs')}, ${quote('validUntilMs')}, ${quote('payload')})
+            VALUES ${prismaRuntime.join(tuples)}
+            ${keepPayload}`);
+    }
 }
 
-async function writeTeamCredentialUsageCounterInTx(tx: Tx,
-    identity: TeamCredentialUsageCounterIdentity, value: TeamCredentialUsageCounterValue): Promise<void> {
-    await tx.usageAccountingProjection.update({
-        where: { recordKey: teamCredentialUsageCounterKey(identity) },
-        data: { payload: JSON.stringify(value) },
-    });
+async function writeTeamCredentialUsageCountersInTx(
+    tx: Tx,
+    entries: readonly Readonly<{ identity: TeamCredentialUsageCounterIdentity; value: TeamCredentialUsageCounterValue }>[],
+): Promise<void> {
+    if (entries.length === 0) return;
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const quote = (name: string) => prismaRuntime.raw(dialect === 'mysql' ? '`' + name + '`' : '"' + name + '"');
+    const updatePayload = dialect === 'mysql'
+        ? prismaRuntime.sql`ON DUPLICATE KEY UPDATE ${quote('payload')} = VALUES(${quote('payload')})`
+        : prismaRuntime.sql`ON CONFLICT (${quote('recordKey')}) DO UPDATE SET ${quote('payload')} = excluded.${quote('payload')}`;
+    for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue: 9, fixedBindings: 0 })) {
+        const tuples = chunk.map(({ identity, value }) => prismaRuntime.sql`(${teamCredentialUsageCounterKey(identity)}, ${identity.custodianAccountId}, ${kind}, ${usageAccountingProjectionKey([identity.resourceId])}, ${usageAccountingProjectionKey([identity.limitId])}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketStartMs)}, ${BigInt(identity.bucketEndMs)}, ${JSON.stringify(value)})`);
+        await tx.$executeRaw(prismaRuntime.sql`
+            INSERT INTO ${quote('UsageAccountingProjection')}
+                (${quote('recordKey')}, ${quote('accountId')}, ${quote('kind')}, ${quote('itemKey')}, ${quote('subjectHash')},
+                    ${quote('observedAtMs')}, ${quote('validFromMs')}, ${quote('validUntilMs')}, ${quote('payload')})
+            VALUES ${prismaRuntime.join(tuples)}
+            ${updatePayload}`);
+    }
 }
 
 /** Only already-consumed counters need producer refresh; a first read reconstructs its own period. */
@@ -169,22 +187,37 @@ function counterSnapshot(limit: TeamCredentialUsageLimitRow, actorAccountId: str
 /** Rebuild only at first consumption or a source mutation, using the existing accounting fold. */
 async function reconstructCountersInTx(tx: Tx, snapshots: readonly CounterSnapshot[]) {
     const values = new Map<string, TeamCredentialUsageCounterValue>();
+    if (snapshots.length === 0) return values;
+    const toRequest = (snapshot: CounterSnapshot) => ({
+        resultKey: teamCredentialUsageCounterKey(snapshot), resourceId: snapshot.resourceId,
+        actorAccountId: snapshot.actorAccountId, now: new Date(snapshot.bucketStartMs),
+        // Measurement is independent of the current maximum and enabled preference.
+        limits: [{ ...snapshot.limit, maximum: '1' }], includeAllSubjects: true, includeDisabled: true,
+    });
     const byEnd = new Map<number, CounterSnapshot[]>();
+    let maxEndMs = -Infinity;
     for (const snapshot of snapshots) {
+        if (snapshot.bucketEndMs > maxEndMs) maxEndMs = snapshot.bucketEndMs;
         const group = byEnd.get(snapshot.bucketEndMs) ?? [];
         group.push(snapshot);
         byEnd.set(snapshot.bucketEndMs, group);
     }
+    let maxObservedAtMs = -Infinity;
+    const sharedEvaluations = await evaluateResourcesFromDatabaseInTx(tx, {
+        requests: snapshots.map(toRequest),
+        now: new Date(maxEndMs - 1),
+        sourceEndMs: maxEndMs - 1,
+        onMaxObservedAtMs: (observed) => { maxObservedAtMs = observed; },
+    });
+    const pendingWrites: Array<Readonly<{ identity: CounterSnapshot; value: TeamCredentialUsageCounterValue }>> = [];
     for (const [endMs, group] of byEnd) {
-        const requests = group.map(snapshot => ({
-            resultKey: teamCredentialUsageCounterKey(snapshot), resourceId: snapshot.resourceId,
-            actorAccountId: snapshot.actorAccountId, now: new Date(snapshot.bucketStartMs),
-            // Measurement is independent of the current maximum and enabled preference.
-            limits: [{ ...snapshot.limit, maximum: '1' }], includeAllSubjects: true, includeDisabled: true,
-        }));
-        const evaluations = await evaluateResourcesFromDatabaseInTx(tx, {
-            requests, now: new Date(endMs - 1), sourceEndMs: endMs - 1,
-        });
+        // When no fetched event falls at or after `endMs`, the shared replay up to
+        // `maxEndMs - 1` contains the exact same rows as a per-period replay.
+        const evaluations = maxObservedAtMs >= endMs
+            ? await evaluateResourcesFromDatabaseInTx(tx, {
+                requests: group.map(toRequest), now: new Date(endMs - 1), sourceEndMs: endMs - 1,
+            })
+            : sharedEvaluations;
         for (const snapshot of group) {
             const key = teamCredentialUsageCounterKey(snapshot);
             const result = evaluations.get(key);
@@ -193,10 +226,13 @@ async function reconstructCountersInTx(tx: Tx, snapshots: readonly CounterSnapsh
             const recorded = 'applied' in result ? result.applied[0]?.recorded : 0;
             if (recorded === undefined) throw new Error('Team spend reconstruction returned no recorded value');
             const value = { limitId: snapshot.limitId, actorAccountId: snapshot.actorAccountId, recorded, measurementUnavailable };
-            await writeTeamCredentialUsageCounterInTx(tx, snapshot, value);
+            pendingWrites.push({ identity: snapshot, value });
             values.set(key, value);
         }
     }
+    pendingWrites.sort((left, right) =>
+        teamCredentialUsageCounterKey(left.identity).localeCompare(teamCredentialUsageCounterKey(right.identity)));
+    await writeTeamCredentialUsageCountersInTx(tx, pendingWrites);
     return values;
 }
 
@@ -217,7 +253,7 @@ export async function evaluateTeamCredentialUsageCountersInTx(tx: Tx, input: Rea
         .sort((left, right) => teamCredentialUsageCounterKey(left).localeCompare(teamCredentialUsageCounterKey(right)));
     if (missing.length > 0) {
         await lockResourcesInTx(tx, [input.resourceId]);
-        for (const snapshot of missing) await lockTeamCredentialUsageCounterInTx(tx, snapshot, snapshot.custodianAccountId);
+        await lockTeamCredentialUsageCountersInTx(tx, missing);
         // A concurrent first reader may have reconstructed while this writer waited.
         const initialized = await readTeamCredentialUsageCountersInTx(tx, missing);
         for (const [key, value] of initialized) values.set(key, value);
@@ -285,7 +321,7 @@ export async function refreshTeamCredentialUsageCountersInTx(tx: Tx, input: Read
         return owner ? [{ ...owner, resourceId: owner.limit.resourceId, limitId: row.limitId,
             actorAccountId: row.actorAccountId, bucketStartMs: row.bucketStartMs, bucketEndMs: row.bucketEndMs }] : [];
     }).sort((left, right) => teamCredentialUsageCounterKey(left).localeCompare(teamCredentialUsageCounterKey(right)));
-    for (const snapshot of snapshots) await lockTeamCredentialUsageCounterInTx(tx, snapshot, snapshot.custodianAccountId);
+    await lockTeamCredentialUsageCountersInTx(tx, snapshots);
     await reconstructCountersInTx(tx, snapshots);
 }
 
@@ -321,14 +357,16 @@ export async function recordTeamCredentialAdmissionCountersInTx(tx: Tx, input: R
         .sort((left, right) => teamCredentialUsageCounterKey(left).localeCompare(teamCredentialUsageCounterKey(right)));
     // Producers use the same resource → counter lock order as source corrections.
     if (snapshots.length > 0) await lockResourcesInTx(tx, [input.resourceId]);
-    for (const snapshot of snapshots) await lockTeamCredentialUsageCounterInTx(tx, snapshot, snapshot.custodianAccountId);
+    await lockTeamCredentialUsageCountersInTx(tx, snapshots);
     const values = await readTeamCredentialUsageCountersInTx(tx, snapshots);
     const missing: CounterSnapshot[] = [];
+    const incremented: Array<Readonly<{ identity: CounterSnapshot; value: TeamCredentialUsageCounterValue }>> = [];
     for (const snapshot of snapshots) {
         const value = values.get(teamCredentialUsageCounterKey(snapshot));
-        if (value) await writeTeamCredentialUsageCounterInTx(tx, snapshot, { ...value, recorded: value.recorded + 1 });
+        if (value) incremented.push({ identity: snapshot, value: { ...value, recorded: value.recorded + 1 } });
         else missing.push(snapshot);
     }
+    await writeTeamCredentialUsageCountersInTx(tx, incremented);
     await reconstructCountersInTx(tx, missing);
 
     if (!input.sessionId || !input.turnId) return;
