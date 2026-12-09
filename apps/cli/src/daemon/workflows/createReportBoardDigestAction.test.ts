@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
+import type { WorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
@@ -34,6 +35,16 @@ const board = WorkBoardV1Schema.parse({
     instance: { v: 1, id: 'sales', definition: { kind: 'inline', definition }, bindings: {} }, size: 'medium' }],
 });
 
+function workBoardAccessFixture(value: typeof board, isShared = false) {
+  return {
+    board: value,
+    revision: { headerVersion: 4, bodyVersion: 7 },
+    canEdit: !isShared,
+    isShared,
+    othersCanWrite: false,
+  } satisfies NonNullable<Awaited<ReturnType<WorkBoardArtifactPortV1['readBoardAccess']>>>;
+}
+
 describe('createCliReportBoardDigestAction', () => {
   it('reports an explicit email digest as undelivered when the email destination was not selected', async () => {
     const credentials = { token: 'digest-account-token', encryption: null };
@@ -52,7 +63,7 @@ describe('createCliReportBoardDigestAction', () => {
     });
     vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
     const reportsBoardDigest = createCliReportBoardDigestAction({ accountId: 'owner', serverHttpBaseUrl,
-      boardArtifacts: { readBoardAccess: async () => ({ board: { ...board, widgets: [] }, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture({ ...board, widgets: [] }) },
       widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: async () => ({ artifactId: 'digest-artifact' }) },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer fixture' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: {}, release: async () => {} })) as never });
@@ -88,7 +99,7 @@ describe('createCliReportBoardDigestAction', () => {
       documentSource: { kind: 'resource' as const, resourceId: 'view-document' } }));
     vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
     const requesterHost = { accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
-      boardArtifacts: { readBoardAccess: async () => ({ board: installedBoard, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(installedBoard, true) },
       widgetDefinitionArtifacts: { get: async () => null }, readInstalledWidget, artifactStore: { create },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release: async () => {} })) as never };
@@ -118,7 +129,7 @@ describe('createCliReportBoardDigestAction', () => {
     } });
     const action = createCliReportBoardDigestAction({
       accountId: 'owner', serverHttpBaseUrl: 'https://home.example',
-      boardArtifacts: { readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(board) },
       widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create }, resolveAuthorizationHeaders,
       // The plugin runtime and its resource reader are the external Machine boundary under test.
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release })) as never,
@@ -149,8 +160,8 @@ describe('createCliReportBoardDigestAction', () => {
 
   it('uses the admitted requester host and refuses Boards visible only to the installed Account', async () => {
     const release = vi.fn(async () => {});
-    const boardAccess = { board, revision: { headerVersion: 4, bodyVersion: 7 } };
-    const installedRead = vi.fn(async () => boardAccess);
+    const boardAccess = workBoardAccessFixture(board, true);
+    const installedRead = vi.fn(async () => workBoardAccessFixture(board));
     const requesterBoardRead = vi.fn<() => Promise<typeof boardAccess | null>>().mockResolvedValue(boardAccess);
     const requesterRead = vi.fn(async () => ({
       kind: 'json', contentType: 'application/json', digest: 'requester-resource-digest', bytes: new TextEncoder().encode('{"total":42}'),
@@ -209,7 +220,7 @@ describe('createCliReportBoardDigestAction', () => {
     post.mockResolvedValueOnce({ status: 409, data: { error: 'report_render_disclosure_required' } });
     const action = createCliReportBoardDigestAction({
       accountId: 'owner', serverHttpBaseUrl: 'https://home.example',
-      boardArtifacts: { readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(board) },
       widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create },
       resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer owner' }),
       acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release })) as never,
