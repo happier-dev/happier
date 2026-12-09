@@ -4,6 +4,9 @@ import { isAbsolute, relative, resolve } from 'node:path';
 
 import { normalizeMaterializationKeyForPath } from '../normalizeMaterializationKeyForPath';
 import { hasLocalConnectedServiceResumeState } from '../../stateSharing/connectedServiceStateSharingManifest';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+
+const CLEANUP_FS_CONCURRENCY = 8;
 
 /**
  * Provider-agnostic hygiene hook applied to every retained materialized-home root before
@@ -252,13 +255,18 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
   ): Promise<ReadonlyArray<MaterializedHomeCleanupTarget>> {
     const nowMs = this.#nowMs();
     const targets: MaterializedHomeCleanupTarget[] = [];
-    for (const entry of identityRoots) {
-      const mtimeMs = await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs);
+    const identityMtimes = await mapWithConcurrency(
+      identityRoots,
+      CLEANUP_FS_CONCURRENCY,
+      async (entry) => ({ entry, mtimeMs: await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs) }),
+    );
+    for (const { entry, mtimeMs } of identityMtimes) {
       if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
       targets.push({ targetKind: 'identity_root', segment: entry.name, path: entry.path, mtimeMs, baseDir: this.#baseDir });
     }
     if (this.deps.isolationBaseDir) {
-      for (const agent of await readDirectoryEntries(this.deps.isolationBaseDir, this.#fileOperationTimeoutMs)) {
+      const isolationBaseDir = this.deps.isolationBaseDir;
+      for (const agent of await readDirectoryEntries(isolationBaseDir, this.#fileOperationTimeoutMs)) {
         // Routing ids have one segment; qualified contribution ids have plugin/local segments.
         // Only execution_run has a producer and Run identity in this owner.
         const agentRoots = [agent.path, ...(await readDirectoryEntries(agent.path, this.#fileOperationTimeoutMs))
@@ -266,20 +274,30 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
           .map(entry => entry.path)];
         for (const agentRoot of agentRoots) {
           const runScope = join(agentRoot, 'execution_run');
-          if (!await this.#isContainedDirectory(runScope, this.deps.isolationBaseDir)) continue;
-          for (const entry of await readDirectoryEntries(runScope, this.#fileOperationTimeoutMs)) {
-            const mtimeMs = await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs);
+          if (!await this.#isContainedDirectory(runScope, isolationBaseDir)) continue;
+          const runEntries = await readDirectoryEntries(runScope, this.#fileOperationTimeoutMs);
+          const runMtimes = await mapWithConcurrency(
+            runEntries,
+            CLEANUP_FS_CONCURRENCY,
+            async (entry) => ({ entry, mtimeMs: await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs) }),
+          );
+          for (const { entry, mtimeMs } of runMtimes) {
             if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
             targets.push({ targetKind: 'isolation_root', segment: entry.name, path: entry.path,
-              mtimeMs, baseDir: this.deps.isolationBaseDir });
+              mtimeMs, baseDir: isolationBaseDir });
           }
         }
       }
     }
 
     const attemptsRoot = join(this.#baseDir, '.attempts');
-    for (const entry of await readDirectoryEntries(attemptsRoot, this.#fileOperationTimeoutMs)) {
-      const mtimeMs = await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs);
+    const attemptEntries = await readDirectoryEntries(attemptsRoot, this.#fileOperationTimeoutMs);
+    const attemptMtimes = await mapWithConcurrency(
+      attemptEntries,
+      CLEANUP_FS_CONCURRENCY,
+      async (entry) => ({ entry, mtimeMs: await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs) }),
+    );
+    for (const { entry, mtimeMs } of attemptMtimes) {
       if (mtimeMs === null) continue;
       if (nowMs - mtimeMs < this.#attemptTtlMs) continue;
       targets.push({
@@ -301,12 +319,18 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     const homeRootDirs = Array.from(retainedSnapshot.retainedSegments)
       .filter(segment => !live.has(segment)).map(segment => join(this.#baseDir, segment));
     // Requester homes are kept while their Session exists; none is live unless tracked here.
-    for (const account of await readDirectoryEntries(join(this.#baseDir, 'requester-accounts'), this.#fileOperationTimeoutMs)) {
-      for (const home of await readDirectoryEntries(account.path, this.#fileOperationTimeoutMs)) {
+    const requesterAccounts = await readDirectoryEntries(join(this.#baseDir, 'requester-accounts'), this.#fileOperationTimeoutMs);
+    const requesterHomes = await mapWithConcurrency(
+      requesterAccounts,
+      CLEANUP_FS_CONCURRENCY,
+      async (account) => await readDirectoryEntries(account.path, this.#fileOperationTimeoutMs),
+    );
+    for (const homes of requesterHomes) {
+      for (const home of homes) {
         if (!live.has(home.name)) homeRootDirs.push(home.path);
       }
     }
-    await Promise.all(homeRootDirs.map(async (homeRootDir) => {
+    await mapWithConcurrency(homeRootDirs, CLEANUP_FS_CONCURRENCY, async (homeRootDir) => {
       if (!await this.#isContainedDirectory(homeRootDir, this.#baseDir).catch(() => false)) return;
       // A Session resumed since the live set was read owns its home again.
       if (normalizeMaterializationKeys(this.deps.getLiveMaterializationKeys()).has(basename(homeRootDir))) return;
@@ -318,7 +342,7 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
           await sanitize(homeRootDir);
         },
       }).catch(() => undefined);
-    }));
+    });
   }
 
   async #isContainedDirectory(path: string, baseDir: string): Promise<boolean> {

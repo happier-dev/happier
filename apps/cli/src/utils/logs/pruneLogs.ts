@@ -1,6 +1,9 @@
 import { lstat, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { readStoragePathIdentity, removeStoragePath } from '@/storage/trash/removeStoragePath';
+import { removeStoragePath, type StoragePathIdentity } from '@/storage/trash/removeStoragePath';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+
+const PRUNE_LOG_STAT_CONCURRENCY = 8;
 
 export type PruneLogsParams = Readonly<{
   dir: string;
@@ -44,21 +47,41 @@ export async function pruneLogs(params: PruneLogsParams): Promise<PruneLogsResul
       .filter((entry) => !params.excludeSuffix || !entry.endsWith(params.excludeSuffix))
       .sort(sortNewestFirst);
 
-    const candidates: { path: string; identity: Awaited<ReturnType<typeof readStoragePathIdentity>>; mtimeMs: number }[] = [];
-    const remaining: { path: string; mtimeMs: number; size: number }[] = [];
-    let keptBytes = 0;
-    for (const [index, name] of entries.entries()) {
+    const normalizedKeepCount = params.keepCount !== undefined ? normalizeKeepCount(params.keepCount) : undefined;
+    const inspected = await mapWithConcurrency(entries, PRUNE_LOG_STAT_CONCURRENCY, async (name, index) => {
       const path = join(params.dir, name);
       const kept = keepPaths.has(resolve(path));
-      if (kept && params.maxTotalBytes === undefined) continue;
+      if (kept && params.maxTotalBytes === undefined) return null;
       let stat;
-      try { stat = await lstat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-      if (!stat.isFile() && !stat.isSymbolicLink()) continue;
-      if (kept) { keptBytes += stat.size; continue; }
-      const byCount = params.keepCount !== undefined && index >= normalizeKeepCount(params.keepCount);
-      const byAge = params.olderThanMs !== undefined && stat.mtimeMs <= params.olderThanMs;
-      if (byCount || byAge) candidates.push({ path, identity: await readStoragePathIdentity(path), mtimeMs: stat.mtimeMs });
-      else remaining.push({ path, mtimeMs: stat.mtimeMs, size: stat.size });
+      try { stat = await lstat(path, { bigint: true }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+      if (!stat.isFile() && !stat.isSymbolicLink()) return null;
+      const identity: StoragePathIdentity = {
+        dev: String(stat.dev),
+        ino: String(stat.ino),
+        kind: stat.isSymbolicLink() ? 'symlink' : stat.isFile() ? 'file' : 'other',
+      };
+      return {
+        index,
+        path,
+        kept,
+        size: Number(stat.size),
+        mtimeMs: Number(stat.mtimeMs),
+        mtimeNs: stat.mtimeNs,
+        identity,
+      };
+    });
+
+    const candidates: { path: string; identity: StoragePathIdentity; mtimeMs: number; mtimeNs: bigint }[] = [];
+    const remaining: { path: string; identity: StoragePathIdentity; mtimeMs: number; mtimeNs: bigint; size: number }[] = [];
+    let keptBytes = 0;
+    for (const item of inspected) {
+      if (!item) continue;
+      if (item.kept) { keptBytes += item.size; continue; }
+      const byCount = normalizedKeepCount !== undefined && item.index >= normalizedKeepCount;
+      const byAge = params.olderThanMs !== undefined && item.mtimeMs <= params.olderThanMs;
+      if (byCount || byAge) candidates.push({ path: item.path, identity: item.identity, mtimeMs: item.mtimeMs, mtimeNs: item.mtimeNs });
+      else remaining.push({ path: item.path, identity: item.identity, mtimeMs: item.mtimeMs, mtimeNs: item.mtimeNs, size: item.size });
     }
     // Keep the newest data: once the budget is spent, every older log goes, even a smaller one.
     let totalBytes = keptBytes;
@@ -66,7 +89,7 @@ export async function pruneLogs(params: PruneLogsParams): Promise<PruneLogsResul
     for (const entry of remaining.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
       overBudget ||= params.maxTotalBytes !== undefined && totalBytes + entry.size > params.maxTotalBytes;
       if (overBudget) {
-        candidates.push({ path: entry.path, identity: await readStoragePathIdentity(entry.path), mtimeMs: entry.mtimeMs });
+        candidates.push({ path: entry.path, identity: entry.identity, mtimeMs: entry.mtimeMs, mtimeNs: entry.mtimeNs });
         continue;
       }
       totalBytes += entry.size;
@@ -78,7 +101,7 @@ export async function pruneLogs(params: PruneLogsParams): Promise<PruneLogsResul
       try {
         await removeStoragePath(candidate.path, { allowedRoot: params.dir, expectedIdentity: candidate.identity,
           beforeEffect: async () => {
-            if ((await lstat(candidate.path)).mtimeMs !== candidate.mtimeMs) throw Object.assign(new Error('Log changed during pruning'), { code: 'changed_since_review' });
+            if ((await lstat(candidate.path, { bigint: true })).mtimeNs !== candidate.mtimeNs) throw Object.assign(new Error('Log changed during pruning'), { code: 'changed_since_review' });
             await params.beforeEffect?.();
           } });
         result.pruned += 1; result.freedBytes += measured?.get(candidate.path) ?? 0;

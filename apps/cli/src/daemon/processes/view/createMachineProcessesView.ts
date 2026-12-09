@@ -159,9 +159,11 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                         const partial = new Set(snapshot.partial?.filter(item => !observed.has(item.pid) || item.missing.includes('start')).map(item => item.pid));
                         // Only positive absence or a different birth retires cached
                         // ownership. An unreadable generation remains uncertain.
-                        const retained = (row: { pid: number; start: ProcessStartIdentity }) =>
-                            !sampled.has(row.pid) || partial.has(row.pid)
-                            || !!observed.get(row.pid) && equalProcessStart(row.start, observed.get(row.pid)!.start);
+                        const retained = (row: { pid: number; start: ProcessStartIdentity }) => {
+                            if (!sampled.has(row.pid) || partial.has(row.pid)) return true;
+                            const current = observed.get(row.pid);
+                            return current !== undefined && equalProcessStart(row.start, current.start);
+                        };
                         const rows = ownership.rows.filter(retained);
                         if (latestRead === ownership && rows.length !== ownership.rows.length) latestRead = { ...ownership, rows,
                             snapshot: { ...ownership.snapshot, rows: ownership.snapshot.rows.filter(retained) } };
@@ -189,8 +191,16 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                         // A cold or expired CPU baseline needs two observations in
                         // this active watch. Returning after the first would let
                         // transport/re-arm gaps expire that baseline on every poll.
-                        const needsCpuBaseline = firstMetricObservation && snapshot.rows.some(row => row.cpuTimeUs !== null && !identityUnavailable.has(row.pid))
-                            && ![...currentMetrics.values()].some(metric => metric.cpuPercent !== undefined);
+                        let hasCpuPercent = false;
+                        for (const metric of currentMetrics.values()) {
+                            if (metric.cpuPercent !== undefined) {
+                                hasCpuPercent = true;
+                                break;
+                            }
+                        }
+                        const needsCpuBaseline = firstMetricObservation
+                            && snapshot.rows.some(row => row.cpuTimeUs !== null && !identityUnavailable.has(row.pid))
+                            && !hasCpuPercent;
                         if (needsCpuBaseline) return;
                     } else {
                         // Publish the loss of held metrics once. Repeated failures leave this watch parked.
@@ -316,13 +326,25 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         async check(request: MachineProcessesCheckInputV1, requester: ProcessRequester): Promise<MachineProcessesCheckResultV1> {
             const answer = await detailed(request, requester);
             const rows = visibleRows(answer);
+            const rowByPid = new Map<number, ProcessRowV1 | NotHappierRowV1>();
+            for (const row of rows) {
+                if (!rowByPid.has(row.pid)) rowByPid.set(row.pid, row);
+            }
+            const ownerByRef = new Map<string, (typeof answer.owners)[number]['owner'] | (typeof answer.leftBehind)[number]['owner']>();
+            for (const candidate of answer.owners) {
+                for (const member of candidate.members) {
+                    if (!ownerByRef.has(member.ref)) ownerByRef.set(member.ref, candidate.owner);
+                }
+            }
+            for (const candidate of answer.leftBehind) {
+                if (!ownerByRef.has(candidate.ref)) ownerByRef.set(candidate.ref, candidate.owner);
+            }
             return { checks: request.refs.map(ref => {
                 const decoded = decodeProcessRef(ref);
-                const row = decoded ? rows.find(candidate => candidate.pid === decoded.pid) : undefined;
+                const row = decoded ? rowByPid.get(decoded.pid) : undefined;
                 if (!row) return { ref, present: false, identityEqual: false };
                 if (row.ref !== ref) return { ref, present: true, identityEqual: false };
-                const owner = answer.owners.find(candidate => candidate.members.some(member => member.ref === ref))?.owner
-                    ?? answer.leftBehind.find(candidate => candidate.ref === ref)?.owner;
+                const owner = ownerByRef.get(ref);
                 return { ref, present: true, identityEqual: true, level: 'level' in row ? row.level : 'not_happier', owner: owner ?? null, memoryBytes: row.memoryBytes, row };
             }) };
         },

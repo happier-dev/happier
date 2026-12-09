@@ -11,16 +11,18 @@ export type InferenceConcurrencyRunOptions = Readonly<{
   signal?: AbortSignal | null;
 }>;
 
+type ModelWaiter = {
+  mode: 'shared' | 'exclusive';
+  resolve: () => void;
+  cleanup: () => void;
+};
+
 type ModelConcurrencyState = {
   activeShared: number;
   activeOperations: number;
-  operationWaiters: Array<() => void>;
+  operationWaiters: Set<() => void>;
   exclusiveActive: boolean;
-  waiters: Array<{
-    mode: 'shared' | 'exclusive';
-    resolve: () => void;
-    cleanup: () => void;
-  }>;
+  waiters: Set<ModelWaiter>;
 };
 
 function createInferenceCancelledError(): Error {
@@ -48,17 +50,17 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
     const created: ModelConcurrencyState = {
       activeShared: 0,
       activeOperations: 0,
-      operationWaiters: [],
+      operationWaiters: new Set(),
       exclusiveActive: false,
-      waiters: [],
+      waiters: new Set(),
     };
     stateByModelId.set(modelId, created);
     return created;
   }
 
   function maybeDeleteState(modelId: string, state: ModelConcurrencyState): void {
-    if (!state.exclusiveActive && state.activeShared === 0 && state.waiters.length === 0
-      && state.activeOperations === 0 && state.operationWaiters.length === 0) {
+    if (!state.exclusiveActive && state.activeShared === 0 && state.waiters.size === 0
+      && state.activeOperations === 0 && state.operationWaiters.size === 0) {
       stateByModelId.delete(modelId);
     }
   }
@@ -67,12 +69,12 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
     if (state.exclusiveActive) {
       return;
     }
-    if (state.waiters.length === 0) {
+    if (state.waiters.size === 0) {
       maybeDeleteState(modelId, state);
       return;
     }
 
-    const nextWaiter = state.waiters[0];
+    const nextWaiter = state.waiters.values().next().value;
     if (!nextWaiter) {
       maybeDeleteState(modelId, state);
       return;
@@ -82,18 +84,18 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
       if (state.activeShared > 0 || state.activeOperations > 0) {
         return;
       }
-      state.waiters.shift();
+      state.waiters.delete(nextWaiter);
       state.exclusiveActive = true;
       nextWaiter.cleanup();
       nextWaiter.resolve();
       return;
     }
 
-    while (state.waiters[0]?.mode === 'shared' && !state.exclusiveActive) {
-      const waiter = state.waiters.shift();
-      if (!waiter) {
+    for (const waiter of state.waiters) {
+      if (waiter.mode !== 'shared' || state.exclusiveActive) {
         break;
       }
+      state.waiters.delete(waiter);
       state.activeShared += 1;
       waiter.cleanup();
       waiter.resolve();
@@ -114,7 +116,7 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
   ): Promise<void> {
     rejectIfAborted(signal);
     await new Promise<void>((resolve, reject) => {
-      let waiter: ModelConcurrencyState['waiters'][number] | null = null;
+      let waiter: ModelWaiter | null = null;
       let abortListener: (() => void) | null = null;
       const cleanup = () => {
         if (signal && abortListener) {
@@ -125,9 +127,7 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
         if (!waiter) {
           return;
         }
-        const index = state.waiters.indexOf(waiter);
-        if (index >= 0) {
-          state.waiters.splice(index, 1);
+        if (state.waiters.delete(waiter)) {
           cleanup();
           reject(createInferenceCancelledError());
           drainWaiters(modelId, state);
@@ -142,7 +142,7 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
       if (signal) {
         signal.addEventListener('abort', abortListener, { once: true });
       }
-      state.waiters.push(waiter);
+      state.waiters.add(waiter);
     });
   }
 
@@ -150,7 +150,7 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
     const signal = options?.signal ?? null;
     rejectIfAborted(signal);
     const state = getOrCreateState(modelId);
-    if (!state.exclusiveActive && state.waiters.length === 0) {
+    if (!state.exclusiveActive && state.waiters.size === 0) {
       state.activeShared += 1;
     } else {
       await waitForTurn(modelId, state, 'shared', signal);
@@ -173,13 +173,11 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
               resolve();
             };
             const abort = () => {
-              const index = state.operationWaiters.indexOf(admit);
-              if (index < 0) return;
-              state.operationWaiters.splice(index, 1);
+              if (!state.operationWaiters.delete(admit)) return;
               signal?.removeEventListener('abort', abort);
               reject(createInferenceCancelledError());
             };
-            state.operationWaiters.push(admit);
+            state.operationWaiters.add(admit);
             signal?.addEventListener('abort', abort, { once: true });
           });
         }
@@ -188,9 +186,13 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
           rejectIfAborted(signal);
           return await operation();
         } finally {
-          const next = state.operationWaiters.shift();
-          if (next) next();
-          else state.activeOperations -= 1;
+          const next = state.operationWaiters.values().next().value;
+          if (next) {
+            state.operationWaiters.delete(next);
+            next();
+          } else {
+            state.activeOperations -= 1;
+          }
           drainWaiters(modelId, state);
           maybeDeleteState(modelId, state);
         }
@@ -207,7 +209,7 @@ export function createInferenceConcurrencyCoordinator(params?: Readonly<{
     const signal = options?.signal ?? null;
     rejectIfAborted(signal);
     const state = getOrCreateState(modelId);
-    if (!state.exclusiveActive && state.activeShared === 0 && state.activeOperations === 0 && state.waiters.length === 0) {
+    if (!state.exclusiveActive && state.activeShared === 0 && state.activeOperations === 0 && state.waiters.size === 0) {
       state.exclusiveActive = true;
     } else {
       await waitForTurn(modelId, state, 'exclusive', signal);

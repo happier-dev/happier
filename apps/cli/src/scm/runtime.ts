@@ -88,6 +88,16 @@ function resolveScmInstallableKey(command: string, installableKey?: string): str
     return installableKey ?? SCM_INSTALLABLE_KEYS[command as keyof typeof SCM_INSTALLABLE_KEYS] ?? `dep.${command}`;
 }
 
+function toBufferView(data: Uint8Array): Buffer {
+    return Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+}
+
+function decodeBufferChunks(chunks: readonly Buffer[]): string {
+    if (chunks.length === 0) return '';
+    if (chunks.length === 1) return chunks[0]!.toString('utf8');
+    return Buffer.concat(chunks).toString('utf8');
+}
+
 function resolveSystemScmBinPath(command: string, env: NodeJS.ProcessEnv): string | null {
     return resolveLocalExecutableOnPath(command, env);
 }
@@ -150,7 +160,8 @@ export function createHostScmCommandRunner(input: Readonly<{
 }>): ScmCommandRunner {
     return async command => {
         const sessionEnvironment = sessionProcessEnvironment();
-        if (!resolveSystemScmBinPath(command.bin, sessionEnvironment)) {
+        const resolvedCommandPath = resolveSystemScmBinPath(command.bin, sessionEnvironment);
+        if (!resolvedCommandPath) {
             return { success: false, stdout: '', exitCode: -1, executableMissing: true,
                 stderr: `SCM executable not found for ${resolveScmInstallableKey(command.bin, command.installableKey)} (${command.bin})` };
         }
@@ -164,7 +175,9 @@ export function createHostScmCommandRunner(input: Readonly<{
             async resolvePath() { throw new Error('SCM requires an absolute working directory'); },
             async resolveExecutable() { throw new Error('SCM requires a resolved system tool'); },
             systemTools: { async resolve(request) {
-                const executablePath = resolveSystemScmBinPath(request.toolId, sessionEnvironment);
+                const executablePath = request.toolId === command.bin
+                    ? resolvedCommandPath
+                    : resolveSystemScmBinPath(request.toolId, sessionEnvironment);
                 if (!executablePath) throw Object.assign(new Error('SCM executable is unavailable'), { code: 'scm_executable_missing' });
                 return { grantId: `scm:${request.toolId}`, toolId: request.toolId, displayName: request.toolId,
                     source: 'system', executablePath, launch: { kind: 'binary', executablePath } };
@@ -194,8 +207,8 @@ export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCom
         let interactionResponded = false;
         let finished = false;
         let pendingLine = '';
-        let stdout = '';
-        let stderr = '';
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
         let streamError = '';
         let bytes = 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -210,7 +223,7 @@ export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCom
             }
             const subscription = child.onOutput(chunk => {
                 if (finished || stoppedEarly || outputLimitExceeded || streamError) return;
-                const buffer = Buffer.from(chunk.data);
+                const buffer = toBufferView(chunk.data);
                 // File output is streamed to the host-owned descriptor, as in the
                 // incumbent direct path; only stderr consumes the capture budget.
                 if (chunk.stream === 'stdout' && descriptor !== undefined) {
@@ -220,17 +233,20 @@ export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCom
                     return;
                 }
                 const remaining = Math.max(0, maxOutputBytes - bytes);
-                const admitted = buffer.subarray(0, remaining);
+                const admitted = buffer.length > remaining ? buffer.subarray(0, remaining) : buffer;
                 bytes += admitted.length;
-                if (chunk.stream === 'stderr') stderr += admitted.toString();
-                else {
+                if (chunk.stream === 'stderr') {
+                    if (admitted.length > 0) stderrChunks.push(admitted);
+                } else {
                     try {
                         if (input.stdoutConsumer) {
                             if (input.stdoutConsumer(admitted) === 'stop') { stoppedEarly = true; abort(); }
-                        } else stdout += admitted.toString();
+                        } else if (admitted.length > 0) {
+                            stdoutChunks.push(admitted);
+                        }
                         const interaction = input.stdinInteraction;
                         if (interaction && !interactionStarted) {
-                            pendingLine += admitted.toString();
+                            pendingLine += admitted.toString('utf8');
                             let newline: number;
                             while ((newline = pendingLine.indexOf('\n')) >= 0) {
                                 const line = pendingLine.slice(0, newline).replace(/\r$/, '');
@@ -255,7 +271,7 @@ export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCom
                 }
                 if (buffer.length > remaining && !stoppedEarly) {
                     outputLimitExceeded = true;
-                    stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
+                    stderrChunks.push(Buffer.from(`\nSCM command output limit exceeded (${maxOutputBytes} bytes)`));
                     abort();
                 }
             });
@@ -267,6 +283,8 @@ export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCom
                 const observed = result.termination.observed;
                 const exitCode = observed.kind === 'exit' ? observed.exitCode : -1;
                 const aborted = input.signal?.aborted === true;
+                const stdout = decodeBufferChunks(stdoutChunks);
+                const stderr = decodeBufferChunks(stderrChunks);
                 return { success: (exitCode === 0 || stoppedEarly) && !timedOut && !aborted && !outputLimitExceeded
                         && !streamError && (!input.stdinInteraction || interactionResponded),
                     stdout, stderr: [stderr, streamError || (observed.kind === 'failed' ? observed.diagnostic.code : '')
@@ -432,8 +450,10 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
             return;
         }
 
-        let stdout = '';
-        let stderr = '';
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        const readStdout = () => decodeBufferChunks(stdoutChunks);
+        const readStderr = () => decodeBufferChunks(stderrChunks);
         let resolved = false;
         let timedOut = false;
         let outputLimitExceeded = false;
@@ -488,7 +508,7 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
                     terminationSettled = true;
                     done({
                         success: false,
-                        stdout,
+                        stdout: readStdout(),
                         stderr: error instanceof Error ? error.message : 'SCM command was aborted',
                         exitCode: -1,
                         timedOut,
@@ -535,7 +555,7 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
             }
             if (remaining <= 0) {
                 outputLimitExceeded = true;
-                stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
+                stderrChunks.push(Buffer.from(`\nSCM command output limit exceeded (${maxOutputBytes} bytes)`));
                 if (input.stdinInteraction || input.stdoutConsumer || input.stdoutFilePath) abort();
                 else terminate();
                 return;
@@ -544,22 +564,22 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
             if (chunk.length > remaining) {
                 const slice = chunk.subarray(0, remaining);
                 if (channel === 'stdout' && !input.stdoutConsumer) {
-                    stdout += slice.toString();
+                    stdoutChunks.push(slice);
                 } else if (channel === 'stderr') {
-                    stderr += slice.toString();
+                    stderrChunks.push(slice);
                 }
                 outputBytes = maxOutputBytes;
                 outputLimitExceeded = true;
-                stderr += `\nSCM command output limit exceeded (${maxOutputBytes} bytes)`;
+                stderrChunks.push(Buffer.from(`\nSCM command output limit exceeded (${maxOutputBytes} bytes)`));
                 if (input.stdinInteraction || input.stdoutConsumer || input.stdoutFilePath) abort();
                 else terminate();
                 return;
             }
 
             if (channel === 'stdout') {
-                stdout += chunk.toString();
+                stdoutChunks.push(chunk);
             } else {
-                stderr += chunk.toString();
+                stderrChunks.push(chunk);
             }
             outputBytes += chunk.length;
         };
@@ -609,6 +629,7 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
 
         child.on('error', (error) => {
             clearTimeout(timer);
+            const stdout = readStdout();
             if (source.kind === 'target') {
                 // Preserve the holder's typed refusal through the operation boundary.
                 rejectPromise(error);
@@ -629,6 +650,8 @@ function runResolvedScmCommand(input: ScmCommandInput, source: ReturnType<typeof
         child.on('close', (exitCode, signal) => {
             clearTimeout(timer);
             const code = typeof exitCode === 'number' ? exitCode : -1;
+            const stdout = readStdout();
+            const stderr = readStderr();
             closedResult = {
                 success: (code === 0 || stoppedEarly) && !timedOut && !outputLimitExceeded && !aborted
                     && !streamError && !interactionError && (!input.stdinInteraction || interactionResponded),

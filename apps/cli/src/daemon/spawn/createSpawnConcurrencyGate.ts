@@ -19,7 +19,8 @@ export function createSpawnConcurrencyGate(maxConcurrent: number): SpawnConcurre
   }
 
   let inFlight = 0;
-  const queue: Array<() => void> = [];
+  // Set preserves FIFO insertion order with O(1) dequeue and O(1) abort cancellation.
+  const queue = new Set<() => void>();
 
   const acquire = async (signal?: AbortSignal): Promise<void> => {
     signal?.throwIfAborted();
@@ -34,13 +35,11 @@ export function createSpawnConcurrencyGate(maxConcurrent: number): SpawnConcurre
         resolve();
       };
       const cancel = () => {
-        const index = queue.indexOf(grant);
-        if (index < 0) return;
-        queue.splice(index, 1);
+        if (!queue.delete(grant)) return;
         signal?.removeEventListener('abort', cancel);
         reject(signal?.reason);
       };
-      queue.push(grant);
+      queue.add(grant);
       signal?.addEventListener('abort', cancel, { once: true });
       if (signal?.aborted) cancel();
     });
@@ -50,8 +49,9 @@ export function createSpawnConcurrencyGate(maxConcurrent: number): SpawnConcurre
   };
 
   const release = (): void => {
-    const next = queue.shift();
+    const next = queue.values().next().value;
     if (next) {
+      queue.delete(next);
       // Keep inFlight unchanged; we transfer the slot to the next waiter.
       next();
       return;

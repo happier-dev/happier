@@ -2,7 +2,7 @@ import { MachineStoragePolicyV1Schema, type DiskNodeV1, type StorageItemV1, type
 import type { StorageProtectionFacts } from '../protection/protectedPaths';
 import { classifyPath, classifyPaths } from '../protection/protectedPaths';
 import { lstat, readdir, stat } from 'node:fs/promises';
-import { storagePathBasename as basename, storagePathDirname as dirname, storagePathJoin as join,
+import { storageAbsolutePath, storagePathBasename as basename, storagePathDirname as dirname, storagePathJoin as join,
   createStoragePathIndex, storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains, storagePathToFs } from '../storagePath';
 import type { NativeDiskScanRequest } from '../measure/nativeDiskMeasure';
 import type { StoragePathUse } from '../categories/types';
@@ -164,6 +164,26 @@ async function hasManifest(parent: string, manifests: readonly string[]): Promis
 function contained(root: string, path: string): boolean {
   return storagePathContains(root, path);
 }
+const METADATA_FILE_NAME_BUFFERS = ['.DS_Store', 'Thumbs.db', 'desktop.ini'].map(name => Buffer.from(name));
+const SPECIFIC_RECOGNIZER_NAMES = new Set<string>(STORAGE_RECOGNIZERS.flatMap(rule => rule.names ?? []));
+const RECOGNIZER_OLD_PATH_RULES = STORAGE_RECOGNIZERS.filter(rule => rule.old && rule.paths);
+const rulePathsCacheByFacts = new WeakMap<StorageRecognitionFacts, Map<string, readonly string[]>>();
+
+function readRulePathsForFacts(rule: RecognitionRule, facts: StorageRecognitionFacts): readonly string[] {
+  if (!rule.paths) return [];
+  let byRule = rulePathsCacheByFacts.get(facts);
+  if (!byRule) {
+    byRule = new Map();
+    rulePathsCacheByFacts.set(facts, byRule);
+  }
+  let resolved = byRule.get(rule.id);
+  if (!resolved) {
+    resolved = rule.paths(facts);
+    byRule.set(rule.id, resolved);
+  }
+  return resolved;
+}
+
 /** Direct folder relist only. No scan or recursive filesystem walk is manufactured here. */
 export async function isEmptyStorageFolder(path: string, verifiedEmptyFolders: ReadonlySet<string> = new Set()): Promise<boolean> {
   const children = await names(path);
@@ -172,15 +192,16 @@ export async function isEmptyStorageFolder(path: string, verifiedEmptyFolders: R
     const child = await lstat(storagePathToFs(join(path, name)));
     if (child.isSymbolicLink()) return false;
     if (child.isDirectory() && verifiedEmptyFolders.has(join(path, name))) continue;
-    if (!child.isFile() || !['.DS_Store', 'Thumbs.db', 'desktop.ini'].some(metadata => name.equals(Buffer.from(metadata)))) return false;
+    if (!child.isFile() || !METADATA_FILE_NAME_BUFFERS.some(metadata => name.equals(metadata))) return false;
   }
   return true;
 }
 function canRecognizeStorageCandidate(candidate: StorageRecognitionCandidate, facts: StorageRecognitionFacts): boolean {
   if (candidate.size.atLeast || candidate.repositoryInUse === true) return false;
-  return candidate.kind === undefined || candidate.kind === 'folder'
-    || STORAGE_RECOGNIZERS.some(rule => rule.old && rule.paths?.(facts).some(path => rule.children
-      ? canonicalAbsolutePathsEqual(dirname(candidate.path), path) : canonicalAbsolutePathsEqual(candidate.path, path)));
+  if (candidate.kind === undefined || candidate.kind === 'folder') return true;
+  const parentDir = dirname(candidate.path);
+  return RECOGNIZER_OLD_PATH_RULES.some(rule => readRulePathsForFacts(rule, facts).some(path => rule.children
+    ? canonicalAbsolutePathsEqual(parentDir, path) : canonicalAbsolutePathsEqual(candidate.path, path)));
 }
 export async function recognizeStorageCandidate(candidate: StorageRecognitionCandidate, facts: StorageRecognitionFacts): Promise<StorageRecognitionResult | null> {
   if (!canRecognizeStorageCandidate(candidate, facts)) return null;
@@ -189,15 +210,19 @@ export async function recognizeStorageCandidate(candidate: StorageRecognitionCan
   const protection = await classifyPath(candidate.path, { ...facts.protection, browserProfileRoots: [
     ...(facts.protection.browserProfileRoots ?? []), ...(candidate.browserProfileRoot ? [candidate.browserProfileRoot] : [])] });
   if (protection.tier === 'keep' || protection.tier === 'forbidden') return null;
+  const candidateName = basename(candidate.path);
   // Docker owns its data. Specific failed recognizers never gain authority from the empty-folder fallback.
-  if (['docker', 'containers'].includes(basename(candidate.path).toLowerCase())) return null;
-  const specificName = STORAGE_RECOGNIZERS.some(rule => rule.names?.includes(basename(candidate.path)));
+  const lowerName = candidateName.toLowerCase();
+  if (lowerName === 'docker' || lowerName === 'containers') return null;
+  const specificName = SPECIFIC_RECOGNIZER_NAMES.has(candidateName);
+  const candidateParent = dirname(candidate.path);
+  const candidateParentName = basename(candidateParent);
   for (const rule of STORAGE_RECOGNIZERS) {
     if (rule.empty && specificName) continue;
-    if (rule.names && !rule.names.includes(basename(candidate.path))) continue;
-    if (rule.parentName && basename(dirname(candidate.path)) !== rule.parentName) continue;
-    if (rule.paths && !rule.paths(facts).some(path => rule.children
-      ? canonicalAbsolutePathsEqual(dirname(candidate.path), path) : canonicalAbsolutePathsEqual(candidate.path, path))) continue;
+    if (rule.names && !rule.names.includes(candidateName)) continue;
+    if (rule.parentName && candidateParentName !== rule.parentName) continue;
+    if (rule.paths && !readRulePathsForFacts(rule, facts).some(path => rule.children
+      ? canonicalAbsolutePathsEqual(candidateParent, path) : canonicalAbsolutePathsEqual(candidate.path, path))) continue;
     if (rule.unusedRepository && (!candidate.repositoryRoot || candidate.repositoryInUse !== false || !contained(candidate.repositoryRoot, candidate.path))) continue;
     if (!entry.isDirectory() && !rule.old) continue;
     const evidence: StorageEvidenceV1[] = [];
@@ -297,24 +322,62 @@ export function createStorageSuggestions(deps: StorageSuggestionsDeps) {
           if (!read) { read = deps.readIgnoredPaths!(repositoryRoot); ignoredByRepository.set(repositoryRoot, read); }
           return read;
         } : undefined };
+      // Index initial catalog candidates once via createStoragePathIndex and track accepted
+      // scan roots in a canonical ancestor set so containment checks stay O(depth) instead of O(C * N).
+      const platform = protection.platform ?? process.platform;
+      const catalogIndex = createStoragePathIndex(candidates, value => value.item.path, platform);
+      const acceptedScanPaths = new Set<string>();
+      const emptyFolderSuggestions = new Set<Suggestion>();
+      const canonicalPathKey = (path: string): string => {
+        const absolute = storageAbsolutePath(path);
+        return platform === 'win32' && !absolute.startsWith('bytes:') ? absolute.toLowerCase() : absolute;
+      };
+      const hasAcceptedScanAncestor = (path: string): boolean => {
+        if (acceptedScanPaths.size === 0) return false;
+        let current = storageAbsolutePath(path);
+        while (true) {
+          if (acceptedScanPaths.has(platform === 'win32' && !current.startsWith('bytes:') ? current.toLowerCase() : current)) {
+            return true;
+          }
+          const parent = dirname(current);
+          if (parent === current) return false;
+          current = parent;
+        }
+      };
       for (const candidate of scan.candidates) {
         if (!canRecognizeStorageCandidate(candidate, facts)) continue;
-        if (candidates.some(value => contained(value.item.path, candidate.path))) continue;
+        if (catalogIndex.hasAncestor(candidate.path) || hasAcceptedScanAncestor(candidate.path)) continue;
         const recognized = await recognizeStorageCandidate(candidate, facts);
         if (!recognized) continue;
         if (recognized.recognizerId === 'empty-folder') {
           verifiedEmptyFolders.add(candidate.path);
-          for (let index = candidates.length - 1; index >= 0; index -= 1) {
-            if (contained(candidate.path, candidates[index].item.path)
-              && candidates[index].item.evidence.includes('empty_folder_relisted')) candidates.splice(index, 1);
+          if (emptyFolderSuggestions.size > 0) {
+            const removed = new Set<Suggestion>();
+            for (const existing of emptyFolderSuggestions) {
+              if (contained(candidate.path, existing.item.path)) {
+                removed.add(existing);
+                emptyFolderSuggestions.delete(existing);
+                acceptedScanPaths.delete(canonicalPathKey(existing.item.path));
+              }
+            }
+            if (removed.size > 0) {
+              for (let index = candidates.length - 1; index >= 0; index -= 1) {
+                if (removed.has(candidates[index]!)) candidates.splice(index, 1);
+              }
+            }
           }
         }
-        candidates.push({ group: recognized.group, item: {
+        const suggestion: Suggestion = { group: recognized.group, item: {
           itemId: candidate.nodeId ?? candidate.path, kind: 'suggestion', path: candidate.path,
           title: basename(candidate.path), size: candidate.size, verdict: recognized.verdict, reason: recognized.reason,
           evidence: [`recognizer:${recognized.recognizerId}`, ...recognized.evidence], collectable: true,
           ...(candidate.lastChangedAt !== undefined ? { lastChangedAt: candidate.lastChangedAt } : {}),
-        } });
+        } };
+        candidates.push(suggestion);
+        acceptedScanPaths.add(canonicalPathKey(candidate.path));
+        if (recognized.recognizerId === 'empty-folder') {
+          emptyFolderSuggestions.add(suggestion);
+        }
       }
     }
     return select(candidates, options);

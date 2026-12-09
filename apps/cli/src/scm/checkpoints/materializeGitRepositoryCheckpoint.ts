@@ -4,8 +4,11 @@ import { currentWorkspaceSource, type WorkspaceWriteStream } from '@/workspaces/
 import { platform, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isWindowsReservedPathSegment } from '@happier-dev/protocol/filesystem/portablePathSegment';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { runGitCheckpointCommand } from './gitCheckpointCommands';
 import { assertWorkspaceMaterializationSymlinkTarget, resolveContainedWorkspaceMaterializationPath } from '../workspace/workspaceMaterializationSafety';
+
+const CHECKPOINT_SPELLING_CONCURRENCY = 8;
 
 type CheckpointFile = Readonly<{ path: string; mode: string; oid: string; size: number }>;
 
@@ -27,16 +30,17 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
     // Git listing stays in host temp space (the command owner's stdout file).
     const source = currentWorkspaceSource();
     const files: CheckpointFile[] = [];
+    const symlinkFiles: CheckpointFile[] = [];
     const paths = new Set<string>();
     const rootDirectory = resolve(input.directory);
     const expectedChildren = new Map<string, Set<string>>([[rootDirectory, new Set()]]);
     const assertNativeSpelling = async () => {
-        for (const [directory, expected] of expectedChildren) {
+        await mapWithConcurrency([...expectedChildren], CHECKPOINT_SPELLING_CONCURRENCY, async ([directory, expected]) => {
             const actual = (await source.readdir(directory)).map(entry => entry.name);
             if (actual.length !== expected.size || actual.some(name => !expected.has(name))) {
                 throw new Error('Checkpoint hierarchy cannot be represented exactly on this filesystem');
             }
-        }
+        });
     };
     const createdDirs = new Set<string>();
     const ensureDirectory = async (directory: string) => {
@@ -83,7 +87,9 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
         const byteLength = Number(size);
         if (!Number.isSafeInteger(byteLength) || byteLength < 0) throw new Error('Checkpoint object size is unavailable');
         await ensureDirectory(dirname(path));
-        files.push({ path, mode: mode!, oid: oid!, size: byteLength });
+        const checkpointFile: CheckpointFile = { path, mode: mode!, oid: oid!, size: byteLength };
+        files.push(checkpointFile);
+        if (checkpointFile.mode === '120000') symlinkFiles.push(checkpointFile);
     };
     // The command owner writes raw stdout directly to an exclusively owned file.
     // Parse NUL records incrementally, without imposing its text collection budget
@@ -114,7 +120,7 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
     // Derive the stream allowance from these immutable object sizes, not a local file cap.
     const batchBytes = files.reduce((sum, file) => sum + file.oid.length + 6 + String(file.size).length + 2 + file.size, 0);
     if (!Number.isSafeInteger(batchBytes)) throw new Error('Checkpoint byte count cannot be represented');
-    let pending = Buffer.alloc(0);
+    let pending: Buffer = Buffer.alloc(0);
     let index = 0;
     let remaining = -1;
     let descriptor: WorkspaceWriteStream | undefined;
@@ -125,7 +131,8 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
         const batch = await runGitCheckpointCommand({ cwd: input.cwd, args: ['cat-file', '--batch'],
             stdin: files.map(file => file.oid).join('\n') + '\n', maxOutputBytes: batchBytes,
             stdoutConsumer: chunk => {
-                let data = pending.length ? Buffer.concat([pending, Buffer.from(chunk)]) : Buffer.from(chunk);
+                const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                let data = pending.length ? Buffer.concat([pending, incoming]) : incoming;
                 pending = Buffer.alloc(0);
                 while (data.length) {
                     const file = files[index];
@@ -155,7 +162,7 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
         if (!batch.success || index !== files.length || pending.length || descriptor !== undefined) throw new Error(batch.stderr || 'The captured checkpoint contents are incomplete');
     } finally { if (descriptor !== undefined) await descriptor.close(); await writes.catch(() => undefined); }
     // Install links only after all ordinary files are written, so links never redirect writes.
-    for (const file of files.filter(file => file.mode === '120000')) {
+    for (const file of symlinkFiles) {
         const targetBytes = await source.readFile(file.path);
         const target = targetBytes.toString('utf8');
         if (!Buffer.from(target).equals(targetBytes)) throw new Error('Checkpoint symlink cannot be represented exactly');
@@ -165,7 +172,7 @@ export async function materializeGitRepositoryCheckpoint(input: Readonly<{
         await source.rm(file.path);
         await source.symlink(target, file.path);
     }
-    for (const file of files.filter(file => file.mode === '120000')) {
+    for (const file of symlinkFiles) {
         assertWorkspaceMaterializationSymlinkTarget({ workspaceRoot: input.directory, linkPath: file.path,
             target: await source.readlink(file.path), pathRepresentation: 'native_literal', installed: true });
     }

@@ -14,6 +14,7 @@ type Params = Readonly<{ entry: ScmComparisonDiscardEntry; context: ScmBackendCo
 export type PreparedComparisonDiscard = Readonly<{ result: ScmChangeDiscardResultEntry; undoPreimage?: Uint8Array;
   commit: () => Promise<ScmChangeDiscardResultEntry> }>;
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function refusedEntry(path: string, errorCode: NonNullable<ScmChangeDiscardResultEntry['errorCode']>, error: string,
   hashBefore: string | null = null): ScmChangeDiscardResultEntry {
@@ -84,14 +85,21 @@ export async function prepareDiscardAgainstComparison(params: Params): Promise<P
       file = captured.comparison.inventory.files.find(candidate => candidate.path === entry.path);
       if (!file || file.evidence.state !== 'available') return refused(entry.path, 'COMPARISON_UNAVAILABLE', 'Comparison file evidence is unavailable', hashBefore);
       const units = buildScmFileReviewUnits(file);
-      const keys = entry.changeKeys ?? (entry.changeRefs ? entry.changeRefs.flatMap(ref => {
-        const located = locateComparisonOccurrences(captured.comparison).located.get(ref);
-        if (!located || located.file.path !== entry.path) return [''];
-        return buildScmChangeKeys(captured.comparison).get(ref) ?? [''];
-      }) : undefined);
-      const chosen = keys ? units.filter(unit => keys.includes(unit.key)) : undefined;
+      let keys = entry.changeKeys;
+      if (!keys && entry.changeRefs) {
+        const locatedByRef = locateComparisonOccurrences(captured.comparison).located;
+        const changeKeysByRef = buildScmChangeKeys(captured.comparison);
+        keys = entry.changeRefs.flatMap(ref => {
+          const located = locatedByRef.get(ref);
+          if (!located || located.file.path !== entry.path) return [''];
+          return changeKeysByRef.get(ref) ?? [''];
+        });
+      }
+      const keySet = keys ? new Set(keys) : undefined;
+      const chosen = keySet ? units.filter(unit => keySet.has(unit.key)) : undefined;
       if (keys && chosen) {
-        if (keys.some(key => !chosen.some(unit => unit.key === key))) return refused(entry.path, 'CHANGE_MOVED_ON', 'Selected changes no longer identify this file', hashBefore);
+        const chosenKeys = new Set(chosen.map(unit => unit.key));
+        if (keys.some(key => !chosenKeys.has(key))) return refused(entry.path, 'CHANGE_MOVED_ON', 'Selected changes no longer identify this file', hashBefore);
         selected = chosen.map(unit => unit.hunk);
       }
       const restriction = getScmComparisonDiscardRestriction({ kind: 'captured', file,
@@ -107,8 +115,10 @@ export async function prepareDiscardAgainstComparison(params: Params): Promise<P
       if (entry.changeKeys) {
         const diff = await backend.diffFile?.({ context, request: { cwd: root, path: entry.path, area: 'both' } });
         if (!diff?.success || diff.diff === undefined) return refused(entry.path, 'COMPARISON_UNAVAILABLE', 'Live diff is unavailable', hashBefore);
-        const chosen = buildReviewUnits(entry.path, 'combined', diff.diff).filter(unit => entry.changeKeys!.includes(unit.key));
-        if (entry.changeKeys.some(key => !chosen.some(unit => unit.key === key))) return refused(entry.path, 'CHANGE_MOVED_ON', 'Selected changes no longer identify the live diff', hashBefore);
+        const requestedKeySet = new Set(entry.changeKeys);
+        const chosen = buildReviewUnits(entry.path, 'combined', diff.diff).filter(unit => requestedKeySet.has(unit.key));
+        const chosenKeySet = new Set(chosen.map(unit => unit.key));
+        if (entry.changeKeys.some(key => !chosenKeySet.has(key))) return refused(entry.path, 'CHANGE_MOVED_ON', 'Selected changes no longer identify the live diff', hashBefore);
         selected = chosen.map(unit => unit.hunk);
       }
     }
@@ -137,7 +147,7 @@ export async function prepareDiscardAgainstComparison(params: Params): Promise<P
   if (unitArm) {
     if ((current === null && file?.changeKind !== 'deleted') || selected.length === 0) return refused(entry.path, 'CHANGE_MOVED_ON', 'The file no longer contains these changes', hashBefore);
     let text: string;
-    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(current ?? new Uint8Array()); }
+    try { text = UTF8_FATAL_DECODER.decode(current ?? new Uint8Array()); }
     catch { return refused(entry.path, 'DISCARD_UNSUPPORTED', 'Hunk discard requires valid UTF-8', hashBefore); }
     const result = revertHunks(text, selected);
     if (!result.ok) return refused(entry.path, 'CHANGE_MOVED_ON', 'The file changed. Review it again.', hashBefore);

@@ -54,7 +54,14 @@ export function storageLogRoots(happyHomeDir: string): readonly string[] {
     pluginPaths.logsDir, join(pluginPaths.stateDir, 'managed-servers', 'logs')];
 }
 
-export function resolveCrashedSessionLogKeepPaths(logsDir: string, env: EnvLike = process.env): string[] {
+const SESSION_PID_LOG_PATTERN = /-pid-(\d+)\.log$/;
+const LIVE_PID_LOG_PATTERN = /-pid-(\d+)(?:-daemon)?\.log$/;
+
+export function resolveCrashedSessionLogKeepPaths(
+  logsDir: string,
+  env: EnvLike = process.env,
+  logsDirNames?: readonly string[],
+): string[] {
   const keepCount = resolveCrashedSessionLogKeepCount(env);
   if (keepCount <= 0) return [];
   try {
@@ -71,19 +78,21 @@ export function resolveCrashedSessionLogKeepPaths(logsDir: string, env: EnvLike 
       } catch { return []; }
     }).sort((a, b) => b.observedAt - a.observedAt).slice(0, keepCount);
     const pids = new Set(reports.map(report => report.pid));
-    return [...reports.map(report => report.path), ...readdirSync(logsDir)
+    const names = logsDirNames ?? readdirSync(logsDir);
+    return [...reports.map(report => report.path), ...names
       .filter(name => name.endsWith(LOG_FILE_SUFFIX) && !name.endsWith(DAEMON_LOG_SUFFIX))
-      .filter(name => { const match = /-pid-(\d+)\.log$/.exec(name); return match !== null && pids.has(Number(match[1])); })
+      .filter(name => { const match = SESSION_PID_LOG_PATTERN.exec(name); return match !== null && pids.has(Number(match[1])); })
       .map(name => join(logsDir, name))];
   } catch { return []; }
 }
 
 /** Logs (session or daemon) whose writing process is still running. */
-export function resolveLiveProcessLogKeepPaths(logsDir: string): string[] {
+export function resolveLiveProcessLogKeepPaths(logsDir: string, logsDirNames?: readonly string[]): string[] {
   try {
     const liveness = new Map<number, boolean>();
-    return readdirSync(logsDir).filter(name => name.endsWith(LOG_FILE_SUFFIX)).filter(name => {
-        const match = /-pid-(\d+)(?:-daemon)?\.log$/.exec(name);
+    const names = logsDirNames ?? readdirSync(logsDir);
+    return names.filter(name => name.endsWith(LOG_FILE_SUFFIX)).filter(name => {
+        const match = LIVE_PID_LOG_PATTERN.exec(name);
         if (!match) return false;
         const pid = Number(match[1]);
         if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -108,7 +117,9 @@ export function createLogRetentionOwner(input: Readonly<{
       const logsDir = join(input.happyHomeDir, 'logs');
       const policy = resolveLogRetention({ settings: { logRetentionDays: days }, env: input.env });
       const stderrPath = (input.env ?? process.env)[DAEMON_STDERR_LOG_PATH_ENV];
-      const keepPaths = [...await input.currentLogPaths(), ...(stderrPath ? [stderrPath] : []), ...resolveCrashedSessionLogKeepPaths(logsDir, input.env), ...resolveLiveProcessLogKeepPaths(logsDir)];
+      let logsDirNames: readonly string[] | undefined;
+      try { logsDirNames = readdirSync(logsDir); } catch { logsDirNames = undefined; }
+      const keepPaths = [...await input.currentLogPaths(), ...(stderrPath ? [stderrPath] : []), ...resolveCrashedSessionLogKeepPaths(logsDir, input.env, logsDirNames), ...resolveLiveProcessLogKeepPaths(logsDir, logsDirNames)];
       const result = { pruned: 0, freedBytes: 0, nextDueAtMs: null as number | null };
       let stopped = false;
       const ageMs = days === null ? null : days * 86_400_000;
@@ -138,16 +149,25 @@ export function createLogRetentionOwner(input: Readonly<{
       const visited = new Set<string>();
       async function visit(dir: string) {
         if (stopped || visited.has(dir)) return; visited.add(dir);
-        let names: string[];
-        try { names = await readdir(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') input.onError(error); return; }
+        let dirents;
+        try { dirents = await readdir(dir, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') input.onError(error); return; }
         if (dir === logsDir) {
           await prune(dir, DAEMON_LOG_SUFFIX, undefined, policy.daemonKeepCount);
           await prune(dir, LOG_FILE_SUFFIX, DAEMON_LOG_SUFFIX, policy.sessionKeepCount);
           await prune(dir, LOG_FILE_SUFFIX, undefined, undefined, LOG_TOTAL_BUDGET_BYTES);
         } else await prune(dir, '');
-        for (const name of names) {
+        for (const entry of dirents) {
           if (stopped) break;
-          const path = join(dir, name);
+          if (entry.isSymbolicLink()) continue;
+          const path = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            await visit(path);
+            continue;
+          }
+          // Dirents avoid N serial lstat syscalls for files; fall back to lstat only for DT_UNKNOWN entries.
+          if (entry.isFile() || entry.isFIFO() || entry.isSocket() || entry.isCharacterDevice() || entry.isBlockDevice()) {
+            continue;
+          }
           try { const stat = await lstat(path); if (stat.isDirectory() && !stat.isSymbolicLink()) await visit(path); }
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') input.onError(error); }
         }

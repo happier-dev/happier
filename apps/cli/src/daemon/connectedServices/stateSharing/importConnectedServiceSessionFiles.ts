@@ -3,6 +3,9 @@ import { appendFile, copyFile, lstat, mkdir, readdir, readFile, realpath, rename
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
 import type { AgentConnectedAccountSharedStateFileMergeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+
+const IMPORT_SESSION_FILE_CONCURRENCY = 8;
 
 export type ConnectedServiceSessionFileImportDetail = Readonly<{
   sourcePath: string;
@@ -45,16 +48,26 @@ export async function importConnectedServiceSessionFiles(params: Readonly<{
       resolvePhysicalRoot(destinationRoot),
     ]);
     if (physicalSourceRoot === physicalDestinationRoot) continue;
+    const eligible: Array<Readonly<{ sourcePath: string; destinationPath: string; relativePath: string }>> = [];
     for (const sourcePath of await listImportableFiles(sourceRoot, root.includePaths)) {
       const relativePath = normalizeRelativePath(relative(sourceRoot, sourcePath));
       if (!isSafeRelativePath(relativePath)) continue;
       if (root.includeFile && !root.includeFile(relativePath)) continue;
-      const detail = await importSessionFile({
+      eligible.push({
         sourcePath,
         destinationPath: join(destinationRoot, ...relativePath.split('/')),
         relativePath,
-        mergeSharedStateFile: root.mergeSharedStateFile,
       });
+    }
+    const importedDetails = await mapWithConcurrency(eligible, IMPORT_SESSION_FILE_CONCURRENCY, async (entry) => (
+      await importSessionFile({
+        sourcePath: entry.sourcePath,
+        destinationPath: entry.destinationPath,
+        relativePath: entry.relativePath,
+        mergeSharedStateFile: root.mergeSharedStateFile,
+      })
+    ));
+    for (const detail of importedDetails) {
       if (detail) {
         details.push(detail);
       }
@@ -113,8 +126,8 @@ async function listImportableFiles(root: string, includePaths?: Iterable<string>
       }
     }
   }
-  while (queue.length > 0) {
-    const dir = queue.shift();
+  for (let queueIndex = 0; queueIndex < queue.length; queueIndex += 1) {
+    const dir = queue[queueIndex];
     if (!dir) break;
     const entries = await readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
@@ -143,12 +156,14 @@ async function resolvePhysicalRoot(path: string): Promise<string> {
   while (true) {
     try {
       const physical = await realpath(current);
-      return pendingSegments.length > 0 ? join(physical, ...pendingSegments) : physical;
+      if (pendingSegments.length === 0) return physical;
+      pendingSegments.reverse();
+      return join(physical, ...pendingSegments);
     } catch (error) {
       if (!isEnoentError(error)) return lexical;
       const parent = dirname(current);
       if (parent === current) return lexical;
-      pendingSegments.unshift(basename(current));
+      pendingSegments.push(basename(current));
       current = parent;
     }
   }

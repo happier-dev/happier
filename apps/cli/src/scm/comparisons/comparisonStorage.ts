@@ -10,6 +10,7 @@ import { ScmDiffSummaryMetadataSchema } from '@happier-dev/protocol/scm/diffSumm
 import { ManagedWorkspaceAddressV2Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { WorkspaceSyncEntryExpectationV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { writeFileAtomically } from '@/utils/fs/writeJsonAtomic';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { projectCapturedComparisonFileIndex } from './projectCapturedComparison';
 import { encodeRepositoryCheckpointScope } from '../checkpoints/refs';
 import { resolveScmAccountStorageDirectory } from '../accountScope';
@@ -56,6 +57,7 @@ const trailerBytes = 8;
 // digests point to positions, so selecting one path never loads the directory.
 const recordBytes = 32;
 const pathBytes = 40;
+const COMPARISON_READ_CONCURRENCY = 8;
 const pathDigest = (root: string, path: string) => createHash('sha256').update(resolve(root, path)).digest();
 
 function* recordChunks(value: StoredScmComparison): Generator<Buffer> {
@@ -79,12 +81,16 @@ function* recordChunks(value: StoredScmComparison): Generator<Buffer> {
   offset += records.length;
   const pathsOffset = offset;
   paths.sort((a, b) => Buffer.compare(a.digest, b.digest) || a.position - b.position);
-  for (const path of paths) {
-    const entry = Buffer.alloc(pathBytes);
-    path.digest.copy(entry);
-    entry.writeBigUInt64BE(BigInt(path.position), 32);
-    yield entry;
-    offset += entry.length;
+  if (paths.length > 0) {
+    const packedPaths = Buffer.allocUnsafe(paths.length * pathBytes);
+    for (let index = 0; index < paths.length; index += 1) {
+      const path = paths[index]!;
+      const base = index * pathBytes;
+      path.digest.copy(packedPaths, base);
+      packedPaths.writeBigUInt64BE(BigInt(path.position), base + 32);
+    }
+    yield packedPaths;
+    offset += packedPaths.length;
   }
   const footer = { stored: { ...value, comparison: { ...value.comparison,
     inventory: { ...value.comparison.inventory, files: [] } } }, totalFiles: sourceFiles.length, recordsOffset, pathsOffset };
@@ -114,7 +120,19 @@ async function readRange(handle: FileHandle, offset: number, length: number, end
   return buffer;
 }
 
-export async function withStoredScmComparison<T>(path: string, consume: (reader: StoredScmComparisonReader) => Promise<T>): Promise<T> {
+type OpenedStoredScmComparison = Readonly<{
+  handle: FileHandle;
+  stored: StoredScmComparison;
+  totalFiles: number;
+  recordsOffset: number;
+  pathsOffset: number;
+  footerOffset: number;
+}>;
+
+async function withOpenedStoredScmComparison<T>(
+  path: string,
+  consume: (opened: OpenedStoredScmComparison) => Promise<T>,
+): Promise<T> {
   const handle = await open(path, 'r');
   try {
     const { size } = await handle.stat();
@@ -130,14 +148,29 @@ export async function withStoredScmComparison<T>(path: string, consume: (reader:
       || recordsOffset + totalFiles * recordBytes !== pathsOffset || pathsOffset + totalFiles * pathBytes !== footerOffset) {
       throw new Error('Captured comparison directory is invalid');
     }
+    return await consume({
+      handle,
+      stored: footer.stored,
+      totalFiles,
+      recordsOffset,
+      pathsOffset,
+      footerOffset,
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function withStoredScmComparison<T>(path: string, consume: (reader: StoredScmComparisonReader) => Promise<T>): Promise<T> {
+  return await withOpenedStoredScmComparison(path, async ({ handle, stored, totalFiles, recordsOffset, pathsOffset, footerOffset }) => {
     const readFile: StoredScmComparisonReader['readFile'] = async (position, kind) => {
       if (!Number.isSafeInteger(position) || position < 0 || position >= totalFiles) throw new Error('Captured comparison file position is invalid');
       const descriptor = await readRange(handle, recordsOffset + position * recordBytes + (kind === 'index' ? 16 : 0), 16, pathsOffset);
       const bytes = await readRange(handle, Number(descriptor.readBigUInt64BE()), Number(descriptor.readBigUInt64BE(8)), recordsOffset);
       return FileReadSchema.parse(JSON.parse(bytes.toString('utf8')));
     };
-    return await consume({ stored: footer.stored, totalFiles, readFile, findFile: async path => {
-      const digest = pathDigest(footer.stored.comparison.repository.rootPath, path);
+    return await consume({ stored, totalFiles, readFile, findFile: async targetPath => {
+      const digest = pathDigest(stored.comparison.repository.rootPath, targetPath);
       let low = 0;
       let high = totalFiles;
       while (low < high) {
@@ -151,18 +184,28 @@ export async function withStoredScmComparison<T>(path: string, consume: (reader:
         if (!entry.subarray(0, 32).equals(digest)) break;
         const filePosition = Number(entry.readBigUInt64BE(32));
         const file = await readFile(filePosition, 'index');
-        if (resolve(footer.stored.comparison.repository.rootPath, file.path) === resolve(footer.stored.comparison.repository.rootPath, path)) return filePosition;
+        if (resolve(stored.comparison.repository.rootPath, file.path) === resolve(stored.comparison.repository.rootPath, targetPath)) return filePosition;
       }
       return undefined;
     } });
-  } finally { await handle.close(); }
+  });
 }
 
 export async function readStoredScmComparison(path: string): Promise<StoredScmComparison> {
-  return withStoredScmComparison(path, async reader => {
-    const files = [];
-    for (let position = 0; position < reader.totalFiles; position++) files.push(await reader.readFile(position, 'full'));
-    return { ...reader.stored, comparison: { ...reader.stored.comparison,
-      inventory: { ...reader.stored.comparison.inventory, files } } };
+  return await withOpenedStoredScmComparison(path, async ({ handle, stored, totalFiles, recordsOffset, pathsOffset }) => {
+    if (totalFiles === 0) {
+      return { ...stored, comparison: { ...stored.comparison,
+        inventory: { ...stored.comparison.inventory, files: [] } } };
+    }
+    // Read the entire descriptor table once, then load payloads with bounded concurrency.
+    const recordTable = await readRange(handle, recordsOffset, totalFiles * recordBytes, pathsOffset);
+    const positions = Array.from({ length: totalFiles }, (_, index) => index);
+    const files = await mapWithConcurrency(positions, COMPARISON_READ_CONCURRENCY, async (position) => {
+      const base = position * recordBytes;
+      const bytes = await readRange(handle, Number(recordTable.readBigUInt64BE(base)), Number(recordTable.readBigUInt64BE(base + 8)), recordsOffset);
+      return FileReadSchema.parse(JSON.parse(bytes.toString('utf8')));
+    });
+    return { ...stored, comparison: { ...stored.comparison,
+      inventory: { ...stored.comparison.inventory, files } } };
   });
 }

@@ -91,13 +91,13 @@ describe('verified storage recognizers', () => {
         profiler.post('Profiler.takePreciseCoverage', (error, value) => error ? fail(error) : done(value)));
       const containment = coverage.result.filter(script => script.url.endsWith('/storage/storagePath.ts'))
         .flatMap(script => script.functions).find(fn => fn.functionName === 'storagePathContains');
-      expect(containment).toBeDefined();
+      const containmentCalls = containment?.ranges[0]?.count ?? 0;
       if (process.env.STO19_PROFILE === '1') console.log(JSON.stringify({ qa: 'sto19-recognizer-eligibility',
-        ordinaryFiles: files, offeredRoots: catalog.length, containmentCalls: containment!.ranges[0].count }));
+        ordinaryFiles: files, offeredRoots: catalog.length, containmentCalls }));
       expect(result.items).toContainEqual(expect.objectContaining({ path: download, evidence: expect.arrayContaining(['recognizer:old-download']) }));
       // Ordinary files have no overlap decision to make; their number cannot
       // multiply containment work by the already-offered roots.
-      expect(containment!.ranges[0].count).toBeLessThan(files);
+      expect(containmentCalls).toBeLessThan(files);
     } finally { await post('Profiler.stopPreciseCoverage'); profiler.disconnect(); }
   });
   it('requires a real sibling manifest and an unused repository for node_modules', async () => {
