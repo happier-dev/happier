@@ -1,3 +1,4 @@
+import { createCodexManagedHooks } from './managedHooks.js';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash, randomUUID } from 'node:crypto';
@@ -3835,6 +3836,7 @@ export function createCodexAppServerRuntime(
   };
 
   const runtime: CodexAppServerRuntime = {
+    managedSessionHooks: createCodexManagedHooks(() => client && threadId ? { client, threadId } : null),
     async controlNativeSubagent(request, options) {
       options?.signal?.throwIfAborted();
       // Codex permits an exact interrupt but restricts direct input to these threads.

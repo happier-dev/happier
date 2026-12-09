@@ -674,6 +674,7 @@ export function createCodexNativeAppServerSessionRuntime(
       onDispose,
       initialMcpToolPolicy,
     ) as AgentSessionRuntime,
+    ...(appServer.managedSessionHooks ? { managedSessionHooks: appServer.managedSessionHooks } : {}),
     ...(appServer.controlNativeSubagent ? { controlNativeSubagent: appServer.controlNativeSubagent.bind(appServer) } : {}),
     runtimeCapabilities: {
       sessionCapabilities: AGENT_DEFINITION.core.sessionCapabilities,
