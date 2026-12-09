@@ -11,6 +11,7 @@ import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACES_LIST_ACTI
     DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1,
     DATABASE_STATS_READ_ACTION_ID_V1, type DatabaseCaptureTraceGetResultV1 } from '@happier-dev/database-protocol';
 import type { SessionInputDeliveryPlanV1, SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
+import type { DeploymentEnvironmentTelemetrySetSuccessV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 
 type SourceFinding = Extract<ReturnType<typeof DatabaseInsightSourceOperationSchemasV1.detailResult.parse>, { ok: true }>['finding'];
 type CaptureFinding = NonNullable<Extract<DatabaseCaptureTraceGetResultV1, { ok: true }>['findings']>[number];
@@ -21,6 +22,10 @@ type SelectedFinding = Readonly<{
     baseline: SourceBriefInput['baseline'];
 }>;
 type Brief = Readonly<{ text: string; evidence: SessionInputForgeEvidenceV1 }>;
+type TelemetryDestination = Pick<Extract<
+    DeploymentEnvironmentTelemetrySetSuccessV1,
+    { state: 'wrangler_required' }
+>['destinations'][number], 'type' | 'name'>;
 
 /** The composer chip names the task or finding in words, never its raw kind (lab p7Setup-addTelemetry). */
 const TASK_LABEL: Readonly<Record<DatabaseTaskEvidenceV1['kind'], string>> = {
@@ -79,7 +84,11 @@ export function planDatabaseFindingSessionInputV1(finding: DatabaseFindingV1 | D
 
 /** One immutable brief survives leaving the pane. Evidence remains descriptive;
  * the Session host owns framing, admission and delivery. */
-export function buildDatabaseFindingBriefV1(finding: DatabaseFindingV1 | DatabaseTaskEvidenceV1 | SelectedFinding | CaptureFinding, baseline?: DatabaseFindingBaselineV1): Brief {
+export function buildDatabaseFindingBriefV1(
+    finding: DatabaseFindingV1 | DatabaseTaskEvidenceV1 | SelectedFinding | CaptureFinding,
+    baseline?: DatabaseFindingBaselineV1,
+    wranglerDestinations?: readonly TelemetryDestination[],
+): Brief {
     const selectedSource = 'sourceInput' in finding;
     if (selectedSource || 'title' in finding) {
         const detail = selectedSource ? finding.finding : finding;
@@ -101,6 +110,13 @@ export function buildDatabaseFindingBriefV1(finding: DatabaseFindingV1 | Databas
         });
     }
     if (!('evidenceIdentity' in finding)) {
+        if (finding.kind === 'add_telemetry' && wranglerDestinations) {
+            const destinations = wranglerDestinations.map(({ type, name }) => ({ type, name }));
+            return findingBrief([
+                'Add these destination names to the Worker’s Wrangler observability configuration, then review and redeploy.',
+                destinations.map(({ type, name }) => `${type} · ${name}`).join('\n'),
+            ], TASK_LABEL[finding.kind], { task: finding, destinations });
+        }
         const genericRequest = {
             setup: 'Review the required database statistics setup and its restart impact before making a change.',
             connection: 'Diagnose this database connection using its existing target and credential owner.',

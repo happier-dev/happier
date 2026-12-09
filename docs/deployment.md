@@ -3717,8 +3717,10 @@ owned destinations. Turning Telemetry off or deleting the Worker through
 Happier releases the destination slugs recorded on that Link.
 
 Saving returns `wrangler_required` with the destination names and API slugs.
-Add the names to the Worker's Wrangler observability configuration and
-redeploy. The Cloudflare credential needs Workers Observability Write.
+The Telemetry sheet offers a setup brief that copies or sends only the public
+signal types and destination names. Add those names to the Worker's Wrangler
+observability configuration and redeploy. The Cloudflare credential needs
+Workers Observability Write.
 Cloudflare’s destination list returns the configured headers with their values,
 so members of that Cloudflare account with Observability Read can read the
 collector bearer.

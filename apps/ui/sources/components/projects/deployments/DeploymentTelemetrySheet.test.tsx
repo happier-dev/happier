@@ -9,6 +9,7 @@ import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1 } from '@happier-dev/protocol/mac
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
   act,
+  installBrowserClipboardBoundary,
   renderScreen,
   standardCleanup,
   waitForTestEvent,
@@ -542,10 +543,13 @@ describe('Environment telemetry sheet', () => {
     } finally { await reopened.unmount(); }
   });
 
-  it('shows the Cloudflare destination names the person needs in Wrangler after saving', async () => {
+  it('copies the Wrangler setup brief with only public destination facts after saving', async () => {
+    const write = vi.fn(async (_value: string) => {});
+    installBrowserClipboardBoundary(write);
     const result = { ok: true as const, environmentId: 'production', revision: 8,
       state: 'wrangler_required' as const, destinations: [
-        { type: 'traces' as const, name: 'Production Trace Destination', slug: 'trace-api-slug' },
+        { type: 'traces' as const, name: 'Production Trace Destination', slug: 'trace-api-slug',
+          headers: { authorization: 'private-test-header' } },
         { type: 'logs' as const, name: 'Production Log Destination', slug: 'log-api-slug' },
       ] };
     const setTelemetry = vi.fn(async () => result);
@@ -554,13 +558,17 @@ describe('Environment telemetry sheet', () => {
     try {
       await screen.pressByTestIdAsync('project-deployments.telemetry.save');
       expect(onSaved).toHaveBeenCalledExactlyOnceWith(result);
-      const message = vi.mocked(Modal.alert).mock.lastCall?.[1];
-      expect(message).toContain('Production Trace Destination');
-      expect(message).toContain('Production Log Destination');
-      expect(message).not.toContain('trace-api-slug');
-      expect(message).not.toContain('log-api-slug');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.wrangler.copy');
+      expect(write).toHaveBeenCalledOnce();
+      const brief = write.mock.calls[0]?.[0];
+      expect(brief).toContain('Wrangler');
+      expect(brief).toContain('traces · Production Trace Destination');
+      expect(brief).toContain('logs · Production Log Destination');
+      expect(brief).not.toMatch(/api-slug|private-test-header|authorization/i);
+      expect(screen.findByTestId('project-deployments.telemetry.wrangler.send')).not.toBeNull();
       expect(setTelemetry).toHaveBeenCalledTimes(1);
     } finally {
+      await act(async () => Modal.hideAll());
       await screen.unmount();
     }
   });

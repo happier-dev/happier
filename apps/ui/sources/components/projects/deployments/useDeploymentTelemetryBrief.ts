@@ -12,12 +12,13 @@ import { readDeploymentActionError } from './deploymentActionOutcome';
 import { telemetryCaptureFailureCode } from './telemetryCaptureReads';
 
 type Finding = Parameters<typeof buildDatabaseFindingBriefV1>[0];
+type Brief = ReturnType<typeof buildDatabaseFindingBriefV1>;
 
 export function useDeploymentTelemetryBrief(lifetime: ServerAccountScopeLifetime | null, context: object | null) {
   const [openingBrief, setOpeningBrief] = React.useState(false);
   const inFlight = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => inFlight.current?.abort(), [lifetime, context]);
-  const openBrief = React.useCallback(async (load: (signal: AbortSignal) => Finding | undefined | Promise<Finding | undefined>) => {
+  const openBrief = React.useCallback(async (load: (signal: AbortSignal) => Finding | Brief | undefined | Promise<Finding | Brief | undefined>) => {
     if (!context || !lifetime?.isCurrent() || inFlight.current) return;
     const abort = new AbortController();
     inFlight.current = abort;
@@ -31,7 +32,7 @@ export function useDeploymentTelemetryBrief(lifetime: ServerAccountScopeLifetime
         alertActionFailure({ reason: t('deploymentTelemetry.request.investigateFailed'), code: 'telemetry_unavailable' });
         return;
       }
-      const control = createDatabaseBriefHandoffControl(() => buildDatabaseFindingBriefV1(finding), {
+      const control = createDatabaseBriefHandoffControl(() => 'evidence' in finding ? finding : buildDatabaseFindingBriefV1(finding), {
         handoff: { v: 1, sessionChoice: { kind: 'new' }, delivery: 'compose', newSession: { kind: 'new', seed: {} } },
         idempotencyKey: randomUUID,
       });

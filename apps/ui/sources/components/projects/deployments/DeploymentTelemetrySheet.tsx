@@ -5,6 +5,7 @@ import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/con
 import { buildTelemetrySamplingVariablesV1, resolveTelemetryCollectorSelectionV1 } from '@happier-dev/deployments';
 import type { DeploymentBindingsSetResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { buildDatabaseFindingBriefV1 } from '@happier-dev/plugins-database-workbench/finding-brief';
 import {
   DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1,
   DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1,
@@ -12,6 +13,7 @@ import {
 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { useMachineRolesEditor } from '@/components/machines/security/useMachineRolesEditor';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { showStoreAppPreparation } from '@/components/store/StoreAppPreparation';
@@ -196,10 +198,22 @@ export function DeploymentTelemetrySheet(
         props.onClose();
         props.onSaved(result);
         if ('state' in result && result.state === 'wrangler_required') {
-          const destinations = result.destinations.map(destination =>
-            `${t(`deploymentTelemetry.tabs.${destination.type}`)} · ${destination.name}`);
-          Modal.alert(t('deploymentTelemetry.sheet.wranglerTitle'),
-            [t('deploymentTelemetry.sheet.wranglerBody'), ...destinations].join('\n'));
+          if (!collectorId) {
+            Modal.alert(t('deploymentTelemetry.sheet.wranglerTitle'), t('deploymentTelemetry.sheet.wranglerBody'));
+            return;
+          }
+          const serverId = lifetime.scope.serverId;
+          const brief = buildDatabaseFindingBriefV1({
+            kind: 'add_telemetry',
+            environment: { serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id },
+            sourceScope: { serverId, machineId: collectorId },
+          }, undefined, result.destinations);
+          showDeploymentSheet({
+            title: t('deploymentTelemetry.sheet.wranglerTitle'),
+            testID: 'project-deployments.telemetry.wrangler',
+            component: WranglerSetupBrief,
+            props: { lifetime, brief },
+          });
         }
         return;
       }
@@ -513,6 +527,26 @@ export function DeploymentTelemetrySheet(
       </View>
     </ListPresentationProvider>
   );
+}
+
+function WranglerSetupBrief({ lifetime, brief, onClose, setChrome }: CustomModalInjectedProps & Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  brief: ReturnType<typeof buildDatabaseFindingBriefV1>;
+}>) {
+  const { openingBrief, openBrief } = useDeploymentTelemetryBrief(lifetime, brief);
+  const send = useEventCallback(async () => { if (await openBrief(() => brief)) onClose(); });
+  const footer = React.useMemo(() => (
+    <ModalCardFooterActions cancel={{ onPress: onClose, title: t('common.close') }}
+      lead={<CopyIconButton text={brief.text} testID="project-deployments.telemetry.wrangler.copy" />}>
+      <RoundButton testID="project-deployments.telemetry.wrangler.send" title={t('deploymentTelemetry.request.investigate')}
+        onPress={send} disabled={openingBrief} loading={openingBrief} />
+    </ModalCardFooterActions>
+  ), [brief.text, onClose, openingBrief, send]);
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
+  useModalCardChrome(setChrome, chrome);
+  return <View style={deploymentSheetStyles.body}>
+    <Text selectable variant="body">{brief.text}</Text>
+  </View>;
 }
 
 function CollectorRoleRecovery({ machine, machineName, lifetime, environment, disabled, onEnabled, onDraftOpened }: Readonly<{
