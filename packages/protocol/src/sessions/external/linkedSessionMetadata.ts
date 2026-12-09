@@ -139,36 +139,44 @@ function normalizeReleasedCodexRuntimeMode(value: unknown): string {
   return mode;
 }
 
-function normalizeReleasedLinkedExternalSessionRuntime(value: unknown): unknown {
+type ReleasedCodexBackendMode = 'acp' | 'appServer';
+
+function normalizeReleasedLinkedExternalSessionRuntime(value: unknown): Readonly<{
+  link: unknown;
+  releasedCodexBackendMode?: ReleasedCodexBackendMode;
+}> {
   const record = asRecord(value);
-  if (!record) return value;
+  if (!record) return { link: value };
   // Check known forbidden aliases before the stored projection drops extras.
   // Released envelopes consume these fields at their existing identity seam.
-  if (Object.hasOwn(record, 'providerId') || Object.hasOwn(record, 'agentRuntimeDescriptorV1')) return undefined;
-  if (!Object.hasOwn(record, 'codexBackendMode')) return value;
+  if (Object.hasOwn(record, 'providerId') || Object.hasOwn(record, 'agentRuntimeDescriptorV1')) return { link: undefined };
+  if (!Object.hasOwn(record, 'codexBackendMode')) return { link: value };
   const mode = normalizeReleasedCodexRuntimeMode(record.codexBackendMode);
-  if (record.agentId !== 'codex' || !mode) return undefined;
+  if (record.agentId !== 'codex' || !mode) return { link: undefined };
   const existingDescriptor = RuntimeDescriptorV1Schema.safeParse(record.runtimeDescriptorV1);
-  if (record.runtimeDescriptorV1 !== undefined && !existingDescriptor.success) return undefined;
+  if (record.runtimeDescriptorV1 !== undefined && !existingDescriptor.success) return { link: undefined };
   if (existingDescriptor.success) {
     const descriptorAgent = asRecord(existingDescriptor.data.agent);
-    if (normalizeReleasedCodexRuntimeMode(descriptorAgent?.backendMode) !== mode) return undefined;
+    if (normalizeReleasedCodexRuntimeMode(descriptorAgent?.backendMode) !== mode) return { link: undefined };
   }
   const { codexBackendMode: _releasedCodexBackendMode, ...canonical } = record;
   return {
-    ...canonical,
-    runtimeDescriptorV1: existingDescriptor.success
-      ? existingDescriptor.data
-      : {
-          v: 1,
-          agentId: 'codex',
-          agent: {
-            backendMode: mode,
-            ...(readNonBlankOpaqueIdentifier(record.remoteSessionId)
-              ? { providerSessionId: record.remoteSessionId as string }
-              : {}),
+    link: {
+      ...canonical,
+      runtimeDescriptorV1: existingDescriptor.success
+        ? existingDescriptor.data
+        : {
+            v: 1,
+            agentId: 'codex',
+            agent: {
+              backendMode: mode,
+              ...(readNonBlankOpaqueIdentifier(record.remoteSessionId)
+                ? { providerSessionId: record.remoteSessionId as string }
+                : {}),
+            },
           },
-        },
+    },
+    ...(mode === 'acp' || mode === 'appServer' ? { releasedCodexBackendMode: mode } : {}),
   };
 }
 
@@ -202,11 +210,10 @@ const LinkedExternalSessionV1Schema = lazyZodSchema(() => z.strictObject({
     }
   })));
 
-const ReleasedLinkedExternalSessionV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value) => normalizeReleasedLinkedExternalSessionRuntime(
-    normalizeLegacyLinkedExternalSessionIdentity(value),
-  )), LinkedExternalSessionV1Schema));
-
-export const CompatibleLinkedExternalSessionV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeReleasedLinkedExternalSessionRuntime), LinkedExternalSessionV1Schema));
+export const CompatibleLinkedExternalSessionV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(
+  z.transform((value) => normalizeReleasedLinkedExternalSessionRuntime(value).link),
+  LinkedExternalSessionV1Schema,
+));
 
 export type LinkedExternalSessionV1 = z.infer<typeof LinkedExternalSessionV1Schema>;
 
@@ -313,14 +320,27 @@ function projectReleasedProjectIdLinkData(
   };
 }
 
-function readCanonicalLinkedExternalSessionV1(value: unknown, purpose: 'input' | 'stored'): LinkedExternalSessionV1 | null {
-  const parsed = (purpose === 'stored' ? createStoredReadSchema(CompatibleLinkedExternalSessionV1Schema) : CompatibleLinkedExternalSessionV1Schema).safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
+type LinkedExternalSessionReadV1 = Readonly<{
+  linkedSession: LinkedExternalSessionV1;
+  /** Read-only provenance for the exact released envelope selector. */
+  releasedCodexBackendMode?: ReleasedCodexBackendMode;
+}>;
 
-function readReleasedLinkedExternalSessionV1(value: unknown, purpose: 'input' | 'stored'): LinkedExternalSessionV1 | null {
-  const parsed = (purpose === 'stored' ? createStoredReadSchema(ReleasedLinkedExternalSessionV1Schema) : ReleasedLinkedExternalSessionV1Schema).safeParse(value);
-  return parsed.success ? projectReleasedProjectIdLinkData(parsed.data) : null;
+function readLinkedExternalSessionV1(
+  value: unknown,
+  source: 'canonical' | 'released',
+  purpose: 'input' | 'stored',
+): LinkedExternalSessionReadV1 | null {
+  const { link, ...compatibility } = normalizeReleasedLinkedExternalSessionRuntime(
+    source === 'released' ? normalizeLegacyLinkedExternalSessionIdentity(value) : value,
+  );
+  const schema = purpose === 'stored' ? createStoredReadSchema(LinkedExternalSessionV1Schema) : LinkedExternalSessionV1Schema;
+  const parsed = schema.safeParse(link);
+  if (!parsed.success) return null;
+  return {
+    linkedSession: source === 'released' ? projectReleasedProjectIdLinkData(parsed.data) : parsed.data,
+    ...compatibility,
+  };
 }
 
 export function buildLinkedExternalSessionMetadataV1(
@@ -353,11 +373,10 @@ export type LinkedExternalSessionResolutionReasonV1 =
   | 'unsupported_mutable_field_conflict';
 
 export type LinkedExternalSessionMetadataResolutionV1 =
-  | Readonly<{
+  | (LinkedExternalSessionReadV1 & Readonly<{
       ok: true;
       source: 'canonical' | 'released' | 'reconciled_legacy_follow_policy';
-      linkedSession: LinkedExternalSessionV1;
-    }>
+    }>)
   | Readonly<{
       ok: false;
       error: LinkedExternalSessionResolutionErrorV1;
@@ -422,22 +441,22 @@ export function resolveLinkedExternalSessionMetadataV1(
 
   const hasCanonical = Object.hasOwn(record, 'externalSessionV1');
   const hasLegacy = Object.hasOwn(record, LEGACY_LINKED_SESSION_METADATA_KEY);
-  const canonical = hasCanonical
-    ? readCanonicalLinkedExternalSessionV1(record.externalSessionV1, purpose)
+  const canonicalRead = hasCanonical
+    ? readLinkedExternalSessionV1(record.externalSessionV1, 'canonical', purpose)
     : null;
-  if (hasCanonical && !canonical) {
+  if (hasCanonical && !canonicalRead) {
     return {
       ok: false,
       error: 'linked_session_invalid',
       reason: 'canonical_invalid',
     };
   }
-  if (!canonical) {
+  if (!canonicalRead) {
     const legacy = hasLegacy
-      ? readReleasedLinkedExternalSessionV1(record[LEGACY_LINKED_SESSION_METADATA_KEY], purpose)
+      ? readLinkedExternalSessionV1(record[LEGACY_LINKED_SESSION_METADATA_KEY], 'released', purpose)
       : null;
     return legacy
-      ? { ok: true, source: 'released', linkedSession: legacy }
+      ? { ok: true, source: 'released', ...legacy }
       : {
           ok: false,
           error: hasLegacy ? 'linked_session_invalid' : 'linked_session_not_found',
@@ -445,14 +464,17 @@ export function resolveLinkedExternalSessionMetadataV1(
         };
   }
   if (!hasLegacy) {
-    return { ok: true, source: 'canonical', linkedSession: canonical };
+    return { ok: true, source: 'canonical', ...canonicalRead };
   }
 
-  const legacy = readReleasedLinkedExternalSessionV1(
+  const legacyRead = readLinkedExternalSessionV1(
     record[LEGACY_LINKED_SESSION_METADATA_KEY],
+    'released',
     purpose,
   );
-  if (!legacy) return reconciliationRequired('legacy_invalid');
+  if (!legacyRead) return reconciliationRequired('legacy_invalid');
+  const canonical = canonicalRead.linkedSession;
+  const legacy = legacyRead.linkedSession;
 
   if (
     canonical.agentId !== legacy.agentId
@@ -518,7 +540,7 @@ export function resolveLinkedExternalSessionMetadataV1(
     return reconciliationRequired('unsupported_mutable_field_conflict');
   }
 
-  return { ok: true, source, linkedSession };
+  return { ok: true, source, ...canonicalRead, linkedSession };
 }
 
 /**

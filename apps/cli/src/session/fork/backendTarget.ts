@@ -133,7 +133,10 @@ export async function resolveSessionForkBackendTarget(
     };
   }
 
-  const agentRaw = resolveAgentIdFromSessionMetadata(params.parentMetadata);
+  const agentRaw = resolveAgentIdFromSessionMetadata(
+    params.parentMetadata,
+    linkedSessionResolution.ok ? linkedSessionResolution.linkedSession : null,
+  );
   if (!agentRaw || !isCatalogAgentId(agentRaw)) {
     return {
       ok: false,

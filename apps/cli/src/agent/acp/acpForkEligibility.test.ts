@@ -240,29 +240,58 @@ describe('isAcpForkEligibleForAgent', () => {
             machineId: 'machine_source',
             remoteSessionId: 'codex_parent',
             source: { kind: 'codexHome', home: 'user' },
-            opencodeBackendMode: 'acp',
+            codexBackendMode: 'acp',
           },
         },
       }),
     ).toBe(false);
   });
 
-  it('recognizes a retained legacy directSessionV1 Codex selector through the canonical link reader', () => {
+  it.each([
+    ['acp', true],
+    ['mcp_resume', true],
+    ['mcp', false],
+  ] as const)('uses the admitted released directSessionV1 Codex selector %s', (codexBackendMode, eligible) => {
     expect(
       isAcpForkEligibleForAgent({
         agentId: 'codex',
         metadata: {
+          ...(eligible ? {} : { acpTransportV1: { v: 1, provider: 'codex' } }),
           directSessionV1: {
             v: 1,
             providerId: 'codex',
             machineId: 'machine_source',
             remoteSessionId: 'codex_parent',
             source: { kind: 'codexHome', home: 'user' },
-            codexBackendMode: 'acp',
+            codexBackendMode,
           },
         },
       }),
-    ).toBe(true);
+    ).toBe(eligible);
+  });
+
+  it('does not use a released selector when the canonical link requires reconciliation', () => {
+    const source = { kind: 'codexHome', home: 'user' };
+    expect(isAcpForkEligibleForAgent({
+      agentId: 'codex',
+      metadata: {
+        externalSessionV1: {
+          v: 1,
+          agentId: 'codex',
+          machineId: 'machine_source',
+          remoteSessionId: 'canonical_parent',
+          source,
+        },
+        directSessionV1: {
+          v: 1,
+          providerId: 'codex',
+          machineId: 'machine_source',
+          remoteSessionId: 'released_parent',
+          source,
+          codexBackendMode: 'acp',
+        },
+      },
+    })).toBe(false);
   });
 
   it('keeps a linked-session runtime descriptor opaque without a released selector key', () => {

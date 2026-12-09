@@ -295,6 +295,11 @@ describe('direct session linked metadata helpers', () => {
         remoteSessionId: 'remote-1',
         source: { kind: 'codexHome', home: 'user' },
         linkedAtMs: 10,
+        runtimeDescriptorV1: {
+          v: 1,
+          agentId: 'codex',
+          agent: { backendMode: 'acp', providerSessionId: 'remote-1' },
+        },
         followPolicyV1: {
           v: 1,
           policy: 'attached_only',
@@ -308,6 +313,7 @@ describe('direct session linked metadata helpers', () => {
         remoteSessionId: 'remote-1',
         source: { kind: 'codexHome', home: 'user' },
         linkedAtMs: 10,
+        codexBackendMode: 'acp',
         followPolicyV1: {
           v: 1,
           policy: 'background_follow',
@@ -617,9 +623,8 @@ describe('direct session linked metadata helpers', () => {
       },
     };
 
-    expect((protocol as any).readNonAuthoritativeLinkedExternalSessionV1FromMetadata({
-      externalSessionV1,
-    })).toEqual({
+    const metadata = { externalSessionV1 };
+    const expected = {
       v: 1,
       agentId: 'codex',
       machineId: 'machine-canonical',
@@ -630,6 +635,13 @@ describe('direct session linked metadata helpers', () => {
         agentId: 'codex',
         agent: { backendMode: 'appServer' },
       },
+    };
+    expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata)).toEqual(expected);
+    expect(resolveLinkedExternalSessionMetadataV1(metadata, 'stored')).toEqual({
+      ok: true,
+      source: 'canonical',
+      linkedSession: expected,
+      releasedCodexBackendMode: 'appServer',
     });
   });
 
