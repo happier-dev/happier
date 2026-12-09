@@ -307,6 +307,52 @@ describe('ActionInputFormModal', () => {
         } finally { await act(async () => { form.retire(); }); }
     });
 
+    it('stays quiet about a schema refusal until the person asks, then says it in field copy and never in schema text', async () => {
+        const submit = vi.fn(async (_candidate: Readonly<Record<string, unknown>>) => ({ ok: true }));
+        const schemaText = 'Invalid input: expected string, received undefined';
+        const form = createActionInputForm({
+            presentation: { title: 'Import', description: null, inputHints: { fields: [
+                { path: 'engineId', title: 'Reviewer', widget: 'text' },
+                { path: 'cwd', title: 'Directory', widget: 'text' },
+            ] } },
+            submit,
+        });
+        const setChrome = vi.fn();
+        // The Action's own schema refuses the draft; its text is the owner's, never presented.
+        const validateInput = (input: Readonly<Record<string, unknown>>) => {
+            if (typeof input.engineId !== 'string' || input.engineId === '') return { path: 'engineId', message: undefined };
+            if (input.cwd === 'bad') return { path: 'cwd', message: undefined };
+            return undefined;
+        };
+        try {
+            const screen = await renderScreen(<ActionInputFormModal form={form} validateInput={validateInput}
+                onClose={vi.fn()} setChrome={setChrome} />);
+            const submitButton = () => {
+                const button = findSubmitButton(setChrome.mock.calls.at(-1)?.[0] as ChromeWithFooter);
+                if (!button) throw new Error('Expected form submit');
+                return button;
+            };
+            const press = async () => { await act(async () => { submitButton().props.onPress?.(); await Promise.resolve(); }); };
+            // First paint: nothing is said and the primary is not held back without a reason.
+            expect(screen.getTextContent()).not.toContain('pluginRuntime.requiredFieldMissing');
+            expect(screen.getTextContent()).not.toContain('pluginRuntime.fieldInvalid');
+            expect(screen.getTextContent()).not.toContain(schemaText);
+            expect(submitButton().props.disabled).toBe(false);
+            await press();
+            expect(submit).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).toContain('pluginRuntime.requiredFieldMissing');
+            expect(screen.getTextContent()).not.toContain(schemaText);
+            await act(async () => { form.replaceInput({ engineId: 'codex', cwd: 'bad' }); });
+            await press();
+            expect(submit).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).toContain('pluginRuntime.fieldInvalid');
+            await act(async () => { form.replaceInput({ engineId: 'codex', cwd: '/repo' }); });
+            expect(screen.getTextContent()).not.toContain('pluginRuntime.fieldInvalid');
+            await press();
+            expect(submit.mock.calls[0]?.[0]).toMatchObject({ engineId: 'codex' });
+        } finally { await act(async () => { form.retire(); }); }
+    });
+
     it('closes on a settled Action and confirms it once through the notice host, never drawing its result', async () => {
         retirePresentationNotice();
         const onClose = vi.fn();

@@ -503,6 +503,8 @@ const PLUGIN_RUNTIME_KEYS = {
     required_permission_missing: 'pluginRuntime.missingRequirement',
     entry_missing: 'pluginRuntime.missingRequirement',
     plugin_machine_unreachable: 'pluginSurfaces.originReason.home_unreachable',
+    // A Machine Action the Home could not place on any Machine; a typed availability cause says it more exactly.
+    target_unavailable: 'pluginRuntime.machineTargetUnavailable',
     contextual_target_unavailable: 'pluginSurfaces.originReason.home_unreachable',
     runtime_mismatch: 'pluginRuntime.missingRequirement',
     artifact_source_integrity_invalid: 'pluginRuntime.integrityFailed',
@@ -619,6 +621,7 @@ type PluginRuntimeMessageKey =
     | 'pluginRuntime.authorFailure'
     | 'pluginRuntime.retired'
     | 'pluginRuntime.homeUnreachableReason'
+    | 'pluginRuntime.machineTargetUnavailable'
     | 'pluginRuntime.unavailableGeneric';
 
 /** Picker rows and the surrounding surface explain the same Administration refusal. */
@@ -1004,6 +1007,8 @@ export function resolveReasonCopy(input: Readonly<{
     serviceNamedByTitle?: boolean;
     /** A plugin Action's typed execution realm: an Account Action's refusal names no Machine. */
     executionTarget?: PluginActionExecutionV2['target'];
+    /** The owner's typed failure details; a Machine refusal's availability cause is said as the Machine page says it. */
+    details?: unknown;
 }>): ResolvedReasonCopy {
     const rawCode = input.reasonCode ?? null;
     const frameTitleKey = !rawCode ? undefined
@@ -1014,8 +1019,10 @@ export function resolveReasonCopy(input: Readonly<{
     const title = startFailed ? t('localServices.actions.failure.startFailedTitle') : frameTitleKey ? t(frameTitleKey) : resolveTitle(input.kind);
     const accountActivationRefused = input.kind === 'pluginRuntime' && input.executionTarget === 'account' && rawCode !== null
         && PLUGIN_RUNTIME_KEYS[rawCode as keyof typeof PLUGIN_RUNTIME_KEYS] === 'pluginSurfaces.originReason.activation_refused';
+    const machineCause = input.kind === 'pluginRuntime' && rawCode === 'target_unavailable'
+        ? resolveMachineTargetUnavailableReasonCopy(input.details) : null;
     const known = accountActivationRefused ? t('pluginRuntime.accountActivationRefused')
-        : rawCode ? resolveKnownMessage(input.kind, rawCode, input.servicesActionOffered) : null;
+        : machineCause ?? (rawCode ? resolveKnownMessage(input.kind, rawCode, input.servicesActionOffered) : null);
     const prerequisite = input.kind === 'localServiceAction' && rawCode === 'native_tool_unavailable' ? input.prerequisite : undefined;
     const failure = input.kind === 'localServiceAction' && rawCode === 'plugin_managed_service_establishment_failed'
         ? input.establishmentFailure : undefined;

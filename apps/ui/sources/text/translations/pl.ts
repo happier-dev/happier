@@ -22391,6 +22391,8 @@ settingsSession: {
     pluginRuntime: {
       invalidParameters: "Żądanie tej akcji zostało odrzucone jako nieprawidłowe. Sprawdź dane i spróbuj ponownie.",
       requiredFieldMissing: "Wypełnij to pole, aby kontynuować.",
+      fieldInvalid: "Sprawdź tę wartość.",
+      machineTargetUnavailable: "Żadna maszyna nie może tego uruchomić. Wybierz maszynę online albo najpierw połącz jedną.",
       actionDone: ({ action }: { action: string }) => `${action}: gotowe`,
       accountActivationRefused: "Twoje konto nie może teraz tego uruchomić.",
         actionFailed: "Ta czynność nie powiodła się. Sprawdź wynik przed ponowną próbą.",

@@ -22517,6 +22517,8 @@ settingsSession: {
     pluginRuntime: {
       invalidParameters: "Запрос этого действия отклонён как недопустимый. Проверьте введённые данные и повторите попытку.",
       requiredFieldMissing: "Заполните это поле, чтобы продолжить.",
+      fieldInvalid: "Проверьте это значение.",
+      machineTargetUnavailable: "Ни одна машина не может это выполнить. Выберите машину в сети или сначала подключите её.",
       actionDone: ({ action }: { action: string }) => `${action}: готово`,
       accountActivationRefused: "Ваш аккаунт сейчас не может это выполнить.",
         actionFailed: "Действие завершилось ошибкой. Проверьте результат перед повторной попыткой.",

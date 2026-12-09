@@ -75,8 +75,10 @@ export const HappierCollectionTitleButton = React.memo(function HappierCollectio
   const hitArea = useHappierCollectionTitleTriggerHitArea(styles);
   const reportNaturalWidth = React.useContext(CollectionTitleNaturalWidthContext);
   // A phone's hero title stands on one line. A name too long for that at this width (a long Space, a phone at
-  // large text) takes the heading step and wraps there by words, until the title has more room again.
-  const [heroWrappedAtWidth, setHeroWrappedAtWidth] = React.useState<number | null>(null);
+  // large text) takes the heading step and wraps there by words, until the title has more room again. The step
+  // remembers the hero title's one-line width and the room it did not fit, so a font that lands later (the title
+  // measured in a fallback face first) lifts it by the same comparison, whenever that happens.
+  const [heroWrapped, setHeroWrapped] = React.useState<Readonly<{ triggerWidth: number; natural: number; room: number }> | null>(null);
   const triggerWidthRef = React.useRef(0);
   const heroStep = props.phone && props.scale !== 'section';
   const labelWidths = React.useRef({ box: 0, natural: 0 });
@@ -85,23 +87,26 @@ export const HappierCollectionTitleButton = React.memo(function HappierCollectio
   const [measuredLabel, setMeasuredLabel] = React.useState(props.label);
   if (measuredLabel !== props.label) {
     setMeasuredLabel(props.label);
-    setHeroWrappedAtWidth(null);
+    setHeroWrapped(null);
     labelWidths.current = { box: 0, natural: 0 };
   }
-  const hero = heroStep && heroWrappedAtWidth === null;
-  const labelStyle = [styles.triggerLabel, hero ? styles.phoneTriggerLabel : null];
+  const hero = heroStep && heroWrapped === null;
+  const heroLabelStyle = [styles.triggerLabel, styles.phoneTriggerLabel];
+  const labelStyle = hero ? heroLabelStyle : [styles.triggerLabel];
   // The hero label's one-line width against the width its box gets: wider means it would wrap. It is decided
   // against the trigger's measured width, so it waits for that measure (layout events arrive in any order): a
   // step taken at an unmeasured width read as "the title has more room again" at once and returned to the hero.
   const checkHeroFits = React.useCallback(() => {
     const { box, natural } = labelWidths.current;
-    if (hero && triggerWidthRef.current > 0 && box > 0 && natural > box + 1) setHeroWrappedAtWidth(triggerWidthRef.current);
+    if (hero && triggerWidthRef.current > 0 && box > 0 && natural > box + 1) {
+      setHeroWrapped({ triggerWidth: triggerWidthRef.current, natural, room: box });
+    }
   }, [hero]);
   const handleTriggerLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
     hitArea.onLayout?.(event);
     const width = event.nativeEvent.layout.width;
     triggerWidthRef.current = width;
-    setHeroWrappedAtWidth((wrappedAt) => (wrappedAt !== null && width > wrappedAt + 1 ? null : wrappedAt));
+    setHeroWrapped((wrapped) => (wrapped !== null && width > wrapped.triggerWidth + 1 ? null : wrapped));
     checkHeroFits();
   }, [checkHeroFits, hitArea]);
   const handleLabelLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
@@ -109,7 +114,10 @@ export const HappierCollectionTitleButton = React.memo(function HappierCollectio
     checkHeroFits();
   }, [checkHeroFits]);
   const handleNaturalLabelLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
-    labelWidths.current.natural = event.nativeEvent.layout.width;
+    const natural = event.nativeEvent.layout.width;
+    labelWidths.current.natural = natural;
+    // The hero title's one-line width changed (a web font landed): it returns once it fits the room it lacked.
+    setHeroWrapped((wrapped) => (wrapped !== null && natural <= wrapped.room + 1 ? null : wrapped));
     checkHeroFits();
   }, [checkHeroFits]);
   const handleNaturalLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
@@ -129,10 +137,10 @@ export const HappierCollectionTitleButton = React.memo(function HappierCollectio
       {props.chevron}
       {props.trailing ?? null}
     </View>
-    {hero ? <View style={styles.naturalClip} pointerEvents="none" aria-hidden
+    {heroStep ? <View style={styles.naturalClip} pointerEvents="none" aria-hidden
       accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       <View style={styles.naturalRow}>
-        <View onLayout={handleNaturalLabelLayout}><Text numberOfLines={1} style={labelStyle}>{props.label}</Text></View>
+        <View onLayout={handleNaturalLabelLayout}><Text numberOfLines={1} style={heroLabelStyle}>{props.label}</Text></View>
       </View>
     </View> : null}
     {reportNaturalWidth ? <View style={styles.naturalClip} pointerEvents="none" aria-hidden

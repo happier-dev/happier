@@ -21371,6 +21371,8 @@ La meva pregunta: `,
     pluginRuntime: {
       invalidParameters: "La sol·licitud d’aquesta acció s’ha rebutjat perquè no és vàlida. Comprova les dades i torna-ho a provar.",
       requiredFieldMissing: "Omple aquest camp per continuar.",
+      fieldInvalid: "Comprova aquest valor.",
+      machineTargetUnavailable: "Cap màquina no ho ha pogut executar. Tria una màquina en línia o connecta'n una primer.",
       actionDone: ({ action }: { action: string }) => `${action}: fet`,
       accountActivationRefused: "El teu compte no pot executar això ara mateix.",
         actionFailed: "Aquesta acció ha fallat. Comprova’n el resultat abans de tornar-ho a provar.",

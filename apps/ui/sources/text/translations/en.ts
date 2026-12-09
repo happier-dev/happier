@@ -25554,6 +25554,8 @@ const enPluginReactNative = {
 const enPluginRuntime = {
   invalidParameters: "This action’s request was rejected as invalid. Check the input and try again.",
   requiredFieldMissing: "Fill this in to continue.",
+  fieldInvalid: "Check this value.",
+  machineTargetUnavailable: "No Machine could run this. Choose an online Machine, or connect one first.",
   actionDone: ({ action }: { action: string }) => `${action} done`,
   accountActivationRefused: "Your account can’t run this right now.",
   actionFailed: "This action failed. Check its result before trying again.",

@@ -16887,6 +16887,8 @@ settingsSession: {
   pluginRuntime: {
     invalidParameters: "此操作的請求因無效而被拒絕。請檢查輸入後重試。",
     requiredFieldMissing: "請填寫此項以繼續。",
+    fieldInvalid: "請檢查此項的值。",
+    machineTargetUnavailable: "沒有機器可以執行此操作。請選擇在線的機器，或先連線一台。",
     actionDone: ({ action }: { action: string }) => `${action}：已完成`,
     accountActivationRefused: "你的帳戶現在無法執行此操作。",
       actionFailed: "操作失敗。重試前請先檢查結果。",

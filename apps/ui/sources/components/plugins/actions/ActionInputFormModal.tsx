@@ -34,6 +34,7 @@ import type {
     ActionInputForm,
     ActionInputFormSubmitOutcome,
     ActionInputFormSubmissionResult,
+    ActionInputIssue,
 } from './actionInputForm';
 
 type AnyActionInputForm = ActionInputForm<
@@ -95,9 +96,15 @@ function isMissingRequiredValue(
 
 export type ReadSubmittedActionOption = (fieldPath: string) => Readonly<{ value: string; label: string }> | undefined;
 
-export type ValidateActionInput = (
-    input: Readonly<Record<string, unknown>>,
-) => Readonly<{ message?: string; /** The field the message is about; it is said under that field. */ path?: string }> | undefined;
+export type ValidateActionInput = (input: Readonly<Record<string, unknown>>) => ActionInputIssue | undefined;
+
+/** A field the Action's schema refuses is said in the form's own words: missing or not acceptable. */
+function resolveSchemaIssueCopy(path: string, input: Readonly<Record<string, unknown>>): string {
+    const value = path === '' ? undefined : readInputPath(input, path);
+    const missing = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+    if (path === '') return t('pluginRuntime.invalidParameters');
+    return missing ? t('pluginRuntime.requiredFieldMissing') : t('pluginRuntime.fieldInvalid');
+}
 
 export type ActionInputFormModalProps = Readonly<{
     onSubmitOptions?: (readOption: ReadSubmittedActionOption) => void;
@@ -123,8 +130,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const onRetireRef = React.useRef(props.onRetire);
     onRetireRef.current = props.onRetire;
     const [error, setError] = React.useState<ReturnType<typeof presentActionExecutionFailure> | null>(null);
-    // Set by a press while a shown required field is empty; each such field then says so until it is filled.
-    const [requiredAsked, setRequiredAsked] = React.useState(false);
+    // Set by a press the form could not send; each field it could not send then says why until it is fixed.
+    const [submitAsked, setSubmitAsked] = React.useState(false);
 
     React.useEffect(() => {
         const unsubscribe = props.form.subscribe(() => refresh());
@@ -140,7 +147,12 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     // A required account choice with no account cannot succeed: connect one before filling the form.
     const missingAccountField = fields.find((field) => field.resolvedEmptyConnectedAccountOptions === true && field.required === true);
     const shownFields = missingAccountField ? NO_FIELDS : fields;
-    const validation = missingAccountField ? undefined : props.validateInput?.(input);
+    const issue = missingAccountField ? undefined : props.validateInput?.(input);
+    // Authored copy is said as it comes; a schema refusal waits until the person asks to send.
+    const validationMessage = issue?.message
+        ?? (submitAsked && issue?.path !== undefined ? resolveSchemaIssueCopy(issue.path, input) : undefined);
+    // Only an issue that says its reason holds the primary back; the rest explain themselves when it is pressed.
+    const holdsPrimary = issue !== undefined && (issue.message !== undefined || issue.path === undefined);
     const fieldOptions = useInputFieldOptions({
         ...props.pickerContext,
         requests: shownFields.map((field) => ({ field, actionId: props.actionId, draftInput: input })),
@@ -152,8 +164,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const description = props.heading ? props.heading.description
         : props.form.presentation.inputHints.description ?? props.form.presentation.description;
     // A message about one shown field stands under it; any other stands at the form's foot.
-    const fieldIssuePath = validation?.message && shownFields.some(field => field.path === validation.path)
-        ? validation.path : undefined;
+    const fieldIssuePath = validationMessage && shownFields.some(field => field.path === issue?.path)
+        ? issue?.path : undefined;
     const submitLabel = props.form.presentation.inputHints.submitLabel
         ?? (props.heading ? t('common.continue') : props.form.presentation.title);
     // A Connected Account choice always offers adding one: the right account may not exist yet.
@@ -173,8 +185,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
         editable: !pending,
         busy: pending,
         resolveFieldOptions: fieldOptions.resolveOptions,
-        resolveFieldIssue: (field: (typeof fields)[number]) => field.path === fieldIssuePath ? validation?.message
-            : requiredAsked && isMissingRequiredValue(field, input) ? t('pluginRuntime.requiredFieldMissing') : undefined,
+        resolveFieldIssue: (field: (typeof fields)[number]) => field.path === fieldIssuePath ? validationMessage
+            : submitAsked && isMissingRequiredValue(field, input) ? t('pluginRuntime.requiredFieldMissing') : undefined,
         resolveChoiceAction: createFolderChoice,
         onPatch,
     };
@@ -186,10 +198,11 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     }, [props.form, props.onClose]);
 
     const submit = React.useCallback(() => {
-        if (props.form.isSubmitting() || props.validateInput?.(props.form.getInput())) return;
+        if (props.form.isSubmitting()) return;
         const current = props.form.getInput();
-        if (shownFields.some(field => isMissingRequiredValue(field, current))) {
-            setRequiredAsked(true);
+        const refusal = props.validateInput?.(current);
+        if (refusal || shownFields.some(field => isMissingRequiredValue(field, current))) {
+            setSubmitAsked(true);
             return;
         }
         props.onSubmitOptions?.(path => {
@@ -223,7 +236,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                 }
                 const code = outcome.kind === 'settled' ? outcome.outcome.code : outcome.reason;
                 const message = code ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code,
-                    executionTarget: props.form.presentation.executionTarget }).body
+                    executionTarget: props.form.presentation.executionTarget,
+                    details: outcome.kind === 'settled' ? outcome.outcome.details : undefined }).body
                     : t('pluginRuntime.unavailableGeneric');
                 const presentation = presentActionExecutionFailure({
                     ...(outcome.kind === 'settled' ? outcome.outcome : { ok: false }),
@@ -277,13 +291,13 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                     testID="plugin-contributed-action-form-submit"
                     accessibilityLabel={submitLabel}
                     title={submitLabel}
-                    disabled={pending || validation !== undefined}
+                    disabled={pending || holdsPrimary}
                     loading={pending}
                     onPress={submit}
                 />
             )}
         </ModalCardFooterActions>
-    ), [close, missingAccountField, offersConnectedAccounts, pending, repairConnectedAccounts, submit, submitLabel, validation]);
+    ), [close, holdsPrimary, missingAccountField, offersConnectedAccounts, pending, repairConnectedAccounts, submit, submitLabel]);
 
     const chrome = React.useMemo(() => ({
         ...createAnchoredSheetChrome({ title, subtitle: description ?? undefined, anchor: props.anchor }),
@@ -308,10 +322,10 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                 ? <ActionFormFieldsWithCreation {...pickerFields} pickerContext={props.pickerContext}
                     lifetime={props.pickerContext.accountLifetime} />
                 : <ActionInputFields {...pickerFields} />}
-            {validation?.message && fieldIssuePath === undefined ? (
+            {validationMessage && fieldIssuePath === undefined ? (
                 <View style={styles.error}>
                     <HappierValidationMessage
-                        message={validation.message}
+                        message={validationMessage}
                         theme={pluginUiTheme}
                         accessibilityLiveRegion="polite"
                     />

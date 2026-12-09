@@ -310,7 +310,7 @@ function createReviewActionSpecs(): readonly [
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'import'], visibility: 'canonical' }] },
     inputHints: { fields: [
       { path: 'machine', title: 'Machine', widget: 'select', inputType: { hostType: 'machine' } },
-      { path: 'engineId', title: 'Reviewer', widget: 'text', required: true },
+      { path: 'engineId', title: 'Reviewer', widget: 'select', required: true, optionsSourceId: 'review.engines.available' },
       { path: 'document', title: 'Saved review document', widget: 'secret', required: true },
       { path: 'cwd', title: 'Project directory', widget: 'text' },
     ] },

@@ -22565,6 +22565,8 @@ settingsSession: {
     pluginRuntime: {
       invalidParameters: "La richiesta di questa azione è stata rifiutata perché non valida. Controlla i dati e riprova.",
       requiredFieldMissing: "Compila questo campo per continuare.",
+      fieldInvalid: "Controlla questo valore.",
+      machineTargetUnavailable: "Nessuna macchina ha potuto eseguirlo. Scegli una macchina online oppure collegane prima una.",
       actionDone: ({ action }: { action: string }) => `${action}: fatto`,
       accountActivationRefused: "Il tuo account non può eseguirlo in questo momento.",
         actionFailed: "Questa azione non è riuscita. Controlla il risultato prima di riprovare.",

@@ -4,7 +4,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/execu
 import { resolveReviewEngineInventoryTarget } from '../actions/executor/reviewEngineInventoryTarget.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
-import type { ActionId } from '../actions/actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 import type { PublicActionResultById } from '../actions/actionSpecs.js';
 import { AgentInventoryProbeInputSchema } from '../actions/actionSpecs.js';
 import { parseWorkflowDefinitionRefV1, formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
@@ -778,8 +778,16 @@ export async function resolveInputOptions(params: Readonly<{
 
   if (optionsSourceId === 'review.engines.available') {
     if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:review.engines.list' };
-    const target = resolveReviewEngineInventoryTarget(input, ctx, params.resolveSessionId);
-    if (!target.ok) return target;
+    // A saved-review import is never a Session's: it names the Machine whose engines can decode the document.
+    const importing = actionId === REVIEW_IMPORT_ACTION_ID_V1;
+    const importMachineId = importing ? readNonEmptyString(readRecord(input.machine).machineId) : undefined;
+    const target = resolveReviewEngineInventoryTarget(importing
+      ? { ...input, sessionId: null, ...(importMachineId ? { machineId: importMachineId } : {}) } : input, ctx, params.resolveSessionId);
+    if (!target.ok) {
+      return importing && target.errorCode === 'machine_not_selected'
+        ? { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency', details: { requiredDraftPath: 'machine' } }
+        : target;
+    }
     const result = await deps.reviewEnginesList({
       ...target.target,
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : {}),
@@ -788,6 +796,11 @@ export async function resolveInputOptions(params: Readonly<{
     const failure = params.readFailure(result);
     if (failure) return failure;
     const options = normalizeResolvedOptions(result);
+    if (importing) {
+      const decoders = new Set(readReviewNarratorOptions(result).filter(engine => engine.capabilities.savedReviewImport === true)
+        .map(engine => engine.value));
+      return { ok: true, result: options.filter(option => decoders.has(tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value)) };
+    }
     if (input.fieldPath === 'narrator.engineId') {
       const engines = readReviewNarratorOptions(result);
       return { ok: true, result: options.filter((option) => resolveReviewNarratorPolicy({

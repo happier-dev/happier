@@ -22437,6 +22437,8 @@ settingsSession: {
     pluginRuntime: {
       invalidParameters: "La requête de cette action a été rejetée car elle est invalide. Vérifiez les données saisies et réessayez.",
       requiredFieldMissing: "Remplissez ce champ pour continuer.",
+      fieldInvalid: "Vérifiez cette valeur.",
+      machineTargetUnavailable: "Aucune machine n’a pu l’exécuter. Choisissez une machine en ligne, ou connectez-en d’abord une.",
       actionDone: ({ action }: { action: string }) => `${action} : terminé`,
       accountActivationRefused: "Votre compte ne peut pas exécuter ceci pour le moment.",
         actionFailed: "Cette action a échoué. Vérifie son résultat avant de réessayer.",

@@ -93,3 +93,18 @@ it.each(['direct', 'form'] as const)('discloses a Before-check approval receipt 
     }
     expect(Modal.alert).toHaveBeenCalledWith(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
 });
+
+it('asks for the Machine a Machine-placed form cannot route without, and refuses by field, never in schema text', async () => {
+    await openCatalogAction({ spec: getActionSpec('review.import'), context: {}, targetMode: 'ask',
+        execute: async () => ({ ok: true, result: {} }) });
+    const shown = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as unknown as { props: {
+        form: import('@/components/plugins/actions/actionInputForm').ActionInputForm;
+        validateInput: (input: Record<string, unknown>) => Readonly<{ message?: string; path?: string }> | undefined;
+    } };
+    // A form has no session or CLI routing to supply the Machine, so the shown field is required.
+    expect(shown.props.form.getFields().find(field => field.path === 'machine')?.required).toBe(true);
+    const refusal = shown.props.validateInput({});
+    expect(refusal?.path).toBe('engineId');
+    expect(refusal).not.toHaveProperty('message');
+    expect(shown.props.validateInput({ engineId: 'codex', document: '{}' })).toBeUndefined();
+});

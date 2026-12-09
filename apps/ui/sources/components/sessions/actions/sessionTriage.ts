@@ -81,7 +81,7 @@ export async function requestSessionSnooze(target: SessionTriageTarget | undefin
     if (!target) return undefined;
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const [{ createActionInputForm }, { presentActionInputForm }, { t }] = await Promise.all([
+    const [{ createActionInputForm, readActionInputSchemaIssue }, { presentActionInputForm }, { t }] = await Promise.all([
         import('@/components/plugins/actions/actionInputForm'),
         import('@/components/plugins/actions/presentActionInputForm'),
         import('@/text'),
@@ -106,12 +106,7 @@ export async function requestSessionSnooze(target: SessionTriageTarget | undefin
         });
         presentActionInputForm({ form, actionId: spec.id,
             pickerContext: { sessionId: target.sessionId, serverId: target.serverId },
-            validateInput: candidate => {
-                const parsed = spec.inputSchema.safeParse(candidate);
-                if (parsed.success) return undefined;
-                const issue = parsed.error.issues[0];
-                return { message: issue?.message, path: issue?.path.map(String).join('.') };
-            },
+            validateInput: candidate => readActionInputSchemaIssue(spec.inputSchema, candidate),
         });
     });
 }

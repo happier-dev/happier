@@ -20,6 +20,22 @@ export type ActionInputFormPresentation = Readonly<{
     executionTarget?: PluginActionExecutionV2['target'];
 }>;
 
+/**
+ * The form's verdict on a draft. `message` is authored copy to say as given (a duplicate name). A `path`
+ * without one is an Action schema refusing that field: the form owns how it is said (never the schema's own
+ * text), and says it only once the person has pressed the primary. Neither: not ready, said nowhere.
+ */
+export type ActionInputIssue = Readonly<{ message?: string; /** The field the issue is about; it is said under that field. */ path?: string }>;
+
+/** An Action schema's refusal of a draft, named by its field only: the schema's own text is never presented. */
+export function readActionInputSchemaIssue(schema: Readonly<{
+    safeParse(input: unknown): { success: true } | { success: false; error: { issues: readonly Readonly<{ path: readonly PropertyKey[] }>[] } };
+}>, candidate: unknown): ActionInputIssue | undefined {
+    const result = schema.safeParse(candidate);
+    if (result.success) return undefined;
+    return { path: result.error.issues[0]?.path.map(String).join('.') ?? '' };
+}
+
 export type ActionInputFormSubmissionResult = Readonly<{
     ok: boolean;
     /** A declined review leaves the form editable without announcing a failure. */

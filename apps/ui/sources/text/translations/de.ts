@@ -22653,6 +22653,8 @@ settingsSession: {
     pluginRuntime: {
       invalidParameters: "Die Anfrage dieser Aktion wurde als ungültig abgelehnt. Prüfe die Eingaben und versuche es erneut.",
       requiredFieldMissing: "Fülle dieses Feld aus, um fortzufahren.",
+      fieldInvalid: "Prüfe diesen Wert.",
+      machineTargetUnavailable: "Keine Maschine konnte das ausführen. Wähle eine Maschine, die online ist, oder verbinde zuerst eine.",
       actionDone: ({ action }: { action: string }) => `${action}: erledigt`,
       accountActivationRefused: "Dein Konto kann das gerade nicht ausführen.",
         actionFailed: "Diese Aktion ist fehlgeschlagen. Prüfe das Ergebnis, bevor du es erneut versuchst.",

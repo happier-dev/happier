@@ -29,6 +29,16 @@ export async function executeCatalogActionTargets(targets: readonly Readonly<{
     }
 }
 
+/**
+ * A form is not a CLI call or a Session turn: nothing routes a Machine-placed Action, so the Machine it names
+ * must be chosen here. The Protocol keeps the field optional because those other surfaces route it themselves.
+ */
+function requireMachineChoice(spec: ActionSpec, hints: NonNullable<ActionSpec['inputHints']>): NonNullable<ActionSpec['inputHints']> {
+    if (spec.executionPlacement !== 'machine') return hints;
+    return { ...hints, fields: hints.fields.map(field => field.required !== true && field.inputType !== undefined
+        && 'hostType' in field.inputType && field.inputType.hostType === 'machine' ? { ...field, required: true } : field) };
+}
+
 /** Catalog Actions share the ordinary draft, form and executor owners on every UI entry. */
 export async function openCatalogAction(params: Readonly<{
     spec: ActionSpec;
@@ -64,7 +74,7 @@ export async function openCatalogAction(params: Readonly<{
         return;
     }
     const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const [{ createActionInputForm }, { presentActionInputForm }] = await Promise.all([
+    const [{ createActionInputForm, readActionInputSchemaIssue }, { presentActionInputForm }] = await Promise.all([
         import('@/components/plugins/actions/actionInputForm'),
         import('@/components/plugins/actions/presentActionInputForm'),
     ]);
@@ -72,9 +82,9 @@ export async function openCatalogAction(params: Readonly<{
         ? new Set(Object.keys(getActionContextualDefaults(params.spec.id, input) ?? {})) : null;
     const form = createActionInputForm({
         presentation: { title: params.spec.title, description: params.spec.description ?? null,
-            inputHints: params.spec.inputHints && contextualFields
+            inputHints: requireMachineChoice(params.spec, params.spec.inputHints && contextualFields
                 ? { ...params.spec.inputHints, fields: params.spec.inputHints.fields.filter(field => !contextualFields.has(field.path)) }
-                : params.spec.inputHints ?? { fields: [] } },
+                : params.spec.inputHints ?? { fields: [] }) },
         initialInput: input,
         accountLifetime,
         submit: async candidate => {
@@ -88,11 +98,6 @@ export async function openCatalogAction(params: Readonly<{
         },
     });
     presentActionInputForm({ form, actionId: params.spec.id, pickerContext: params.pickerContext,
-        validateInput: candidate => {
-            const result = params.spec.inputSchema.safeParse(candidate);
-            if (result.success) return undefined;
-            const issue = result.error.issues[0];
-            return { message: issue?.message, path: issue?.path.map(String).join('.') };
-        },
+        validateInput: candidate => readActionInputSchemaIssue(params.spec.inputSchema, candidate),
     });
 }

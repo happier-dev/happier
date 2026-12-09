@@ -36,6 +36,20 @@ describe('Machine availability refusal copy', () => {
   });
 });
 
+describe('an Action refused with target_unavailable', () => {
+  it('says no Machine could run it instead of "it may still be starting", and keeps the code for Details', () => {
+    const copy = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: 'target_unavailable' });
+    expect(copy.body).toBe(t('pluginRuntime.machineTargetUnavailable'));
+    expect(copy.body).not.toBe(t('pluginRuntime.unavailableGeneric'));
+    expect(copy.diagnosticCode).toBe('target_unavailable');
+  });
+  it('carries the Home\'s typed Machine availability cause through unchanged', () => {
+    const details = { diagnostic: { reason: 'machine_stopped', requiredFact: 'machine_online', remedy: 'reconnect_machine' } };
+    expect(resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: 'target_unavailable', details }).body)
+      .toBe(t('errors.machineStopped'));
+  });
+});
+
 it('explains stopped Service history whose current declaration is unavailable', () => {
   const copy = resolveReasonCopy({ kind: 'localServiceLauncher', reasonCode: 'launcher_start_declaration_unavailable' });
   expect(copy.diagnosticCode).toBe('launcher_start_declaration_unavailable');

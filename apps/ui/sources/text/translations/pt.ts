@@ -22669,6 +22669,8 @@ settingsSession: {
     pluginRuntime: {
       invalidParameters: "A solicitação desta ação foi rejeitada por ser inválida. Verifique os dados e tente novamente.",
       requiredFieldMissing: "Preencha este campo para continuar.",
+      fieldInvalid: "Verifique este valor.",
+      machineTargetUnavailable: "Nenhuma máquina pôde executar isto. Escolha uma máquina online ou conecte uma primeiro.",
       actionDone: ({ action }: { action: string }) => `${action}: concluído`,
       accountActivationRefused: "Sua conta não pode executar isto agora.",
         actionFailed: "Esta ação falhou. Verifica o resultado antes de tentares novamente.",
