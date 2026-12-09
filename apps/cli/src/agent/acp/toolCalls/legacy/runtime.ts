@@ -1,4 +1,4 @@
-import type { AgentMessage } from '@/agent/core';
+import type { AgentMessage, ToolCallMessage } from '@/agent/core';
 import type { TransportHandler } from '@/agent/transport';
 import {
     asRecord,
@@ -47,6 +47,8 @@ function inferGenericToolNameFromInput(input: unknown): string | null {
         : null;
 }
 
+type ToolChildObservations = NonNullable<ToolCallMessage['childObservations']>;
+
 export type LegacyAcpToolRuntimeOptions = Readonly<{
     sessionId: () => string;
     turnId: () => string;
@@ -55,6 +57,7 @@ export type LegacyAcpToolRuntimeOptions = Readonly<{
     transport: TransportHandler;
     onBecameActive: () => void;
     onBecameIdle: () => void;
+    projectToolChildObservations?: (update: unknown, tool: Readonly<{ name: string; input: unknown }>) => ToolChildObservations | null;
     onPublishedTerminalResult?: (result: MergedAcpToolResult) => void;
     /** The provider finished a call while its permission request was still unanswered (it stopped waiting). */
     onPermissionAbandoned?: (toolCallId: string) => void;
@@ -140,7 +143,12 @@ export class LegacyAcpToolRuntime {
             observedAtMs: Date.now(),
             semanticName,
         });
-        this.publish(emission);
+        const childObservations = emission.kind === 'ignored' || (parsedInput.sessionUpdate === 'tool_call_update' && !known)
+            ? null : this.options.projectToolChildObservations?.(parsedInput, {
+            name: emission.call.toolName,
+            input: emission.call.rawInput,
+        });
+        this.publish(emission, childObservations);
         if (emission.kind !== 'ignored'
             && (emission.call.status === 'completed' || emission.call.status === 'failed' || emission.call.status === 'cancelled')) {
             this.permissionWaiting.delete(emission.call.localId);
@@ -303,9 +311,10 @@ export class LegacyAcpToolRuntime {
         return emission;
     }
 
-    private publish(emission: AcpToolAccumulatorEmission): void {
+    private publish(emission: AcpToolAccumulatorEmission, childObservations?: ToolChildObservations | null): void {
         if (emission.kind === 'ignored') return;
-        this.options.emit(projectLegacyAcpToolCallMessage(emission.call, emission.kind === 'late-enrichment'));
+        const message = projectLegacyAcpToolCallMessage(emission.call, emission.kind === 'late-enrichment');
+        this.options.emit(childObservations ? { ...message, childObservations } : message);
         if (emission.kind !== 'progress' && emission.publishResult && emission.result) {
             const value = readLegacyAcpToolResultValue(emission.result);
             const callKind = emission.call.kind ?? null;

@@ -12,7 +12,7 @@ export function readLegacyAcpToolResultValue(result: MergedAcpToolResult): unkno
     return undefined;
 }
 
-export function projectLegacyAcpToolCallMessage(call: MergedAcpToolCall, lateUpdate: boolean): AgentMessage {
+export function projectLegacyAcpToolCallMessage(call: MergedAcpToolCall, lateUpdate: boolean): Extract<AgentMessage, { type: 'tool-call' }> {
     const input = isRecord(call.rawInput) ? call.rawInput : {};
     const { nativeSubagent, ...toolMetadata } = call.toolMetadata ?? {};
     return {

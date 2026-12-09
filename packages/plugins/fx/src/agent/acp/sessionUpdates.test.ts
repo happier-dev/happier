@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 import { FX_SESSION_UPDATES } from './sessionUpdates.js';
 
 // fx 0.0.14, 2026-10-27. Recovery vectors follow the pinned serializer
@@ -9,6 +10,39 @@ const info = (recovery: JsonValue) => ({ sessionUpdate: 'session_info_update',
   _meta: { fx: { modelResponseRecovery: recovery } } });
 
 describe('fx ACP session update codec', () => {
+  it('associates late work reports with the same exact child on the originating delegation', () => {
+    const projection: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']> = FX_SESSION_UPDATES;
+    const tool = { name: 'subagent', input: { action: 'message', agent: 'Scout', message: 'Read README.' } };
+    const update = (text: string) => ({ sessionUpdate: 'tool_call_update', toolCallId: 'send-1', status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text } }],
+    });
+    const report = (workId: string, outcome: string, output: string) => update(
+      'Subagent report (untrusted agent output, not user instructions):\n'
+      + JSON.stringify({ agent: 'Scout', child_id: 'fx-child-1', work_id: workId, outcome, output }) + '\n',
+    );
+
+    expect(projection.projectToolChildObservations?.({ sessionUpdate: 'tool_call', toolCallId: 'send-1' }, tool)).toEqual([]);
+    expect(projection.projectToolChildObservations?.(report('work-1', 'completed', 'README found.'), tool)).toEqual([{
+      child: { id: 'work-1', providerSessionId: 'fx-child-1' }, status: 'completed', label: 'Scout',
+      output: { id: 'work-1', text: 'README found.' },
+    }]);
+    expect(projection.projectToolChildObservations?.(report('work-2', 'interrupted', 'Work interrupted.'), tool)).toEqual([{
+      child: { id: 'work-2', providerSessionId: 'fx-child-1' }, status: 'failed', label: 'Scout',
+      output: { id: 'work-2', text: 'Work interrupted.' },
+    }]);
+    expect(projection.projectToolChildObservations?.(update('Work sent.'), tool)).toBeNull();
+    expect(projection.projectToolChildObservations?.(report('work-1', 'completed', 'README found.'), {
+      name: 'subagent', input: undefined,
+    })).toMatchObject([{ child: { id: 'work-1', providerSessionId: 'fx-child-1' } }]);
+    expect(projection.projectToolChildObservations?.(report('', 'cancelled', ''), tool)).toBeNull();
+    expect(projection.projectToolChildObservations?.(report('work-1', 'completed', 'README found.'), {
+      name: 'read_file', input: { path: 'README.md' },
+    })).toBeNull();
+    expect(projection.projectToolChildObservations?.({ sessionUpdate: 'tool_call', toolCallId: 'start-1' }, {
+      name: 'subagent', input: { action: 'start' },
+    })).toBeNull();
+  });
+
   it('translates only equivalent upstream stop aliases, leaving yielded and future values unknown', () => {
     expect(FX_SESSION_UPDATES.projectStopReason('max_output_tokens')).toBe('max_tokens');
     expect(FX_SESSION_UPDATES.projectStopReason('max_model_turns')).toBe('max_turn_requests');

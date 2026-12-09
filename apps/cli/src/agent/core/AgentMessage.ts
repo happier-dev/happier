@@ -51,8 +51,10 @@ export interface StatusMessage {
   detail?: string;
 }
 
-type AcpSessionUpdateProjector = NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['project'];
+type AcpSessionUpdateCodec = NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>;
+type AcpSessionUpdateProjector = AcpSessionUpdateCodec['project'];
 type AcpSessionUpdateToolMetadata = NonNullable<NonNullable<ReturnType<AcpSessionUpdateProjector>>['toolMetadata']>;
+type AcpToolChildObservationProjector = NonNullable<AcpSessionUpdateCodec['projectToolChildObservations']>;
 
 /**
  * Tool call message - agent is calling a tool
@@ -66,6 +68,8 @@ export interface ToolCallMessage {
   localId?: string;
   /** Native delegation lineage established by the provider's update. */
   nativeSubagent?: AcpSessionUpdateToolMetadata['nativeSubagent'];
+  /** Present on a provider-proven delegation whose children carry separate identities. */
+  childObservations?: NonNullable<ReturnType<AcpToolChildObservationProjector>>;
   /** This observation enriches an existing call after the ACP accumulator settled it. */
   lateUpdate?: true;
 }

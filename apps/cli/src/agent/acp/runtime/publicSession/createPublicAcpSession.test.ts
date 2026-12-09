@@ -56,6 +56,7 @@ import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAut
   type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
 import { applyAcpBackendUpsertV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import {
@@ -979,6 +980,21 @@ function writePublicComposerAgent(dir: string): string {
               updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_kilo123', status: 'completed', rawOutput });
               update(sessionId, 'parent output');
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'sidechain-structured-child-observations') {
+              const callId = 'delegation-batch';
+              updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: callId, title: 'Delegate work', kind: 'other', status: 'pending', rawInput: { delegate: true } });
+              updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: callId, status: 'completed',
+                rawOutput: { children: [{ id: 'alternate', status: 'running' }, { id: 'scout', status: 'running', text: 'scout started' }] } });
+              update(sessionId, 'parent finished');
+              ok(request.id, { stopReason: 'end_turn' });
+              const release = setInterval(() => {
+                if (!existsSync(process.env.PUBLIC_ACP_CHILD_REPORT_TRIGGER)) return;
+                clearInterval(release);
+                updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'unreleased-call', status: 'completed',
+                  rawOutput: { children: [{ id: 'foreign', status: 'completed', text: 'foreign child' }] } });
+                updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: callId, status: 'completed',
+                  rawOutput: { children: [{ id: 'scout', status: 'completed', text: 'scout finished' }, { id: 'alternate', status: 'failed', text: 'alternate failed' }] } });
+              }, 10);
             } else if (scenario.startsWith('sidechain-')) {
               updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'child-launch', title: scenario.slice('sidechain-'.length), kind: 'other', status: 'in_progress', rawInput: { prompt: 'child work' } });
               updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'child-launch', status: 'completed', rawOutput: { output: 'child fallback output', metadata: { sessionId: 'provider-child' } } });
@@ -6559,6 +6575,77 @@ describe('createPublicAcpSession', () => {
         await session.drainPendingPublications();
         expect(imported).toEqual([]);
         expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'parent output' }));
+      } finally { subscription.dispose(); await session.dispose(); }
+    });
+  });
+
+  it('projects separate child work from the admitted ACP call and settles its late results after the parent', async () => {
+    await withTempDir('happier-public-acp-child-observations-', async dir => {
+      const fixture = createFixture(dir, 'sidechain-structured-child-observations');
+      const release = path.join(dir, 'release-child-report');
+      const sessionUpdates: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']> = {
+        project: () => null,
+        projectToolChildObservations(update: JsonValue, tool: Readonly<{ name: string; input: JsonValue | undefined }>) {
+          if (tool.name !== 'Task') return null;
+          if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
+          const output = update.rawOutput;
+          if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
+          if (!Array.isArray(output.children)) return [];
+          return output.children.flatMap(child => {
+            if (!child || typeof child !== 'object' || Array.isArray(child) || typeof child.id !== 'string') return [];
+            if (child.status !== 'running' && child.status !== 'completed' && child.status !== 'failed') return [];
+            return [{
+              child: { id: child.id },
+              label: child.id,
+              status: child.status,
+              ...(typeof child.text === 'string' ? { output: { id: child.status, text: child.text } } : {}),
+            }];
+          });
+        },
+      };
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-parent', cwd: dir }, {
+        ...fixture.options,
+        transport: { ...fixture.options.transport, env: { ...fixture.options.transport.env, PUBLIC_ACP_CHILD_REPORT_TRIGGER: release } },
+        definition: { mcp: { policy: 'drop' }, toolNameResolver: () => 'Task', sessionUpdates },
+      }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+      try {
+        const turnId = 'parent-turn';
+        await expect(session.send({ inputIds: ['parent-input'], delivery: { kind: 'newTurn', turnId }, input: { text: 'Delegate' } }))
+          .resolves.toEqual({ status: 'admitted' });
+        await collectUntil(events, 'turn-complete');
+        const children = events.filter((event): event is Extract<AgentSessionRuntimeEvent, { kind: 'tool-call' }> =>
+          event.kind === 'tool-call' && event.toolName === 'SubAgent');
+        expect(children.map(child => child.input)).toEqual([
+          expect.objectContaining({ label: 'alternate', sidechainId: expect.any(String) }),
+          expect.objectContaining({ label: 'scout', sidechainId: expect.any(String) }),
+        ]);
+        expect(children[0]?.toolCallId).not.toEqual(children[1]?.toolCallId);
+        const parentToolCall = events.find((event): event is Extract<AgentSessionRuntimeEvent, { kind: 'tool-call' }> =>
+          event.kind === 'tool-call' && event.toolCallId === 'delegation-batch');
+        expect(parentToolCall).toBeDefined();
+        expect(readSubAgentToolSidechainId({ id: parentToolCall?.toolCallId, input: parentToolCall?.input }, 'SubAgent')).toBeNull();
+        expect(events.findIndex(event => event.kind === 'transcript-message-committed' && event.sidechainId === children[1]?.toolCallId
+          && event.text === 'scout started')).toBeGreaterThan(-1);
+        expect(events.filter(event => event.kind === 'tool-result').map(event => event.toolCallId)).toEqual(['delegation-batch']);
+        await writeFile(release, '');
+        await waitForCondition(() => events.filter(event => event.kind === 'tool-result').length >= 3, {
+          timeoutMs: 5_000, intervalMs: 10, label: 'late ACP child results',
+        });
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'tool-result', toolCallId: children[0]?.toolCallId, isError: true,
+        }));
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'tool-result', toolCallId: children[1]?.toolCallId, output: expect.objectContaining({ status: 'completed' }),
+        }));
+        expect(events.filter(event => event.kind === 'transcript-message-committed')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ role: 'assistant', sidechainId: children[0]?.toolCallId, text: 'alternate failed' }),
+          expect.objectContaining({ role: 'assistant', sidechainId: children[1]?.toolCallId, text: 'scout finished' }),
+        ]));
+        expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'parent finished' }));
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'tool-call', input: expect.objectContaining({ label: 'foreign' }) }));
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });

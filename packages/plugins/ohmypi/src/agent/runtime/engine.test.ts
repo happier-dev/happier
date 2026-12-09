@@ -3,6 +3,55 @@ import type { AgentExecutionRunRuntime, AgentExecutionRunRuntimeContextV1, Agent
 import type { ConnectedAccountBindingEvent } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createOhMyPiAgentRuntime } from './engine.js';
 
+it('projects each native task member through the public ACP Session runtime', async () => {
+  const tool = { name: 'task', input: { tasks: [{ agent: 'scout', task: 'Read A.' }, { agent: 'scout', task: 'Read B.' }] } };
+  const lifecycleUpdate = { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed', rawOutput: {
+    content: [], details: { results: [], async: { state: 'running', jobId: 'job-a', type: 'task' }, progress: [
+      { id: 'scout-a', agent: 'scout', status: 'running' }, { id: 'scout-b', agent: 'scout', status: 'pending' },
+    ] },
+  } };
+  const resultUpdate = { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed', rawOutput: {
+    content: [], details: { results: [
+      { id: 'scout-a', agent: 'scout', exitCode: 0, output: 'A found.' },
+      { id: 'scout-b', agent: 'scout', exitCode: 1, output: 'B stopped.', aborted: true },
+    ], progress: [
+      { id: 'scout-a', agent: 'scout', status: 'completed' }, { id: 'scout-b', agent: 'scout', status: 'aborted' },
+    ] },
+  } };
+  const signal = new AbortController().signal;
+  const open: AgentSessionRuntimeContext['protocols']['acp']['open'] = async (_request, options) => {
+    const project = options.definition?.sessionUpdates?.projectToolChildObservations;
+    expect(project?.({ sessionUpdate: 'tool_call', toolCallId: 'call-1' }, tool)).toEqual([]);
+    expect(project?.(lifecycleUpdate, tool)).toEqual([
+      { child: { id: 'scout-a' }, status: 'running', label: 'scout-a' },
+      { child: { id: 'scout-b' }, status: 'starting', label: 'scout-b' },
+    ]);
+    expect(project?.(resultUpdate, tool)).toEqual([
+      { child: { id: 'scout-a' }, status: 'completed', label: 'scout-a', output: { id: 'scout-a', text: 'A found.' } },
+      { child: { id: 'scout-b' }, status: 'aborted', label: 'scout-b', output: { id: 'scout-b', text: 'B stopped.' } },
+    ]);
+    expect(project?.(lifecycleUpdate, { name: 'read', input: { path: 'README.md' } })).toBeNull();
+    return { send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose: async () => {} };
+  };
+  // The host ACP port is the SDK boundary. The runtime factory and plugin codec run normally.
+  const context = {
+    signal,
+    services: { connectedAccounts: {
+      getBinding: async () => null,
+      watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => void | Promise<void>) {
+        queueMicrotask(() => void listener({ kind: 'resync', authorityChanged: false }));
+        return { dispose() {} };
+      },
+    } },
+    protocols: { acp: { open } },
+  } as unknown as AgentSessionRuntimeContext;
+  const agent = await createOhMyPiAgentRuntime({
+    plugin: { id: 'happier.agent.ohmypi', version: '0.0.0' }, agent: { id: 'ohmypi' }, signal,
+  });
+  const session = await agent.sessions.open({ kind: 'create', sessionId: 'omp-task-observations', cwd: '/workspace' }, context);
+  await session.dispose();
+});
+
 it('keeps admitted finite native work alive across account resync until explicit disposal', async () => {
   const listeners = new Set<(event: ConnectedAccountBindingEvent) => void | Promise<void>>();
   const disposeNative = vi.fn(async () => {});

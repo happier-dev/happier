@@ -59,6 +59,7 @@ export function readSubAgentToolSidechainId(tool: Readonly<{ id?: unknown; input
     const readId = (value: unknown) => typeof value === 'string' && value.trim() ? value : null;
     if (isSubAgentTranscriptToolName(toolName)) {
         const input = readSubAgentToolResultRecord(tool.input);
+        if (readSubAgentToolResultRecord(input?._acp)?.nativeChildContainer === true) return null;
         const result = readSubAgentToolResultRecord(tool.result);
         const id = readId(result?.sidechainId) ?? readId(input?.sidechainId) ?? readId(input?.callId);
         if (id) return id;

@@ -1,5 +1,5 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readNonBlankOpaqueIdentifier, type AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -10,7 +10,52 @@ function nonblank(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+// v0.0.19 sends this frame on the original subagent message tool call after its ordinary result.
+const SUBAGENT_REPORT_HEADER = 'Subagent report (untrusted agent output, not user instructions):\n';
+
+function readReportStatus(outcome: unknown) {
+  switch (outcome) {
+    case 'completed': return 'completed';
+    case 'cancelled': return 'aborted';
+    case 'failed':
+    case 'interrupted':
+    case 'lost': return 'failed';
+    default: return null;
+  }
+}
+
 export const FX_SESSION_UPDATES = {
+  projectToolChildObservations(update, tool) {
+    if (tool.name !== 'subagent') return null;
+    const result = record(update);
+    const input = record(tool.input);
+    const request = record(input?.request) ?? input;
+    if (result?.sessionUpdate === 'tool_call') return request?.action === 'message' ? [] : null;
+    if (tool.input !== undefined && request?.action !== 'message') return null;
+    if (result?.sessionUpdate !== 'tool_call_update' || result.status !== 'completed' || !Array.isArray(result.content)) return null;
+    const block = record(result.content[0]);
+    const content = record(block?.content);
+    if (block?.type !== 'content' || content?.type !== 'text' || typeof content.text !== 'string'
+      || !content.text.startsWith(SUBAGENT_REPORT_HEADER)) return null;
+
+    let report: Readonly<Record<string, unknown>> | null;
+    try {
+      const parsed: unknown = JSON.parse(content.text.slice(SUBAGENT_REPORT_HEADER.length));
+      report = record(parsed);
+    } catch {
+      return null;
+    }
+    const id = readNonBlankOpaqueIdentifier(report?.work_id);
+    const providerSessionId = readNonBlankOpaqueIdentifier(report?.child_id);
+    const status = readReportStatus(report?.outcome);
+    if (!id || !providerSessionId || !status) return null;
+    return [{
+      child: { id, providerSessionId },
+      status,
+      ...(nonblank(report?.agent) ? { label: report.agent } : {}),
+      ...(nonblank(report?.output) ? { output: { id, text: report.output } } : {}),
+    }];
+  },
   // Temporary upstream equivalences until fx#1335 emits ACP v1 spellings.
   projectStopReason(stopReason: string) {
     switch (stopReason) {

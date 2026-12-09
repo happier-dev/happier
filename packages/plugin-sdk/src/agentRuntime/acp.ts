@@ -22,6 +22,7 @@ import type {
   AgentSessionRuntimeEvent,
 } from './session.js';
 import type { AgentSessionConversationRollbackControl } from './controls.js';
+import type { AgentSessionSubagentObservation } from './context.js';
 import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 import type {
   AgentExecutionRunConversationRuntimeV1,
@@ -66,6 +67,14 @@ export type AgentAcpCompletionEvidenceOutcome =
   | Readonly<{ kind: 'completed' }>
   | Readonly<{ kind: 'cancelled' }>
   | Readonly<{ kind: 'failed'; message?: string; diagnostic?: PluginDiagnosticData }>;
+
+/** One native child of the correlated ACP tool call. */
+type AgentAcpToolChildObservation = Readonly<{
+  child: Readonly<{ id: string; providerSessionId?: string }>;
+  status: AgentSessionSubagentObservation['status'];
+  label?: string;
+  output?: Readonly<{ id: string; text: string }>;
+}>;
 
 export type AgentAcpExtensionContext = Readonly<{
   method: string;
@@ -378,6 +387,11 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     readMessageLaunchToolCallId?(update: unknown): string | null;
     /** Decode a completed native launch's child session ID and display text. */
     readCompletedChildReplay?(result: JsonValue): Readonly<{ providerSessionId: string; text: string }> | null;
+    /** Decode a tool update for an exact native delegation. Null leaves the tool alone. An empty array recognizes the delegation without observing a child yet. */
+    projectToolChildObservations?(
+      update: JsonValue,
+      tool: Readonly<{ name: string; input: JsonValue | undefined }>,
+    ): readonly AgentAcpToolChildObservation[] | null;
     project(update: JsonValue): Readonly<{
       toolMetadata?: Readonly<{
         internal?: boolean;

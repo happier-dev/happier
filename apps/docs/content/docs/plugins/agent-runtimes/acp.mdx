@@ -241,6 +241,15 @@ result can provide `sessionUpdates.readCompletedChildReplay(result)`. Return
 `null` when it does not. Use `text` for the displayable result. The host reads
 the child transcript and attaches it to the existing parent tool sidechain.
 
+When tool updates identify individual children, provide
+`sessionUpdates.projectToolChildObservations(update, tool)`. Return `null` for
+an unrelated call and `[]` for a native delegation that has yet to report a
+child. Each observation carries a child ID scoped to the tool call and a status.
+It can also carry a label, provider Session ID, and an identified text update.
+The host retains the tool correlation after the parent result and publishes the
+children to the existing Session transcript. Older retained calls can omit
+`tool.input` after the host releases the original payload.
+
 In 0.3 development, `toolNameResolver` can return a tool-name string or a
 `{ toolName, input }` projection when your native wrapper also changes the input.
 The host applies that same projection to tool updates and permission requests,

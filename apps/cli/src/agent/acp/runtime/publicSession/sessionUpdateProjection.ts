@@ -43,6 +43,22 @@ export function projectAcpCompletedChildReplay(
   }
 }
 
+export function projectAcpToolChildObservations(
+  codec: NonNullable<UpdateCodec['projectToolChildObservations']>,
+  update: unknown,
+  tool: Readonly<{ name: string; input: unknown }>,
+): ReturnType<typeof codec> {
+  const parsed = AgentRuntimeJsonValueV1Schema.safeParse(update);
+  if (!parsed.success) return null;
+  const input = AgentRuntimeJsonValueV1Schema.safeParse(tool.input);
+  try {
+    return codec(parsed.data, { name: tool.name, input: input.success ? input.data : undefined });
+  } catch {
+    logger.debug('[ACP] Native tool child observation projection failed');
+    return null;
+  }
+}
+
 export function projectAcpOutputDiagnostic(codec: UpdateCodec | undefined, text: string, turn: TurnContext) {
   const projected = codec?.projectOutputDiagnostic?.(text, turn);
   if (!projected) return null;

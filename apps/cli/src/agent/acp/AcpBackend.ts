@@ -86,7 +86,7 @@ import {
   type SessionUpdate,
   DEFAULT_IDLE_TIMEOUT_MS,
 } from './sessionUpdateHandlers';
-import { LegacyAcpToolRuntime } from './toolCalls/legacy/runtime';
+import { LegacyAcpToolRuntime, type LegacyAcpToolRuntimeOptions } from './toolCalls/legacy/runtime';
 import type { MergedAcpToolResult } from './toolCalls/types';
 import { createAcpRequestFailureLogRecord, withRetry } from './withRetry';
 import { recoverMcpSessionStart } from './connection/recoverMcpSessionStart';
@@ -316,6 +316,8 @@ function requireForkedSessionId(value: unknown, sourceSessionId: SessionId): Ses
  * Configuration for AcpBackend
  */
 export interface AcpBackendOptions {
+  projectToolChildObservations?: LegacyAcpToolRuntimeOptions['projectToolChildObservations'];
+
   /** Agent name for identification */
   agentName: string;
 
@@ -773,6 +775,7 @@ export class AcpBackend implements CatalogAcpBackend {
       sessionId: () => this.acpSessionId ?? 'acp-session-uninitialized',
       turnId: () => `legacy-turn:${this.turnGeneration}`,
       sidechainId: null,
+      projectToolChildObservations: options.projectToolChildObservations,
       emit: (message) => this.emit(message),
       transport: this.transport,
       onBecameActive: () => {
