@@ -587,7 +587,8 @@ describe('ChatFooter (local control)', () => {
 
         const action = screen.findByTestId('session-chatFooter-takeOverDirect');
         expect(action?.props.accessibilityState).toEqual({ busy: true, disabled: true });
-        expect(action?.props.disabled).toBe(true);
+        expect(action?.props['aria-disabled']).toBe(true);
+        expect(action?.props['aria-busy']).toBe(true);
         await screen.pressByTestIdAsync('session-chatFooter-takeOverDirect');
         expect(screen.getTextContent()).toContain('chatFooter.checkingExternalSessionTakeover');
 
