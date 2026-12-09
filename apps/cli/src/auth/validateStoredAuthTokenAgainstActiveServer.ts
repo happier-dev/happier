@@ -96,7 +96,7 @@ export async function validateStoredAuthTokenAgainstServer(
     const { response, body } = await withAbortTimeout(
       params.timeoutMs ?? 5_000,
       async (requestSignal) => {
-        const response = await fetchWithCredentialRedirectRefusal(`${baseUrl}/v1/account/profile`, {
+        const response = await fetchWithCredentialRedirectRefusal(`${baseUrl}/v1/account/profile?projection=self`, {
           method: 'GET',
           headers: {
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),

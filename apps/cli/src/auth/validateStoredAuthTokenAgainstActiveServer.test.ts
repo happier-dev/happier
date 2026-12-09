@@ -142,7 +142,7 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
     })).resolves.toMatchObject({ state: 'valid', httpStatus: 200 });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://other.example.test/v1/account/profile',
+      'https://other.example.test/v1/account/profile?projection=self',
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer token-explicit' }),
       }),
@@ -197,7 +197,7 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
     let featuresStatus = 200;
     let homeServerIdentityId = descriptor.homeServerIdentityId;
     global.fetch = vi.fn<typeof fetch>(async url => {
-      if (String(url).endsWith('/v1/account/profile')) return Response.json({ id: 'account-iroh' });
+      if (new URL(String(url)).pathname === '/v1/account/profile') return Response.json({ id: 'account-iroh' });
       if (featuresStatus !== 200) return Response.json({ error: 'invalid_token' }, { status: featuresStatus });
       return Response.json({ features: {}, homeConnectionDescriptor: descriptor,
         capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } } });

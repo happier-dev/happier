@@ -16,12 +16,14 @@ export function fetchAccountProfile(opts: AccountProfileReadOptions & { projecti
 export function fetchAccountProfile(opts: AccountProfileReadOptions & { projection?: 'full' }): Promise<AccountProfileResponse>;
 export function fetchAccountProfile(opts: AccountProfileReadOptions & { projection?: 'full' | 'self' }): Promise<AccountProfileResponse | AccountSelfProfileV1>;
 export async function fetchAccountProfile(opts: AccountProfileReadOptions & { projection?: 'full' | 'self' }): Promise<AccountProfileResponse | AccountSelfProfileV1> {
+    const isSelfProjection = opts.projection === 'self';
     const authorization = opts.authorizeRequest
-        ? opts.authorizeRequest({ method: 'GET', path: '/v1/account/profile' })
+        ? opts.authorizeRequest({ method: 'GET', path: isSelfProjection ? '/v1/account/profile?projection=self' : '/v1/account/profile' })
         : { Authorization: `Bearer ${opts.token}` };
     if (!authorization) throw createAuthenticationHttpStatusError(403, 'Account profile authorization unavailable');
     const response = await axios.get(`${resolveServerHttpBaseUrl()}/v1/account/profile`, {
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization, 'Content-Type': 'application/json' },
+        ...(isSelfProjection ? { params: { projection: 'self' } } : {}),
         timeout: 15_000,
         ...(opts.signal ? { signal: opts.signal } : {}),
         validateStatus: () => true,

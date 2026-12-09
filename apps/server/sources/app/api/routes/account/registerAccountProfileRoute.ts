@@ -172,16 +172,40 @@ export function registerAccountProfileRoute(app: Fastify): void {
     });
     app.get('/v1/account/profile', {
         preHandler: app.authenticate,
-        schema: { querystring: z.object({ includeDeploymentArrival: z.literal('1').optional(), includeRepairCandidates: z.literal('1').optional() }) },
+        schema: {
+            querystring: z.object({
+                includeDeploymentArrival: z.literal('1').optional(),
+                includeRepairCandidates: z.literal('1').optional(),
+                projection: z.enum(['full', 'self']).optional(),
+            }),
+        },
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.profile"),
         },
     }, async (request, reply) => {
+        const userId = request.userId;
+        if (request.query.projection === 'self') {
+            const user = await inReadSnapshot(tx => tx.account.findUniqueOrThrow({
+                where: { id: userId },
+                select: {
+                    name: true,
+                    username: true,
+                    avatar: true,
+                },
+            }));
+            return reply.send({
+                id: userId,
+                timestamp: Date.now(),
+                name: user.name,
+                ...projectAccountNameToLegacyFieldsV1(user.name),
+                username: user.username,
+                avatar: projectPublicImageRef(user.avatar),
+            });
+        }
         const [requestHomeEnv, homeGovernancePolicy] = await Promise.all([
             readRequestHomeEnv(request),
             readRequestHomeGovernancePolicy(request),
         ]);
-        const userId = request.userId;
         const connectedServiceAccountGroupsEnabled = isServerFeatureEnabledForRequest("connectedServices.accountGroups", requestHomeEnv);
         const includeOptionalSections = request.query.includeDeploymentArrival === '1'
             || request.query.includeRepairCandidates === '1';

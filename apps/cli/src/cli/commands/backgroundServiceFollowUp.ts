@@ -45,6 +45,7 @@ async function readServerChangeCredentialState(
             import('@/api/clientCompatibility/cliClientCompatibility'),
         ]);
         const response = await axios.get(`${resolveLoopbackHttpUrl(targetServerUrl).replace(/\/+$/, '')}/v1/account/profile`, {
+            params: { projection: 'self' },
             headers: {
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                 Authorization: `Bearer ${credentials.token}`,

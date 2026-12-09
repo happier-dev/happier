@@ -23,6 +23,7 @@ export async function fetchChangesAccountId(opts: {
 }): Promise<string> {
   const serverUrl = (opts.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
   const response = await axios.get(`${serverUrl}/v1/account/profile`, {
+    params: { projection: 'self' },
     headers: {
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       Authorization: `Bearer ${opts.token}`,
