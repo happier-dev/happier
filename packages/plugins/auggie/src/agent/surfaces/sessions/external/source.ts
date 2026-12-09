@@ -3,6 +3,8 @@ import type { BigIntStats } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { foldPiV3SessionTree, isPiV3SessionFileRecord, scanJsonlTranscriptWindow,
+  type PiV3SessionTreeEntry } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 
 const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
@@ -23,7 +25,7 @@ export function decode(value: string): Record<string, unknown> | null {
 }
 export function isSessionId(id: string): boolean { return /^[A-Za-z0-9_-]+$/u.test(id) && !/-backup\d+$/u.test(id); }
 
-export type AuggieStore = Readonly<{ root: string; sessions: string; source: AgentExternalSessionSource }>;
+export type AuggieStore = Readonly<{ root: string; sessions: string | null; journals: string | null; source: AgentExternalSessionSource }>;
 export type AuggieFileStamp = Readonly<{ dev: string; ino: string; size: number; mtimeNs: string; ctimeNs: string }>;
 
 function stampFromStat(info: BigIntStats): AuggieFileStamp {
@@ -44,37 +46,130 @@ export async function resolveAuggieStore(source: AgentExternalSessionSource, env
   const home = source.augmentHome ?? join(resolveHomeDirFromEnvironment(env), '.augment');
   if (typeof home !== 'string' || !isAbsolute(home)) throw new AuggieSourceError('source_invalid');
   const root = await realpath(home);
-  const sessions = await realpath(join(root, 'sessions'));
-  if (!isCanonicalAbsolutePathInsideRoot(root, sessions) || !(await stat(sessions)).isDirectory()) throw new AuggieSourceError('source_invalid');
-  return { root, sessions, source: { kind: 'auggieHome', augmentHome: root } };
+  const [sessions, journals] = await Promise.all(['sessions', 'sessions-v2'].map(async name => {
+    try {
+      const directory = await realpath(join(root, name));
+      if (!isCanonicalAbsolutePathInsideRoot(root, directory) || !(await stat(directory)).isDirectory()) {
+        throw new AuggieSourceError('source_invalid');
+      }
+      return directory;
+    } catch (error) {
+      if (record(error) && error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }));
+  if (!sessions && !journals) throw new AuggieSourceError('unavailable');
+  return { root, sessions, journals, source: { kind: 'auggieHome', augmentHome: root } };
 }
-export async function sessionIds(store: AuggieStore, signal: AbortSignal): Promise<string[]> {
-  signal.throwIfAborted(); const entries = await readdir(store.sessions); signal.throwIfAborted();
-  return entries.filter(name => name.endsWith('.json') && isSessionId(name.slice(0, -5))).map(name => name.slice(0, -5)).sort();
+
+const NATIVE_JOURNAL_NAME = /^(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z_)?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.jsonl$/iu;
+
+export async function listAuggieSessionFiles(store: AuggieStore, signal: AbortSignal) {
+  const sources = new Map<string, string>();
+  const directories = [store.sessions, store.journals].filter(path => path !== null);
+  const legacy = store.sessions;
+  if (legacy) {
+    for (const name of await readdir(legacy)) {
+      if (name.endsWith('.json') && isSessionId(name.slice(0, -5))) sources.set(name.slice(0, -5), join(legacy, name));
+    }
+  }
+  const journals = store.journals;
+  if (journals) {
+    const readDirectory = async (directory: string, projectRoot: boolean) => {
+      signal.throwIfAborted();
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        if (entry.isFile()) {
+          const id = NATIVE_JOURNAL_NAME.exec(entry.name)?.[1];
+          if (id && !sources.has(id)) sources.set(id, join(directory, entry.name));
+        } else if (projectRoot && entry.isDirectory()) {
+          const project = join(directory, entry.name);
+          directories.push(project);
+          await readDirectory(project, false);
+        }
+      }
+    };
+    await readDirectory(journals, true);
+  }
+  signal.throwIfAborted();
+  return { sources, directories };
 }
-export async function readSessionStamp(store: AuggieStore, id: string): Promise<{ path: string; stamp: AuggieFileStamp }> {
-  if (!isSessionId(id)) throw new AuggieSourceError('invalid_request');
-  const path = join(store.sessions, `${id}.json`);
+
+async function stampSessionFile(store: AuggieStore, path: string): Promise<{ path: string; stamp: AuggieFileStamp }> {
+  const root = path.endsWith('.jsonl') ? store.journals : store.sessions;
   const info = await lstat(path, { bigint: true });
   const physical = await realpath(path);
-  if (!info.isFile() || info.isSymbolicLink() || !isCanonicalAbsolutePathInsideRoot(store.sessions, physical)) {
+  if (!root || !info.isFile() || info.isSymbolicLink() || !isCanonicalAbsolutePathInsideRoot(root, physical)) {
     throw new AuggieSourceError('source_invalid');
   }
   return { path: physical, stamp: stampFromStat(info) };
 }
-export async function sessionPath(store: AuggieStore, id: string): Promise<string> {
-  return (await readSessionStamp(store, id)).path;
+
+export async function readSessionStamp(
+  store: AuggieStore,
+  id: string,
+  signal: AbortSignal,
+  listedFile?: string,
+): Promise<{ path: string; stamp: AuggieFileStamp }> {
+  if (!isSessionId(id)) throw new AuggieSourceError('invalid_request');
+  if (listedFile) return stampSessionFile(store, listedFile);
+  if (store.sessions) {
+    try { return await stampSessionFile(store, join(store.sessions, `${id}.json`)); }
+    catch (error) {
+      if (!store.journals || !record(error) || error.code !== 'ENOENT') throw error;
+    }
+  }
+  const path = (await listAuggieSessionFiles(store, signal)).sources.get(id);
+  if (!path) throw Object.assign(new Error('Auggie session file vanished'), { code: 'ENOENT' });
+  return stampSessionFile(store, path);
 }
 
-export type AuggieSession = Readonly<{ id: string; createdAtMs: number; updatedAtMs: number; history: unknown[]; title?: string; parentId?: string }>;
+export type AuggieSession = Readonly<{ id: string; createdAtMs: number; updatedAtMs: number; history: readonly unknown[]; title?: string; parentId?: string;
+  journal?: Readonly<{ cwd: string | null; entries: readonly PiV3SessionTreeEntry[]; partial: boolean }> }>;
+
+async function readAuggieJournal(
+  path: string, id: string, stamp: AuggieFileStamp, signal: AbortSignal, maxSerializedBytes: number,
+): Promise<AuggieSession> {
+  const records: unknown[] = [];
+  let unsupportedRecord = false;
+  const scanned = await scanJsonlTranscriptWindow({
+    filePath: path, direction: 'newer', startOffsetBytes: 0, fileSize: stamp.size,
+    maxItems: 1, maxSerializedBytes, signal, needsMore: () => true,
+    onLine(line) {
+      if (isPiV3SessionFileRecord(line.value)) records.push(line.value);
+      else unsupportedRecord = true;
+    },
+  });
+  const tree = foldPiV3SessionTree(records);
+  if (!tree.header || tree.header.sessionId !== id || tree.header.createdAtMs === null) {
+    throw new AuggieSourceError('unsupported');
+  }
+  const title = tree.activeBranch.findLast(entry => entry.type === 'session_info')?.record.name;
+  return {
+    id, history: [], createdAtMs: tree.header.createdAtMs, updatedAtMs: Number(BigInt(stamp.mtimeNs) / 1_000_000n),
+    ...(typeof title === 'string' && title ? { title } : {}),
+    journal: {
+      cwd: tree.header.cwd, entries: tree.activeBranch,
+      partial: unsupportedRecord || scanned.diagnostics.length > 0 || !scanned.reachedBoundary
+        || scanned.truncated || Object.values(tree.diagnostics).some(ids => ids.length > 0),
+    },
+  };
+}
 
 export async function readSessionWithStamp(
   store: AuggieStore,
   id: string,
   signal: AbortSignal,
+  maxSerializedBytes = 0,
+  located?: Awaited<ReturnType<typeof readSessionStamp>>,
 ): Promise<{ session: AuggieSession; path: string; stamp: AuggieFileStamp }> {
   signal.throwIfAborted();
-  const { path, stamp } = await readSessionStamp(store, id);
+  const { path, stamp } = located ?? await readSessionStamp(store, id, signal);
+  if (path.endsWith('.jsonl')) {
+    const session = await readAuggieJournal(path, id, stamp, signal, maxSerializedBytes);
+    const after = await stampSessionFile(store, path);
+    if (auggieStampKey(after.stamp) !== auggieStampKey(stamp)) throw new AuggieSourceError('unavailable');
+    return { path, stamp, session };
+  }
   const bytes = await readFile(path, { signal });
   signal.throwIfAborted();
   let value: unknown;
@@ -100,8 +195,4 @@ export async function readSessionWithStamp(
     ...(typeof value.parentConversationId === 'string' ? { parentId: value.parentConversationId } : {}),
   };
   return { session, path, stamp };
-}
-
-export async function readSession(store: AuggieStore, id: string, signal: AbortSignal): Promise<AuggieSession> {
-  return (await readSessionWithStamp(store, id, signal)).session;
 }

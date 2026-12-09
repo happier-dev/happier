@@ -1,10 +1,9 @@
 import { fileURLToPath } from 'node:url';
 
-import { readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { foldPiV3SessionTree, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { describe, expect, it } from 'vitest';
 
 import { classifyPiAgentEndBoundary } from '../runtime/rpc/lifecycle.js';
-import { foldPiV3SessionTree } from './sessionFormat.js';
 
 const fixtureUrl = (name: string) => new URL(`./__fixtures__/${name}`, import.meta.url);
 

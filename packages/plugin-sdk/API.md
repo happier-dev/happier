@@ -4106,6 +4106,8 @@
 | `./sessions/file-stores` | `JsonlSessionFileDescriptor` | type | daemon |
 | `./sessions/file-stores` | `JsonlSourceDiagnostic` | type | daemon |
 | `./sessions/file-stores` | `MAX_SOURCE_DIAGNOSTIC_POSITIONS` | value | daemon |
+| `./sessions/file-stores` | `PiV3SessionTreeEntry` | type | daemon |
+| `./sessions/file-stores` | `PiV3SessionTreeFold` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreDirSource` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreHeaderDescriptor` | type | any |
 | `./sessions/file-stores` | `SessionFileStoreProductDescriptor` | type | daemon |
@@ -4124,13 +4126,17 @@
 | `./sessions/file-stores` | `encodeJsonlByteCursor` | value | daemon |
 | `./sessions/file-stores` | `extractUserMessageText` | value | daemon |
 | `./sessions/file-stores` | `findNewestSessionFileInDir` | value | daemon |
+| `./sessions/file-stores` | `foldPiV3SessionTree` | value | daemon |
 | `./sessions/file-stores` | `getFileBoundaryWitnessRanges` | value | daemon |
 | `./sessions/file-stores` | `hashFileBoundaryWitness` | value | daemon |
 | `./sessions/file-stores` | `isBareSessionFileId` | value | daemon |
+| `./sessions/file-stores` | `isPiV3SessionFileRecord` | value | daemon |
+| `./sessions/file-stores` | `isPiV3SessionJsonValue` | value | daemon |
 | `./sessions/file-stores` | `listSessionFileStoreRoots` | value | daemon |
 | `./sessions/file-stores` | `parseDefaultSessionHeader` | value | daemon |
 | `./sessions/file-stores` | `parseSessionIdFromFileName` | value | daemon |
 | `./sessions/file-stores` | `prefilterExternalSessionContentPaths` | value | daemon |
+| `./sessions/file-stores` | `projectPiV3SessionEntry` | value | daemon |
 | `./sessions/file-stores` | `readAgentAccountingJsonlSource` | value | daemon |
 | `./sessions/file-stores` | `readFileHandleRange` | value | daemon |
 | `./sessions/file-stores` | `readJsonlAfterCursor` | value | daemon |
@@ -4138,6 +4144,7 @@
 | `./sessions/file-stores` | `readJsonlFileForward` | value | daemon |
 | `./sessions/file-stores` | `readJsonlFileForwardLines` | value | daemon |
 | `./sessions/file-stores` | `readJsonlSessionLastActivityMs` | value | daemon |
+| `./sessions/file-stores` | `readPiV3TreeEntry` | value | daemon |
 | `./sessions/file-stores` | `readSessionIdFromFileHead` | value | daemon |
 | `./sessions/file-stores` | `resolveSessionFileStoreDirs` | value | daemon |
 | `./sessions/file-stores` | `resolveSessionFileStoreDirsSync` | value | daemon |

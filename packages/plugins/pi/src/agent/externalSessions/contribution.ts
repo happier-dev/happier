@@ -9,15 +9,12 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import type {
   AgentExternalSessionsListCandidatesRequest,
   AgentExternalSessionLinkData,
-  AgentExternalSessionLinkDataValue,
   AgentExternalSessionTranscriptItem,
-  AgentExternalSessionTranscriptRawRecord,
   AgentExternalSessionsContribution,
   AgentExternalSessionsFailureCode,
   AgentExternalSessionsResult,
   AgentExternalSessionsPageTranscriptRequest,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
   AgentExternalSessionCandidate,
   AgentExternalSessionSource,
@@ -37,7 +34,6 @@ import {
   projectExternalSessionCandidateTitle,
   readSessionInputPromptUserTextV1,
   isAgentExternalSessionsResultWithinByteBudget,
-  isExternalSessionSystemRole,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   canonicalizePath,
@@ -71,11 +67,13 @@ import {
 } from './source.js';
 import {
   foldPiV3SessionTree,
+  isPiV3SessionJsonValue,
+  projectPiV3SessionEntry,
   isPiV3SessionFileRecord,
   readPiV3TreeEntry,
   type PiV3SessionTreeEntry,
   type PiV3SessionTreeFold,
-} from '../transcripts/sessionFormat.js';
+} from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 type PiCandidateScanPosition = Readonly<{
   rootEntryOffset: number;
@@ -158,7 +156,7 @@ function buildPiExternalSessionLinkData(params: Readonly<{
     providerSessionId: params.remoteSessionId,
     sessionFile: params.sessionFile,
   });
-  if (!isLinkDataValue(runtimeDescriptorV1, new Set())) {
+  if (!isPiV3SessionJsonValue(runtimeDescriptorV1, new Set())) {
     throw new Error('Pi runtime descriptor is not valid external-session link data.');
   }
   return { runtimeDescriptorV1 };
@@ -404,52 +402,6 @@ function decodeTranscriptCursor(raw: string | undefined): PiTranscriptCursorV2 |
     activeLeafFingerprint,
     ...(projection ? { projection } : {}),
   };
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function isLinkDataValue(
-  value: unknown,
-  ancestors: Set<object>,
-): value is AgentExternalSessionLinkDataValue {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
-  if (typeof value === 'number') return Number.isFinite(value);
-  if (typeof value !== 'object' || ancestors.has(value)) return false;
-  ancestors.add(value);
-  try {
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i += 1) {
-        if (!isLinkDataValue(value[i], ancestors)) return false;
-      }
-      return true;
-    }
-    if (!isPlainObject(value)) return false;
-    const keys = Reflect.ownKeys(value);
-    for (let i = 0; i < keys.length; i += 1) {
-      const key = keys[i]!;
-      if (typeof key !== 'string') return false;
-      if (!isLinkDataValue(value[key], ancestors)) return false;
-    }
-    return true;
-  } finally {
-    ancestors.delete(value);
-  }
-}
-
-function isLinkData(value: unknown): value is AgentExternalSessionLinkData {
-  if (!isPlainObject(value)) return false;
-  const keys = Reflect.ownKeys(value);
-  const ancestors = new Set<object>([value]);
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
-    if (typeof key !== 'string') return false;
-    if (!isLinkDataValue(value[key], ancestors)) return false;
-  }
-  return true;
 }
 
 function sourceKey(source: Pick<ResolvedPiSource, 'agentDir' | 'sessionsRoot'>): string {
@@ -1205,366 +1157,6 @@ async function listPiCandidatesByActivity(params: Readonly<{
     : createAgentExternalSessionsProducerOverflowFailure('Pi candidate result byte budget cannot fit the page envelope.');
 }
 
-type PiTranscriptEntryProjection =
-  | Readonly<{
-      kind: 'item';
-      items: readonly AgentExternalSessionTranscriptItem[];
-    }>
-  | Readonly<{ kind: 'known_non_transcript' }>
-  | Readonly<{ kind: 'unsupported' }>;
-
-const PI_ACP_AGENT_ID = 'pi';
-
-type PiTranscriptRow = Readonly<{ id: string; raw: AgentExternalSessionTranscriptRawRecord }>;
-
-/**
- * Admits one projected row into the canonical transcript raw-record contract.
- * The record is built here from Pi's own session file, so a value this rejects
- * is one no reader could parse; it is classified `unsupported` rather than
- * published as a row that renders as the unparsed-agent-message placeholder.
- */
-function canonicalRaw(value: unknown): AgentExternalSessionTranscriptRawRecord | null {
-  const parsed = AgentExternalSessionTranscriptRawRecordSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-/**
- * Every Pi transcript row must leave this leaf inside the canonical
- * `TranscriptRawRecordV1` envelope (`{ role, content }`); anything else renders
- * as the unparsed-agent-message placeholder in every reader.
- */
-function agentAcpRaw(data: AgentExternalSessionLinkData): AgentExternalSessionTranscriptRawRecord | null {
-  return canonicalRaw({
-    role: 'agent',
-    content: {
-      type: 'acp',
-      agentId: PI_ACP_AGENT_ID,
-      data,
-    },
-  });
-}
-
-function readPiBlockText(block: Record<string, unknown>, key: string): string | null {
-  const value = block[key];
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-/**
- * Pi 0.82.1 types user-authored content as `string | (TextContent | ImageContent)[]`
- * (`@earendil-works/pi-ai` `UserMessage`, and the same union on `CustomMessageEntry`).
- * The canonical user envelope is text-only, so an image block is named in the row
- * instead of being dropped or failing the whole page.
- */
-function readPiUserContentText(content: unknown): string | null {
-  if (typeof content === 'string') return content.length > 0 ? content : null;
-  if (!Array.isArray(content) || content.length === 0) return null;
-  const segments: string[] = [];
-  for (const block of content) {
-    if (!isRecord(block)) return null;
-    if (block.type === 'text') {
-      const value = readPiBlockText(block, 'text');
-      if (!value) return null;
-      segments.push(value);
-      continue;
-    }
-    if (block.type === 'image') {
-      const mimeType = readPiBlockText(block, 'mimeType');
-      if (!mimeType) return null;
-      segments.push(`\n[Pi image content (${mimeType})]\n`);
-      continue;
-    }
-    return null;
-  }
-  return segments.length > 0 ? segments.join('') : null;
-}
-
-/** Keep durable tool output bounded to visible content; media bytes are not transcript JSON. */
-function sanitizePiToolResultContent(
-  content: AgentExternalSessionLinkDataValue,
-): AgentExternalSessionLinkDataValue {
-  if (!Array.isArray(content)) return content;
-  return content.map((block) => {
-    if (!isRecord(block) || block.type !== 'image') return block;
-    const mimeType = readPiBlockText(block, 'mimeType') ?? 'unknown';
-    return { type: 'text', text: `[Pi tool result image (${mimeType})]` };
-  });
-}
-
-/**
- * `recordBashResult` persists a `!` bash execution through `appendMessage`, so this
- * arrives as an ordinary `message` entry whose role is outside pi-ai's `Message`
- * union. The entry id is the only correlation Pi records, so it is also the call id.
- */
-function projectPiBashExecutionRows(
-  message: Record<string, unknown>,
-  buildRowId: (suffix: string | null) => string,
-): readonly PiTranscriptRow[] | null {
-  const command = readPiBlockText(message, 'command');
-  const output = message.output;
-  const exitCode = message.exitCode;
-  if (
-    !command
-    || typeof output !== 'string'
-    || (exitCode !== undefined && exitCode !== null && typeof exitCode !== 'number')
-    || typeof message.cancelled !== 'boolean'
-    || typeof message.truncated !== 'boolean'
-  ) return null;
-  const callId = buildRowId(null);
-  const callRowId = buildRowId('bash-call');
-  const resultRowId = buildRowId('bash-result');
-  const callRaw = agentAcpRaw({
-    type: 'tool-call',
-    callId,
-    name: 'bash',
-    id: callRowId,
-    input: { command },
-  });
-  const resultRaw = agentAcpRaw({
-    type: 'tool-result',
-    callId,
-    id: resultRowId,
-    output: {
-      output,
-      exitCode: typeof exitCode === 'number' ? exitCode : null,
-      cancelled: message.cancelled,
-      truncated: message.truncated,
-    },
-    isError: message.cancelled || (typeof exitCode === 'number' && exitCode !== 0),
-  });
-  return callRaw && resultRaw
-    ? [{ id: callRowId, raw: callRaw }, { id: resultRowId, raw: resultRaw }]
-    : null;
-}
-
-/**
- * Projects one Pi message record into the canonical rows it actually carries.
- * A Pi assistant message routinely mixes thinking, text, and several tool calls
- * in a single record, so this is deliberately one-to-many. `null` means the
- * record carries a row the canonical contract cannot admit, so the whole entry
- * is reported unsupported instead of publishing a partial message.
- */
-function projectPiMessageRows(
-  message: Record<string, unknown>,
-  buildRowId: (suffix: string | null) => string,
-): readonly PiTranscriptRow[] | null {
-  if (isExternalSessionSystemRole(message.role)) {
-    const { content } = message;
-    const validContent = typeof content === 'string' || (Array.isArray(content)
-      && content.every(block => isRecord(block) && block.type === 'text' && typeof block.text === 'string'));
-    return validContent ? [] : null;
-  }
-
-  if (message.role === 'user') {
-    const text = readPiUserContentText(message.content);
-    if (!text) return null;
-    const raw = canonicalRaw({ role: 'user', content: { type: 'text', text } });
-    return raw ? [{ id: buildRowId(null), raw }] : null;
-  }
-
-  if (message.role === 'bashExecution') {
-    return projectPiBashExecutionRows(message, buildRowId);
-  }
-
-  if (message.role === 'toolResult') {
-    const callId = readOptionalString(message.toolCallId);
-    // `projectEntry` already validated `entry.record` via `isLinkData`; only check presence.
-    if (
-      !callId
-      || message.content === undefined
-      || (message.isError !== undefined && typeof message.isError !== 'boolean')
-    ) return null;
-    const id = buildRowId(null);
-    const raw = agentAcpRaw({
-      type: 'tool-result',
-      callId,
-      id,
-      output: sanitizePiToolResultContent(message.content as AgentExternalSessionLinkDataValue),
-      ...(typeof message.isError === 'boolean' ? { isError: message.isError } : {}),
-    });
-    return raw ? [{ id, raw }] : null;
-  }
-
-  if (message.role !== 'assistant') return null;
-
-  const content = message.content;
-  // Pi persists an assistant turn that produced no content — an interrupted or
-  // tool-only turn writes `''` or `[]`. That is a complete record carrying no
-  // row, not a record this projection failed to understand.
-  if (typeof content === 'string') {
-    if (content.length === 0) return [];
-    const raw = agentAcpRaw({ type: 'message', message: content });
-    return raw ? [{ id: buildRowId('text:0'), raw }] : null;
-  }
-  if (!Array.isArray(content)) return null;
-  if (content.length === 0) return [];
-
-  const rows: PiTranscriptRow[] = [];
-  for (const [index, value] of content.entries()) {
-    if (!isRecord(value)) return null;
-    const blockType = readOptionalString(value.type);
-    if (!blockType) return null;
-    const id = buildRowId(`${blockType}:${index}`);
-
-    // Pi durably writes a redacted block as an empty string beside its
-    // `textSignature` / `thinkingSignature`. The block is well-formed and
-    // carries no readable text, so it is advanced past rather than failing the
-    // whole record and, with it, the whole page.
-    if (blockType === 'text') {
-      if (typeof value.text !== 'string') return null;
-      const text = readPiBlockText(value, 'text');
-      if (!text) continue;
-      const raw = agentAcpRaw({ type: 'message', message: text });
-      if (!raw) return null;
-      rows.push({ id, raw });
-      continue;
-    }
-    if (blockType === 'thinking') {
-      if (typeof value.thinking !== 'string') return null;
-      const thinking = readPiBlockText(value, 'thinking');
-      if (!thinking) continue;
-      const raw = agentAcpRaw({ type: 'thinking', text: thinking });
-      if (!raw) return null;
-      rows.push({ id, raw });
-      continue;
-    }
-    if (blockType === 'toolCall') {
-      const callId = readOptionalString(value.id);
-      const name = readOptionalString(value.name);
-      // `projectEntry` already validated `entry.record` via `isLinkData`; only check presence.
-      if (!callId || !name || value.arguments === undefined) return null;
-      const raw = agentAcpRaw({
-        type: 'tool-call',
-        callId,
-        name,
-        id,
-        input: value.arguments as AgentExternalSessionLinkDataValue,
-      });
-      if (!raw) return null;
-      rows.push({ id, raw });
-      continue;
-    }
-    return null;
-  }
-  return rows;
-}
-
-const PI_KNOWN_NON_TRANSCRIPT_ENTRY_TYPES = new Set([
-  'session_info',
-  'thinking_level_change',
-  'model_change',
-  'custom',
-  'label',
-]);
-
-function isKnownNonTranscriptEntry(
-  entry: PiV3SessionTreeEntry,
-  record: Record<string, unknown>,
-): boolean {
-  if (!PI_KNOWN_NON_TRANSCRIPT_ENTRY_TYPES.has(entry.type)) return false;
-  if (record.type !== entry.type) return false;
-  switch (entry.type) {
-    case 'session_info':
-      return record.name === undefined || typeof record.name === 'string';
-    case 'thinking_level_change':
-      return typeof record.thinkingLevel === 'string';
-    case 'model_change':
-      return typeof record.provider === 'string' && typeof record.modelId === 'string';
-    case 'custom':
-      return typeof record.customType === 'string';
-    case 'label':
-      return typeof record.targetId === 'string'
-        && (record.label === undefined || typeof record.label === 'string');
-  }
-  return false;
-}
-
-function projectEntry(
-  remoteSessionId: string,
-  entry: PiV3SessionTreeEntry,
-): PiTranscriptEntryProjection {
-  if (!isLinkData(entry.record)) return { kind: 'unsupported' };
-  const record = entry.record;
-  const baseId = `pi:${remoteSessionId}:${entry.id}`;
-  const createdAtMs = entry.timestampMs ?? 0;
-  const buildItem = (
-    id: string,
-    raw: AgentExternalSessionTranscriptRawRecord,
-  ): AgentExternalSessionTranscriptItem => ({
-    id,
-    localId: id,
-    createdAtMs,
-    raw,
-  });
-
-  if (entry.type === 'message') {
-    const message = isRecord(record.message) ? record.message : null;
-    if (!message) return { kind: 'unsupported' };
-    const rows = projectPiMessageRows(
-      message,
-      (suffix) => (suffix ? `${baseId}:${suffix}` : baseId),
-    );
-    if (rows === null) return { kind: 'unsupported' };
-    // An understood record that carries no publishable row is a ratified skip;
-    // reporting it unsupported would fail the page over ordinary Pi output.
-    return rows.length === 0
-      ? { kind: 'known_non_transcript' }
-      : { kind: 'item', items: rows.map(({ id, raw }) => buildItem(id, raw)) };
-  }
-
-  /**
-   * `appendCustomMessageEntry` persists extension-injected turns that Pi converts
-   * into a user message in `buildSessionContext`. `display: false` means Pi hides
-   * the entry entirely, which is a ratified skip rather than a lost record.
-   */
-  if (entry.type === 'custom_message') {
-    if (typeof record.customType !== 'string' || typeof record.display !== 'boolean') {
-      return { kind: 'unsupported' };
-    }
-    if (!record.display) return { kind: 'known_non_transcript' };
-    const text = readPiUserContentText(record.content);
-    const raw = text ? canonicalRaw({ role: 'user', content: { type: 'text', text } }) : null;
-    return raw
-      ? { kind: 'item', items: [buildItem(baseId, raw)] }
-      : { kind: 'unsupported' };
-  }
-
-  if (entry.type === 'branch_summary') {
-    const summary = readPiBlockText(record, 'summary');
-    const fromId = readOptionalString(record.fromId);
-    // Pi uses this checkpoint to rebuild model context after switching branches;
-    // its prose is not an assistant reply.
-    return summary && fromId
-      ? { kind: 'known_non_transcript' }
-      : { kind: 'unsupported' };
-  }
-  if (entry.type === 'compaction') {
-    const summary = readPiBlockText(record, 'summary');
-    const firstKeptEntryId = readOptionalString(record.firstKeptEntryId);
-    const tokensBefore = record.tokensBefore;
-    if (
-      !summary
-      || !firstKeptEntryId
-      || typeof tokensBefore !== 'number'
-      || !Number.isFinite(tokensBefore)
-      || tokensBefore < 0
-    ) return { kind: 'unsupported' };
-    const raw = agentAcpRaw({
-      type: 'context-compaction',
-      phase: 'completed',
-      lifecycleId: `pi:${remoteSessionId}:${entry.id}`,
-      trigger: 'unknown',
-      source: 'runtime',
-      tokenCountBefore: tokensBefore,
-    });
-    return raw
-      ? { kind: 'item', items: [buildItem(baseId, raw)] }
-      : { kind: 'unsupported' };
-  }
-  return isKnownNonTranscriptEntry(entry, record)
-    ? { kind: 'known_non_transcript' }
-    : { kind: 'unsupported' };
-}
-
 type PiTranscriptBranchProjection = Readonly<{
   items: readonly AgentExternalSessionTranscriptItem[];
   knownNonTranscriptPositions: readonly number[];
@@ -1590,7 +1182,7 @@ function projectBranch(
         createdAtMs: isRecord(scanned.value) ? parseTimestampMs(scanned.value.timestamp) ?? 0 : 0 }));
       continue;
     }
-    const projected = projectEntry(remoteSessionId, entry);
+    const projected = projectPiV3SessionEntry({ agentId: 'pi', agentName: 'Pi' }, remoteSessionId, entry);
     if (projected.kind === 'item') {
       items.push(...projected.items);
     } else if (projected.kind === 'known_non_transcript') {

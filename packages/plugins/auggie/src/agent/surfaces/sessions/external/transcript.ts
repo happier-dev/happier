@@ -1,13 +1,31 @@
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, projectPiV3SessionEntry } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { record, type AuggieSession } from './source.js';
 
 export type AuggieProjection = Readonly<{ items: readonly AgentExternalSessionTranscriptItem[]; unsupportedIds: ReadonlySet<string>; partial: boolean; cwd?: string }>;
 export type AuggieMetadata = Readonly<{ messageCount: number; partial: boolean; cwd?: string }>;
 
+function projectAuggieJournal(session: AuggieSession, journal: NonNullable<AuggieSession['journal']>, signal: AbortSignal): AuggieProjection {
+  const items: AgentExternalSessionTranscriptItem[] = [];
+  const unsupportedIds = new Set<string>();
+  for (const entry of journal.entries) {
+    signal.throwIfAborted();
+    const projected = projectPiV3SessionEntry({ agentId: 'auggie', agentName: 'Auggie' }, session.id, entry);
+    if (projected.kind === 'item') items.push(...projected.items);
+    if (projected.kind === 'unsupported') {
+      const id = `auggie:${session.id}:${entry.id}:unsupported`;
+      unsupportedIds.add(id);
+      items.push(createExternalSessionUnsupportedTranscriptItem({ agentId: 'auggie', id, localId: id,
+        createdAtMs: entry.timestampMs ?? session.createdAtMs }));
+    }
+  }
+  return { items, unsupportedIds, partial: journal.partial || unsupportedIds.size > 0, ...(journal.cwd ? { cwd: journal.cwd } : {}) };
+}
+
 /** The persisted history is already the vendor's active snapshot. Never merge
  * backups or summarizations back into it; every read reconstructs this snapshot. */
 export function projectAuggieTranscript(session: AuggieSession, signal: AbortSignal): AuggieProjection {
+  if (session.journal) return projectAuggieJournal(session, session.journal, signal);
   const items: AgentExternalSessionTranscriptItem[] = []; let partial = false; let cwd: string | undefined;
   const ids = new Set<string>();
   const unsupportedIds = new Set<string>();
@@ -81,6 +99,10 @@ export function projectAuggieTranscript(session: AuggieSession, signal: AbortSig
 /** Lightweight metadata-only pass for listCandidates (!content mode).
  * Computes exact cwd, messageCount and partial without allocating ACP items or joining text strings. */
 export function extractAuggieMetadata(session: AuggieSession, signal: AbortSignal): AuggieMetadata {
+  if (session.journal) {
+    const { items, partial, cwd } = projectAuggieJournal(session, session.journal, signal);
+    return { messageCount: items.length, partial, ...(cwd ? { cwd } : {}) };
+  }
   let messageCount = 0; let partial = false; let cwd: string | undefined;
   const ids = new Set<string>();
   const addUnsupported = () => { partial = true; messageCount += 1; };

@@ -3,7 +3,7 @@ import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidates
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent,
   type ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { AuggieSourceError, auggieStampKey, decode, encode, fingerprint, readSessionStamp,
-  readSessionWithStamp, record, sessionIds, type AuggieFileStamp, type AuggieSession, type AuggieStore } from './source.js';
+  readSessionWithStamp, record, listAuggieSessionFiles, type AuggieFileStamp, type AuggieSession, type AuggieStore } from './source.js';
 import { auggieSearchText, extractAuggieMetadata, projectAuggieTranscript } from './transcript.js';
 
 const CONCURRENCY_LIMIT = 16;
@@ -35,7 +35,8 @@ function parseScan(cursor: string, base: Pick<Scan, 'source' | 'query' | 'target
 export async function listAuggieCandidates(store: AuggieStore, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
   const base = { source: fingerprint(store.root), query: request.searchTerm ?? '', target: request.searchTarget ?? 'metadata', threads: request.includeThreads === true };
   const scan: Scan = request.cursor ? parseScan(request.cursor, base) : { ...base, after: '', partial: false };
-  const allIds = await sessionIds(store, request.signal);
+  const { sources } = await listAuggieSessionFiles(store, request.signal);
+  const allIds = [...sources.keys()].sort();
   const candidates: AgentExternalSessionCandidate[] = [];
   if (scan.pending && !allIds.includes(scan.pending.id)) throw new AuggieSourceError('source_invalid');
   const deadlineAtMs = request.scanDeadlineAtMs ?? request.deadlineAtMs;
@@ -64,7 +65,8 @@ export async function listAuggieCandidates(store: AuggieStore, request: AgentExt
     const batchIds = remainingIds.slice(batchStart, batchStart + batchLimit);
     const loaded = await mapWithConcurrency<string, ReadOutcome>(batchIds, batchLimit, async id => {
       try {
-        const { session, stamp } = await readSessionWithStamp(store, id, request.signal);
+        const file = await readSessionStamp(store, id, request.signal, sources.get(id));
+        const { session, stamp } = await readSessionWithStamp(store, id, request.signal, request.maxSerializedBytes, file);
         return { kind: 'ok', session, stamp };
       } catch (error) {
         if (error instanceof AuggieSourceError && error.code === 'unsupported') return { kind: 'unsupported' };
@@ -112,7 +114,7 @@ export async function listAuggieCandidates(store: AuggieStore, request: AgentExt
             },
           });
           // Verify file did not mutate during search via O(1) lstat instead of 2nd full readFile + SHA-256!
-          const afterCheck = await readSessionStamp(store, id);
+          const afterCheck = await readSessionStamp(store, id, request.signal, sources.get(id));
           if (auggieStampKey(afterCheck.stamp) !== revision) throw new AuggieSourceError('source_invalid');
           scan.partial ||= result.partial || projection.partial;
           if (!result.match) { scan.after = id; delete scan.pending; continue; }

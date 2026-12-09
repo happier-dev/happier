@@ -41,3 +41,12 @@ export { readJsonlSessionLastActivityMs } from '../fileStores/boundedJsonlScanne
 export { scanJsonlSessionFile } from '../fileStores/boundedJsonlScanner.js';
 export { sessionFileNameMatchesSessionId } from '../fileStores/sessionFileNameCodec.js';
 export { scanJsonlTranscriptWindow } from '../fileStores/transcriptWindow.js';
+export {
+  foldPiV3SessionTree,
+  isPiV3SessionFileRecord,
+  isPiV3SessionJsonValue,
+  projectPiV3SessionEntry,
+  readPiV3TreeEntry,
+  type PiV3SessionTreeEntry,
+  type PiV3SessionTreeFold,
+} from '../fileStores/piV3Session.js';

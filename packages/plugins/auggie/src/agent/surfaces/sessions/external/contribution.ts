@@ -1,10 +1,9 @@
-import { join } from 'node:path';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult,
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
-import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listAuggieCandidates } from './candidates.js';
-import { AuggieSourceError, decode, encode, fingerprint, readSession, readSessionStamp,
-  readSessionWithStamp, record, resolveAuggieStore, sessionIds, type AuggieFileStamp } from './source.js';
+import { AuggieSourceError, decode, encode, fingerprint, listAuggieSessionFiles, readSessionStamp,
+  readSessionWithStamp, record, resolveAuggieStore, type AuggieFileStamp } from './source.js';
 import { projectAuggieTranscript } from './transcript.js';
 
 async function guarded<T>(request: AgentExternalSessionsInvocationBounds, work: () => Promise<T>): Promise<AgentExternalSessionsResult<T>> {
@@ -61,50 +60,20 @@ function parseFrontier(raw: string, sourceHash: string, session: string): Fronti
   };
 }
 
-function fits(value: unknown, bytes: number | undefined) {
-  return isAgentExternalSessionsResultWithinByteBudget({ ok: true, value }, bytes);
-}
-
-/** O(P) per-item byte sizing replacing O(P*N) shrink fingerprint loops. */
-function selectItemsWithinByteBudget(
-  windowItems: readonly AgentExternalSessionTranscriptItem[],
-  fromEnd: boolean,
-  emptyEnvelopeBytes: number,
-  maxSerializedBytes: number | undefined,
-): number {
-  if (maxSerializedBytes === undefined || windowItems.length === 0) return windowItems.length;
-  let used = emptyEnvelopeBytes;
-  let count = 0;
-  if (fromEnd) {
-    for (let i = windowItems.length - 1; i >= 0; i -= 1) {
-      const itemBytes = Buffer.byteLength(JSON.stringify(windowItems[i]), 'utf8') + (count > 0 ? 1 : 0);
-      if (used + itemBytes > maxSerializedBytes) break;
-      used += itemBytes;
-      count += 1;
-    }
-  } else {
-    for (let i = 0; i < windowItems.length; i += 1) {
-      const itemBytes = Buffer.byteLength(JSON.stringify(windowItems[i]), 'utf8') + (count > 0 ? 1 : 0);
-      if (used + itemBytes > maxSerializedBytes) break;
-      used += itemBytes;
-      count += 1;
-    }
-  }
-  return count;
-}
-
 export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv = process.env): AgentExternalSessionsContribution {
   const identity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => guarded(request, async () => {
-    const store = await resolveAuggieStore(request.source, env); await readSession(store, request.remoteSessionId, request.signal);
+    const store = await resolveAuggieStore(request.source, env);
+    await readSessionWithStamp(store, request.remoteSessionId, request.signal, request.maxSerializedBytes ?? 0);
     return { source: store.source, remoteSessionId: request.remoteSessionId, linkData: {} };
   });
   return {
     resolveSource: request => guarded(request, async () => {
       const store = await resolveAuggieStore(request.source, env);
       if (request.includeAccountingSource === false) return { source: store.source };
-      const files = (await sessionIds(store, request.signal)).map(id => join(store.sessions, `${id}.json`));
+      const { sources, directories } = await listAuggieSessionFiles(store, request.signal);
+      const files = [...sources.values()];
       return { source: store.source, accountingSource: { rootPath: store.root, rootField: 'augmentHome', resourceKey: `auggie-native:${fingerprint(store.root)}`,
-        changeObservation: 'watch_file_changes' as const, watchFileChanges: { files: files.length ? files : [store.sessions], topologyDirectories: [store.sessions] } } };
+        changeObservation: 'watch_file_changes' as const, watchFileChanges: { files: files.length ? files : directories, topologyDirectories: directories } } };
     }),
     listCandidates: request => guarded(request, async () => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new AuggieSourceError('invalid_request');
@@ -116,7 +85,7 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new AuggieSourceError('invalid_request');
       const store = await resolveAuggieStore(request.source, env);
       const sourceHash = fingerprint(store.root);
-      const { session, stamp } = await readSessionWithStamp(store, request.remoteSessionId, request.signal);
+      const { session, stamp } = await readSessionWithStamp(store, request.remoteSessionId, request.signal, request.maxSerializedBytes);
       const projection = projectAuggieTranscript(session, request.signal);
       const items = projection.items;
       const previous = request.cursor ? parseFrontier(request.cursor, sourceHash, session.id) : null;
@@ -124,27 +93,20 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
         throw new AuggieSourceError('source_invalid');
       }
       const older = request.direction === 'older';
-      let start: number; let end: number;
-      if (older) { end = previous?.count ?? items.length; start = Math.max(0, end - request.maxItems); }
-      else { start = previous?.count ?? 0; end = Math.min(items.length, start + request.maxItems); }
+      const edge = previous?.count ?? (older ? items.length : 0);
+      const start = older ? Math.max(0, edge - request.maxItems) : edge;
+      const end = older ? edge : Math.min(items.length, edge + request.maxItems);
 
       const diagnostics = projection.partial ? [{ code: 'unsupported_record', severity: 'required' as const, count: 1, positions: [] }] : undefined;
 
-      // O(P) byte-budget sizing before computing final frontier hashes
-      if (request.maxSerializedBytes !== undefined && end > start) {
+      const sizeHint = request.maxSerializedBytes === undefined ? undefined : (() => {
         const probeCursor = encode(frontier(sourceHash, session.id, items, end, stamp, projection.partial, end === items.length, sourceHash));
         const emptyBytes = Buffer.byteLength(JSON.stringify({
           ok: true,
           value: { items: [], hasMore: true, nextCursor: probeCursor, tailCursor: probeCursor, ...(diagnostics ? { diagnostics } : {}) },
         }), 'utf8');
-        const windowItems = items.slice(start, end);
-        const fitCount = selectItemsWithinByteBudget(windowItems, older, emptyBytes, request.maxSerializedBytes);
-        if (fitCount < windowItems.length) {
-          const keep = Math.max(1, fitCount);
-          if (older) start = end - keep;
-          else end = start + keep;
-        }
-      }
+        return { emptyEnvelopeBytes: emptyBytes, itemAt: (index: number) => items[index] };
+      })();
 
       const build = (s: number, e: number): AgentExternalSessionsTranscriptPage => {
         const more = older ? s > 0 : e < items.length;
@@ -160,12 +122,10 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
         };
       };
 
-      while (true) {
-        const page = build(start, end);
-        if (fits(page, request.maxSerializedBytes)) return page;
-        if (end - start <= 1) throw new AuggieSourceError('agent_error');
-        if (older) start += 1; else end -= 1;
-      }
+      const page = await fitAgentExternalSessionsTranscriptPage({ start, end, direction: request.direction,
+        maxSerializedBytes: request.maxSerializedBytes, sizeHint, build });
+      if (!page) throw new AuggieSourceError('agent_error');
+      return page;
     }),
 
     readAfterTranscript: request => guarded(request, async () => {
@@ -174,13 +134,14 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
       const sourceHash = fingerprint(store.root);
 
       // 1. O(1) lstat + symlink confinement check BEFORE any readFile!
-      let currentStamp: AuggieFileStamp;
+      let located: Awaited<ReturnType<typeof readSessionStamp>>;
       try {
-        currentStamp = (await readSessionStamp(store, request.remoteSessionId)).stamp;
+        located = await readSessionStamp(store, request.remoteSessionId, request.signal);
       } catch (error) {
         if (record(error) && error.code === 'ENOENT') return { outcome: 'source_unavailable' as const };
         throw error;
       }
+      const { stamp: currentStamp } = located;
       const previous = parseFrontier(request.cursor, sourceHash, request.remoteSessionId);
       if (!previous) return { outcome: 'gap_or_cursor_expired' as const };
 
@@ -198,7 +159,7 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
       let session;
       let stamp: AuggieFileStamp;
       try {
-        const loaded = await readSessionWithStamp(store, request.remoteSessionId, request.signal);
+        const loaded = await readSessionWithStamp(store, request.remoteSessionId, request.signal, request.maxSerializedBytes, located);
         session = loaded.session;
         stamp = loaded.stamp;
       } catch (error) {
@@ -217,19 +178,16 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
 
       const boundary = fingerprint([store.root, session.id]);
       const diagnostics = projection.partial ? [{ code: 'unsupported_record', severity: 'required' as const, count: 1, positions: [] }] : undefined;
-      let end = Math.min(items.length, previous.count + request.maxItems);
+      const end = Math.min(items.length, previous.count + request.maxItems);
 
-      // O(P) byte-budget sizing before computing final frontier hash
-      if (request.maxSerializedBytes !== undefined && end > previous.count) {
+      const sizeHint = request.maxSerializedBytes === undefined ? undefined : (() => {
         const probeCursor = encode(frontier(sourceHash, session.id, items, end, stamp, projection.partial, end === items.length, sourceHash));
         const emptyBytes = Buffer.byteLength(JSON.stringify({
           ok: true,
           value: { outcome: 'advanced' as const, items: [], nextCursor: probeCursor, boundary, hasMore: true, ...(diagnostics ? { diagnostics } : {}) },
         }), 'utf8');
-        const windowItems = items.slice(previous.count, end);
-        const fitCount = selectItemsWithinByteBudget(windowItems, false, emptyBytes, request.maxSerializedBytes);
-        end = previous.count + Math.max(1, Math.min(windowItems.length, fitCount));
-      }
+        return { emptyEnvelopeBytes: emptyBytes, itemAt: (index: number) => items[index] };
+      })();
 
       const build = (e: number) => ({
         outcome: 'advanced' as const,
@@ -240,12 +198,10 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
         ...(diagnostics ? { diagnostics } : {}),
       });
 
-      while (true) {
-        const res = build(end);
-        if (fits(res, request.maxSerializedBytes)) return res;
-        if (end - previous.count <= 1) throw new AuggieSourceError('agent_error');
-        end -= 1;
-      }
+      const result = await fitAgentExternalSessionsTranscriptPage({ start: previous.count, end, direction: 'newer',
+        maxSerializedBytes: request.maxSerializedBytes, sizeHint, build: (_start, fittedEnd) => build(fittedEnd) });
+      if (!result) throw new AuggieSourceError('agent_error');
+      return result;
     }),
   };
 }

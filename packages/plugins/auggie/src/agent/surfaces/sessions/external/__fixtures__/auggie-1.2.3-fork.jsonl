@@ -1,0 +1,5 @@
+{"type":"session","version":3,"id":"3a3969af-ebdb-45be-a837-6554a77561af","timestamp":"2026-12-09T11:15:20.208Z","cwd":"/fixture/auggie-project","parentSession":"/fixture/auggie-project/source.jsonl"}
+{"type":"message","id":"041ec3ef","parentId":null,"timestamp":"2026-12-09T10:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"Auggie External Sessions native fixture"}],"timestamp":1796808600000}}
+{"type":"message","id":"041ec3fe","parentId":"041ec3ef","timestamp":"2026-12-09T10:00:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Retained from the native fork fixture"}],"timestamp":1796808601000,"api":"openai-completions","provider":"fixture","model":"fixture","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop"}}
+{"type":"thinking_level_change","id":"b94da3d0","parentId":"041ec3fe","timestamp":"2026-12-09T11:15:20.595Z","thinkingLevel":"off"}
+{"type":"session_info","id":"31389b56","parentId":"b94da3d0","timestamp":"2026-12-09T11:15:25.626Z","name":"Native Auggie fixture"}

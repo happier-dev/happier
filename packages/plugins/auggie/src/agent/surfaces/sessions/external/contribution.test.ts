@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { AgentExternalSessionTranscriptRawRecordSchema, type AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -141,5 +141,41 @@ describe('Auggie 0.36.0 native snapshot reader', () => {
     const older = await c.pageTranscript({ ...i, source, remoteSessionId: 'native-session', direction: 'older', maxItems: 2, cursor: page.value.nextCursor });
     if (!older.ok) throw new Error(older.code);
     expect(older.value.items.map(item => item.id)).not.toEqual(page.value.items.map(item => item.id));
+  });
+});
+
+describe('Auggie 1.2.3 fork journal', () => {
+  // The installed CLI wrote the fork from two controlled history rows and then
+  // appended the rename when reopened with --session. Only the fixture path was redacted.
+  it('browses and links a native fork alongside legacy history and keeps its frontier across a native append', async () => {
+    const { contribution, invocation, source, directory } = await setup();
+    const remoteSessionId = '3a3969af-ebdb-45be-a837-6554a77561af';
+    const journalDirectory = join(dirname(directory), 'sessions-v2', '--fixture-auggie-project--');
+    await mkdir(journalDirectory, { recursive: true });
+    const journal = join(journalDirectory, `${remoteSessionId}.jsonl`);
+    await writeFile(journal, await readFile(new URL('./__fixtures__/auggie-1.2.3-fork.jsonl', import.meta.url)));
+    expect(await contribution.listCandidates({ ...invocation, source, maxItems: 10 })).toMatchObject({
+      ok: true, value: { candidates: [
+        { remoteSessionId, title: 'Native Auggie fixture', cwd: '/fixture/auggie-project', messageCount: 2 },
+        { remoteSessionId: 'native-session' },
+      ] },
+    });
+    expect(await contribution.resolveLinkIdentity({ ...invocation, source, remoteSessionId })).toMatchObject({
+      ok: true, value: { remoteSessionId },
+    });
+    const page = await contribution.pageTranscript({ ...invocation, source, remoteSessionId, direction: 'older', maxItems: 10 });
+    expect(page).toMatchObject({ ok: true, value: { items: [
+      { raw: { role: 'user', content: { text: 'Auggie External Sessions native fixture' } } },
+      { raw: { role: 'agent', content: { data: { message: 'Retained from the native fork fixture' } } } },
+    ] } });
+    if (!page.ok || !page.value.tailCursor) throw new Error('Expected native Auggie tail');
+    expect(page.value).not.toHaveProperty('diagnostics');
+    await appendFile(journal, await readFile(new URL('./__fixtures__/auggie-1.2.3-rename.jsonl', import.meta.url)));
+    expect(await contribution.readAfterTranscript({
+      ...invocation, source, remoteSessionId, cursor: page.value.tailCursor, maxItems: 10,
+    })).toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+    expect(await contribution.listCandidates({ ...invocation, source, maxItems: 10, searchTerm: 'Resumed Auggie fixture' })).toMatchObject({
+      ok: true, value: { candidates: [{ remoteSessionId, title: 'Resumed Auggie fixture', messageCount: 2 }] },
+    });
   });
 });

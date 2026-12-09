@@ -4149,6 +4149,12 @@ Managed Connected Account materialization likewise retains its original typed
 failure if rollback fails. The daemon file log records rollback failures
 separately using sanitized diagnostic fields.
 
+The Auggie External Sessions contribution reads the native 1.2.3 `sessions-v2`
+journals and the earlier local JSON store. Auggie and Pi use the SDK's v3 journal
+tree fold and transcript projection. Auggie owns its file layout, native session
+identity, and title mapping. A journal rename updates the candidate title
+without adding a transcript message.
+
 In 0.3 development, a model-scoped failure (`quotaScope: model`) stays a model
 problem, including model availability, plan restrictions and model usage limits.
 Connected Services recovery does not mark an account as needing attention,
