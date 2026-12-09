@@ -36,7 +36,7 @@ import type { RpcHandler } from '../../../../../cli/src/api/rpc/types';
 import { buildPluginMountedActionsProjectionV2, buildResourcesById } from '../../../../../cli/src/plugins/projection/registry/projection/v2';
 import { readInstalledPluginCatalog } from '../../../../../cli/src/plugins/projection/catalog/installed';
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { defineAnalyticsViewsPlugin } from '../../../../../../packages/plugins/analytics-views/src/defineAnalyticsViewsPlugin';
+import { manifest as analyticsViewsManifest } from '../../../../../../packages/plugins/analytics-views/src/manifest';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEW_DOCUMENT_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -67,9 +67,7 @@ it.each([
     const analytics = target === 'workBoard';
     const pluginId = analytics ? ANALYTICS_VIEWS_PLUGIN_ID : 'acme.widget-run-on';
     const artifactId = 'fa23cbbb-40a9-4c55-8189-3acdb9a03f4e';
-    const viewManifest = analytics ? PluginPortableReleaseManifestV1Schema.parse(defineAnalyticsViewsPlugin({
-        pluginId: 'acme.query-source', localId: 'read',
-    }).manifest) : null;
+    const viewManifest = analytics ? PluginPortableReleaseManifestV1Schema.parse(analyticsViewsManifest) : null;
     if (viewManifest) installBundledPluginUiDeclarationsForTest([{
         pluginId, pluginVersion: viewManifest.version, displayName: 'Analytics Views',
         packageName: '@happier-dev/plugins-analytics-views', normalizedManifest: viewManifest,
@@ -107,8 +105,8 @@ it.each([
         }).point(),
     } }).manifest.contributes : {};
     const widgetPlugin = (version = viewManifest?.version ?? '1.0.0') => ({ manifest: createPluginManifestV2Fixture({ id: pluginId, version, contributes: { ...pointDeclarations,
-            ...(viewManifest ? { ui: viewManifest.contributes.ui } : {}),
-            actions: [{ id: 'list', title: 'List entries', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' } }],
+            ...(viewManifest ? { ui: viewManifest.contributes.ui, inputTypes: viewManifest.contributes.inputTypes } : {}),
+            actions: [{ id: 'list', title: 'List entries', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', readOnly: true, execution: { target: 'daemon' } }],
             resources: viewManifest?.contributes.resources ?? [{ id: 'latest', source: 'dynamic', kind: 'config',
                 scope: 'global', contentType: 'text/plain' }],
         } }), files: { 'daemon.mjs': analytics
