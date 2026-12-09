@@ -798,7 +798,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         const body = request.body;
         if ('restrictedEnrollment' in body) {
             reply.header('Cache-Control', 'no-store');
-            const { correlation, restrictedEnrollment } = body;
+            const { restrictedEnrollment, ...correlation } = body;
             const conduct = async (tx: Tx) => {
                 const proof = await requireManagedOperationRequest(request, correlation, [MANAGED_ACQUIRE_ACTION_ID_V1], { snapshot: tx });
                 if (request.externalActionExecutionAuthorized !== true || proof.requestAuthority !== 'creation'

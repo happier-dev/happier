@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { ManagedEnrollmentCorrelationV1Schema } from './managed/actionsV1.js';
+import { ManagedEnrollmentCorrelationV1Schema, ManagedEnrollmentFullCorrelationV1Schema } from './managed/actionsV1.js';
 import { AccountArmedWorkflowGrantV1Schema, MachineAutomationRunSecretGrantV1Schema } from '../automations/automationApiV3.js';
 import { HostedRestrictedRunGrantOriginV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollment.js';
@@ -69,13 +69,16 @@ export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() 
 export type ManagedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedRestrictedEnrollmentRegistrationV1Schema>;
 
 /** A signed controller requests the arm, then submits its binding/proof for scoped credential issuance. */
-export const ManagedRestrictedEnrollmentActionV1Schema = lazyZodSchema(() => z.strictObject({
-  correlation: ManagedEnrollmentCorrelationV1Schema,
-  restrictedEnrollment: z.union([
+export const ManagedRestrictedEnrollmentActionV1Schema = lazyZodSchema(() => {
+  const operation = { restrictedEnrollment: z.union([
     z.strictObject({ kind: z.literal('prepare') }),
     z.strictObject({ kind: z.literal('issue'), ...RestrictedRunEnrollmentBindingV1Schema.shape }),
-  ]),
-}));
+  ]) };
+  return z.union([
+    z.strictObject({ ...ManagedEnrollmentFullCorrelationV1Schema.shape, ...operation }),
+    z.strictObject({ ...z.omit(ManagedEnrollmentFullCorrelationV1Schema, { resource: true }).shape, ...operation }),
+  ]);
+});
 export const ManagedRestrictedEnrollmentContextV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('full') }),
   z.strictObject({

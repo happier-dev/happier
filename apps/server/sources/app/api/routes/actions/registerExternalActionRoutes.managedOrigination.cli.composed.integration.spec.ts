@@ -2221,6 +2221,19 @@ describe('ordinary Account managed Action origination', () => {
             expect(submitted.statusCode, submitted.body).toBe(200);
             expect(submitted.json()).toMatchObject({ submitted: true, machine: { allocation: 'may-exist' } });
 
+            if (actionId === 'machines.managed.acquire' && placement === 'machine') {
+                const path = '/v1/machines/managed/controller/enrollment-context';
+                const request = { ...correlation, restrictedEnrollment: { kind: 'prepare' } };
+                const unbound = await post(path, request);
+                // The signed envelope reaches the enrollment owner, which refuses a resource
+                // that has yet to bind. Changing the allocation fails signed admission earlier.
+                expect(unbound.statusCode, unbound.body).toBe(409);
+                expect(unbound.json()).toEqual({ code: 'resource_mismatch' });
+                expect(unbound.headers['cache-control']).toBe('no-store');
+                const foreign = await post(path, { ...request, managedId: crypto.randomUUID() });
+                expect(foreign.statusCode, foreign.body).toBe(401);
+            }
+
             // Retire actual source custody after native submission, not a mock
             // of auth/currentness. The original installation remains valid.
             source.discovery.visible = false;
