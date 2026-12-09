@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createCoalescedScheduler, type CoalescedScheduler } from '@happier-dev/plugin-sdk/async';
 
 import { useMachineServiceResource, type MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -37,9 +38,34 @@ type Read = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
   selection: { now: number; windowMs: number; filters: readonly ProductFilter[] };
 }>;
 
+function useProductAnalyticsRead(
+  refreshKey: number | null | undefined,
+  read: (lastEventAt: number | null, signal: AbortSignal) => Promise<void>,
+) {
+  const scheduler = React.useRef<CoalescedScheduler | null>(null);
+  const latest = React.useRef<number | null>(null);
+  const active = refreshKey !== undefined;
+  React.useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const current = createCoalescedScheduler({ drain: () => read(latest.current, controller.signal) });
+    scheduler.current = current;
+    return () => {
+      scheduler.current = null;
+      current.dispose();
+      controller.abort();
+    };
+  }, [active, read]);
+  React.useEffect(() => {
+    if (refreshKey === undefined) return;
+    latest.current = refreshKey;
+    scheduler.current?.trigger();
+  }, [read, refreshKey]);
+}
+
 /**
- * The Environment's Telemetry → Product tab: one read of the analytics Actions per window, filter or collector push
- * (`refreshKey`), the last read kept on screen while the next one runs, and the canonical view over it.
+ * The Environment's Telemetry → Product tab keeps the last read on screen while the next one runs.
+ * Collector pushes during a read request one follow-up with the latest sample.
  */
 export function ProductAnalyticsTab(
   props: Readonly<{
@@ -80,9 +106,9 @@ export function ProductAnalyticsTab(
   const [retentionAttempt, setRetentionAttempt] = React.useState(0);
   const [liveOpen, setLiveOpen] = React.useState(false);
   const windowMs = props.window.ms;
-  const selection = React.useMemo(() => active && refreshKey !== undefined
-    ? { now: Date.now(), windowMs, filters } : null,
-  [active, attempt, collectorReadiness, filters, reads, refreshKey, windowMs]);
+  const selection = React.useMemo(() => ({ windowMs, filters, attempt, collectorReadiness }),
+    [windowMs, filters, attempt, collectorReadiness]);
+  const presentedRefreshKey = active ? refreshKey : undefined;
   const liveReference = React.useMemo(() => reads.analyticsLiveReference(), [reads]);
   const live = useMachineServiceResource({
     accountLifetime: props.lifetime ?? null,
@@ -108,42 +134,29 @@ export function ProductAnalyticsTab(
     );
     return () => controller.abort();
   }, [reads, active, servingDeploymentId, attempt]);
-  React.useEffect(() => {
-    if (!selection || refreshKey === undefined) return;
-    const controller = new AbortController();
-    readProductAnalytics(reads, {
-      ...selection,
-      lastEventAt: refreshKey,
-      collectorReadiness,
-      signal: controller.signal,
-    }).then(
-      (next) => {
-        if (controller.signal.aborted) return;
-        setRead({ ...next, selection });
-        setFailure(null);
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted)
-          setFailure({ code: telemetryCaptureFailure(error).code });
-      },
-    );
-    return () => controller.abort();
-  }, [reads, selection, collectorReadiness, refreshKey]);
-  React.useEffect(() => {
-    if (!selection) return;
-    const controller = new AbortController();
-    readProductFunnel(reads, selection, funnelId, controller.signal).then(
-      (next) => {
-        if (controller.signal.aborted) return;
-        setFunnel(next);
-        setFunnelFailure(null);
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) setFunnelFailure({ code: telemetryCaptureFailure(error).code });
-      },
-    );
-    return () => controller.abort();
-  }, [reads, selection, funnelAttempt, funnelId]);
+  useProductAnalyticsRead(presentedRefreshKey, React.useCallback(async (lastEventAt, signal) => {
+    const query = { now: Date.now(), windowMs: selection.windowMs, filters: selection.filters };
+    try {
+      const next = await readProductAnalytics(reads, {
+        ...query, lastEventAt, collectorReadiness: selection.collectorReadiness, signal,
+      });
+      if (signal.aborted) return;
+      setRead({ ...next, selection: query });
+      setFailure(null);
+    } catch (error) {
+      if (!signal.aborted) setFailure({ code: telemetryCaptureFailure(error).code });
+    }
+  }, [reads, selection]));
+  useProductAnalyticsRead(presentedRefreshKey, React.useCallback(async (_lastEventAt, signal) => {
+    try {
+      const next = await readProductFunnel(reads, { ...selection, now: Date.now() }, funnelId, signal);
+      if (signal.aborted) return;
+      setFunnel(next);
+      setFunnelFailure(null);
+    } catch (error) {
+      if (!signal.aborted) setFunnelFailure({ code: telemetryCaptureFailure(error).code });
+    }
+  }, [reads, selection, funnelAttempt, funnelId]));
   // Retention reads only once the Environment is receiving: beside the page's reads when the collector already pushed
   // an event, otherwise after the first read finds one. Onboarding and redeploy states read none.
   // 30-day daily cohorts do not change on every incoming event millisecond; bucket by UTC day instead.

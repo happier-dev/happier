@@ -120,7 +120,10 @@ async function layOutTrend(screen: Awaited<ReturnType<typeof renderScreen>>, tes
 type NamedFunnel = { id: string; name: string; steps: { event: string; propertyFilter?: { key: string; value: string } }[] };
 
 /** The collector's Actions as one Environment answers them: named funnels, a receipt, and retention. */
-function productReads(options: Readonly<{ retentionFailsWhenFiltered?: boolean }> = {}) {
+function productReads(options: Readonly<{
+  retentionFailsWhenFiltered?: boolean;
+  beforeRead?: (actionId: string) => Promise<void>;
+}> = {}) {
   const calls: { actionId: string; input: unknown }[] = [];
   let revision = 3;
   let funnels: NamedFunnel[] = [
@@ -130,6 +133,7 @@ function productReads(options: Readonly<{ retentionFailsWhenFiltered?: boolean }
   const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
   const reads = createTelemetryCaptureReads(async ({ actionId, input }) => {
     calls.push({ actionId, input });
+    await options.beforeRead?.(actionId);
     if (actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1) {
       return { totalEvents: 4, uniqueActors: 2, buckets: [{ at: PRODUCT_ANALYTICS_NOW - 3_600_000, events: 4, uniqueActors: 2 }] };
     }
@@ -179,17 +183,47 @@ function productReads(options: Readonly<{ retentionFailsWhenFiltered?: boolean }
   return { reads, calls, funnels: () => funnels };
 }
 
-function productTab(reads: ReturnType<typeof productReads>['reads']) {
+function productTab(reads: ReturnType<typeof productReads>['reads'], refreshKey: number | null = null) {
   return (
     <AppPresentationPlatformProvider><ModalProvider><CoreCollectionScope>
       <ProductAnalyticsTab reads={reads} active environmentName="production" collectorName="collector"
-        window={{ label: '24 h', ms: 86_400_000 }} refreshKey={null} collectorReadiness={null}
+        window={{ label: '24 h', ms: 86_400_000 }} refreshKey={refreshKey} collectorReadiness={null}
         endpoint={ENDPOINT} canEditFunnel />
     </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
   );
 }
 
 describe('ProductAnalyticsView', () => {
+  it('lets in-flight Product queries finish and rejoins the most recent event push once', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const productActionIds = new Set<string>([
+      database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
+      database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1,
+      database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+    ]);
+    const { reads, calls } = productReads({
+      beforeRead: (actionId) => productActionIds.has(actionId) ? pending : Promise.resolve(),
+    });
+    const requests = () => calls.filter(({ actionId }) => productActionIds.has(actionId));
+    const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+    try {
+      expect(requests()).toHaveLength(6);
+      for (const offset of [1, 2, 3, 4, 5]) {
+        await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + offset));
+      }
+      expect(requests()).toHaveLength(6);
+      await act(async () => { release(); });
+      await vi.waitFor(() => {
+        expect(requests().filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1)).toHaveLength(6);
+        expect(requests().filter(({ actionId }) => actionId === database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1)).toHaveLength(2);
+      });
+    } finally {
+      release();
+      await screen.unmount();
+    }
+  });
+
   it('reads only presented dimensions, displays a receipt, and compares that deploy on demand', async () => {
     const calls: { actionId: string; input: unknown }[] = [];
     let funnelRevision = 1;
