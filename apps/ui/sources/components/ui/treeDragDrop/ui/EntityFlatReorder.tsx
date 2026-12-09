@@ -14,10 +14,11 @@ import { t } from '@/text';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { createEntityDragGestureAdapter, ENTITY_DRAG_ACTIVATION_DISTANCE_PX } from '../entityDragGestureAdapter';
 import { ENTITY_DROP_UNCHANGED_CODES } from '../entityDropNoChange';
-import { useEntityDragDestinations, useEntityDragDropRuntime, useEntityDragDropSnapshot, useEntityDragSource, useEntityDragSourceState, useEntityDropTarget } from '../entityDragDropHooks';
+import { useEntityDragDestinations, useEntityDragDropRuntime, useEntityDragSource, useEntityDragSourceState, useEntityDropTarget } from '../entityDragDropHooks';
 import type { EntityDragDropRuntime, EntityDragCarry } from '../entityDragDropTypes';
 import { useTreeDropRegistry } from '../registry/useTreeDropRegistry';
 import { measureWindowBounds, readWindowBounds } from '../registry/measureWindowBounds';
+import { useDragSessionBoundsEpoch } from '../registry/useDragSessionWindowBounds';
 import type { WindowBounds, WindowPointer } from '../treeDragDropTypes';
 import { useTreeDropAutoscroll } from '../autoscroll/useTreeDropAutoscroll';
 import { entityFlatPositionAtIndex, resolveEntityFlatRowPosition, type EntityFlatAxis } from '../geometry/entityFlatListStrategy';
@@ -106,6 +107,11 @@ type FlatContext = Readonly<{
     runtime: EntityDragDropRuntime;
     binding: EntityFlatReorderBinding;
     itemsById: ReadonlyMap<string, EntityFlatReorderBinding['items'][number]>;
+    sourceIdToItemId: ReadonlyMap<string, string>;
+    acceptedKinds: readonly EntityDragKindV1[];
+    readCachedRowBounds(id: string): WindowBounds | null | undefined;
+    writeCachedRowBounds(id: string, bounds: WindowBounds | null): void;
+    invalidateRowBounds(id?: string): void;
     organizing: boolean;
     pointerInteraction: boolean;
     axis: EntityFlatAxis;
@@ -176,6 +182,31 @@ export function EntityFlatReorderList(props: Readonly<{
     const viewportBounds = React.useRef<WindowBounds | null>(null);
     const registry = useTreeDropRegistry(runtime.refresh);
     const [rowNodes] = React.useState(() => new Map<string, View>());
+    const readBoundsEpoch = useDragSessionBoundsEpoch(runtime);
+    const rowBoundsCache = React.useRef<{ epoch: number; byId: Map<string, WindowBounds | null> }>({ epoch: -1, byId: new Map() });
+    const readCachedRowBounds = React.useCallback((rowId: string): WindowBounds | null | undefined => {
+        const epoch = readBoundsEpoch();
+        if (epoch === null) return undefined;
+        if (rowBoundsCache.current.epoch !== epoch) {
+            rowBoundsCache.current.epoch = epoch;
+            rowBoundsCache.current.byId.clear();
+            return undefined;
+        }
+        return rowBoundsCache.current.byId.has(rowId) ? rowBoundsCache.current.byId.get(rowId) ?? null : undefined;
+    }, [readBoundsEpoch]);
+    const writeCachedRowBounds = React.useCallback((rowId: string, bounds: WindowBounds | null) => {
+        const epoch = readBoundsEpoch();
+        if (epoch === null) return;
+        if (rowBoundsCache.current.epoch !== epoch) {
+            rowBoundsCache.current.epoch = epoch;
+            rowBoundsCache.current.byId.clear();
+        }
+        rowBoundsCache.current.byId.set(rowId, bounds);
+    }, [readBoundsEpoch]);
+    const invalidateRowBounds = React.useCallback((rowId?: string) => {
+        if (rowId === undefined) rowBoundsCache.current.byId.clear();
+        else rowBoundsCache.current.byId.delete(rowId);
+    }, []);
     const [organizing, setOrganizing] = React.useState(props.alwaysOrganizing === true);
     const inheritedScroll = usePopoverScrollSourceRef();
     const scrollRef = props.scrollRef ?? inheritedScroll;
@@ -201,7 +232,8 @@ export function EntityFlatReorderList(props: Readonly<{
             if (typeof dom?.scrollHeight === 'number') contentHeight.value = dom.scrollHeight;
             else if (latest.current.scrollMetrics) contentHeight.value = latest.current.scrollMetrics.contentHeight.value;
             else if (typeof latest.current.contentHeightPx === 'number') contentHeight.value = latest.current.contentHeightPx;
-            runtime.refresh();
+            invalidateRowBounds();
+            if (runtime.getSnapshot().phase !== 'idle') runtime.refresh();
         })().finally(() => {
             if (pendingMeasure.current === task) pendingMeasure.current = null;
         });
@@ -329,18 +361,34 @@ export function EntityFlatReorderList(props: Readonly<{
     const landedItemId = landed?.itemId ?? null;
     const axis = props.axis ?? 'vertical';
     const itemsById = React.useMemo(() => new Map(props.binding.items.map(item => [item.id, item])), [props.binding.items]);
+    const sourceIdToItemId = React.useMemo(
+        () => new Map(props.binding.items.map(item => [rowSourceId({ id }, item.id), item.id])),
+        [id, props.binding.items],
+    );
+    const acceptedKinds = React.useMemo<readonly EntityDragKindV1[]>(
+        () => Object.freeze([props.binding.kind] as const),
+        [props.binding.kind],
+    );
     const context = React.useMemo(() => ({
-        id, runtime, binding: props.binding, itemsById, organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
+        id, runtime, binding: props.binding, itemsById, sourceIdToItemId, acceptedKinds,
+        readCachedRowBounds, writeCachedRowBounds, invalidateRowBounds,
+        organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
         readInternalScrollOffset: hasInternalViewport ? readInternalScrollOffset : null,
         readViewportBounds: hasInternalViewport ? readViewportBounds : null,
         measure, autoscroll, admittedMoves, landedItemId,
-    }), [id, runtime, props.binding, itemsById, organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
+    }), [id, runtime, props.binding, itemsById, sourceIdToItemId, acceptedKinds,
+        readCachedRowBounds, writeCachedRowBounds, invalidateRowBounds,
+        organizing, pointerInteraction, axis, registry, rowNodes, getBounds,
         hasInternalViewport, readInternalScrollOffset, readViewportBounds, measure, autoscroll, admittedMoves, landedItemId]);
-    const carriedSourceId = React.useSyncExternalStore(runtime.subscribe, () => {
+    const subscribeCarried = React.useCallback(
+        (listener: () => void) => (runtime.subscribePhase ?? runtime.subscribe)(listener),
+        [runtime],
+    );
+    const carriedSourceId = React.useSyncExternalStore(subscribeCarried, () => {
         const snapshot = runtime.getSnapshot();
         return snapshot.phase === 'carrying' || snapshot.phase === 'pending' ? snapshot.sourceId : null;
     }, () => null);
-    const carriedItemId = props.binding.items.find(item => rowSourceId(context, item.id) === carriedSourceId)?.id;
+    const carriedItemId = carriedSourceId ? sourceIdToItemId.get(carriedSourceId) : undefined;
     // Organize is for coarse pointers only; a virtualized child keeps it at the end of its scroll content.
     const canOrganize = props.alwaysOrganizing !== true && !pointerInteraction && props.binding.scope !== null && props.binding.items.length > 1;
     const organizeControl = canOrganize ? <RoundButton testID={`${props.testID}.organize`} size="small" display="secondary"
@@ -416,21 +464,32 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
         getItem: () => latest.current.binding.getItem(id), getBounds: () => getBounds(),
         describe: () => ({ title: latest.current.itemsById.get(id)?.title ?? '', announcementOwner: 'source' }) });
     const getBounds = () => {
+        const cached = latest.current.readCachedRowBounds(id);
+        if (cached !== undefined) return cached;
         const node = latest.current.rowNodes.get(id);
         const live = readWindowBounds(node);
-        if (live) return live;
+        if (live) {
+            latest.current.writeCachedRowBounds(id, live);
+            return live;
+        }
         const row = registry.getContentGeometry().rows.find(row => row.id === id);
-        if (!row) return null;
+        if (!row) {
+            latest.current.writeCachedRowBounds(id, null);
+            return null;
+        }
         const list = latest.current.getBounds();
-        return list ? {
+        const computed = list ? {
             x: list.x + row.bounds.x,
             y: list.y + row.bounds.y - (latest.current.readInternalScrollOffset?.() ?? 0),
             width: row.bounds.width,
             height: row.bounds.height,
         } : null;
+        latest.current.writeCachedRowBounds(id, computed);
+        return computed;
     };
     // The foreground list owns its row kind even where a smaller page target lies behind it.
-    useEntityDropTarget(runtime, { id: targetId, scope, acceptedKinds: [context.binding.kind], captureKinds: [context.binding.kind], isCurrent: current, getBounds,
+    useEntityDropTarget(runtime, { id: targetId, scope, acceptedKinds: context.acceptedKinds, captureKinds: context.acceptedKinds, isCurrent: current, getBounds,
+        measureBounds: async () => { latest.current.invalidateRowBounds(id); },
         containsPointer: pointer => {
             const viewport = latest.current.readViewportBounds?.();
             return !viewport || (pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width
@@ -441,10 +500,10 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
             const position = { anchorId: id, placement };
             return { destination: position, label: entityReorderPreview(position, latest.current.binding.items, latest.current.axis).verb };
         }),
-        resolve: ({ item, pointer, destination }) => {
+        resolve: ({ item, pointer, destination, hitBounds }) => {
             const source = latest.current.binding.getSourceId(item);
             if (!source || !entityDragScopesEqualV1(item.scope, scope)) return entityReorderRefused('reorder_scope_mismatch');
-            const bounds = getBounds();
+            const bounds = hitBounds ?? getBounds();
             let position: AnchoredListPositionV1 | null;
             if (pointer && bounds) {
                 position = resolveEntityFlatRowPosition(id, bounds, pointer, latest.current.axis, I18nManager.isRTL);
@@ -486,6 +545,7 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
     const rowNode = React.useRef<View>(null);
     const setRowNode = React.useCallback((node: View | null) => {
         rowNode.current = node;
+        latest.current.invalidateRowBounds(id);
         if (node) context.rowNodes.set(id, node);
         else context.rowNodes.delete(id);
     }, [context.rowNodes, id]);
@@ -608,6 +668,7 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
     const contents = typeof props.children === 'function' ? props.children({ renderHandle: showHandle ? handle : () => null, isDragging: reorderable && active.phase === 'carrying', moveBy })
         : <View style={{ flexDirection: 'row', alignItems: 'center' }}>{showHandle ? handle() : null}<View style={{ flex: 1 }}>{props.children}</View></View>;
     const body = <View ref={setRowNode} onLayout={(event: LayoutChangeEvent) => {
+        latest.current.invalidateRowBounds(id);
         // Recycler cells report layout relative to their own wrapper. Measure those in window space.
         if (!context.readInternalScrollOffset) {
             registry.registerRow({ id, containerId: context.id, parentId: null, depth: 0, kind: 'leaf', bounds: event.nativeEvent.layout });
@@ -669,28 +730,44 @@ function FlatRowIndicator(props: Readonly<{ runtime: EntityDragDropRuntime; targ
  * belongs to the carry: once the move is released (a chooser commit or a keyboard drop) the row itself waits
  * half-dimmed at its landing slot and the live region says so, so no key-hint card is drawn over its neighbours.
  */
-function FlatFeedback(props: Readonly<{ context: FlatContext; testID: string }>) {
-    const snapshot = useEntityDragDropSnapshot(props.context.runtime);
+const FlatStagedDock = React.memo(function FlatStagedDock(props: Readonly<{
+    outcome: NonNullable<ReturnType<typeof useEntityDropOutcome>>;
+    testID: string;
+}>) {
     const hints = useEntityStagedMoveHints();
-    const ours = props.context.binding.items.some(item => rowSourceId(props.context, item.id) === snapshot.sourceId);
-    const staged = ours && (snapshot.phase === 'carrying' || snapshot.phase === 'pending' && props.context.landedItemId !== null);
-    const outcome = useEntityDropOutcome(staged ? snapshot : null);
-    const keyboard = props.context.runtime.getPointer() === null;
-    const docked = outcome !== null && keyboard && snapshot.phase === 'carrying';
-    // A host footer (the Sections popover) takes the dock; without one it sits over the list's foot.
     const slot = React.useContext(StagedMoveDockSlotContext);
-    const outcomeKey = JSON.stringify(outcome);
+    const outcomeKey = JSON.stringify(props.outcome);
     React.useEffect(() => {
-        if (!slot || !docked || !outcome) return;
-        slot(<EntityStagedMoveDock testID={`${props.testID}.staged`} outcome={outcome} hints={hints} />);
+        if (!slot) return;
+        slot(<EntityStagedMoveDock testID={`${props.testID}.staged`} outcome={props.outcome} hints={hints} />);
         return () => slot(null);
         // `outcome` is rebuilt on every render; its content is the dependency.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [slot, docked, outcomeKey, hints, props.testID]);
+    }, [slot, outcomeKey, hints, props.testID]);
+    if (slot) return null;
+    return <View pointerEvents="none" style={ENTITY_STAGED_MOVE_DOCK_PLACEMENT}>
+        <EntityStagedMoveDock testID={`${props.testID}.staged`} outcome={props.outcome} hints={hints} />
+    </View>;
+});
+
+const FlatFeedback = React.memo(function FlatFeedback(props: Readonly<{ context: FlatContext; testID: string }>) {
+    const { runtime, sourceIdToItemId, landedItemId } = props.context;
+    const sourceMapRef = React.useRef(sourceIdToItemId);
+    sourceMapRef.current = sourceIdToItemId;
+    const subscribe = React.useCallback(
+        (listener: () => void) => (runtime.subscribeSnapshot ?? runtime.subscribe)(listener),
+        [runtime],
+    );
+    const ownSnapshot = React.useSyncExternalStore(subscribe, () => {
+        const current = runtime.getSnapshot();
+        return current.sourceId !== null && sourceMapRef.current.has(current.sourceId) ? current : null;
+    }, () => null);
+    const staged = ownSnapshot !== null && (ownSnapshot.phase === 'carrying' || (ownSnapshot.phase === 'pending' && landedItemId !== null));
+    const outcome = useEntityDropOutcome(staged ? ownSnapshot : null);
+    const keyboard = ownSnapshot !== null && runtime.getPointer() === null;
+    const docked = outcome !== null && keyboard && ownSnapshot.phase === 'carrying';
     return <>
-        {docked && !slot ? <View pointerEvents="none" style={ENTITY_STAGED_MOVE_DOCK_PLACEMENT}>
-            <EntityStagedMoveDock testID={`${props.testID}.staged`} outcome={outcome} hints={hints} />
-        </View> : null}
-        <PoliteAccessibilityStatus statusTestID={`${props.testID}.status`} transitionKey={JSON.stringify([snapshot.phase, snapshot.targetId, outcome])} announcement={describeHappierDropAnnouncement(outcome)} />
+        {docked ? <FlatStagedDock outcome={outcome} testID={props.testID} /> : null}
+        <PoliteAccessibilityStatus statusTestID={`${props.testID}.status`} transitionKey={ownSnapshot ? JSON.stringify([ownSnapshot.phase, ownSnapshot.targetId, outcome]) : ''} announcement={describeHappierDropAnnouncement(outcome)} />
     </>;
-}
+});

@@ -96,7 +96,7 @@ export function useSessionListStagedMove(input: Readonly<{
         finish();
     }, [finish]);
 
-    React.useEffect(() => input.runtime.subscribe(() => {
+    React.useEffect(() => (input.runtime.subscribePhase ?? input.runtime.subscribe)(() => {
         const staged = stagedRef.current;
         if (!staged) return;
         const snapshot = input.runtime.getSnapshot();

@@ -649,7 +649,7 @@ describe('mounted entity drag owner', () => {
         overRow.move({ x: 10, y: 10 });
         expect(runtime.getSnapshot()).toMatchObject({ targetId: 'order', item: entry });
         await overRow.release();
-        expect(received.order!.at(-1)).toBe(entry);
+        expect(received.order!.at(-1)).toEqual(entry);
         const overPane = runtime.begin('row')!;
         overPane.move({ x: 200, y: 200 });
         // The carry still is the entry; only the workspace resolves and opens its page.

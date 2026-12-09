@@ -38,12 +38,20 @@ function canStartRowCarry(event: DragEvent, host: HTMLElement): boolean {
     return !isSecondaryEntityRowControl(event, host) && !window.getSelection()?.toString();
 }
 
+function useMemoizedJsonKey(value: unknown): string {
+    const cache = React.useRef<{ value: unknown; key: string } | null>(null);
+    if (cache.current !== null && Object.is(cache.current.value, value)) return cache.current.key;
+    const key = JSON.stringify(value);
+    cache.current = { value, key };
+    return key;
+}
+
 /** Presentation/input adapter only. All registration, admission and writes remain with the mount binding. */
 export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ binding: PluginEntityDragDropBinding }>) {
     const { binding } = props;
     React.useEffect(() => props.disabled ? undefined : binding.demandSource(props.sourceId), [binding, props.sourceId, props.disabled]);
     const mountId = React.useId();
-    const referenceKey = JSON.stringify(props.reference);
+    const referenceKey = useMemoizedJsonKey(props.reference);
     const mounted = React.useRef<ReturnType<PluginEntityDragDropBinding['mountSource']>>(null);
     const revision = usePluginUiClientExecutableRegistrationRevision();
     const reference = React.useRef(props.reference);
@@ -95,7 +103,7 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
                 if (!settled) { settled = true; onDropOutcome.current?.(snapshot.outcome); }
             } else settled = false;
         };
-        return runtime.subscribe(onUpdate);
+        return runtime.subscribeSource ? runtime.subscribeSource(sourceId, onUpdate) : runtime.subscribe(onUpdate);
     }, [runtime, sourceId, hasDropOutcome]);
     const attachDrag = useEntityDragDomBinding({ runtime, sourceId, enabled: enabled && pointerInteraction,
         canStart: canStartRowCarry, describe: () => runtime.describeSource(sourceId)?.title ?? '' });
@@ -200,7 +208,14 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
     </EntityDropSettledFeedback>;
 }
 
-function PluginSourceStagedFeedback(props: Readonly<{ binding: PluginEntityDragDropBinding; sourceId: string; testID?: string }>) {
+const PluginSourceStagedDock = React.memo(function PluginSourceStagedDock(props: Readonly<{
+    outcome: NonNullable<ReturnType<typeof useEntityDropOutcome>>;
+}>) {
+    const hints = useEntityStagedMoveHints();
+    return <EntityStagedMoveDock outcome={props.outcome} hints={hints} />;
+});
+
+const PluginSourceStagedFeedback = React.memo(function PluginSourceStagedFeedback(props: Readonly<{ binding: PluginEntityDragDropBinding; sourceId: string; testID?: string }>) {
     const runtime = props.binding.runtime;
     const subscribe = React.useCallback((listener: () => void) => {
         if (!props.sourceId) return NOOP_SUBSCRIBE();
@@ -211,16 +226,15 @@ function PluginSourceStagedFeedback(props: Readonly<{ binding: PluginEntityDragD
         const current = runtime.getSnapshot();
         return current.sourceId === props.sourceId && runtime.getPointer() === null ? current : null;
     }, () => null);
-    const hints = useEntityStagedMoveHints();
     const staged = snapshot && (snapshot.phase === 'carrying' || snapshot.phase === 'pending') ? snapshot : null;
     const outcome = useEntityDropOutcome(staged);
     const announcement = describeHappierDropAnnouncement(outcome);
     return <>
-        {outcome ? <EntityStagedMoveDock outcome={outcome} hints={hints} /> : null}
+        {outcome ? <PluginSourceStagedDock outcome={outcome} /> : null}
         <PoliteAccessibilityStatus statusTestID={`${props.testID ?? props.sourceId}.status`}
             transitionKey={announcement} announcement={announcement} />
     </>;
-}
+});
 
 export function PluginEntityDropTargetView(props: DropTargetProps & Readonly<{ binding: PluginEntityDragDropBinding }>) {
     const parentId = React.useContext(ParentTarget);
@@ -232,7 +246,7 @@ export function PluginEntityDropTargetView(props: DropTargetProps & Readonly<{ b
     input.current = props.input;
     const { binding } = props;
     React.useEffect(() => props.disabled ? undefined : binding.demandTarget(props.targetId), [binding, props.targetId, props.disabled]);
-    const inputKey = JSON.stringify(props.input ?? null);
+    const inputKey = useMemoizedJsonKey(props.input ?? null);
     const hostBounds = useDragSessionWindowBounds(binding.runtime, node);
     const getBounds = hostBounds.getBounds;
     const refreshBounds = hostBounds.measure;

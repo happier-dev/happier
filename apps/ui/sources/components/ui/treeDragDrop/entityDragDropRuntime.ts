@@ -220,9 +220,9 @@ export function createEntityDragDropRuntime(options: Readonly<{
             : active.enclosing && target.acceptedKinds.includes(active.enclosing.kind) ? active.enclosing.item : null;
     const matchesScope = (target: EntityDropTarget, item: EntityDragItemV1) => target.scopeMode === 'source'
         || entityDragScopesEqualV1(item.scope, target.scope);
-    const resolve = (active: Carry, target: EntityDropTarget, hitBounds?: WindowBounds): EntityDropAdmissionV1 => {
+    const resolve = (active: Carry, target: EntityDropTarget, hitBounds?: WindowBounds, resolvedItem?: EntityDragItemV1 | null): EntityDropAdmissionV1 => {
         if (!targetCurrent(target)) return refused('target-retired');
-        const item = itemFor(active, target) ?? active.item;
+        const item = resolvedItem ?? itemFor(active, target) ?? active.item;
         if (!matchesScope(target, item)) return refused('scope-mismatch');
         if (!accepts(target, item)) return refused('kind-not-accepted');
         try {
@@ -252,14 +252,16 @@ export function createEntityDragDropRuntime(options: Readonly<{
     };
     const hitTarget = (active: Carry) => {
         if (!pointer) return null;
-        let selected: { target: EntityDropTarget; bounds: WindowBounds } | null = null;
+        let selected: { target: EntityDropTarget; bounds: WindowBounds; item: EntityDragItemV1 } | null = null;
         let selectedDepth = -1;
         let selectedArea = Infinity;
         let selectedCapturesKind = false;
         for (const target of targets.values()) {
             let item: EntityDragItemV1 | null = null;
             try {
-                item = target.isCurrent?.() !== false ? itemFor(active, target) : null;
+                // Check accepted kind before calling target.isCurrent() so unrelated targets stay O(1).
+                item = itemFor(active, target);
+                if (item && target.isCurrent?.() === false) item = null;
             } catch { item = null; }
             if (!item) continue;
             const itemKind = item === active.item ? active.itemKind : active.enclosing!.kind;
@@ -282,7 +284,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
             // its composer. Keep pointer input/feedback intact rather than selecting a keyboard target.
             if ((capturesKind && !selectedCapturesKind) || (capturesKind === selectedCapturesKind
                 && (targetDepth > selectedDepth || (targetDepth === selectedDepth && area < selectedArea)))) {
-                selected = { target, bounds };
+                selected = { target, bounds, item };
                 selectedDepth = targetDepth;
                 selectedArea = area;
                 selectedCapturesKind = capturesKind;
@@ -301,10 +303,11 @@ export function createEntityDragDropRuntime(options: Readonly<{
         const target = active.input === 'pointer' ? hit?.target ?? null : active.selected;
         if (target && !targetCurrent(target)) { cancel('target-retired'); return; }
         active.selected = target;
-        const admission = target ? resolve(active, target, hit?.bounds) : null;
+        const resolvedItem = hit ? hit.item : target ? itemFor(active, target) : null;
+        const admission = target ? resolve(active, target, hit?.bounds, resolvedItem) : null;
         if (carry !== active) return;
         const destinationKey = target && admission?.status === 'allowed'
-            ? target.getDestinationKey ? target.getDestinationKey({ item: itemFor(active, target) ?? active.item,
+            ? target.getDestinationKey ? target.getDestinationKey({ item: resolvedItem ?? active.item,
                 pointer: active.input === 'pointer' ? pointer : null, destination: active.destination,
                 input: active.input }, admission) : target.id
             : null;

@@ -8,7 +8,7 @@ import { t } from '@/text';
 import { useWorkspaceRouterFacts, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { WORKSPACE_VIEW_MINIMUM } from './workspaceSplit';
 import type { WorkspaceOpenOptions } from './workspaceNavigationAdapter';
-import { resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
+import { resolveDestinationRefFromHref, type DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { useDesktopHostRoleAvailability } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { executeWorkspaceUiAction } from './workspaceActionRuntime';
@@ -32,6 +32,8 @@ export type WorkspaceOpenActionsOptions = Readonly<{
         item: DropdownMenuItem & Readonly<{ icon: React.ReactElement }>;
         onSelect: () => void;
     }>;
+    /** Pre-resolved destination ref when the caller already parsed `href` against the workspace catalog. */
+    resolvedTarget?: DestinationRef | null;
 }>;
 
 /**
@@ -76,12 +78,66 @@ export function resolveWorkspaceOpenModeFromPointer(event: unknown): WorkspaceOp
     return null;
 }
 
+type WorkspaceOpenMenuItem = DropdownMenuItem & Readonly<{ icon: React.ReactElement }>;
 const EMPTY_WORKSPACE_CATALOG: readonly never[] = Object.freeze([]);
-const EMPTY_OPEN_ACTION_ITEMS: readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] = Object.freeze([]);
+const EMPTY_OPEN_ACTION_ITEMS: readonly WorkspaceOpenMenuItem[] = Object.freeze([]);
 const ICON_OPEN_NEW_TAB = <Icon name="plus" size={16} />;
 const ICON_OPEN_RIGHT = <Icon name="square-split-horizontal" size={16} />;
 const ICON_OPEN_BELOW = <Icon name="square-split-vertical" size={16} />;
 const ICON_OPEN_WINDOW = <Icon name="arrow-square-out" size={16} />;
+
+// Share localized static menu item tuples across hundreds of mounted destination rows.
+let cachedMenuSets: Readonly<{
+    newTabTitle: string;
+    rightTitle: string;
+    belowTitle: string;
+    windowTitle: string;
+    phoneItems: readonly WorkspaceOpenMenuItem[];
+    activeItems: readonly WorkspaceOpenMenuItem[];
+    windowItems: readonly WorkspaceOpenMenuItem[];
+    phoneWithWindowItems: readonly WorkspaceOpenMenuItem[];
+    activeWithWindowItems: readonly WorkspaceOpenMenuItem[];
+}> | null = null;
+
+function readLocalizedOpenMenuSets() {
+    const newTabTitle = t('workspaceBar.openInNewTab');
+    const rightTitle = t('workspaceBar.openToRight');
+    const belowTitle = t('workspaceBar.openBelow');
+    const windowTitle = t('workspaceBar.openInWindow');
+    if (
+        cachedMenuSets
+        && cachedMenuSets.newTabTitle === newTabTitle
+        && cachedMenuSets.rightTitle === rightTitle
+        && cachedMenuSets.belowTitle === belowTitle
+        && cachedMenuSets.windowTitle === windowTitle
+    ) {
+        return cachedMenuSets;
+    }
+    const newTabItem: WorkspaceOpenMenuItem = Object.freeze({
+        id: WORKSPACE_OPEN_IN_NEW_TAB_ID, testID: 'workspace-open-new-tab', title: newTabTitle, icon: ICON_OPEN_NEW_TAB,
+    });
+    const rightItem: WorkspaceOpenMenuItem = Object.freeze({
+        id: WORKSPACE_OPEN_TO_RIGHT_ID, testID: 'workspace-open-right', title: rightTitle, icon: ICON_OPEN_RIGHT,
+    });
+    const belowItem: WorkspaceOpenMenuItem = Object.freeze({
+        id: WORKSPACE_OPEN_BELOW_ID, testID: 'workspace-open-below', title: belowTitle, icon: ICON_OPEN_BELOW,
+    });
+    const windowItem: WorkspaceOpenMenuItem = Object.freeze({
+        id: WORKSPACE_OPEN_IN_WINDOW_ID, testID: 'workspace-open-window', title: windowTitle, icon: ICON_OPEN_WINDOW,
+    });
+    const phoneItems = Object.freeze([newTabItem]);
+    const activeItems = Object.freeze([newTabItem, rightItem, belowItem]);
+    const windowItems = Object.freeze([windowItem]);
+    cachedMenuSets = Object.freeze({
+        newTabTitle, rightTitle, belowTitle, windowTitle,
+        phoneItems,
+        activeItems,
+        windowItems,
+        phoneWithWindowItems: Object.freeze([newTabItem, windowItem]),
+        activeWithWindowItems: Object.freeze([newTabItem, rightItem, belowItem, windowItem]),
+    });
+    return cachedMenuSets;
+}
 
 /**
  * "Open in new tab / to the right / below" for a row that opens `href`: the menu items and their
@@ -102,7 +158,12 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
     const active = facts?.active === true && href !== null;
     const phone = facts?.hasPhone === true && href !== null;
     const catalog = facts?.catalog ?? EMPTY_WORKSPACE_CATALOG;
-    const target = React.useMemo(() => href ? resolveDestinationRefFromHref(catalog, href) : null, [catalog, href]);
+    const hasPreResolvedTarget = options?.resolvedTarget !== undefined;
+    const preResolvedTarget = options?.resolvedTarget ?? null;
+    const target = React.useMemo(
+        () => hasPreResolvedTarget ? preResolvedTarget : (href ? resolveDestinationRefFromHref(catalog, href) : null),
+        [catalog, hasPreResolvedTarget, href, preResolvedTarget],
+    );
     const browserWindow = Platform.OS === 'web' && canOpenBrowserAppWindow();
     const canOpenWindow = !facts?.hasPhone && (browserWindow
         ? Boolean(options?.windowTarget?.kind === 'paneTab' || (facts?.active && (options?.sourceTabId || target)))
@@ -112,30 +173,24 @@ export function useWorkspaceOpenActions(href: string | null, onOpened?: () => vo
     const factsRef = React.useRef(facts);
     factsRef.current = facts;
     const open = React.useCallback((mode: WorkspaceOpenMode) => (href ? openInWorkspace(factsRef.current?.read() ?? null, href, mode, undefined, onOpened) : false), [href, onOpened]);
-    const items = React.useMemo((): readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] => (phone ? [
-        { id: WORKSPACE_OPEN_IN_NEW_TAB_ID, testID: 'workspace-open-new-tab', title: t('workspaceBar.openInNewTab'),
-            icon: ICON_OPEN_NEW_TAB },
-    ] : active ? [
-        { id: WORKSPACE_OPEN_IN_NEW_TAB_ID, testID: 'workspace-open-new-tab', title: t('workspaceBar.openInNewTab'),
-            icon: ICON_OPEN_NEW_TAB },
-        { id: WORKSPACE_OPEN_TO_RIGHT_ID, testID: 'workspace-open-right', title: t('workspaceBar.openToRight'),
-            icon: ICON_OPEN_RIGHT },
-        { id: WORKSPACE_OPEN_BELOW_ID, testID: 'workspace-open-below', title: t('workspaceBar.openBelow'),
-            icon: ICON_OPEN_BELOW },
-    ] : EMPTY_OPEN_ACTION_ITEMS), [active, phone]);
-    const presentationItems = React.useMemo((): readonly (DropdownMenuItem & Readonly<{ icon: React.ReactElement }>)[] => {
+    const menuSets = phone || active || canOpenWindow ? readLocalizedOpenMenuSets() : null;
+    const items = phone ? menuSets!.phoneItems : active ? menuSets!.activeItems : EMPTY_OPEN_ACTION_ITEMS;
+    const presentationItems = React.useMemo((): readonly WorkspaceOpenMenuItem[] => {
         if (!canOpenWindow && !presentationAction) return EMPTY_OPEN_ACTION_ITEMS;
+        if (canOpenWindow && !presentationAction) return menuSets!.windowItems;
         return [
-            ...(canOpenWindow ? [{ id: WORKSPACE_OPEN_IN_WINDOW_ID, testID: 'workspace-open-window', title: t('workspaceBar.openInWindow'),
-                icon: ICON_OPEN_WINDOW }] : []),
+            ...(canOpenWindow ? menuSets!.windowItems : []),
             ...(presentationAction ? [presentationAction.item] : []),
         ];
-    }, [canOpenWindow, presentationAction]);
-    const allItems = React.useMemo(() => {
+    }, [canOpenWindow, menuSets, presentationAction]);
+    const allItems = React.useMemo((): readonly WorkspaceOpenMenuItem[] => {
         if (presentationItems.length === 0) return items;
         if (items.length === 0) return presentationItems;
+        if (canOpenWindow && !presentationAction && menuSets) {
+            return phone ? menuSets.phoneWithWindowItems : menuSets.activeWithWindowItems;
+        }
         return [...items, ...presentationItems];
-    }, [items, presentationItems]);
+    }, [canOpenWindow, items, menuSets, phone, presentationAction, presentationItems]);
     const select = React.useCallback((itemId: string) => {
         if (presentationAction?.item.id === itemId) { presentationAction.onSelect(); return true; }
         switch (itemId) {

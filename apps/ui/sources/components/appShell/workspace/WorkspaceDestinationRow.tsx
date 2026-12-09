@@ -41,6 +41,11 @@ type WorkspaceDestinationRowProps = Readonly<{
     dragSource?: boolean;
 }>;
 
+const EMPTY_WORKSPACE_CATALOG: readonly never[] = Object.freeze([]);
+function canStartDestinationDrag(event: DragEvent, element: HTMLElement): boolean {
+    return !isSecondaryEntityRowControl(event, element);
+}
+
 /** Destination gestures share one owner, without replacing the row's normal activation or anatomy. */
 export function WorkspaceDestinationRow(props: WorkspaceDestinationRowProps) {
     if (!props.href && !props.entityItem && !props.openOptions?.windowTarget && typeof props.children !== 'function') return props.style || props.dataSet ? <View style={props.style} {...{ dataSet: props.dataSet }}>{props.children}</View> : <>{props.children}</>;
@@ -87,8 +92,22 @@ function WorkspaceDestinationRowMenu(props: Readonly<{
 }
 
 function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps) {
-    const actions = useWorkspaceOpenActions(props.href, props.onOpened, props.openOptions);
     const workspace = useWorkspaceRouterFacts();
+    const catalog = workspace?.catalog ?? EMPTY_WORKSPACE_CATALOG;
+    // Parse `href` against the catalog once per row and share it between open-actions and entity-source resolution.
+    const resolvedTarget = React.useMemo(
+        () => props.openOptions?.resolvedTarget !== undefined
+            ? props.openOptions.resolvedTarget
+            : (props.href ? resolveDestinationRefFromHref(catalog, props.href) : null),
+        [catalog, props.href, props.openOptions?.resolvedTarget],
+    );
+    const openOptions = React.useMemo<WorkspaceOpenActionsOptions>(
+        () => props.openOptions
+            ? { ...props.openOptions, resolvedTarget }
+            : { resolvedTarget },
+        [props.openOptions, resolvedTarget],
+    );
+    const actions = useWorkspaceOpenActions(props.href, props.onOpened, openOptions);
     const scope = useActiveServerAccountScope();
     const runtime = useEntityDragDropRuntime();
     const sourceId = React.useId();
@@ -101,8 +120,9 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
             scope,
             catalog: workspace?.catalog,
             entityItem: props.entityItem,
+            resolvedRef: workspace?.catalog ? resolvedTarget : null,
         });
-    }, [hasOpenActions, props.entityItem, props.href, scope, workspace?.catalog]);
+    }, [hasOpenActions, props.entityItem, props.href, resolvedTarget, scope, workspace?.catalog]);
     const latest = React.useRef({ actions, props, workspace, scope, resolvedItem });
     latest.current = { actions, props, workspace, scope, resolvedItem };
     const detach = React.useRef<(() => void) | null>(null);
@@ -143,7 +163,7 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
     }, [runtime, sourceId, scope?.serverId, scope?.accountId, dragSource]);
     const sourceRef = useEntityDragDomBinding({ runtime, sourceId, enabled: dragSource && resolvedItem !== null,
         describe: readDescribeTitle,
-        canStart: (event, element) => !isSecondaryEntityRowControl(event, element) });
+        canStart: canStartDestinationDrag });
     React.useEffect(() => () => detach.current?.(), []);
     const attach = React.useCallback((node: unknown) => {
         anchorRef.current = node as View | HTMLElement | null;
@@ -195,9 +215,10 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
             element.removeEventListener('keydown', keydown);
         };
     }, [openMenu, sourceRef]);
+    const renderActions = React.useMemo(() => ({ ...actions, openMenu }), [actions, openMenu]);
     return <View ref={attach} style={props.style} {...{ dataSet: props.dataSet }}>
         <EntityDragEnclosingItemContext.Provider value={readEnclosingItem}>
-            {typeof props.children === 'function' ? props.children({ ...actions, openMenu }) : props.children}
+            {typeof props.children === 'function' ? props.children(renderActions) : props.children}
         </EntityDragEnclosingItemContext.Provider>
         {!props.existingMenu && anchor !== null ? (
             <WorkspaceDestinationRowMenu

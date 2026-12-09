@@ -640,6 +640,11 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
     }, [entityDragDrop.targetId, entityDragRuntime, prepareTreeRowSource]);
 
     React.useEffect(() => {
+        let stopPointer: (() => void) | null = null;
+        let lastScroll = false;
+        const updatePointer = () => {
+            autoscrollPointerY.value = entityDragRuntime.getPointer()?.y ?? null;
+        };
         const update = () => {
             const snapshot = entityDragRuntime.getSnapshot();
             const active = activeDragSnapshotRef.current;
@@ -649,13 +654,27 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
                 clearDragState();
             }
             const scroll = snapshot.phase === 'carrying' && snapshot.targetId === entityDragDrop.targetId && snapshot.admission?.status === 'allowed';
-            autoscrollActive.value = scroll;
-            autoscrollPointerY.value = scroll ? entityDragRuntime.getPointer()?.y ?? null : null;
+            if (scroll && !stopPointer) {
+                stopPointer = entityDragRuntime.subscribePointer(updatePointer);
+            } else if (!scroll && stopPointer) {
+                stopPointer();
+                stopPointer = null;
+            }
+            if (scroll || lastScroll) {
+                lastScroll = scroll;
+                autoscrollActive.value = scroll;
+                autoscrollPointerY.value = scroll ? entityDragRuntime.getPointer()?.y ?? null : null;
+            }
         };
-        const semantic = entityDragRuntime.subscribe(update);
-        const pointer = entityDragRuntime.subscribePointer(update);
+        const semantic = (entityDragRuntime.subscribeSnapshot ?? entityDragRuntime.subscribe)(update);
         update();
-        return () => { semantic(); pointer(); autoscrollActive.value = false; autoscrollPointerY.value = null; };
+        return () => {
+            semantic();
+            stopPointer?.();
+            stopPointer = null;
+            autoscrollActive.value = false;
+            autoscrollPointerY.value = null;
+        };
     }, [autoscrollActive, autoscrollPointerY, clearDragState, entityDragDrop.targetId, entityDragRuntime]);
 
     return {

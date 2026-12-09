@@ -1,7 +1,7 @@
 import type { EntityDragItemV1, EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { resolveDestinationRefFromHref, type CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
+import { resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '../destinations/compactAppDestinationCatalog';
 
 export function buildRepositoryFileDragItem(input: Readonly<{
     scope: EntityDragScopeV1;
@@ -23,9 +23,13 @@ export function resolveWorkspaceDestinationEntityItem(input: Readonly<{
     scope: EntityDragScopeV1;
     catalog: readonly CompactAppDestination[] | undefined;
     entityItem?: EntityDragItemV1 | null;
+    /** Pre-resolved destination ref when the caller already parsed `href` against `catalog`. */
+    resolvedRef?: DestinationRef | null;
 }>): EntityDragItemV1 | null {
     const { href, scope, entityItem } = input;
-    const ref = href && input.catalog ? resolveDestinationRefFromHref(input.catalog, href) : null;
+    const ref = input.resolvedRef !== undefined
+        ? input.resolvedRef
+        : href && input.catalog ? resolveDestinationRefFromHref(input.catalog, href) : null;
     if (ref?.params.serverId && !areServerProfileIdentifiersEquivalent(ref.params.serverId, scope.serverId)) return null;
     if (ref?.params.accountId && ref.params.accountId !== scope.accountId) return null;
     if (entityItem) {

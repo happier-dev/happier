@@ -208,11 +208,13 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         listDestinations: () => [{ destination: null, label: t('entityDragDrop.composer.mentionInComposer') }],
         resolve: ({ item, pointer }) => {
             const sessionId = props.refValue.kind === 'session' ? props.refValue.sessionId : null;
+            const needsItemLabel = item.kind !== 'session' && item.kind !== 'repository-file' && item.kind !== 'plugin';
+            const needsWorkspace = item.kind === 'repository-file' || item.kind === 'destination';
             return resolveComposerEntityDrop(item, {
                 scope: props.scope, ref: props.refValue,
                 at: pointer && dropPosition.current?.pointer.x === pointer.x && dropPosition.current.pointer.y === pointer.y
                     ? { kind: 'offset', offset: dropPosition.current.offset } : { kind: 'caret' },
-                itemLabel: runtime.describeSource(runtime.getSnapshot().sourceId ?? '')?.title,
+                itemLabel: needsItemLabel ? runtime.describeSource(runtime.getSnapshot().sourceId ?? '')?.title : undefined,
                 snapshot: (() => {
                     const snapshot = readMountedComposerPresentationSnapshot({ scope: props.scope, ref: props.refValue });
                     return snapshot && !props.editable ? { ...snapshot, state: { ...snapshot.state, editable: false } } : snapshot;
@@ -220,13 +222,13 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                 sessions: item.kind === 'session' ? readComposerSessionSuggestionItems({
                     serverId: props.scope.serverId, currentSessionId: sessionId, candidateSessionId: item.address.sessionId,
                 }, readSessionRecordingVisibility()) : [],
-                workspace: props.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId }) : null),
+                workspace: needsWorkspace ? (props.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId }) : null)) : null,
                 readWorkspaceRefs: () => readProjectWorkspaceRefs(storage.getState()),
                 referenceHost: props.referenceHost,
                 platform,
                 dragSources,
                 isDragSourcesCurrent: isCurrent,
-                attachmentComposition: readMountedComposerAttachmentComposition({ scope: props.scope, ref: props.refValue }),
+                attachmentComposition: item.kind === 'plugin' ? readMountedComposerAttachmentComposition({ scope: props.scope, ref: props.refValue }) : null,
                 resolveDestinationFile: href => {
                     if (!catalog) return null;
                     const destination = resolveDestinationRefFromHref(catalog, href);

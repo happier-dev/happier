@@ -625,7 +625,20 @@ const SplitCanvasEntityDropFeedback = React.memo(function SplitCanvasEntityDropF
         if (targetId === targetIds.down) return 'down';
         return null;
     }, [runtime, targetIds]);
-    const placement = React.useSyncExternalStore(runtime.subscribe, readPlacement, () => null);
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (runtime.subscribeTarget) {
+            const unsubs = [
+                runtime.subscribeTarget(targetIds.center, listener),
+                runtime.subscribeTarget(targetIds.left, listener),
+                runtime.subscribeTarget(targetIds.right, listener),
+                runtime.subscribeTarget(targetIds.up, listener),
+                runtime.subscribeTarget(targetIds.down, listener),
+            ];
+            return () => { for (const unsub of unsubs) unsub(); };
+        }
+        return (runtime.subscribeSnapshot ?? runtime.subscribe)(listener);
+    }, [runtime, targetIds]);
+    const placement = React.useSyncExternalStore(subscribe, readPlacement, () => null);
     const target = React.useMemo(
         () => (placement ? { leafId: props.leafId, placement } : null),
         [placement, props.leafId],

@@ -385,6 +385,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                     {presentation && lifetime ? <SideChatLauncherButton
                         launcherRef={launcher}
                         scope={lifetime.scope}
+                        isScopeCurrent={lifetime.isCurrent}
                         onPress={pressLauncher}
                         controlRef={registerLauncherControl}
                         expanded={activeSwitcher !== null}
@@ -436,9 +437,10 @@ const LAUNCHER_DROP_KINDS = Object.freeze(['session'] as const);
 const LAUNCHER_DROP_OUTLINE_STYLE = Object.freeze({ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, pointerEvents: 'none' } as const);
 
 /** The launcher's drop place; only this leaf subscribes to admission, so pointer frames never rerender the host. */
-function SideChatLauncherDropTarget(props: Readonly<{
+const SideChatLauncherDropTarget = React.memo(function SideChatLauncherDropTarget(props: Readonly<{
     targetId: string;
     scope: ServerAccountScope;
+    isScopeCurrent: () => boolean;
     bounds: () => WindowBounds | null;
     measure: () => Promise<void>;
 }>): React.ReactElement | null {
@@ -446,17 +448,19 @@ function SideChatLauncherDropTarget(props: Readonly<{
     const executeAction = React.useMemo(() => createFrontDoorActionExecute(), []);
     const target = React.useMemo(() => createSideChatLauncherDropTarget({
         id: props.targetId, scope: props.scope, getBounds: props.bounds, measureBounds: props.measure,
-        isCurrent: () => true, executeAction,
-    }), [executeAction, props.bounds, props.measure, props.scope, props.targetId]);
+        isCurrent: props.isScopeCurrent, executeAction,
+    }), [executeAction, props.bounds, props.isScopeCurrent, props.measure, props.scope, props.targetId]);
     useEntityDropTarget(runtime, target);
     const snapshot = useEntityDropTargetState(runtime, props.targetId);
+    const visual = React.useMemo(() => ({ kind: 'outline' as const, targetId: props.targetId }), [props.targetId]);
     return snapshot?.admission?.status === 'allowed' && snapshot.phase === 'carrying'
-        ? <TreeDropOutline visual={{ kind: 'outline', targetId: props.targetId }} style={LAUNCHER_DROP_OUTLINE_STYLE} /> : null;
-}
+        ? <TreeDropOutline visual={visual} style={LAUNCHER_DROP_OUTLINE_STYLE} /> : null;
+});
 
 const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props: Readonly<{
     launcherRef: React.RefObject<View | null>;
     scope: ServerAccountScope;
+    isScopeCurrent: () => boolean;
     onPress: (event: Parameters<typeof readPressFocusReturnTarget>[0]) => void;
     controlRef: (target: FocusReturnTarget) => void;
     expanded: boolean;
@@ -486,7 +490,7 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
             onPress={props.onPress}
             controlRef={props.controlRef} expanded={props.expanded} hasPopup="dialog"
             shortcutCommandId="sideChat.switcher.open" testID="side-chat-launcher" />
-        <SideChatLauncherDropTarget targetId={targetId} scope={props.scope} bounds={hostBounds.getBounds} measure={hostBounds.measure} />
+        <SideChatLauncherDropTarget targetId={targetId} scope={props.scope} isScopeCurrent={props.isScopeCurrent} bounds={hostBounds.getBounds} measure={hostBounds.measure} />
     </View>;
 });
 

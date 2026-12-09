@@ -151,6 +151,17 @@ export function useDragSessionWindowBounds(
  * Shared drag-session epoch cache for callback-supplied bounds readers (e.g. ComposerEntityDropTarget).
  * Reuses the exact same per-runtime scroll/resize/phase clock without attaching extra window listeners.
  */
+/**
+ * Shared drag-session epoch reader for list-level caches (e.g. EntityFlatReorderList).
+ * Returns the active drag-session epoch while carrying/pending, or null while idle.
+ */
+export function useDragSessionBoundsEpoch(runtime: EntityDragDropRuntime): () => number | null {
+    React.useEffect(() => retainClock(runtime), [runtime]);
+    return React.useCallback((): number | null => (
+        isActivePhase(runtime.getSnapshot().phase) ? getOrCreateClock(runtime).epoch : null
+    ), [runtime]);
+}
+
 export function useDragSessionCachedRead<T>(
     runtime: EntityDragDropRuntime,
     read: () => T,
