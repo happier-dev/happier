@@ -1,4 +1,6 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { describe, expect, it } from 'vitest';
+import { buildTurnChangeSetDiffInput } from '../../../../../../cli/src/agent/tools/diff/buildTurnChangeSetDiffInput';
 
 import type { AgentTextMessage, Message, ModeSwitchMessage, ToolCallMessage, UserTextMessage } from "@happier-dev/session-core/messages";
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -6,6 +8,21 @@ import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { buildTranscriptTurns, buildTranscriptTurnsCached } from './buildTranscriptTurns';
 import { projectTranscriptPlanSteps } from '../planSteps/transcriptPlanSteps';
 import { isToolCallMessageGroupableInTranscript } from '../toolCalls/isToolCallMessageGroupableInTranscript';
+
+function turnDiffInput() {
+    return buildTurnChangeSetDiffInput({
+        source: { protocol: 'native', agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex },
+        rawToolName: 'CodexDiff',
+        turnChangeSet: {
+            sessionId: 'session-1', turnId: 'turn-1', provider: 'codex',
+            status: 'completed', derivedAt: 3,
+            seqRange: { startSeqInclusive: 1, endSeqInclusive: 3 },
+            files: [{ filePath: 'apps/ui/a.ts', changeKind: 'modified',
+                source: 'canonical_diff_tool', confidence: 'exact', provider: 'codex',
+                oldText: 'old\n', newText: 'new\n' }],
+        },
+    });
+}
 
 function userMessage(id: string, createdAt: number): UserTextMessage {
     return {
@@ -414,29 +431,7 @@ describe('buildTranscriptTurns', () => {
                 createdAt: 3,
                 state: 'completed',
                 name: 'Diff',
-                input: {
-                    unified_diff: [
-                        'diff --git a/apps/ui/a.ts b/apps/ui/a.ts',
-                        '--- a/apps/ui/a.ts',
-                        '+++ b/apps/ui/a.ts',
-                        '@@ -1,1 +1,1 @@',
-                        '-old',
-                        '+new',
-                    ].join('\n'),
-                    _happier: {
-                        sessionChangeScope: 'turn',
-                        turnId: 'turn-1',
-                        sessionId: 'session-1',
-                        provider: 'codex',
-                        source: 'canonical_diff_tool',
-                        confidence: 'exact',
-                        turnStatus: 'completed',
-                        seqRange: {
-                            startSeqInclusive: 1,
-                            endSeqInclusive: 3,
-                        },
-                    },
-                },
+                input: turnDiffInput(),
             }),
         ];
         const messagesById = Object.fromEntries(chronological.map((m) => [m.id, m]));
@@ -460,29 +455,7 @@ describe('buildTranscriptTurns', () => {
     });
 
     it('keeps canonical turn-diff recap tools outside grouped tool-call sections when tool input is a JSON string', () => {
-        const diffInput = {
-            unified_diff: [
-                'diff --git a/apps/ui/a.ts b/apps/ui/a.ts',
-                '--- a/apps/ui/a.ts',
-                '+++ b/apps/ui/a.ts',
-                '@@ -1,1 +1,1 @@',
-                '-old',
-                '+new',
-            ].join('\n'),
-            _happier: {
-                sessionChangeScope: 'turn',
-                turnId: 'turn-1',
-                sessionId: 'session-1',
-                provider: 'codex',
-                source: 'canonical_diff_tool',
-                confidence: 'exact',
-                turnStatus: 'completed',
-                seqRange: {
-                    startSeqInclusive: 1,
-                    endSeqInclusive: 3,
-                },
-            },
-        };
+        const diffInput = turnDiffInput();
         const chronological: Message[] = [
             userMessage('u1', 1),
             toolMessage({ id: 't1', createdAt: 2, state: 'completed' }),
@@ -533,21 +506,7 @@ describe('buildTranscriptTurns', () => {
                         '+new',
                     ].join('\n'),
                 },
-                result: {
-                    _happier: {
-                        sessionChangeScope: 'turn',
-                        turnId: 'turn-1',
-                        sessionId: 'session-1',
-                        provider: 'codex',
-                        source: 'canonical_diff_tool',
-                        confidence: 'exact',
-                        turnStatus: 'completed',
-                        seqRange: {
-                            startSeqInclusive: 1,
-                            endSeqInclusive: 3,
-                        },
-                    },
-                },
+                result: turnDiffInput(),
             }),
         ];
         const messagesById = Object.fromEntries(chronological.map((m) => [m.id, m]));
@@ -784,29 +743,7 @@ describe('buildTranscriptTurnsCached', () => {
             createdAt: 3,
             state: 'completed',
             name: 'Diff',
-            input: {
-                unified_diff: [
-                    'diff --git a/apps/ui/a.ts b/apps/ui/a.ts',
-                    '--- a/apps/ui/a.ts',
-                    '+++ b/apps/ui/a.ts',
-                    '@@ -1,1 +1,1 @@',
-                    '-old',
-                    '+new',
-                ].join('\n'),
-                _happier: {
-                    sessionChangeScope: 'turn',
-                    turnId: 'turn-1',
-                    sessionId: 'session-1',
-                    provider: 'claude',
-                    source: 'canonical_diff_tool',
-                    confidence: 'exact',
-                    turnStatus: 'completed',
-                    seqRange: {
-                        startSeqInclusive: 1,
-                        endSeqInclusive: 3,
-                    },
-                },
-            },
+            input: turnDiffInput(),
         });
 
         const cache2 = buildTranscriptTurnsCached({

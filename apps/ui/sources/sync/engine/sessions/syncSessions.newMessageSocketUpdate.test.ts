@@ -1,3 +1,5 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { buildTurnChangeSetDiffInput } from '../../../../../cli/src/agent/tools/diff/buildTurnChangeSetDiffInput';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { socketApplyFrame } from '@/sync/engine/sessions/socketApplyFrame';
 import { buildSessionMessageObservationFactsV1 } from '@happier-dev/protocol/sessions';
@@ -99,25 +101,15 @@ function buildSession(sessionId: string, seq = 1): Session {
 }
 
 function createEmptyCanonicalTurnDiffInput() {
-    return {
-        files: [],
-        _happier: {
-            sessionChangeScope: 'turn',
-            workspaceMutationSignal: 'turn-change-set',
-            turnId: 'turn-1',
-            sessionId: 's1',
-            provider: 'codex',
-            rawToolName: 'RepositoryCheckpointDiff',
-            canonicalToolName: 'Diff',
-            source: 'scm_checkpoint',
-            confidence: 'exact',
-            turnStatus: 'completed',
-            seqRange: {
-                startSeqInclusive: 2,
-                endSeqInclusive: 3,
-            },
+    return buildTurnChangeSetDiffInput({
+        source: { protocol: 'native', agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex },
+        rawToolName: 'RepositoryCheckpointDiff',
+        turnChangeSet: {
+            sessionId: 's1', turnId: 'turn-1', provider: 'codex', files: [],
+            status: 'completed', derivedAt: 3,
+            seqRange: { startSeqInclusive: 2, endSeqInclusive: 3 },
         },
-    };
+    });
 }
 
 function buildHarness(overrides: Partial<Parameters<typeof handleNewMessageSocketUpdate>[0]> = {}): {

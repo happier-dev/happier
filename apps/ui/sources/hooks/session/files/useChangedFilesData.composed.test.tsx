@@ -1,3 +1,4 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
@@ -243,7 +244,7 @@ describe('useChangedFilesData', () => {
             kind: 'tool-call', id: 'canonical-diff', localId: null, createdAt: 2, children: [],
             tool: {
                 name: 'Diff', state: 'completed',
-                input: buildTurnChangeSetDiffInput({ turnChangeSet: projected, protocol: 'codex', rawToolName: 'RepositoryCheckpointDiff' }),
+                input: buildTurnChangeSetDiffInput({ turnChangeSet: projected, source: { protocol: 'native', agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex }, rawToolName: 'RepositoryCheckpointDiff' }),
                 createdAt: 2, startedAt: 2, completedAt: 3, description: null, result: { status: 'completed' },
             },
         };

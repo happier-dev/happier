@@ -1,3 +1,4 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Message } from "@happier-dev/session-core/messages";
@@ -157,7 +158,7 @@ describe('deriveTurnChangeSetsFromMessages', () => {
         });
         const input = buildTurnChangeSetDiffInput({
             turnChangeSet: projected,
-            protocol: 'codex',
+            source: { protocol: 'native', agent: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex },
             rawToolName: 'RepositoryCheckpointDiff',
         });
         const message: Message = {
