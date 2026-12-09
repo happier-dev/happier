@@ -123,7 +123,7 @@ import type { HomeConnectionDescriptorContinuityStore } from '@/app/features/hom
 import type { ResolveAuthEmailApplicationLinkTarget } from '@/app/auth/email/nativeAuthEmailOperations';
 import { readHomeConnectionDescriptor, readPreparedHomeCredentialDestination } from '@/app/features/homeConnectionDescriptorPublication';
 
-import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 export function resolveApiListenHost(env: Record<string, string | undefined>): string {
     const host = (env.HAPPIER_SERVER_HOST ?? env.HAPPY_SERVER_HOST ?? '').toString().trim();
@@ -144,7 +144,7 @@ export const API_CORS_ALLOWED_HEADERS = [
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
-    MACHINE_ACCESS_CLASS_HTTP_HEADER_V1,
+    MACHINE_ACCESS_CLASS_READ_HEADER_V1,
     'idempotency-key',
     'if-none-match',
     V2_SESSION_LIST_SERVER_TIMING_REQUEST_HEADER,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fastify from 'fastify';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes';
+import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import {
   ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
@@ -96,6 +97,7 @@ describe('createApiCorsOptions', () => {
           CHANGES_AFTER_CURSOR_HTTP_HEADER,
           'content-type',
           ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
+          MACHINE_ACCESS_CLASS_READ_HEADER_V1,
           'idempotency-key',
           'if-none-match',
           'x-happier-session-list-timing',
@@ -122,6 +124,7 @@ describe('createApiCorsOptions', () => {
     );
     expect(preflight.headers['access-control-allow-headers']).toContain('idempotency-key');
     expect(preflight.headers['access-control-allow-headers']).toContain(CHANGES_AFTER_CURSOR_HTTP_HEADER);
+    expect(preflight.headers['access-control-allow-headers']).toContain(MACHINE_ACCESS_CLASS_READ_HEADER_V1);
     expect(response.headers['access-control-expose-headers']).toContain(CHANGES_AFTER_CURSOR_HTTP_HEADER);
     expect(response.headers['access-control-expose-headers']).toContain('x-happier-account-settings-protocols');
     expect(response.headers['x-happier-account-settings-protocols']).toBe('remote-alert-policy-v1');

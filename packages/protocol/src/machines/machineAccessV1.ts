@@ -14,7 +14,8 @@ import { SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1, SessionDataKeyEnvelopeBy
 import { DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_INVOCATION_KINDS_V1 } from '../plugins/actions/daemonInvocationKindsV1.js';
 
 /** Machine access wire epoch V1: every authority/mutation object is closed. */
-export const MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 = 'x-happier-machine-access-class';
+export const MACHINE_ACCESS_CLASS_READ_HEADER_V1 = 'x-happier-machine-access-class';
+export const MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 = MACHINE_ACCESS_CLASS_READ_HEADER_V1;
 export const MachineAccessClassV1Schema = lazyZodSchema(() => z.enum(['full', 'restricted']));
 export type MachineAccessClassV1 = z.infer<typeof MachineAccessClassV1Schema>;
 
