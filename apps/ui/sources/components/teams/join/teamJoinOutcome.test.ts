@@ -4,6 +4,8 @@ import {
     type TeamInvitationAcceptResultV1,
 } from '@happier-dev/protocol/teams';
 
+import { t } from '@/text';
+
 import { resolveTeamJoinPresentation } from './teamJoinOutcome';
 
 /** Every outcome the accept contract can actually return. */
@@ -57,6 +59,23 @@ describe('resolveTeamJoinPresentation', () => {
         expect(mismatch.identityAction).toBe('sign_in_with_invited');
         // The invitation itself is fine, so asking for a replacement is wrong.
         expect(mismatch.askForNew).toBe(false);
+    });
+
+    it('tells an invitee a full Team needs room made, and lets them try the same invitation again', () => {
+        const full: readonly TeamInvitationAcceptResultV1[] = [
+            { outcome: 'team_member_limit_reached' },
+            { outcome: 'team_seats_required', details: { current: 3, free: 3 } },
+        ];
+        for (const outcome of full) {
+            expect(TeamInvitationAcceptResultV1Schema.safeParse(outcome).success).toBe(true);
+            const presentation = resolveTeamJoinPresentation(outcome);
+            expect(presentation.title).toBe(t('teams.seats.joinCapacity'));
+            expect(presentation.body).toBe(t('teams.seats.joinRetry'));
+            // The invitation is still good, so a fresh one is not the remedy; trying it again is.
+            expect(presentation.retryable).toBe(true);
+            expect(presentation.askForNew).toBe(false);
+            expect(presentation.openTeamId).toBeNull();
+        }
     });
 
     it('never offers a Team to open for an outcome that produced no membership', () => {

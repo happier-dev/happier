@@ -11,6 +11,8 @@ export const english = {
             checkoutFailed: 'Couldn’t open Team checkout. Try again.',
             memberLimit: 'This Team has reached the Home’s member limit.',
             freeLimit: 'This Team needs paid seats to add more people.',
+            joinCapacity: 'This Team is full',
+            joinRetry: 'Ask a Team owner to make room, then try this invitation again.',
         },
         billing: {
             title: 'Seats',

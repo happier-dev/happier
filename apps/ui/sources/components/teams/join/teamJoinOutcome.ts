@@ -92,6 +92,15 @@ export function resolveTeamJoinPresentation(
                 title: t('teams.join.archivedTitle'),
                 body: t('teams.join.archivedBody'),
             });
+        case 'team_member_limit_reached':
+        case 'team_seats_required':
+            return Object.freeze({
+                ...base,
+                glyph: 'users',
+                title: t('teams.seats.joinCapacity'),
+                body: t('teams.seats.joinRetry'),
+                retryable: true,
+            });
         case 'account_inactive':
             return Object.freeze({
                 ...base,
