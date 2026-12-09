@@ -9,7 +9,7 @@ import { createAgentExternalSessionsProducerOverflowFailure, getAgentExternalSes
   isAgentExternalSessionsResultWithinByteBudget, readSessionInputPromptUserTextV1 } from '@happier-dev/plugin-sdk/sessions/external';
 import { projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
 import { createMuseEventProjection, readMuseRecord } from './events.js';
-import { isMuseMspSessionNotFound, openMuseMsp, readMuseMspErrorKind, type MuseMsp } from './msp.js';
+import { isMuseMspRetainedSessionResumeRefused, isMuseMspSessionNotFound, openMuseMsp, readMuseMspErrorKind, type MuseMsp } from './msp.js';
 
 type NativeMessage = Readonly<{ method: string; params?: JsonValue }>;
 type ReadClient = Pick<PluginJsonRpcClient, 'request'>;
@@ -67,7 +67,7 @@ function bounded<T>(value: T, request: AgentExternalSessionsInvocation): AgentEx
 }
 
 async function withRead<T>(request: AgentExternalSessionsInvocation & { source: AgentExternalSessionSource },
-  read: (msp: MuseMsp, source: AgentExternalSessionSource) => Promise<AgentExternalSessionsResult<T>>,
+  read: (msp: MuseMsp, source: Readonly<{ kind: 'museNative'; museHome: string }>) => Promise<AgentExternalSessionsResult<T>>,
   sourceChanged?: () => AgentExternalSessionsResult<T>,
 ): Promise<AgentExternalSessionsResult<T>> {
   const stopped = getAgentExternalSessionsInvocationFailure(request);
@@ -98,6 +98,34 @@ async function metadata(msp: MuseMsp, sessionId: string, signal: AbortSignal, ex
   const session = readMuseRecord(result.session);
   if (session.sessionId !== sessionId) malformed();
   return { result, session };
+}
+
+async function listNativeSessions(msp: MuseMsp, params: Readonly<Record<string, JsonValue>>, signal: AbortSignal) {
+  const result = readMuseRecord(await msp.client.request('session/list', params, { signal }));
+  if (!Array.isArray(result.sessions) || (result.nextCursor !== null && typeof result.nextCursor !== 'string')) malformed();
+  return { sessions: result.sessions, nextCursor: result.nextCursor, appliedFilter: result.appliedFilter };
+}
+
+async function readLinkSession(msp: MuseMsp, sessionId: string, signal: AbortSignal) {
+  try {
+    return (await metadata(msp, sessionId, signal, true)).session;
+  } catch (error) {
+    if (signal.aborted || !isMuseMspRetainedSessionResumeRefused(error)) throw error;
+    // The detached index can identify retained history when session/read cannot
+    // reconstruct its native permission profile on this host.
+    const { sessions, appliedFilter } = await listNativeSessions(msp, {
+      limit: 1, filter: { sessionId: { anyOf: [sessionId] } },
+    }, signal);
+    const requestedIds = readMuseRecord(readMuseRecord(appliedFilter).sessionId).anyOf;
+    const session = readMuseRecord(sessions[0]);
+    if (!Array.isArray(requestedIds) || requestedIds.length !== 1 || requestedIds[0] !== sessionId
+      || sessions.length !== 1 || session.sessionId !== sessionId) throw error;
+    return session;
+  }
+}
+
+function toLinkData(museHome: string, sessionId: string, session: Readonly<Record<string, JsonValue>>) {
+  return { museHome, sessionId, ...(typeof session.path === 'string' ? { path: session.path } : {}) };
 }
 
 export function readMuseHistoryItems(historyValue: JsonValue | undefined): readonly JsonValue[] | undefined {
@@ -264,12 +292,11 @@ export const museExternalSessionsContribution: AgentExternalSessionsContribution
   listCandidates(request) {
     return withRead(request, async (msp, source) => {
       if (request.searchTarget === 'content') return bounded({ candidates: [], nextCursor: null, contentCoverage: 'unsupported' as const }, request);
-      const listed = readMuseRecord(await msp.client.request('session/list', {
+      const listed = await listNativeSessions(msp, {
         limit: Math.min(request.maxItems, 200), ...(request.cursor ? { cursor: request.cursor } : {}),
         ...(request.updatedAfterMs === undefined ? {} : { updatedAfter: new Date(request.updatedAfterMs).toISOString() }),
         ...(request.searchTerm ? { filter: { text: { fields: ['name', 'title'], allOf: request.searchTerm.split(/\s+/u).filter(Boolean) } } } : {}),
-      }, { signal: request.signal }));
-      if (!Array.isArray(listed.sessions) || (listed.nextCursor !== null && typeof listed.nextCursor !== 'string')) malformed();
+      }, request.signal);
       const candidates: AgentExternalSessionCandidate[] = listed.sessions.map(value => {
         const session = readMuseRecord(value);
         if (typeof session.sessionId !== 'string') malformed();
@@ -281,7 +308,7 @@ export const museExternalSessionsContribution: AgentExternalSessionsContribution
         return { remoteSessionId: session.sessionId, updatedAtMs: timestamp(session.updatedAt), createdAtMs: timestamp(session.createdAt),
           ...(request.includeTitles === false || !title ? {} : { title }),
           ...(typeof session.workspaceRoot === 'string' ? { cwd: session.workspaceRoot } : {}),
-          linkData: { museHome: source.museHome!, sessionId: session.sessionId, ...(typeof session.path === 'string' ? { path: session.path } : {}) },
+          linkData: toLinkData(source.museHome, session.sessionId, session),
         };
       });
       return bounded({ candidates, nextCursor: listed.nextCursor }, request);
@@ -289,11 +316,9 @@ export const museExternalSessionsContribution: AgentExternalSessionsContribution
   },
   resolveLinkIdentity(request) {
     return withRead(request, async (msp, source) => {
-      const { session } = await metadata(msp, request.remoteSessionId, request.signal, true);
-      return bounded({ source, remoteSessionId: request.remoteSessionId, linkData: {
-        museHome: source.museHome!, sessionId: request.remoteSessionId,
-        ...(typeof session.path === 'string' ? { path: session.path } : {}),
-      } }, request);
+      const session = await readLinkSession(msp, request.remoteSessionId, request.signal);
+      return bounded({ source, remoteSessionId: request.remoteSessionId,
+        linkData: toLinkData(source.museHome, request.remoteSessionId, session) }, request);
     });
   },
   resolveLinkedIdentity(request) {

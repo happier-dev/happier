@@ -1,0 +1,118 @@
+{
+  "vendor": "Muse 1.4.28-R10562.1",
+  "rows": [
+    {
+      "direction": "send",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "clientInfo": {
+            "name": "happier_muse",
+            "version": "0.3.0"
+          }
+        }
+      }
+    },
+    {
+      "direction": "recv",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "schema": {
+            "compatibilityEpoch": 0,
+            "experimentalFingerprint": "sha256:1ba3f8029685a56a7c39c2154bc03a19806cf2849b9bf3896c0257baaf134ba4",
+            "fingerprint": "sha256:ae5eb5f0dea7d3019da71f157f9e703120d4d43648fdd367bef9d15218e21ed5",
+            "version": 1
+          },
+          "museHome": "/fixture/muse"
+        }
+      }
+    },
+    {
+      "direction": "send",
+      "message": {
+        "jsonrpc": "2.0",
+        "method": "initialized",
+        "params": {}
+      }
+    },
+    {
+      "direction": "send",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "session/read",
+        "params": {
+          "sessionId": "ce07b06a-b90a-48a2-8d99-b7e8a6bbf1fb",
+          "excludeItems": true
+        }
+      }
+    },
+    {
+      "direction": "recv",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "error": {
+          "code": -32603,
+          "message": "retained session refused (class c): compose session permission profile: permission profile ':auto-review' cannot be used: the automated reviewer is unavailable on this host [[REDACTED_LOCAL_PATH]; remedy: retry with a compatible host that can read the retained permission frame, or start a new session",
+          "data": {
+            "details": {
+              "detail": "compose session permission profile: permission profile ':auto-review' cannot be used: the automated reviewer is unavailable on this host",
+              "path": "/fixture/data/muse/sessions/2026/12/09/ce07b06a-b90a-48a2-8d99-b7e8a6bbf1fb/session.jsonl",
+              "refusalClass": "c",
+              "remedy": "retry with a compatible host that can read the retained permission frame, or start a new session"
+            },
+            "kind": "internal",
+            "reason": "resume_refused_class_c",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "direction": "send",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "session/list",
+        "params": {
+          "limit": 1,
+          "filter": {
+            "sessionId": {
+              "anyOf": [
+                "ce07b06a-b90a-48a2-8d99-b7e8a6bbf1fb"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "direction": "recv",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "appliedFilter": {
+            "sessionId": {
+              "anyOf": [
+                "ce07b06a-b90a-48a2-8d99-b7e8a6bbf1fb"
+              ]
+            }
+          },
+          "nextCursor": null,
+          "sessions": [
+            {
+              "sessionId": "ce07b06a-b90a-48a2-8d99-b7e8a6bbf1fb",
+              "path": "/fixture/data/muse/sessions/2026/12/09/ce07b06a-b90a-48a2-8d99-b7e8a6bbf1fb/session.jsonl"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

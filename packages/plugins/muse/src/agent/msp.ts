@@ -32,11 +32,22 @@ export type MuseMsp = Readonly<{
     dispose(): Promise<void>;
 }>;
 
-export function readMuseMspErrorKind(error: unknown): string | undefined {
+function readMuseMspErrorData(error: unknown): object | undefined {
     // The SDK owns JSON-RPC response correlation. MSP owns the open error enum.
     if (!readJsonRpcApplicationRejection(error) || !(error instanceof Error) || !('data' in error)) return;
     const data = error.data;
-    return data !== null && typeof data === 'object' && 'kind' in data && typeof data.kind === 'string' ? data.kind : undefined;
+    return data !== null && typeof data === 'object' ? data : undefined;
+}
+
+export function readMuseMspErrorKind(error: unknown): string | undefined {
+    const data = readMuseMspErrorData(error);
+    return data && 'kind' in data && typeof data.kind === 'string' ? data.kind : undefined;
+}
+
+export function isMuseMspRetainedSessionResumeRefused(error: unknown): boolean {
+    const data = readMuseMspErrorData(error);
+    return Boolean(data && 'kind' in data && data.kind === 'internal'
+        && 'reason' in data && data.reason === 'resume_refused_class_c');
 }
 
 export function isMuseMspSessionNotFound(kind: string | undefined): boolean {
