@@ -410,7 +410,8 @@ describe('Team workflow schedule summaries', () => {
         expect(seed.index.rows.map(row => row.automationId).sort()).toEqual([consentId, ownId, sharedId].sort());
         expect(seed.index.rows.find(row => row.automationId === sharedId)?.workflowRevision).toBe(9);
         expect(seed.calls.filter(c => c.model === 'AutomationTrigger' && c.action === 'findMany')).toHaveLength(1);
-        expect(seed.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany')).toHaveLength(1);
+        // One indexed query per access arm (owned + direct/team/group grants) instead of a full-table OR scan.
+        expect(seed.calls.filter(c => c.model === 'Artifact' && c.action === 'findMany').length).toBeLessThanOrEqual(4);
         expect(seed.selectedWorkflows).toEqual(new Set([visibleWorkflowId]));
 
         const selected = await observeIndex({ automationIds: [ownId], workflowDefinitionIds: [visibleWorkflowId, deniedWorkflowId] });

@@ -18,6 +18,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { readKnownServerProfileHomeIdentityIdSync } from '@/server/serverProfiles';
+import { readPluginToolCatalogLookup } from './actionToolCatalog';
 
 export type { SessionBoundActionToolContext } from '@happier-dev/protocol/actions/actionToolContext';
 
@@ -146,7 +147,9 @@ export function resolveActionToolContextualDefaults(params: Readonly<{
   const builtIn = getActionContextualDefaults(params.actionId, params.input);
   if (builtIn) return builtIn;
 
-  const projected = params.pluginToolCatalog?.find((tool) => tool.actionId === params.actionId);
+  const projected = params.pluginToolCatalog
+    ? readPluginToolCatalogLookup(params.pluginToolCatalog).byActionId.get(params.actionId)
+    : undefined;
   if (projected?.contextualDefaults) return projected.contextualDefaults;
 
   const identity = parseQualifiedPluginActionId(params.actionId);

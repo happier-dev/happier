@@ -1,6 +1,9 @@
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { summarizeWorkflowTriggerRowsV1, type WorkflowTriggerSummarySourceTriggerV1, type WorkflowTriggerSummaryV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunVisibilityScopesInTx } from '@/app/workflows/workflowRunAccess';
+import {
+    resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx,
+    resolveWorkflowRunVisibilityScopesInTx,
+} from '@/app/workflows/workflowRunAccess';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { markAccountProjectionChanges, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
@@ -56,19 +59,28 @@ async function readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx: Tx, input: 
     if (input.discoverCandidates) {
         const access = await readArtifactCandidateAccessInTx(tx, input.accountId);
         const { owned } = access;
-        const inherited = artifactReceivedCandidateArms(access, input.accountId, 5 + workflowSummaryArtifactCandidateKinds.length).slice(access.received.length);
-        for (const arm of [{ OR: [...(owned ? [owned] : []), ...access.received] }, ...inherited]) {
-            rows.push(...await tx.artifact.findMany({
+        // Query each access arm separately so every shipped engine uses its own index
+        // instead of scanning Artifact for an OR of correlated grant subqueries.
+        const candidateArms = [
+            ...(owned ? [owned] : []),
+            ...artifactReceivedCandidateArms(access, input.accountId, 5 + workflowSummaryArtifactCandidateKinds.length),
+        ];
+        // Retained Workflows may precede the persisted kind hint.
+        const kindFilter = { OR: [{ kind: null }, { kind: { in: workflowSummaryArtifactCandidateKinds } }] };
+        const seenIds = new Set<string>();
+        for (const arm of candidateArms) {
+            const matched = await tx.artifact.findMany({
                 where: {
                     ...artifactVisibleWhere,
-                    AND: [
-                        arm,
-                    // Retained Workflows may precede the persisted kind hint.
-                    { OR: [{ kind: null }, { kind: { in: workflowSummaryArtifactCandidateKinds } }] },
-                ],
-            },
-            select: { ...artifactAccessFactsSelect(input.accountId), bodyVersion: true },
-            }));
+                    AND: [arm, kindFilter],
+                },
+                select: { ...artifactAccessFactsSelect(input.accountId), bodyVersion: true },
+            });
+            for (const row of matched) {
+                if (seenIds.has(row.id)) continue;
+                seenIds.add(row.id);
+                rows.push(row);
+            }
         }
     } else {
         for (const ids of portableQueryChunks({ values: [...new Set(input.artifactIds ?? [])], bindingsPerValue: 1, fixedBindings: 3 })) {
@@ -115,16 +127,6 @@ type SharedWorkflowSummaryDefinition = Readonly<{
     consentFor: ReturnType<typeof readAutomationDefinitionConsentFor>;
 }>;
 
-/** Team schedule invalidation is narrower than the Artifact Action-index publication audience. */
-async function readSharedWorkflowTriggerSummaryRecipientsInTx(tx: Tx, row: SharedWorkflowSummaryDefinition): Promise<string[]> {
-    if (row.scopeSessionId !== null || row.workflowDefinitionId === null) return [];
-    const visibleTeamId = readSelectedTeam(row);
-    if (visibleTeamId === null) return [];
-    return resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, {
-        accountId: row.accountId, sourceArtifactId: row.workflowDefinitionId, visibleTeamId,
-    });
-}
-
 /** Reuse Artifact invalidation so every mounted library consumer refreshes without private Automation events. */
 export async function markSharedWorkflowTriggerSummaryChangedInTx(tx: Tx, automationId: string): Promise<void> {
     await markSharedWorkflowTriggerSummariesChangedInTx(tx, [automationId]);
@@ -146,17 +148,45 @@ export async function markSharedWorkflowTriggerSummariesChangedInTx(tx: Tx, auto
         }));
     }
     if (rows.length === 0) return;
-    const recipientsByArtifactId = new Map<string, Set<string>>();
+    const eligibleRows: Array<{
+        accountId: string;
+        workflowDefinitionId: string;
+        visibleTeamId: string;
+    }> = [];
     for (const row of rows) {
-        if (row.workflowDefinitionId === null) continue;
-        const recipients = await readSharedWorkflowTriggerSummaryRecipientsInTx(tx, {
+        if (row.scopeSessionId !== null || row.workflowDefinitionId === null) continue;
+        const visibleTeamId = readSelectedTeam({
             ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers),
         });
-        const otherRecipients = recipients.filter(id => id !== row.accountId);
-        if (otherRecipients.length === 0) continue;
-        const set = recipientsByArtifactId.get(row.workflowDefinitionId) ?? new Set<string>();
-        for (const recipientId of otherRecipients) set.add(recipientId);
-        recipientsByArtifactId.set(row.workflowDefinitionId, set);
+        if (visibleTeamId === null) continue;
+        eligibleRows.push({
+            accountId: row.accountId,
+            workflowDefinitionId: row.workflowDefinitionId,
+            visibleTeamId,
+        });
+    }
+    if (eligibleRows.length === 0) return;
+    const recipientLists = await resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx(
+        tx,
+        eligibleRows.map((entry) => ({
+            accountId: entry.accountId,
+            sourceArtifactId: entry.workflowDefinitionId,
+            visibleTeamId: entry.visibleTeamId,
+        })),
+    );
+    const recipientsByArtifactId = new Map<string, Set<string>>();
+    for (let i = 0; i < eligibleRows.length; i += 1) {
+        const entry = eligibleRows[i]!;
+        const recipients = recipientLists[i] ?? [];
+        let set = recipientsByArtifactId.get(entry.workflowDefinitionId);
+        for (const recipientId of recipients) {
+            if (recipientId === entry.accountId) continue;
+            if (!set) {
+                set = new Set<string>();
+                recipientsByArtifactId.set(entry.workflowDefinitionId, set);
+            }
+            set.add(recipientId);
+        }
     }
     if (recipientsByArtifactId.size === 0) return;
     await markAccountProjectionChanges(
@@ -495,8 +525,9 @@ export async function publishAutomationMutationInTx(tx: Tx, input: AutomationMut
     });
     const cursors = await markAccountsChanged(tx, { accountIds: changes.map(change => change.accountId),
         kind: 'artifact', entityId: newWorkflowId ?? oldWorkflowId! });
+    const cursorByAccountId = new Map(cursors.map(cursor => [cursor.accountId, cursor]));
     for (const change of changes) {
-        const cursor = cursors.find(cursor => cursor.accountId === change.accountId)!;
+        const cursor = cursorByAccountId.get(change.accountId)!;
         afterTx(tx, () => emitAutomationUpsert({ accountId: change.accountId, automation: definition,
             cursor: cursor.resolveCursor(), actionIndex: { automationId: definition.id, rows: change.rows } }));
     }

@@ -117,17 +117,30 @@ export function useActionOperationByRequestId(
     serverId: string | null,
     accountId?: string | null,
 ) {
+    const normalizedRequestId = typeof requestId === 'string' ? requestId.trim() : '';
+    const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
+    const normalizedAccountId = typeof accountId === 'string' ? accountId.trim() : '';
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!normalizedRequestId) return () => {};
+        if (normalizedServerId && normalizedAccountId) {
+            return actionOperationStore.subscribeRequest(
+                { serverId: normalizedServerId, accountId: normalizedAccountId, requestId: normalizedRequestId },
+                listener,
+            );
+        }
+        return actionOperationStore.subscribe(listener);
+    }, [normalizedAccountId, normalizedRequestId, normalizedServerId]);
     const read = () => (
-        requestId
+        normalizedRequestId
             ? actionOperationSelectors.selectSnapshotByRequestId(
                 actionOperationStore.getSnapshot(),
-                requestId,
+                normalizedRequestId,
                 serverId,
                 accountId,
             )
             : null
     );
-    return React.useSyncExternalStore(requestId ? actionOperationStore.subscribe : subscribeToNothing, read, read);
+    return React.useSyncExternalStore(subscribe, read, read);
 }
 
 /** A finite invocation can settle through its exact owner record while the original reply is still pending. */

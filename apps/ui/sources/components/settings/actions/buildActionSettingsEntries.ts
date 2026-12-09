@@ -2,6 +2,7 @@ import { ActionSurfaceSchema, type ActionSurfaces } from '@happier-dev/protocol/
 import { ActionUiPlacementSchema, type ActionUiPlacement } from '@happier-dev/protocol/actions/actionUiPlacements';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { findActionSpec, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginResourcePolicyId, parseQualifiedPluginResourcePolicyId,
     type QualifiedPluginResourcePolicyId, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -221,22 +222,25 @@ function buildTargetEntries(params: Readonly<{
     });
 }
 
+const SUPPORTED_SURFACES: ReadonlySet<keyof ActionSurfaces> = new Set(
+    Object.keys(ActionSurfaceSchema.shape) as Array<keyof ActionSurfaces>,
+);
+const SUPPORTED_UI_PLACEMENTS: ReadonlySet<string> = new Set(ActionUiPlacementSchema.options);
+
 function contributionTargetSource(action: ActionSettingsContributedAction): ActionSettingsTargetSource {
     if (action.resource) return { surfaces: {}, placements: [], resource: true };
     // API and trusted-plugin invocation are host-owned broad surfaces. A contribution's declared
     // presentation surfaces add UI-specific targets but must not withdraw either control.
     const surfaces: Partial<ActionSurfaces> = { api: true, plugin: true };
-    const supportedSurfaces = new Set<keyof ActionSurfaces>(Object.keys(ActionSurfaceSchema.shape) as Array<keyof ActionSurfaces>);
     for (const surface of action.surfaces) {
-        if (supportedSurfaces.has(surface as keyof ActionSurfaces)) {
+        if (SUPPORTED_SURFACES.has(surface as keyof ActionSurfaces)) {
             surfaces[surface as keyof ActionSurfaces] = true;
         }
     }
 
     const placements: ActionUiPlacement[] = [];
     for (const placement of action.placementBindings ?? []) {
-        const parsed = ActionUiPlacementSchema.safeParse(placement);
-        if (parsed.success) placements.push(parsed.data);
+        if (SUPPORTED_UI_PLACEMENTS.has(placement)) placements.push(placement as ActionUiPlacement);
     }
 
     return { surfaces, placements, slash: action.slash, contributedAction: action.contributedAction };
@@ -321,8 +325,10 @@ function retainedDescriptorFromId(
     };
 }
 
+const readHostDescriptors = memoizeActionSpecValue(() => Object.freeze(listActionSpecs().map(hostDescriptorFromSpec)));
+
 function buildHostDescriptors(): readonly ActionSettingsDescriptor[] {
-    return listActionSpecs().map(hostDescriptorFromSpec);
+    return readHostDescriptors();
 }
 
 function buildContributedDescriptors(
@@ -459,8 +465,10 @@ export function resolveActionSettingsTargetSelections(targets: readonly ActionSe
 
 /** Legacy host-only helper retained for its existing public call sites. */
 export function resolveActionSettingsTargetContext(actionId: ActionId, targetId: ActionSettingsTargetId) {
-    const target = listActionSettingsTargetDefinitions(listActionSpecs().find((spec) => spec.id === actionId)!)
-        .find((entry) => entry.id === targetId);
+    const spec = findActionSpec(actionId);
+    const target = spec
+        ? listActionSettingsTargetDefinitions(spec).find((entry) => entry.id === targetId)
+        : undefined;
     if (!target) throw new Error(`Unsupported action settings target context: ${actionId}:${targetId}`);
     return getActionSettingsTargetContext(target);
 }

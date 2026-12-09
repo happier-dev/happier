@@ -263,6 +263,31 @@ function readFollowUpAttention(
         : null;
 }
 
+type RequestSnapshotIndex = Readonly<{
+    byServerAndRequest: ReadonlyMap<string, ActionOperationSnapshotV1 | null>;
+    byServerAccountAndRequest: ReadonlyMap<string, ActionOperationSnapshotV1 | null>;
+}>;
+
+const requestSnapshotIndexCache = new WeakMap<ActionOperationStoreSnapshot, RequestSnapshotIndex>();
+
+function readRequestSnapshotIndex(state: ActionOperationStoreSnapshot): RequestSnapshotIndex {
+    const cached = requestSnapshotIndexCache.get(state);
+    if (cached) return cached;
+    const byServerAndRequest = new Map<string, ActionOperationSnapshotV1 | null>();
+    const byServerAccountAndRequest = new Map<string, ActionOperationSnapshotV1 | null>();
+    for (const operation of state.operationsByKey.values()) {
+        const snapshot = operation.snapshot;
+        if (!snapshot.requestId) continue;
+        const serverReqKey = `${operation.serverId}\0${snapshot.requestId}`;
+        byServerAndRequest.set(serverReqKey, byServerAndRequest.has(serverReqKey) ? null : snapshot);
+        const scopedReqKey = `${operation.serverId}\0${snapshot.scope.accountId}\0${snapshot.requestId}`;
+        byServerAccountAndRequest.set(scopedReqKey, byServerAccountAndRequest.has(scopedReqKey) ? null : snapshot);
+    }
+    const index: RequestSnapshotIndex = { byServerAndRequest, byServerAccountAndRequest };
+    requestSnapshotIndexCache.set(state, index);
+    return index;
+}
+
 export function createActionOperationSelectors(): ActionOperationSelectors {
     let previousState: ActionOperationStoreSnapshot | null = null;
     let previousAll: readonly ActionOperationProjection[] = EMPTY_OPERATIONS;
@@ -583,16 +608,11 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         const normalizedRequestId = requestId.trim();
         const normalizedServerId = normalizeActionOperationServerId(serverId);
         const normalizedAccountId = typeof accountId === 'string' ? accountId.trim() : '';
-        if (!normalizedRequestId || !normalizedServerId) return null;
-        let match: ActionOperationSnapshotV1 | null = null;
-        for (const operation of state.operationsByKey.values()) {
-            const snapshot = operation.snapshot;
-            if (operation.serverId !== normalizedServerId || snapshot.requestId !== normalizedRequestId) continue;
-            if (normalizedAccountId && snapshot.scope.accountId !== normalizedAccountId) continue;
-            if (match) return null;
-            match = snapshot;
-        }
-        return match;
+        if (!normalizedRequestId || !normalizedServerId || state.operationsByKey.size === 0) return null;
+        const index = readRequestSnapshotIndex(state);
+        return normalizedAccountId
+            ? index.byServerAccountAndRequest.get(`${normalizedServerId}\0${normalizedAccountId}\0${normalizedRequestId}`) ?? null
+            : index.byServerAndRequest.get(`${normalizedServerId}\0${normalizedRequestId}`) ?? null;
     };
 
     const selectActive = (state: ActionOperationStoreSnapshot) => {

@@ -141,13 +141,17 @@ export type OpenApprovalArtifactForSession<
 
 export type OpenApprovalAttentionArtifactForSession = OpenApprovalArtifactForSession<ApprovalRequest | TargetActionApprovalRequestV1>;
 
-type AdmittedApprovalBody = Readonly<{
-    body: string | null;
-    parsed: ParsedApprovalArtifactBodyV1 | null;
-    disposition: 'presented' | 'not_presented' | 'unreadable';
-    subjectKey: string | null;
-    sessionEntry: OpenApprovalAttentionArtifactForSession | null;
-}>;
+const APPROVAL_ARTIFACT_KIND_SET: ReadonlySet<string> = new Set(Object.values(APPROVAL_ARTIFACT_KINDS_V1));
+
+type AdmittedApprovalBody = {
+    readonly body: string | null;
+    readonly parsed: ParsedApprovalArtifactBodyV1 | null;
+    readonly disposition: 'presented' | 'not_presented' | 'unreadable';
+    readonly subjectKey: string | null;
+    readonly sessionEntry: OpenApprovalAttentionArtifactForSession | null;
+    strictReviewComputed?: boolean;
+    strictReviewRequest?: ApprovalRequestV2 | null;
+};
 
 // The producer retains immutable header/body slices. Each weak header key holds
 // only its current body admission, including refusals, shared by every surface.
@@ -169,7 +173,11 @@ export function readAdmittedApprovalArtifactBody(artifact: DecryptedArtifact): A
         : parsed?.family === 'built_in' ? readApprovalRequestArtifactSubjectKeyV1(parsed.request) : null;
     const sessionEntry = parsed?.family === 'built_in' || parsed?.family === 'target_action'
         ? { artifact: { id: artifact.id, header }, approval: parsed.request } : null;
-    const value = { body, parsed, disposition: admission?.disposition ?? admitted?.disposition ?? 'unreadable', subjectKey, sessionEntry };
+    const value: AdmittedApprovalBody = { body, parsed, disposition: admission?.disposition ?? admitted?.disposition ?? 'unreadable', subjectKey, sessionEntry };
+    if (admitted?.body === body && admitted.strictReviewComputed) {
+        value.strictReviewComputed = true;
+        value.strictReviewRequest = admitted.strictReviewRequest;
+    }
     admittedApprovalBodies.set(header, value);
     return value;
 }
@@ -182,7 +190,7 @@ export type OpenApprovalInboxAdmission = Readonly<
 
 export function readOpenApprovalInboxAdmission(artifact: DecryptedArtifact): OpenApprovalInboxAdmission {
     if (artifact.draft === true || artifact.header?.approvalStatus !== 'open'
-        || !Object.values(APPROVAL_ARTIFACT_KINDS_V1).some(kind => kind === artifact.header?.kind)) {
+        || typeof artifact.header?.kind !== 'string' || !APPROVAL_ARTIFACT_KIND_SET.has(artifact.header.kind)) {
         return { disposition: 'unreadable' };
     }
     if (artifact.body === undefined && artifact.evictedOpenApprovalAdmission === 'superseded_header_facts') {
@@ -244,10 +252,19 @@ export function readOpenApprovalInboxEntry(artifact: DecryptedArtifact): OpenApp
     const header = artifact.header!;
     let strictReviewRequest: ApprovalRequestV2 | null = null;
     if (parsed.family === 'built_in' && parsed.request.v === 2 && typeof artifact.body === 'string') {
-        try {
-            const strict = ApprovalRequestV2Schema.safeParse(JSON.parse(artifact.body));
-            if (strict.success) strictReviewRequest = strict.data;
-        } catch { /* Malformed content cannot offer a compact private review. */ }
+        const admitted = admittedApprovalBodies.get(header);
+        if (admitted?.body === artifact.body && admitted.strictReviewComputed) {
+            strictReviewRequest = admitted.strictReviewRequest ?? null;
+        } else {
+            try {
+                const strict = ApprovalRequestV2Schema.safeParse(JSON.parse(artifact.body));
+                if (strict.success) strictReviewRequest = strict.data;
+            } catch { /* Malformed content cannot offer a compact private review. */ }
+            if (admitted?.body === artifact.body) {
+                admitted.strictReviewComputed = true;
+                admitted.strictReviewRequest = strictReviewRequest;
+            }
+        }
     }
     return { artifact, parsed, strictReviewRequest,
         source: { serverId: header.serverId, serverIdentityId: header.serverIdentityId, sessionId: readString(header.sessionId) },
@@ -279,7 +296,7 @@ export function readListedOpenApproval(artifact: DecryptedArtifact, admitted: Op
     const header = artifact.header;
     if (!admitted && !(artifact.isDecrypted && artifact.draft !== true && artifact.body === undefined
         && !artifact.evictedOpenApprovalAdmission
-        && header?.approvalStatus === 'open' && Object.values(APPROVAL_ARTIFACT_KINDS_V1).some(kind => kind === header.kind))) return null;
+        && header?.approvalStatus === 'open' && typeof header.kind === 'string' && APPROVAL_ARTIFACT_KIND_SET.has(header.kind))) return null;
     return { artifact, admitted,
         source: admitted?.source ?? { serverId: header!.serverId, serverIdentityId: header!.serverIdentityId, sessionId: readString(header!.sessionId) },
         discussionAttention: admitted?.discussionAttention ?? readOpenApprovalDiscussionAttention(artifact) };
@@ -293,7 +310,7 @@ export function listOpenApprovalInboxArtifactHydrationRequests(artifacts: Iterab
     const readString = (value: unknown) => typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
     for (const artifact of artifacts) {
         if (artifact.draft === true || artifact.isDecrypted !== true || (!includeHydrated && artifact.body !== undefined)
-            || !Object.values(APPROVAL_ARTIFACT_KINDS_V1).some(kind => kind === artifact.header?.kind)
+            || typeof artifact.header?.kind !== 'string' || !APPROVAL_ARTIFACT_KIND_SET.has(artifact.header.kind)
             || artifact.header?.approvalStatus !== 'open') continue;
         const serverId = readString(fallbackServerId) ?? readString(artifact.header.serverIdentityId) ?? readString(artifact.header.serverId);
         if (!serverId || requests.has(artifact.id)) continue;

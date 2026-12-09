@@ -7,7 +7,12 @@ import {
   type ResolvedActionOption,
   type ReviewCommentPrincipalHeaderV1,
 } from '@happier-dev/protocol';
-import { createActionToolNameToIdMap, resolveActionToolCatalogAvailability, resolveDiscoveredPluginActionAvailability } from './actionToolCatalog';
+import {
+  getActionToolIdForToolName,
+  isActionDirectToolAvailableOnToolSurface,
+  resolveActionToolCatalogAvailability,
+  resolveDiscoveredPluginActionAvailability,
+} from './actionToolCatalog';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -158,13 +163,13 @@ async function buildActionExecutorContext(params: Readonly<{
   reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1;
   onWaitSnapshot?: (snapshot: unknown) => void | Promise<void>;
 }>> {
-  let callerPermissionMode = (params.surface === 'agent' || params.surface === 'voice') && params.resolveCallerPermissionMode
-    ? await params.resolveCallerPermissionMode()
-    : null;
+  const shouldReadCallerPermissionMode = (params.surface === 'agent' || params.surface === 'voice')
+    && typeof params.resolveCallerPermissionMode === 'function';
   const reviewActor = params.surface !== 'cli' ? params.resolveReviewCommentActor?.() : null;
   const hasActiveTurnPermissionWitnessResolver =
     params.surface !== 'cli'
     && typeof params.resolveActiveTurnPermissionWitness === 'function';
+  let callerPermissionMode: string | null = null;
   let causalPermissionAuthority: unknown = null;
   let activeTurnAttribution: unknown;
   let activeDiscussionAddressing: unknown;
@@ -172,10 +177,19 @@ async function buildActionExecutorContext(params: Readonly<{
   let activeInputId: string | null = null;
   let nativeRealtimeInput = false;
   let admissionSignal: AbortSignal | undefined;
-  if (hasActiveTurnPermissionWitnessResolver) {
-    try {
-      const rawWitness = await params.resolveActiveTurnPermissionWitness!();
-      const witness = isInputRecord(rawWitness) ? rawWitness : null;
+  const [resolvedCallerPermissionMode, witnessOutcome] = await Promise.all([
+    shouldReadCallerPermissionMode ? params.resolveCallerPermissionMode!() : null,
+    hasActiveTurnPermissionWitnessResolver
+      ? Promise.resolve()
+          .then(() => params.resolveActiveTurnPermissionWitness!())
+          .then((value) => ({ ok: true as const, value }))
+          .catch(() => ({ ok: false as const }))
+      : null,
+  ]);
+  callerPermissionMode = resolvedCallerPermissionMode;
+  if (witnessOutcome) {
+    if (witnessOutcome.ok) {
+      const witness = isInputRecord(witnessOutcome.value) ? witnessOutcome.value : null;
       nativeRealtimeInput = isInputRecord(witness?.nativeRealtimeAdmission);
       admissionSignal = witness?.signal instanceof AbortSignal ? witness.signal : undefined;
       if (nativeRealtimeInput) callerPermissionMode = typeof witness?.callerPermissionMode === 'string'
@@ -190,7 +204,7 @@ async function buildActionExecutorContext(params: Readonly<{
       activeInputId = typeof sourceInputId === 'string' && sourceInputId.trim().length > 0
         ? sourceInputId.trim()
         : null;
-    } catch {
+    } else {
       // An active-turn reader failure is non-authorizing; do not fall back to
       // the mutable Session permission mode for an agent-originated call.
       causalPermissionAuthority = null;
@@ -398,51 +412,6 @@ export function createActionToolExecutorBridge(params: Readonly<{
   const readRequiredDirectActionIds = (sessionWorkspace?: WorkspaceAddressV1 | null) => params.getRequiredDirectActionIds
     ? params.getRequiredDirectActionIds(sessionWorkspace)
     : params.requiredDirectActionIds;
-  let cachedToolNameToId: Readonly<{
-    requiredDirectActionIdsKey: string;
-    actionsSettingsRef: ActionsSettingsV1 | null;
-    actionsSettingsDigest: string;
-    map: ReadonlyMap<string, string>;
-  }> | null = null;
-  const resolveActionToolNameToId = (
-    currentActionsSettings: ActionsSettingsV1 | null,
-    sessionWorkspace?: WorkspaceAddressV1 | null,
-  ): ReadonlyMap<string, string> => {
-    const provided = params.getActionToolNameToId?.() ?? params.actionToolNameToId;
-    if (provided) return provided;
-    const requiredDirectActionIds = readRequiredDirectActionIds(sessionWorkspace);
-    const requiredDirectActionIdsKey = requiredDirectActionIds ? requiredDirectActionIds.join('\0') : '';
-    if (
-      cachedToolNameToId
-      && cachedToolNameToId.requiredDirectActionIdsKey === requiredDirectActionIdsKey
-      && cachedToolNameToId.actionsSettingsRef === currentActionsSettings
-    ) {
-      return cachedToolNameToId.map;
-    }
-    const actionsSettingsDigest = currentActionsSettings === null ? 'null' : JSON.stringify(currentActionsSettings);
-    if (
-      cachedToolNameToId
-      && cachedToolNameToId.requiredDirectActionIdsKey === requiredDirectActionIdsKey
-      && cachedToolNameToId.actionsSettingsDigest === actionsSettingsDigest
-    ) {
-      return cachedToolNameToId.map;
-    }
-    const map = createActionToolNameToIdMap({
-      surface,
-      isActionEnabled,
-      actionsSettings: currentActionsSettings,
-      registry: params.registry,
-      pluginToolCatalog: params.pluginToolCatalog,
-      requiredDirectActionIds,
-    });
-    cachedToolNameToId = {
-      requiredDirectActionIdsKey,
-      actionsSettingsRef: currentActionsSettings,
-      actionsSettingsDigest,
-      map,
-    };
-    return map;
-  };
   const resolveAvailability = (actionId: string, toolName?: string, currentActionsSettings?: ActionsSettingsV1 | null) => resolveActionToolCatalogAvailability({
     actionId,
     toolName,
@@ -543,13 +512,42 @@ export function createActionToolExecutorBridge(params: Readonly<{
         return normalizeActionToolResult(actionId, await params.executor.execute(actionId as ActionId, actionInput, executorContext), actionInput);
       }
 
-      const actionId = resolveActionToolNameToId(currentActionsSettings, defaultSessionWorkspace).get(toolName);
-      if (!actionId) {
-        return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
-      }
-      const availability = resolveAvailability(actionId, toolName, currentActionsSettings);
-      if (!availability.available) {
-        return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+      const providedToolNameToId = params.getActionToolNameToId?.() ?? params.actionToolNameToId;
+      let actionId: string | undefined;
+      if (providedToolNameToId) {
+        actionId = providedToolNameToId.get(toolName);
+        if (!actionId) {
+          return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
+        }
+        const availability = resolveAvailability(actionId, toolName, currentActionsSettings);
+        if (!availability.available) {
+          return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+        }
+      } else {
+        // O(1) single-tool lookup: resolve only the requested tool instead of materializing
+        // and checking every ActionSpec in the catalog.
+        const resolvedId = getActionToolIdForToolName(toolName, {
+          registry: params.registry,
+          pluginToolCatalog: params.pluginToolCatalog,
+        });
+        if (!resolvedId) {
+          return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
+        }
+        const availability = resolveAvailability(resolvedId, toolName, currentActionsSettings);
+        const directAvailable = availability.available && isActionDirectToolAvailableOnToolSurface({
+          actionId: resolvedId,
+          toolName,
+          surface,
+          isActionEnabled,
+          actionsSettings: currentActionsSettings,
+          requiredDirectActionIds: readRequiredDirectActionIds(defaultSessionWorkspace),
+          registry: params.registry,
+          pluginToolCatalog: params.pluginToolCatalog,
+        }, undefined, availability);
+        if (!directAvailable) {
+          return { ok: false, errorCode: 'unknown_tool', error: `Unknown action-backed tool: ${toolName}` };
+        }
+        actionId = resolvedId;
       }
 
       const actionInput = bindContextualActionToolInput({

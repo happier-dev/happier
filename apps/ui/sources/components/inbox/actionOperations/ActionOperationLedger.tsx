@@ -22,7 +22,7 @@ import {
     useServerScopedMachine,
     useSessionListRenderableWithServerScope,
 } from '@/sync/domains/state/storage';
-import { useSessionListHomeObservations } from '@/sync/store/hooks';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useAllActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import { actionOperationStore, isActionOperationReviewHeld, canDismissActionOperation } from '@/sync/domains/actionOperations/actionOperationStore';
 import {
@@ -37,7 +37,7 @@ import {
 } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 
@@ -94,8 +94,13 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     const machine = useServerScopedMachine(executionTarget?.serverId ?? serverId,
         executionTarget?.machineId ?? (serverId ? snapshot.scope.machineId : ''));
     // Row-local, like this row's Session and Machine reads, so a Home observation change repaints
-    // only the rows bound to that Home rather than the whole ledger.
-    const homeObservations = useSessionListHomeObservations();
+    // only the rows bound to that Home rather than subscribing to every Home's session list cache.
+    const scopeServerId = serverId ? resolveServerProfileScopeIdForIdentifier(serverId) : null;
+    const homeObservation = useStorage((state) => !serverId
+        ? null
+        : state.concurrentSessionListCacheByServerId[serverId]?.listObservation
+            ?? (scopeServerId ? state.concurrentSessionListCacheByServerId[scopeServerId]?.listObservation : null)
+            ?? null);
     const managedMachineName = useManagedMachineName(serverId, snapshot.domainRef?.kind === 'managedMachine' ? snapshot.domainRef.id : null);
     const status = resolveActionOperationStatus(snapshot, observation);
     const statusLabel = describeActionOperationStatusLabel(status.label);
@@ -108,7 +113,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         managedMachineName,
         serverProfile: serverId ? getServerProfileById(serverId) : null,
         audience: props.audience,
-        homeObservation: serverId ? homeObservations[serverId] ?? null : null,
+        homeObservation,
     });
     const sourceTitle = sourceContext.sessionTitle ?? sourceContext.machineTitle ?? snapshot.actionId;
     const determinateProgress = snapshot.progress?.kind === 'determinate'

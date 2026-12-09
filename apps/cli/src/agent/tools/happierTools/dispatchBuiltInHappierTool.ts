@@ -170,7 +170,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
       registry: params.registry,
       pluginToolCatalog: params.pluginToolCatalog,
       requiredDirectActionIds: params.requiredDirectActionIds,
-    });
+    }, undefined, availability);
     if (!isDirectToolAvailable) {
       return unknownBuiltInHappierToolFailure(params.toolName);
     }
@@ -195,7 +195,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
       actionsSettings,
       registry: params.registry,
       pluginToolCatalog: params.pluginToolCatalog,
-    })) {
+    }, undefined, availability)) {
       return unknownBuiltInHappierToolFailure(params.toolName);
     }
   }

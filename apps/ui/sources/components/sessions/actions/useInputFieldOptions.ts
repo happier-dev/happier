@@ -26,6 +26,20 @@ export type InputFieldOptionsRequest = InputFieldOptionsContext & Readonly<{
     field: Pick<ActionInputFieldHint, 'path' | 'optionsSourceId' | 'options' | 'inputType' | 'connectedAccountOptions' | 'optionsDraftDependencies' | 'allowCustomValue'>;
 }>;
 const NO_REQUESTS: readonly InputFieldOptionsRequest[] = Object.freeze([]);
+const NO_READS: readonly InputOptionsRead[] = Object.freeze([]);
+
+let nextObjectIdentityId = 1;
+const objectIdentityIds = new WeakMap<object, number>();
+function readObjectIdentityId(value: unknown): number {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return 0;
+    let id = objectIdentityIds.get(value);
+    if (id === undefined) {
+        id = nextObjectIdentityId;
+        nextObjectIdentityId += 1;
+        objectIdentityIds.set(value, id);
+    }
+    return id;
+}
 
 function hasLocalStaticOptions(field: InputFieldOptionsRequest['field']): boolean {
     // Contributed types may also restrict choices through their serving Resource.
@@ -110,7 +124,7 @@ export function useInputFieldOptions(params: Readonly<{
     // Only explicit native/Session producers pin the invocation before selection.
     const optionServerId = params.serverId ?? accountScope?.serverId;
     const machineId = params.machineId ?? null;
-    const pickerRelays = requests.map(request => !params.hostedDeploymentTarget && !params.machineId && !params.sessionId
+    const pickerRelays = requests.length === 0 ? NO_REQUESTS as unknown as readonly (string | null)[] : requests.map(request => !params.hostedDeploymentTarget && !params.machineId && !params.sessionId
         && params.pluginUiProjection === undefined && accountScope && request.field.inputType && 'pluginId' in request.field.inputType
         ? resolveUiAccountActionFallbackMachineId(accountScope, {
             optionsRequest: { optionsSourceId: inputTypeOptionsSourceId(request.field.inputType) },
@@ -122,7 +136,7 @@ export function useInputFieldOptions(params: Readonly<{
         const serverId = selected?.serverId ?? optionServerId;
         return sessionId && serverId ? resolveMachineTargetForSessionFromState(state, { sessionId, serverId })?.machineId ?? null : undefined;
     })));
-    const producerRoutes = requests.map((request, index) => {
+    const producerRoutes = requests.length === 0 ? NO_REQUESTS as unknown as readonly never[] : requests.map((request, index) => {
         if (params.hostedDeploymentTarget || params.machineId || !request.field.inputType || !('pluginId' in request.field.inputType)) return null;
         if (sessionMachines[index] !== undefined) return sessionMachines[index]
             ? { machineId: sessionMachines[index] } : { unavailableReasonCode: 'input_type_options_unavailable' };
@@ -130,10 +144,35 @@ export function useInputFieldOptions(params: Readonly<{
         const type = params.pluginUiProjection?.inputTypesById[buildQualifiedPluginContributionKey(request.field.inputType)];
         return readInputTypeOptionsProducer(type, optionServerId, params.pluginUiMachineId);
     });
-    const signature = JSON.stringify([accountScope?.accountId, params.accountLifetime?.revision, optionServerId, machineId,
-        { sessionId: params.sessionId }, params.hostedDeploymentTarget, producerRoutes, pickerRelays, requests.map((request) => ({ ...request,
-            draftInput: projectInputOptionsDependencies(request.draftInput ?? {}, request.consumer, request.actionId, request.field.optionsDraftDependencies) }))]);
-    const { reads: activeReads, keys, defaultContexts, fieldTargets } = React.useMemo(() => {
+    const signature = requests.length === 0
+        ? 'empty'
+        : JSON.stringify([accountScope?.accountId, params.accountLifetime?.revision, optionServerId, machineId,
+            { sessionId: params.sessionId }, params.hostedDeploymentTarget, producerRoutes, pickerRelays, requests.map((request) => ({
+                actionId: request.actionId,
+                consumer: request.consumer,
+                values: request.values,
+                query: request.query,
+                cursor: request.cursor,
+                field: {
+                    path: request.field.path,
+                    optionsSourceId: request.field.optionsSourceId,
+                    inputType: request.field.inputType,
+                    connectedAccountOptions: request.field.connectedAccountOptions,
+                    optionsDraftDependencies: request.field.optionsDraftDependencies,
+                    allowCustomValue: request.field.allowCustomValue,
+                    optionsIdentity: request.field.options === undefined ? 0 : readObjectIdentityId(request.field.options),
+                },
+                draftInput: projectInputOptionsDependencies(request.draftInput ?? {}, request.consumer, request.actionId, request.field.optionsDraftDependencies),
+            }))]);
+    const {
+        reads: activeReads,
+        accountReadsList,
+        machineReadsList,
+        readIndexByKey,
+        keys,
+        defaultContexts,
+        fieldTargets,
+    } = React.useMemo(() => {
         const keys = new Map<string, string>();
         const defaultContexts = new Map<string, InputFieldOptionsContext>();
         const reads = new Map<string, InputOptionsRead>();
@@ -193,10 +232,28 @@ export function useInputFieldOptions(params: Readonly<{
             keys.set(fieldKey(request.field, request), key);
             defaultContexts.set(JSON.stringify([request.field.path, request.field.optionsSourceId, request.field.inputType]), request);
         }
-        return { reads: [...reads.values()], keys, defaultContexts, fieldTargets };
+        const readList = reads.size === 0 ? NO_READS : [...reads.values()];
+        const accountReadsList: InputOptionsRead[] = [];
+        const machineReadsList: InputOptionsRead[] = [];
+        const readIndexByKey = new Map<string, number>();
+        for (let i = 0; i < readList.length; i += 1) {
+            const read = readList[i]!;
+            readIndexByKey.set(read.key, i);
+            if (read.context.externalActionTarget) machineReadsList.push(read);
+            else accountReadsList.push(read);
+        }
+        return {
+            reads: readList,
+            accountReadsList: accountReadsList.length === 0 ? NO_READS : accountReadsList,
+            machineReadsList: machineReadsList.length === 0 ? NO_READS : machineReadsList,
+            readIndexByKey,
+            keys,
+            defaultContexts,
+            fieldTargets,
+        };
     }, [signature, params.accountLifetime, params.retentionOwner, params.refreshKey, params.initialCallerContext, params.declaredInputTypes]);
-    const accountReads = useInputOptionsReadGroup(activeReads.filter(read => !read.context.externalActionTarget), params.refreshKey, params.accountLifetime, params.retentionOwner);
-    const machineReads = useInputOptionsReadGroup(activeReads.filter(read => read.context.externalActionTarget), params.refreshKey, params.accountLifetime, params.retentionOwner);
+    const accountReads = useInputOptionsReadGroup(accountReadsList, params.refreshKey, params.accountLifetime, params.retentionOwner);
+    const machineReads = useInputOptionsReadGroup(machineReadsList, params.refreshKey, params.accountLifetime, params.retentionOwner);
     const snapshot = React.useMemo(() => {
         const states = new Map<string, InputFieldOptionsState>();
         for (const group of [accountReads, machineReads]) {
@@ -209,13 +266,15 @@ export function useInputFieldOptions(params: Readonly<{
         if (activeReads.length === 0) return INPUT_OPTIONS_LOADING;
         const effectiveContext = context ?? defaultContexts.get(JSON.stringify([field.path, field.optionsSourceId, field.inputType]));
         const key = keys.get(fieldKey(field, effectiveContext));
-        const index = activeReads.findIndex((read) => read.key === key);
-        return index === -1 ? INPUT_OPTIONS_LOADING : snapshot[index] ?? INPUT_OPTIONS_LOADING;
-    }, [activeReads, keys, defaultContexts, snapshot, params.declaredInputTypes]);
+        const index = key === undefined ? undefined : readIndexByKey.get(key);
+        return index === undefined ? INPUT_OPTIONS_LOADING : snapshot[index] ?? INPUT_OPTIONS_LOADING;
+    }, [activeReads.length, readIndexByKey, keys, defaultContexts, snapshot, params.declaredInputTypes]);
     const retry = React.useCallback((callerContext?: ActionExecutorContext) => activeReads.forEach(read => retryInputFieldOptions(read, callerContext)), [activeReads]);
     const pickerMachineId = params.pluginUiProjection === undefined ? machineId ?? pickerRelays.find(id => id !== null) ?? null
         : params.machineId ?? params.pluginUiMachineId ?? null;
-    const pickerContextKey = JSON.stringify([signature, snapshot, requests[0]?.draftInput]);
+    // Key by per-entry structural-sharing identities instead of JSON.stringify over every resolved option array.
+    const snapshotIdentityKey = snapshot.length === 0 ? '' : snapshot.map(readObjectIdentityId).join(',');
+    const pickerContextKey = JSON.stringify([signature, snapshotIdentityKey, requests[0]?.draftInput]);
     const resolveOptions: ResolveSessionActionFieldOptions = React.useMemo(() => Object.assign(
         (field: Parameters<ResolveSessionActionFieldOptions>[0], context?: InputFieldOptionsContext) => state({ ...field, path: field.path ?? '' }, context).options,
         { state, retry, pickerContext: { machineId: pickerMachineId, sessionId: params.sessionId,
