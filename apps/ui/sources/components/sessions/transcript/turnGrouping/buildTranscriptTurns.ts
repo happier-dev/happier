@@ -1,4 +1,5 @@
 import type { Message, ToolCallMessage, UserTextMessage } from "@happier-dev/session-core/messages";
+import { isThinkingTranscriptMessage } from '@/components/sessions/transcript/thinking/isThinkingTranscriptMessage';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import { isToolCallMessageGroupableInTranscript } from '@/components/sessions/transcript/toolCalls/isToolCallMessageGroupableInTranscript';
 import { filterVisibleTranscriptMessageIds } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
@@ -77,6 +78,7 @@ function isToolMessage(m: Message): m is ToolCallMessage {
 }
 
 const GROUPABLE_TOOL_KEY = 'tool:groupable';
+const THINKING_KEY = 'message:thinking';
 
 function isGroupableKey(key: string | undefined): boolean {
     return key === GROUPABLE_TOOL_KEY || key?.startsWith(`${GROUPABLE_TOOL_KEY}|`) === true;
@@ -98,7 +100,7 @@ function getMessageGroupingKey(message: Message | undefined): string {
         }
         return key;
     }
-    return `message:${message.kind}`;
+    return isThinkingTranscriptMessage(message) ? THINKING_KEY : `message:${message.kind}`;
 }
 
 /** The plan's own write under `by_plan_step`: the steps show it, so it takes no place in its turn. */
@@ -168,6 +170,7 @@ function appendNonUserToTurn(params: Readonly<{
     messageId: string;
     /** From the message's grouping key, decided once per build. */
     groupable: boolean;
+    thinking: boolean;
     /** The plan step holding the row (`by_plan_step`), decided with its grouping key. */
     stepId: string | null;
     groupToolCalls: boolean;
@@ -257,6 +260,10 @@ function appendNonUserToTurn(params: Readonly<{
     }
 
     content.push(withStepId({ kind: 'message', messageId: params.messageId }, params.stepId));
+    if (params.thinking && state.openActivityIndex !== null &&
+        (content[state.openActivityIndex]?.stepId ?? null) === params.stepId) {
+        return { turn, toolGroupOwned, lastTurnState: state };
+    }
     return { turn, toolGroupOwned: false, lastTurnState: { kind: 'consecutive_tools', openActivityIndex: null } };
 }
 
@@ -550,6 +557,7 @@ export function buildTranscriptTurnsCached(opts: {
                     lastTurnState,
                     messageId: message.id,
                     groupable: isGroupableKey(key),
+                    thinking: key === THINKING_KEY || key.startsWith(`${THINKING_KEY}|`),
                     stepId,
                     groupToolCalls: opts.groupToolCalls,
                     toolCallsGroupStrategy: opts.toolCallsGroupStrategy,
@@ -618,6 +626,7 @@ export function buildTranscriptTurnsCached(opts: {
             lastTurnState,
             messageId: message.id,
             groupable: isGroupableKey(key),
+            thinking: key === THINKING_KEY || key.startsWith(`${THINKING_KEY}|`),
             stepId,
             groupToolCalls: opts.groupToolCalls,
             toolCallsGroupStrategy: opts.toolCallsGroupStrategy,

@@ -228,6 +228,39 @@ describe('buildTranscriptTurns', () => {
         }
     });
 
+    it('preserves the open group across streamed Thinking until the row becomes a reply', () => {
+        const thinking = { ...agentMessage('thinking', 3), isThinking: true };
+        const messages: Message[] = [
+            userMessage('prompt', 1),
+            toolMessage({ id: 'first', createdAt: 2, state: 'completed' }),
+            thinking,
+            toolMessage({ id: 'second', createdAt: 4, state: 'completed' }),
+        ];
+        const ids = messages.map((message) => message.id);
+        const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        const opts = { groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' as const };
+        const prefix = buildTranscriptTurnsCached({ ...opts, messagesById, messageIdsOldestFirst: ids.slice(0, 3), cache: null });
+        const appended = buildTranscriptTurnsCached({ ...opts, messagesById, messageIdsOldestFirst: ids, cache: prefix });
+        expect(appended.turns[0]?.content).toEqual([
+            expect.objectContaining({ kind: 'tool_calls', toolMessageIds: ['first', 'second'] }),
+            { kind: 'message', messageId: 'thinking' },
+        ]);
+        const streamed = buildTranscriptTurnsCached({
+            ...opts, messageIdsOldestFirst: ids, cache: appended,
+            messagesById: { ...messagesById, thinking: { ...thinking, text: 'more thinking' } },
+        });
+        expect(streamed.turns).toBe(appended.turns);
+        const changed = buildTranscriptTurnsCached({
+            ...opts, messageIdsOldestFirst: ids, cache: streamed,
+            messagesById: { ...messagesById, thinking: { ...thinking, isThinking: false } },
+        });
+        expect(changed.turns[0]?.content).toEqual([
+            expect.objectContaining({ kind: 'tool_calls', toolMessageIds: ['first'] }),
+            { kind: 'message', messageId: 'thinking' },
+            expect.objectContaining({ kind: 'tool_calls', toolMessageIds: ['second'] }),
+        ]);
+    });
+
     it('creates an orphan turn for assistant/tool messages before the first user message', () => {
         // Chronological: a0 -> u1 -> a1
         const chronological: Message[] = [agentMessage('a0', 1), userMessage('u1', 2), agentMessage('a1', 3)];
