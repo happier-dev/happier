@@ -25,7 +25,7 @@
   "machineLume.configure.userDescription": "The explicit account prepared in this image; it is never inferred from the guest OS.",
   "machineLume.configure.customSize": "Custom size",
   "machineLume.presentation.kind": "Machine",
-  "machineLume.presentation.description": "A local macOS or Linux machine with your chosen image.",
+  "machineLume.presentation.description": "Local macOS or Linux VMs",
   "machineLume.presentation.ready": "Ready",
   "machineLume.presentation.unavailable": "Unavailable",
   "machineLume.presentation.lume_not_installed": "Not installed · get it from cua.ai/docs/lume",

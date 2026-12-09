@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "En reprendre pot caldre una arrencada en fred. Desa les dades importants al volum.",
   "machineFly.stop.rootfs": "En aturar es restableix el sistema de fitxers arrel. El volum es conserva.",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "Màquines amb volum persistent. El còmput i l’emmagatzematge conservat es facturen per separat.",
+  "machineFly.presentation.description": "Màquines virtuals amb volums persistents",
   "machineFly.presentation.ready": "Compte connectat",
   "machineFly.presentation.unavailable": "Compte no disponible",
   "machineFly.presentation.customSize": "Mida personalitzada"

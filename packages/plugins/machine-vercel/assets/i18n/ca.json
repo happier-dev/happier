@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "Emmagatzematge d’instantànies (Pro / Enterprise)",
   "machineVercel.kind": "entorn aïllat",
-  "machineVercel.description": "Entorns aïllats que conserven els fitxers entre execucions.",
+  "machineVercel.description": "Entorns aïllats que conserven els fitxers",
   "machineVercel.image": "Imatge",
   "machineVercel.region": "Regió",
   "machineVercel.vcpus": "CPU virtuals (vCPUs)",

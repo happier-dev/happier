@@ -23,7 +23,7 @@
   "machineLume.configure.userDescription": "在此镜像中明确准备的账户；绝不会根据客户机系统推断。",
   "machineLume.configure.customSize": "自定义大小",
   "machineLume.presentation.kind": "机器",
-  "machineLume.presentation.description": "使用所选镜像的本地 macOS 或 Linux 机器。",
+  "machineLume.presentation.description": "本地 macOS 或 Linux 虚拟机",
   "machineLume.presentation.ready": "就绪",
   "machineLume.presentation.unavailable": "不可用",
   "machineLume.presentation.lume_not_installed": "未安装 · 请从 cua.ai/docs/lume 获取",

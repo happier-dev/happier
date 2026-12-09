@@ -6,7 +6,7 @@
   "machineModal.configure.timeoutMs": "Durata nativa (ms)",
   "machineModal.configure.timeoutDescription": "Secondi interi, da 1 secondo a 24 ore.",
   "machineModal.presentation.kind": "sandbox",
-  "machineModal.presentation.description": "Sandbox cloud su richiesta con durata nativa.",
+  "machineModal.presentation.description": "Sandbox cloud su richiesta",
   "machineModal.presentation.ready": "Account collegato",
   "machineModal.presentation.unavailable": "Account non disponibile",
   "machineModal.presentation.customSize": "Dimensioni personalizzate"

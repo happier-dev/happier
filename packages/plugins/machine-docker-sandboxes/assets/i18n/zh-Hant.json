@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "在目前設定下，此沙盒無法讓 Happier 持續執行。",
   "machineDocker.presentation.kind": "沙盒",
-  "machineDocker.presentation.description": "Docker Sandboxes 隔離機器；需要 Docker 的 sbx。",
+  "machineDocker.presentation.description": "本機 Docker 沙盒",
   "machineDocker.presentation.ready": "已安裝",
   "machineDocker.presentation.unavailable": "未安裝"
 }

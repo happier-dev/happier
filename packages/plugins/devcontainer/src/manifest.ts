@@ -69,7 +69,7 @@ function bytes(value: string) {
 export const DEVCONTAINER_MACHINE_PROVISIONER = {
   title: 'Docker container', icon: 'cube', resourceKind: 'devcontainer', schemaVersion: 1,
   nestedChild: true,
-  description: 'A container from any image, using Docker or Podman.',
+  description: 'Containers from your chosen image',
   enrollmentRole: 'sandbox',
   launchSchema: DevcontainerReviewQuerySchema.jsonSchema, resourceSchema: DevcontainerResourceSchema.jsonSchema,
   platforms: ['darwin', 'linux', 'win32'],

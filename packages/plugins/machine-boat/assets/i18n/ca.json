@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "sandbox",
-  "machineBoat.presentation.description": "Sandboxes només a la UE, facturats per segon d’execució.",
+  "machineBoat.presentation.description": "Entorns aïllats allotjats a la UE",
   "machineBoat.presentation.ready": "Compte connectat",
   "machineBoat.presentation.unavailable": "Compte no disponible",
   "machineBoat.presentation.compute": "Càlcul en execució"

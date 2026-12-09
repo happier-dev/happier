@@ -22,7 +22,7 @@ const cliRelease = `https://github.com/coder/coder/releases/download/v${cliVersi
 
 export const MACHINE_PROVISIONER = {
   title: 'Coder', icon: 'terminal', resourceKind: 'coder-workspace', schemaVersion: 1, enrollmentRole: 'personal',
-  kindTitle: 'Workspace', description: 'A workspace on your Coder deployment, enrolled as an ordinary Happier Machine.',
+  kindTitle: 'Workspace', description: 'Workspaces on your Coder deployment',
   launchSchema: CoderLaunchSchema.jsonSchema, resourceSchema: CoderResourceSchema.jsonSchema, resourceIdPath: 'workspaceId',
   sessionPlacement: { kind: 'controller-local', when: { op: 'eq', path: 'workspaceHost', value: 'controller-local' },
     // Template placement does not qualify guest kernel or nested sandbox capabilities.

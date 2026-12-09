@@ -23,7 +23,7 @@
   "machineLume.configure.userDescription": "このイメージで明示的に準備されたアカウントです。ゲスト OS から推測することはありません。",
   "machineLume.configure.customSize": "カスタムサイズ",
   "machineLume.presentation.kind": "マシン",
-  "machineLume.presentation.description": "選択したイメージを使うローカルの macOS または Linux マシン。",
+  "machineLume.presentation.description": "ローカルのmacOSまたはLinux VM",
   "machineLume.presentation.ready": "準備完了",
   "machineLume.presentation.unavailable": "利用不可",
   "machineLume.presentation.lume_not_installed": "未インストール · cua.ai/docs/lume から入手",

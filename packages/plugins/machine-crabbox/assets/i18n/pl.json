@@ -20,9 +20,9 @@
   "machineCrabbox.configure.coordinator": "Koordynator",
   "machineCrabbox.configure.localContainer": "Lokalny kontener",
   "machineCrabbox.presentation.kind": "maszyna",
-  "machineCrabbox.presentation.description": "Maszyny programistyczne z koordynatora lub lokalnego kontenera.",
+  "machineCrabbox.presentation.description": "Lokalne lub zdalne maszyny deweloperskie",
   "machineCrabbox.presentation.ready": "Gotowe",
   "machineCrabbox.presentation.unavailable": "Konto niedostępne",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox jest niedostępny na tym komputerze",
-  "machineCrabbox.presentation.coordinatorDescription": "Serwery z połączonego koordynatora Crabbox."
+  "machineCrabbox.presentation.coordinatorDescription": "Serwery z Twojego koordynatora"
 }

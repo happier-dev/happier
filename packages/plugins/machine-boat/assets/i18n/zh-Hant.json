@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "沙盒",
-  "machineBoat.presentation.description": "僅限歐盟的沙盒，依執行秒數計費。",
+  "machineBoat.presentation.description": "託管於歐盟的沙盒",
   "machineBoat.presentation.ready": "帳戶已連接",
   "machineBoat.presentation.unavailable": "帳戶不可用",
   "machineBoat.presentation.compute": "執行中的運算"

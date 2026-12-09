@@ -1,7 +1,7 @@
 {
   "machineLima.presentation.customSize": "Tamaño personalizado",
   "machineLima.presentation.kind": "máquina",
-  "machineLima.presentation.description": "Una máquina Linux ligera para código, scripts y servidores de desarrollo.",
+  "machineLima.presentation.description": "Máquinas virtuales Linux ligeras",
   "machineLima.presentation.ready": "Instalado",
   "machineLima.presentation.unavailable": "No instalado",
   "machineLima.presentation.lima_2_required": "Se requiere Lima 2",

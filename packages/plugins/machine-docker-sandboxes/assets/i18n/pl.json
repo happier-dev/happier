@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "Ta piaskownica nie może utrzymać działania Happier przy obecnej konfiguracji.",
   "machineDocker.presentation.kind": "piaskownica",
-  "machineDocker.presentation.description": "Izolowane maszyny Docker Sandboxes; wymaga sbx firmy Docker.",
+  "machineDocker.presentation.description": "Lokalne piaskownice Dockera",
   "machineDocker.presentation.ready": "Zainstalowano",
   "machineDocker.presentation.unavailable": "Nie zainstalowano"
 }

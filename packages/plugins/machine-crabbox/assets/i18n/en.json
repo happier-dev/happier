@@ -20,9 +20,9 @@
   "machineCrabbox.configure.coordinator": "Coordinator",
   "machineCrabbox.configure.localContainer": "Local container",
   "machineCrabbox.presentation.kind": "machine",
-  "machineCrabbox.presentation.description": "Development machines from a coordinator or local container.",
+  "machineCrabbox.presentation.description": "Local or remote dev machines",
   "machineCrabbox.presentation.ready": "Ready",
   "machineCrabbox.presentation.unavailable": "Account unavailable",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox unavailable on this computer",
-  "machineCrabbox.presentation.coordinatorDescription": "Servers from a Crabbox coordinator you connect."
+  "machineCrabbox.presentation.coordinatorDescription": "Servers from your coordinator"
 }

@@ -6,7 +6,7 @@
   "machineModal.configure.timeoutMs": "Native lifetime (ms)",
   "machineModal.configure.timeoutDescription": "Whole seconds, from 1 second to 24 hours.",
   "machineModal.presentation.kind": "sandbox",
-  "machineModal.presentation.description": "On-demand cloud sandboxes with a native lifetime.",
+  "machineModal.presentation.description": "On-demand cloud sandboxes",
   "machineModal.presentation.ready": "Account connected",
   "machineModal.presentation.unavailable": "Account unavailable",
   "machineModal.presentation.customSize": "Custom size"

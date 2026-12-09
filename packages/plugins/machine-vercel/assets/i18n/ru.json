@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "Хранение снимков (Pro / Enterprise)",
   "machineVercel.kind": "песочница",
-  "machineVercel.description": "Песочницы, которые сохраняют файлы между запусками.",
+  "machineVercel.description": "Песочницы с сохранением файлов",
   "machineVercel.image": "Образ",
   "machineVercel.region": "Регион",
   "machineVercel.vcpus": "Виртуальные процессоры (vCPUs)",

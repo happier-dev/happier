@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "サンドボックス",
-  "machineBoat.presentation.description": "EU 限定のサンドボックス。実行時間を秒単位で課金します。",
+  "machineBoat.presentation.description": "EUでホストされるサンドボックス",
   "machineBoat.presentation.ready": "アカウント接続済み",
   "machineBoat.presentation.unavailable": "アカウント利用不可",
   "machineBoat.presentation.compute": "実行中のコンピューティング"

@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "Beim Fortsetzen kann ein Kaltstart nötig sein. Bewahre wichtige Daten auf dem Volume auf.",
   "machineFly.stop.rootfs": "Beim Stoppen wird das Root-Dateisystem zurückgesetzt. Das Volume bleibt erhalten.",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "Maschinen mit dauerhaftem Volume. Rechenleistung und gespeicherte Daten werden getrennt berechnet.",
+  "machineFly.presentation.description": "VMs mit persistenten Volumes",
   "machineFly.presentation.ready": "Konto verbunden",
   "machineFly.presentation.unavailable": "Konto nicht verfügbar",
   "machineFly.presentation.customSize": "Eigene Größe"

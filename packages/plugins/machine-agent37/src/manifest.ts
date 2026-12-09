@@ -26,7 +26,7 @@ const errorCode = (error: unknown) => error instanceof Error && error.message ==
 
 export const MACHINE_PROVISIONER = {
   title: 'Agent37', icon: 'cloud', resourceKind: 'agent37-instance', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: 'Linux machine', description: 'Persistent Linux machines on Agent37.',
+  kindTitle: 'Linux machine', description: 'Persistent Linux machines',
   launchSchema: Agent37LaunchSchema.jsonSchema, resourceSchema: Agent37ResourceSchema.jsonSchema,
   resourceIdPath: 'instanceId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention: RETENTION,
@@ -40,6 +40,8 @@ export const MACHINE_PROVISIONER = {
 
 export const PLUGIN = definePlugin({
   id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Agent37 Machines' satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
+  brand: { iconResourceId: 'brand-icon', monochrome: true },
+  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Manage Agent37 machines and install the portable guest runtime.',

@@ -3,7 +3,7 @@
   "machineHetzner.prices.primaryIpv4": "主 IPv4",
   "machineHetzner.prices.primaryIpv6": "主 IPv6",
   "machineHetzner.presentation.kind": "虚拟机",
-  "machineHetzner.presentation.description": "配备持久磁盘的云机器。",
+  "machineHetzner.presentation.description": "带持久磁盘的云服务器",
   "machineHetzner.presentation.ready": "账户已连接",
   "machineHetzner.presentation.unavailable": "账户不可用",
   "machineHetzner.network.ipv4": "仅 IPv4",

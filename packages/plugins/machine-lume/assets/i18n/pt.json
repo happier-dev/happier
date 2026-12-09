@@ -23,7 +23,7 @@
   "machineLume.configure.userDescription": "A conta preparada explicitamente nesta imagem; ela nunca é deduzida do sistema hóspede.",
   "machineLume.configure.customSize": "Tamanho personalizado",
   "machineLume.presentation.kind": "máquina",
-  "machineLume.presentation.description": "Uma máquina macOS ou Linux local com a imagem escolhida.",
+  "machineLume.presentation.description": "VMs locais com macOS ou Linux",
   "machineLume.presentation.ready": "Pronto",
   "machineLume.presentation.unavailable": "Indisponível",
   "machineLume.presentation.lume_not_installed": "Não instalado · baixe em cua.ai/docs/lume",

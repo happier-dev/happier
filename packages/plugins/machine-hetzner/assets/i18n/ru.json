@@ -3,7 +3,7 @@
   "machineHetzner.prices.primaryIpv4": "Основной IPv4",
   "machineHetzner.prices.primaryIpv6": "Основной IPv6",
   "machineHetzner.presentation.kind": "ВМ",
-  "machineHetzner.presentation.description": "Облачная машина с постоянным диском.",
+  "machineHetzner.presentation.description": "Облачные серверы с постоянными дисками",
   "machineHetzner.presentation.ready": "Аккаунт подключён",
   "machineHetzner.presentation.unavailable": "Аккаунт недоступен",
   "machineHetzner.network.ipv4": "Только IPv4",

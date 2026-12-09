@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "При возобновлении возможен холодный запуск. Храните важные данные на томе.",
   "machineFly.stop.rootfs": "Остановка сбрасывает корневую файловую систему. Том сохраняется.",
   "machineFly.presentation.kind": "ВМ",
-  "machineFly.presentation.description": "Машины с постоянным томом. Вычисления и хранение данных оплачиваются отдельно.",
+  "machineFly.presentation.description": "ВМ с постоянными томами",
   "machineFly.presentation.ready": "Аккаунт подключён",
   "machineFly.presentation.unavailable": "Аккаунт недоступен",
   "machineFly.presentation.customSize": "Свой размер"

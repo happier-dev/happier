@@ -23,7 +23,7 @@
   "machineLume.configure.userDescription": "El compte preparat explícitament en aquesta imatge; mai no es dedueix del sistema convidat.",
   "machineLume.configure.customSize": "Mida personalitzada",
   "machineLume.presentation.kind": "màquina",
-  "machineLume.presentation.description": "Una màquina macOS o Linux local amb la imatge triada.",
+  "machineLume.presentation.description": "Màquines virtuals locals amb macOS o Linux",
   "machineLume.presentation.ready": "A punt",
   "machineLume.presentation.unavailable": "No disponible",
   "machineLume.presentation.lume_not_installed": "No instal·lat · baixa’l de cua.ai/docs/lume",

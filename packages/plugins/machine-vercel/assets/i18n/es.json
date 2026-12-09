@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "Almacenamiento de instantáneas (Pro / Enterprise)",
   "machineVercel.kind": "entorno aislado",
-  "machineVercel.description": "Entornos aislados que conservan sus archivos entre ejecuciones.",
+  "machineVercel.description": "Entornos aislados que conservan archivos",
   "machineVercel.image": "Imagen",
   "machineVercel.region": "Región",
   "machineVercel.vcpus": "CPU virtuales (vCPUs)",

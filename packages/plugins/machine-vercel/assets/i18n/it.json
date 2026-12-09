@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "Archiviazione snapshot (Pro / Enterprise)",
   "machineVercel.kind": "ambiente isolato",
-  "machineVercel.description": "Ambienti isolati che conservano i file tra le esecuzioni.",
+  "machineVercel.description": "Sandbox che conservano i file",
   "machineVercel.image": "Immagine",
   "machineVercel.region": "Regione",
   "machineVercel.vcpus": "CPU virtuali (vCPUs)",

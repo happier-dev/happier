@@ -24,7 +24,7 @@ const preparationRuntime = (context: PluginAccountActionContext | PluginInvocati
 
 export const MACHINE_PROVISIONER = {
   title: 'Daytona', icon: 'cloud', resourceKind: 'daytona-sandbox', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Run Happier in a retained Daytona Cloud sandbox.',
+  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Sandboxes that persist between sessions',
   launchSchema: DaytonaLaunchSchema.jsonSchema, resourceSchema: DaytonaResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', resourceIdentityPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention,
@@ -39,6 +39,8 @@ export const MACHINE_PROVISIONER = {
 export const PLUGIN = definePlugin({
   id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Daytona Machines' satisfies PluginLocalizedStringV2,
   description: 'Create and manage Daytona sandboxes as ordinary Happier Machines.',
+  brand: { iconResourceId: 'brand-icon', monochrome: true },
+  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Manage the selected Daytona sandbox.',

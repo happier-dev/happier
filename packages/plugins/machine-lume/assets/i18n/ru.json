@@ -23,7 +23,7 @@
   "machineLume.configure.userDescription": "Явно подготовленная в этом образе учётная запись; она никогда не определяется по гостевой ОС.",
   "machineLume.configure.customSize": "Произвольный размер",
   "machineLume.presentation.kind": "машина",
-  "machineLume.presentation.description": "Локальная машина macOS или Linux с выбранным образом.",
+  "machineLume.presentation.description": "Локальные ВМ с macOS или Linux",
   "machineLume.presentation.ready": "Готово",
   "machineLume.presentation.unavailable": "Недоступно",
   "machineLume.presentation.lume_not_installed": "Не установлено · скачайте на cua.ai/docs/lume",

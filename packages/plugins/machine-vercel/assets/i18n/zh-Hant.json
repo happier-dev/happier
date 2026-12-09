@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "快照儲存空間（Pro / Enterprise）",
   "machineVercel.kind": "沙箱",
-  "machineVercel.description": "會在多次執行之間保留檔案的沙箱。",
+  "machineVercel.description": "可保留檔案的沙盒",
   "machineVercel.image": "映像檔",
   "machineVercel.region": "區域",
   "machineVercel.vcpus": "虛擬 CPU 數 (vCPUs)",

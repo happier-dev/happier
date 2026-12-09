@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "Эта песочница не может поддерживать работу Happier при текущей настройке.",
   "machineDocker.presentation.kind": "песочница",
-  "machineDocker.presentation.description": "Изолированные машины Docker Sandboxes; требуется sbx от Docker.",
+  "machineDocker.presentation.description": "Локальные песочницы Docker",
   "machineDocker.presentation.ready": "Установлено",
   "machineDocker.presentation.unavailable": "Не установлено"
 }

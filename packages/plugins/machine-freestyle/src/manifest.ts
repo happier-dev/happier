@@ -25,7 +25,7 @@ const preparationRuntime = (context: PluginAccountActionContext | PluginInvocati
 
 export const MACHINE_PROVISIONER = {
   title: 'Freestyle', icon: 'cloud', resourceKind: 'freestyle-vm', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'VM', description: 'Run Happier in a retained Freestyle VM.',
+  enrollmentRole: 'sandbox', kindTitle: 'VM', description: 'Persistent cloud VMs',
   launchSchema: FreestyleLaunchSchema.jsonSchema, resourceSchema: FreestyleResourceSchema.jsonSchema,
   resourceIdPath: 'vmId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention,

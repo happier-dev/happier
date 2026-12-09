@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "Stockage des instantanés (Pro / Enterprise)",
   "machineVercel.kind": "environnement isolé",
-  "machineVercel.description": "Des environnements isolés qui conservent leurs fichiers entre les exécutions.",
+  "machineVercel.description": "Bacs à sable qui conservent les fichiers",
   "machineVercel.image": "Image",
   "machineVercel.region": "Région",
   "machineVercel.vcpus": "Processeurs virtuels (vCPUs)",

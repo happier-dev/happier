@@ -28,6 +28,7 @@
   },
   "files": [
     "dist",
+    "assets",
     ".happier-plugin", ".happier-plugin-build",
     "package.json"
   ],

@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "La reprise peut nécessiter un démarrage à froid. Garde les données importantes sur le volume.",
   "machineFly.stop.rootfs": "L’arrêt réinitialise le système de fichiers racine. Le volume est conservé.",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "Des machines avec un volume persistant. Le calcul et le stockage conservé sont facturés séparément.",
+  "machineFly.presentation.description": "VM avec volumes persistants",
   "machineFly.presentation.ready": "Compte connecté",
   "machineFly.presentation.unavailable": "Compte indisponible",
   "machineFly.presentation.customSize": "Taille personnalisée"

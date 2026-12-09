@@ -23,7 +23,7 @@
   "machineLume.configure.userDescription": "在此映像中明確準備的帳戶；絕不會根據客體系統推斷。",
   "machineLume.configure.customSize": "自訂大小",
   "machineLume.presentation.kind": "機器",
-  "machineLume.presentation.description": "使用所選映像的本地 macOS 或 Linux 機器。",
+  "machineLume.presentation.description": "本機 macOS 或 Linux 虛擬機器",
   "machineLume.presentation.ready": "就緒",
   "machineLume.presentation.unavailable": "不可用",
   "machineLume.presentation.lume_not_installed": "未安裝 · 請從 cua.ai/docs/lume 取得",

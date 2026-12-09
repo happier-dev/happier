@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "現在の設定では、このサンドボックスで Happier の実行を維持できません。",
   "machineDocker.presentation.kind": "サンドボックス",
-  "machineDocker.presentation.description": "Docker Sandboxes の隔離マシン。Docker の sbx が必要です。",
+  "machineDocker.presentation.description": "ローカルのDockerサンドボックス",
   "machineDocker.presentation.ready": "インストール済み",
   "machineDocker.presentation.unavailable": "未インストール"
 }

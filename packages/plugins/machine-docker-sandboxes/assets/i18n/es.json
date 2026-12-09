@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "Este entorno aislado no puede mantener Happier en ejecución con la configuración actual.",
   "machineDocker.presentation.kind": "sandbox",
-  "machineDocker.presentation.description": "Máquinas aisladas de Docker Sandboxes; requiere sbx de Docker.",
+  "machineDocker.presentation.description": "Entornos aislados locales de Docker",
   "machineDocker.presentation.ready": "Instalado",
   "machineDocker.presentation.unavailable": "No instalado"
 }

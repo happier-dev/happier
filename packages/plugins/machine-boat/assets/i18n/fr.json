@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "sandbox",
-  "machineBoat.presentation.description": "Bacs à sable uniquement dans l’UE, facturés à la seconde d’exécution.",
+  "machineBoat.presentation.description": "Bacs à sable hébergés dans l’UE",
   "machineBoat.presentation.ready": "Compte connecté",
   "machineBoat.presentation.unavailable": "Compte indisponible",
   "machineBoat.presentation.compute": "Calcul en cours"

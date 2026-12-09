@@ -27,7 +27,7 @@ export function lumeConfigurationLabel(id: keyof typeof LUME_CONFIGURATION_LABEL
 }
 
 export const MACHINE_PRESENTATION_LABELS = {
-  "en": {"kind":"Machine","description":"A local macOS or Linux machine with your chosen image.","ready":"Ready","unavailable":"Unavailable","lume_not_installed":"Not installed · get it from cua.ai/docs/lume","lume_transport":"Lume isn’t running · start it with lume serve","lume_http":"Connection unavailable","lume_response":"Runtime response unavailable",
+  "en": {"kind":"Machine","description":"Local macOS or Linux VMs","ready":"Ready","unavailable":"Unavailable","lume_not_installed":"Not installed · get it from cua.ai/docs/lume","lume_transport":"Lume isn’t running · start it with lume serve","lume_http":"Connection unavailable","lume_response":"Runtime response unavailable",
     lume_cache_enabled: 'Ready · image cache enabled',
     lume_cache_disabled: 'Ready · image cache disabled',
     lume_cache_unknown: 'Ready · image cache status unavailable',

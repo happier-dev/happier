@@ -1,7 +1,7 @@
 {
   "machineLima.presentation.customSize": "Свой размер",
   "machineLima.presentation.kind": "машина",
-  "machineLima.presentation.description": "Лёгкая машина Linux для кода, скриптов и серверов разработки.",
+  "machineLima.presentation.description": "Легковесные ВМ Linux",
   "machineLima.presentation.ready": "Установлено",
   "machineLima.presentation.unavailable": "Не установлено",
   "machineLima.presentation.lima_2_required": "Требуется Lima 2",

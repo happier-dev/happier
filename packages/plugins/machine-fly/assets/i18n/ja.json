@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "再開時にコールドスタートが必要な場合があります。重要なデータはボリュームに保存してください。",
   "machineFly.stop.rootfs": "停止するとルートファイルシステムがリセットされます。ボリュームは保持されます。",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "永続ボリュームを持つマシン。コンピューティングと保持するストレージは別々に課金されます。",
+  "machineFly.presentation.description": "永続ボリューム付きVM",
   "machineFly.presentation.ready": "アカウント接続済み",
   "machineFly.presentation.unavailable": "アカウント利用不可",
   "machineFly.presentation.customSize": "カスタムサイズ"

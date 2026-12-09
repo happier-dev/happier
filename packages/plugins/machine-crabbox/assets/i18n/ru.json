@@ -20,9 +20,9 @@
   "machineCrabbox.configure.coordinator": "Координатор",
   "machineCrabbox.configure.localContainer": "Локальный контейнер",
   "machineCrabbox.presentation.kind": "машина",
-  "machineCrabbox.presentation.description": "Машины разработки через координатор или локальный контейнер.",
+  "machineCrabbox.presentation.description": "Машины для разработки",
   "machineCrabbox.presentation.ready": "Готово",
   "machineCrabbox.presentation.unavailable": "Аккаунт недоступен",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox недоступен на этом компьютере",
-  "machineCrabbox.presentation.coordinatorDescription": "Серверы подключённого координатора Crabbox."
+  "machineCrabbox.presentation.coordinatorDescription": "Серверы вашего координатора"
 }

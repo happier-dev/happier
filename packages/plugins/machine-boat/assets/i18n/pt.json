@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "sandbox",
-  "machineBoat.presentation.description": "Sandboxes apenas na UE, cobradas por segundo de execução.",
+  "machineBoat.presentation.description": "Sandboxes hospedadas na UE",
   "machineBoat.presentation.ready": "Conta conectada",
   "machineBoat.presentation.unavailable": "Conta indisponível",
   "machineBoat.presentation.compute": "Computação em execução"

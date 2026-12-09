@@ -3,7 +3,7 @@
   "machineHetzner.prices.primaryIpv4": "IPv4 principal",
   "machineHetzner.prices.primaryIpv6": "IPv6 principal",
   "machineHetzner.presentation.kind": "VM",
-  "machineHetzner.presentation.description": "Uma máquina na nuvem com disco persistente.",
+  "machineHetzner.presentation.description": "Servidores em nuvem com discos persistentes",
   "machineHetzner.presentation.ready": "Conta conectada",
   "machineHetzner.presentation.unavailable": "Conta indisponível",
   "machineHetzner.network.ipv4": "Somente IPv4",

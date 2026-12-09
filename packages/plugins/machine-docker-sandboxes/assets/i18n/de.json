@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "Diese Sandbox kann Happier mit der aktuellen Einrichtung nicht am Laufen halten.",
   "machineDocker.presentation.kind": "Sandbox",
-  "machineDocker.presentation.description": "Isolierte Maschinen von Docker Sandboxes; benötigt Dockers sbx.",
+  "machineDocker.presentation.description": "Lokale Docker-Sandboxes",
   "machineDocker.presentation.ready": "Installiert",
   "machineDocker.presentation.unavailable": "Nicht installiert"
 }

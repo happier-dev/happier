@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "Przechowywanie migawek (Pro / Enterprise)",
   "machineVercel.kind": "środowisko izolowane",
-  "machineVercel.description": "Środowiska izolowane, które zachowują pliki między uruchomieniami.",
+  "machineVercel.description": "Piaskownice zachowujące pliki",
   "machineVercel.image": "Obraz",
   "machineVercel.region": "Region",
   "machineVercel.vcpus": "Wirtualne procesory (vCPUs)",

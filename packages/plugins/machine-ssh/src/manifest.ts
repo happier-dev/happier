@@ -21,7 +21,7 @@ const transport = { ...defaults, hostAccess: [processAccess], dangerLevel: 'writ
 
 export const binding = {
     title: 'SSH', icon: 'terminal', resourceKind: 'ssh-remote-host', schemaVersion: 1, enrollmentRole: 'server',
-    kindTitle: 'Remote Host', description: 'Use folders on an existing SSH host.',
+    kindTitle: 'Remote Host', description: 'Folders on an existing SSH host',
     launchSchema: identity.jsonSchema, resourceSchema: identity.jsonSchema, resourceIdPath: 'remoteHostId',
     platforms: ['darwin', 'linux', 'win32'], browserReachable: false,
     prerequisites: [{ kind: 'systemTool', id: SSH_CLIENT_TOOL_ID }, { kind: 'systemTool', id: 'scp' }],

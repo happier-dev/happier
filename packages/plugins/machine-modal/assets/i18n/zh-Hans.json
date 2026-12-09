@@ -6,7 +6,7 @@
   "machineModal.configure.timeoutMs": "原生运行时长（ms）",
   "machineModal.configure.timeoutDescription": "以整秒为单位，从 1 秒到 24 小时。",
   "machineModal.presentation.kind": "沙盒",
-  "machineModal.presentation.description": "按需提供并遵循原生运行期限的云沙盒。",
+  "machineModal.presentation.description": "按需使用的云沙盒",
   "machineModal.presentation.ready": "账户已连接",
   "machineModal.presentation.unavailable": "账户不可用",
   "machineModal.presentation.customSize": "自定义规格"

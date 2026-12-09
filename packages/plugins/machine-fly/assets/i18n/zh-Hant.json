@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "恢復時可能需要冷啟動。請將重要資料儲存在磁碟區上。",
   "machineFly.stop.rootfs": "停止會重設根檔案系統，磁碟區會保留。",
   "machineFly.presentation.kind": "虛擬機",
-  "machineFly.presentation.description": "附持久磁碟區的機器。運算和保留的儲存空間分別計費。",
+  "machineFly.presentation.description": "附永久磁碟區的虛擬機器",
   "machineFly.presentation.ready": "帳戶已連接",
   "machineFly.presentation.unavailable": "帳戶不可用",
   "machineFly.presentation.customSize": "自訂規格"

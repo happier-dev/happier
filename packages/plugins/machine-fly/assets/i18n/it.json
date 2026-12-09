@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "La ripresa potrebbe richiedere un avvio a freddo. Conserva i dati importanti sul volume.",
   "machineFly.stop.rootfs": "L’arresto reimposta il file system radice. Il volume viene conservato.",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "Macchine con volume persistente. Il calcolo e lo spazio conservato sono fatturati separatamente.",
+  "machineFly.presentation.description": "VM con volumi persistenti",
   "machineFly.presentation.ready": "Account collegato",
   "machineFly.presentation.unavailable": "Account non disponibile",
   "machineFly.presentation.customSize": "Dimensioni personalizzate"

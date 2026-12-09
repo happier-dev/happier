@@ -8,7 +8,7 @@ export const DIGITALOCEAN_NETWORK_LABELS = {
 } as const;
 
 export const MACHINE_PRESENTATION_LABELS = {
-  "en": {"kind":"Machine","description":"A cloud machine with your chosen size, image and region.","ready":"Account connected","unavailable":"Account unavailable"},
+  "en": {"kind":"Machine","description":"Droplets in your chosen region","ready":"Account connected","unavailable":"Account unavailable"},
 } as const;
 
 export function machinePresentationLabel(id: keyof typeof MACHINE_PRESENTATION_LABELS.en): PresentationLocalizedString {

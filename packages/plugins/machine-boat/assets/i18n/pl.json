@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "piaskownica",
-  "machineBoat.presentation.description": "Piaskownice tylko w UE, rozliczane za sekundę działania.",
+  "machineBoat.presentation.description": "Piaskownice hostowane w UE",
   "machineBoat.presentation.ready": "Konto połączone",
   "machineBoat.presentation.unavailable": "Konto niedostępne",
   "machineBoat.presentation.compute": "Działająca moc obliczeniowa"

@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "Aquest entorn aïllat no pot mantenir Happier en execució amb la configuració actual.",
   "machineDocker.presentation.kind": "sandbox",
-  "machineDocker.presentation.description": "Màquines aïllades de Docker Sandboxes; requereix sbx de Docker.",
+  "machineDocker.presentation.description": "Entorns aïllats locals de Docker",
   "machineDocker.presentation.ready": "Instal·lat",
   "machineDocker.presentation.unavailable": "No instal·lat"
 }

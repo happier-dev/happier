@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "Ao retomar, pode ser necessária uma inicialização a frio. Guarde dados importantes no volume.",
   "machineFly.stop.rootfs": "A parada redefine o sistema de arquivos raiz. O volume é preservado.",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "Máquinas com volume persistente. Computação e armazenamento mantido são cobrados separadamente.",
+  "machineFly.presentation.description": "VMs com volumes persistentes",
   "machineFly.presentation.ready": "Conta conectada",
   "machineFly.presentation.unavailable": "Conta indisponível",
   "machineFly.presentation.customSize": "Tamanho personalizado"

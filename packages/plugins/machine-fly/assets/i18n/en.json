@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "Resume may cold-start. Keep important data on its volume.",
   "machineFly.stop.rootfs": "Stopping resets the root filesystem. Its volume is kept.",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "Machines with a persistent volume. Compute and retained storage are billed separately.",
+  "machineFly.presentation.description": "VMs with persistent volumes",
   "machineFly.presentation.ready": "Account connected",
   "machineFly.presentation.unavailable": "Account unavailable",
   "machineFly.presentation.customSize": "Custom size"

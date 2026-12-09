@@ -5,7 +5,7 @@ import { BILLING, RETENTION, LaunchSchema, ResourceSchema, OperationSchema, Prep
 
 export const DOCKER_CLOUD_PROVISIONER = {
   title: 'Docker cloud', icon: 'cloud', resourceKind: 'docker-cloud-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: machinePresentationLabel('kind'), description: 'A remote Docker sandbox. Running compute, snapshots and retained storage may be billed.',
+  kindTitle: machinePresentationLabel('kind'), description: 'Hosted Docker sandboxes',
   launchSchema: LaunchSchema.jsonSchema, resourceSchema: ResourceSchema.jsonSchema, resourceIdPath: 'sandboxName', resourceIdentityPath: 'sandboxName',
   sessionPlacement: { kind: 'remote', supportsAgentNativeSandbox: false },
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [], billing: BILLING, retention: RETENTION,

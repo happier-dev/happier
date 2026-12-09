@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "恢复时可能需要冷启动。请将重要数据保存在卷上。",
   "machineFly.stop.rootfs": "停止会重置根文件系统，卷会保留。",
   "machineFly.presentation.kind": "虚拟机",
-  "machineFly.presentation.description": "带持久卷的机器。计算和保留存储分别计费。",
+  "machineFly.presentation.description": "带持久卷的虚拟机",
   "machineFly.presentation.ready": "账户已连接",
   "machineFly.presentation.unavailable": "账户不可用",
   "machineFly.presentation.customSize": "自定义规格"

@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "Snapshot storage (Pro / Enterprise)",
   "machineVercel.kind": "sandbox",
-  "machineVercel.description": "Sandboxes that keep their files between runs.",
+  "machineVercel.description": "Sandboxes that retain files",
   "machineVercel.image": "Image",
   "machineVercel.region": "Region",
   "machineVercel.vcpus": "CPU (vCPUs)",

@@ -24,7 +24,7 @@ const preparationRuntime = (context: PluginAccountActionContext | PluginInvocati
 
 export const MACHINE_PROVISIONER = {
   title: 'Upstash Box', icon: 'cloud', resourceKind: 'upstash-box-sandbox', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Run Happier in a retained Upstash Box Cloud sandbox.',
+  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Retained cloud sandboxes',
   launchSchema: UpstashBoxLaunchSchema.jsonSchema, resourceSchema: UpstashBoxResourceSchema.jsonSchema,
   resourceIdPath: 'boxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention,

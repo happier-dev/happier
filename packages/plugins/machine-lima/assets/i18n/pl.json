@@ -1,7 +1,7 @@
 {
   "machineLima.presentation.customSize": "Własny rozmiar",
   "machineLima.presentation.kind": "maszyna",
-  "machineLima.presentation.description": "Lekka maszyna Linux do kodu, skryptów i serwerów programistycznych.",
+  "machineLima.presentation.description": "Lekkie maszyny wirtualne z Linuksem",
   "machineLima.presentation.ready": "Zainstalowano",
   "machineLima.presentation.unavailable": "Nie zainstalowano",
   "machineLima.presentation.lima_2_required": "Wymagane Lima 2",

@@ -25,7 +25,7 @@ const preparationRuntime = (context: PluginAccountActionContext | PluginInvocati
 
 export const MACHINE_PROVISIONER = {
   title: 'Railway', icon: 'cloud', resourceKind: 'railway-sandbox', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Run Happier in a Railway sandbox until you delete it.',
+  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Sandboxes in your Railway project',
   launchSchema: RailwayLaunchSchema.jsonSchema, resourceSchema: RailwayResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention,

@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "sandbox",
-  "machineBoat.presentation.description": "EU-only sandboxes billed per second of running time.",
+  "machineBoat.presentation.description": "EU-hosted sandboxes",
   "machineBoat.presentation.ready": "Account connected",
   "machineBoat.presentation.unavailable": "Account unavailable",
   "machineBoat.presentation.compute": "Running compute"

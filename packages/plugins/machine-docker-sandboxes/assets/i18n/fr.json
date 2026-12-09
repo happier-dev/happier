@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "Ce bac à sable ne peut pas maintenir Happier en cours d’exécution avec la configuration actuelle.",
   "machineDocker.presentation.kind": "sandbox",
-  "machineDocker.presentation.description": "Des machines isolées avec Docker Sandboxes ; nécessite sbx de Docker.",
+  "machineDocker.presentation.description": "Bacs à sable Docker locaux",
   "machineDocker.presentation.ready": "Installé",
   "machineDocker.presentation.unavailable": "Non installé"
 }

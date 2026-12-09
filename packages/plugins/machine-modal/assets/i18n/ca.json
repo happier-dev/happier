@@ -6,7 +6,7 @@
   "machineModal.configure.timeoutMs": "Durada nativa (ms)",
   "machineModal.configure.timeoutDescription": "Segons enters, d’1 segon a 24 hores.",
   "machineModal.presentation.kind": "sandbox",
-  "machineModal.presentation.description": "Sandboxes al núvol sota demanda amb durada nativa.",
+  "machineModal.presentation.description": "Entorns aïllats al núvol sota demanda",
   "machineModal.presentation.ready": "Compte connectat",
   "machineModal.presentation.unavailable": "Compte no disponible",
   "machineModal.presentation.customSize": "Mida personalitzada"

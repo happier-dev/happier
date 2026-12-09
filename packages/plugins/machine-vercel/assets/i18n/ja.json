@@ -1,7 +1,7 @@
 {
   "machineVercel.snapshotStorage": "スナップショット保存（Pro / Enterprise）",
   "machineVercel.kind": "サンドボックス",
-  "machineVercel.description": "実行をまたいでファイルが保持されるサンドボックスです。",
+  "machineVercel.description": "ファイルを保持するサンドボックス",
   "machineVercel.image": "イメージ",
   "machineVercel.region": "リージョン",
   "machineVercel.vcpus": "仮想 CPU 数 (vCPUs)",

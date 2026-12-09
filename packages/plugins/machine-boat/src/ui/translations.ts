@@ -5,7 +5,7 @@ import { createMachineProvisionerCheckPresenter } from '@happier-dev/plugin-sdk/
 const BOAT_PRESENTATION_LABELS = {
   en: {
     kind: 'sandbox',
-    description: 'EU-only sandboxes billed per second of running time.',
+    description: 'EU-hosted sandboxes',
     ready: 'Account connected',
     unavailable: 'Account unavailable',
     compute: 'Running compute',

@@ -1,7 +1,7 @@
 {
   "machineLima.presentation.customSize": "Eigene Größe",
   "machineLima.presentation.kind": "Rechner",
-  "machineLima.presentation.description": "Ein schlanker Linux-Rechner für Code, Skripte und Entwicklungsserver.",
+  "machineLima.presentation.description": "Schlanke Linux-VMs",
   "machineLima.presentation.ready": "Installiert",
   "machineLima.presentation.unavailable": "Nicht installiert",
   "machineLima.presentation.lima_2_required": "Lima 2 erforderlich",

@@ -3,7 +3,7 @@
   "machineHetzner.prices.primaryIpv4": "IPv4 primario",
   "machineHetzner.prices.primaryIpv6": "IPv6 primario",
   "machineHetzner.presentation.kind": "VM",
-  "machineHetzner.presentation.description": "Una macchina cloud con disco persistente.",
+  "machineHetzner.presentation.description": "Server cloud con dischi persistenti",
   "machineHetzner.presentation.ready": "Account collegato",
   "machineHetzner.presentation.unavailable": "Account non disponibile",
   "machineHetzner.network.ipv4": "Solo IPv4",

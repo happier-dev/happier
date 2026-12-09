@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "Al reanudar puede ser necesario un arranque en frío. Guarda los datos importantes en el volumen.",
   "machineFly.stop.rootfs": "Al detener se restablece el sistema de archivos raíz. El volumen se conserva.",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "Máquinas con volumen persistente. El cómputo y el almacenamiento retenido se facturan por separado.",
+  "machineFly.presentation.description": "Máquinas virtuales con volúmenes persistentes",
   "machineFly.presentation.ready": "Cuenta conectada",
   "machineFly.presentation.unavailable": "Cuenta no disponible",
   "machineFly.presentation.customSize": "Tamaño personalizado"

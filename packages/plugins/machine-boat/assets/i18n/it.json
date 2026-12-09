@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "sandbox",
-  "machineBoat.presentation.description": "Sandbox solo nell’UE, fatturate al secondo di esecuzione.",
+  "machineBoat.presentation.description": "Sandbox ospitate nell’UE",
   "machineBoat.presentation.ready": "Account collegato",
   "machineBoat.presentation.unavailable": "Account non disponibile",
   "machineBoat.presentation.compute": "Calcolo in esecuzione"

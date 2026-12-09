@@ -28,7 +28,7 @@ const errorCode = (error: unknown) => error instanceof Error && error.message ==
 
 export const MACHINE_PROVISIONER = {
   title: 'Maritime', icon: 'cloud', resourceKind: 'maritime-machine', schemaVersion: 1, enrollmentRole: 'server',
-  kindTitle: 'Machine', description: 'A persistent Linux machine. Idle machines may sleep; Happier resumes them before work.',
+  kindTitle: 'Machine', description: 'Persistent Linux machines',
   launchSchema: MaritimeLaunchSchema.jsonSchema, resourceSchema: MaritimeResourceSchema.jsonSchema,
   resourceIdPath: 'machineId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention: BOX_RETENTION,
@@ -41,7 +41,7 @@ export const MACHINE_PROVISIONER = {
 // different vendor APIs and remain server-enrolled through their existing owner.
 export const SANDBOX_PROVISIONER = {
   title: 'Maritime Sandbox', icon: 'cloud', resourceKind: 'maritime-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: 'Sandbox', description: 'Run a Session in a native Maritime sandbox, optionally from a prepared snapshot.',
+  kindTitle: 'Sandbox', description: 'Sandboxes with optional snapshots',
   launchSchema: SandboxLaunchSchema.jsonSchema, resourceSchema: SandboxResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: SANDBOX_BILLING, retention: SANDBOX_RETENTION,
@@ -55,6 +55,8 @@ export const SANDBOX_PROVISIONER = {
 
 export const PLUGIN = definePlugin({
   id: CONTRIBUTION.pluginId, version: '0.0.0', displayName: 'Maritime Machines' satisfies PluginLocalizedStringV2, description: MACHINE_PROVISIONER.description,
+  brand: { iconResourceId: 'brand-icon', monochrome: true },
+  resources: { 'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' } },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: 'native-api', capability: 'network', reason: 'Manage Maritime machines and install the portable guest runtime.',

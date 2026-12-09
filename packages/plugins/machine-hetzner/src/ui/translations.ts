@@ -12,7 +12,7 @@ export const HETZNER_NETWORK_LABELS = {
 } as const;
 
 export const MACHINE_PRESENTATION_LABELS = {
-  "en": {"kind":"VM","description":"A cloud machine with a persistent disk.","ready":"Account connected","unavailable":"Account unavailable"},
+  "en": {"kind":"VM","description":"Cloud servers with persistent disks","ready":"Account connected","unavailable":"Account unavailable"},
 } as const;
 
 export function machinePresentationLabel(id: keyof typeof MACHINE_PRESENTATION_LABELS.en): PresentationLocalizedString {

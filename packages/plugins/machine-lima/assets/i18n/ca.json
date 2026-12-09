@@ -1,7 +1,7 @@
 {
   "machineLima.presentation.customSize": "Mida personalitzada",
   "machineLima.presentation.kind": "màquina",
-  "machineLima.presentation.description": "Una màquina Linux lleugera per a codi, scripts i servidors de desenvolupament.",
+  "machineLima.presentation.description": "Màquines virtuals Linux lleugeres",
   "machineLima.presentation.ready": "Instal·lat",
   "machineLima.presentation.unavailable": "No instal·lat",
   "machineLima.presentation.lima_2_required": "Cal Lima 2",

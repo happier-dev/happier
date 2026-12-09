@@ -2,7 +2,7 @@ import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 
 const en = {
   "kind": "sandbox",
-  "description": "Sandboxes that keep their files between runs.",
+  "description": "Sandboxes that retain files",
   "customSize": "Custom size",
   "image": "Image",
   "region": "Region",

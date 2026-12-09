@@ -24,7 +24,7 @@
   "machineFly.suspend.continuity": "Wznowienie może wymagać zimnego startu. Ważne dane przechowuj na woluminie.",
   "machineFly.stop.rootfs": "Zatrzymanie resetuje główny system plików. Wolumin zostaje zachowany.",
   "machineFly.presentation.kind": "VM",
-  "machineFly.presentation.description": "Maszyny z trwałym woluminem. Obliczenia i przechowywanie danych są rozliczane oddzielnie.",
+  "machineFly.presentation.description": "VM z trwałymi woluminami",
   "machineFly.presentation.ready": "Konto połączone",
   "machineFly.presentation.unavailable": "Konto niedostępne",
   "machineFly.presentation.customSize": "Własny rozmiar"

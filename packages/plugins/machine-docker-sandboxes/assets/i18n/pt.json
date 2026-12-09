@@ -1,7 +1,7 @@
 {
   "machineDocker.lifetime.unavailable": "Este ambiente isolado não pode manter o Happier em execução com a configuração atual.",
   "machineDocker.presentation.kind": "sandbox",
-  "machineDocker.presentation.description": "Máquinas isoladas do Docker Sandboxes; requer o sbx do Docker.",
+  "machineDocker.presentation.description": "Sandboxes locais do Docker",
   "machineDocker.presentation.ready": "Instalado",
   "machineDocker.presentation.unavailable": "Não instalado"
 }

@@ -20,9 +20,9 @@
   "machineCrabbox.configure.coordinator": "Coordinateur",
   "machineCrabbox.configure.localContainer": "Conteneur local",
   "machineCrabbox.presentation.kind": "machine",
-  "machineCrabbox.presentation.description": "Des machines de développement via un coordinateur ou un conteneur local.",
+  "machineCrabbox.presentation.description": "Machines de dev locales ou distantes",
   "machineCrabbox.presentation.ready": "Prêt",
   "machineCrabbox.presentation.unavailable": "Compte indisponible",
   "machineCrabbox.presentation.provider_unavailable": "Crabbox est indisponible sur cet ordinateur",
-  "machineCrabbox.presentation.coordinatorDescription": "Des serveurs d’un coordinateur Crabbox que tu connectes."
+  "machineCrabbox.presentation.coordinatorDescription": "Serveurs de votre coordinateur"
 }

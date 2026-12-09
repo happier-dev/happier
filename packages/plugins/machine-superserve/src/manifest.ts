@@ -25,7 +25,7 @@ const preparationRuntime = (context: PluginAccountActionContext | PluginInvocati
 
 export const MACHINE_PROVISIONER = {
   title: 'Superserve', icon: 'cloud', resourceKind: 'superserve-sandbox', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Run Happier in a retained Superserve Cloud sandbox.',
+  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Retained cloud sandboxes',
   launchSchema: SuperserveLaunchSchema.jsonSchema, resourceSchema: SuperserveResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention,

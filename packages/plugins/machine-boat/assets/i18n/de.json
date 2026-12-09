@@ -1,6 +1,6 @@
 {
   "machineBoat.presentation.kind": "Sandbox",
-  "machineBoat.presentation.description": "Sandboxes nur in der EU, sekundengenau abgerechnet.",
+  "machineBoat.presentation.description": "In der EU gehostete Sandboxes",
   "machineBoat.presentation.ready": "Konto verbunden",
   "machineBoat.presentation.unavailable": "Konto nicht verfügbar",
   "machineBoat.presentation.compute": "Laufende Rechenleistung"
