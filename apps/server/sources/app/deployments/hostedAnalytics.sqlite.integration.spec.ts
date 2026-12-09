@@ -80,6 +80,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let writes: Row[][];
     let failInsert: boolean;
     let failClear: boolean;
+    let onClear: ((signal: AbortSignal) => Response) | undefined;
     let terminalInsertIds: Set<string>;
     let clickhouseNowSeconds: number;
     let runningInsertIds: Set<string>;
@@ -97,6 +98,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         writes = [];
         failInsert = false;
         failClear = false;
+        onClear = undefined;
         terminalInsertIds = new Set();
         clickhouseNowSeconds = Math.floor(Date.now() / 1000);
         runningInsertIds = new Set();
@@ -161,6 +163,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             }
             if (sql.includes('DELETE WHERE')) {
                 if (failClear) return new Response('', { status: 503 });
+                if (onClear && init.signal) return onClear(init.signal);
                 const actor = input.searchParams.get('param_actorId');
                 for (const [key, row] of selected) if (actor === null || row.actor_id === actor) rows.delete(key);
                 return new Response();
@@ -373,6 +376,25 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: removed.environmentId } })).deletedAt).not.toBeNull();
         expect([...rows.values()].filter(row => row.partition === `hosted:${removed.ownerId}:${removed.environmentId}`)).toHaveLength(1);
         failClear = false;
+        let deadline: AbortController;
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+            deadline = new AbortController();
+            return deadline.signal;
+        });
+        onClear = signal => new Response(new ReadableStream({
+            start(controller) {
+                signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+            },
+            pull() { deadline.abort(new DOMException('Timed out', 'TimeoutError')); },
+        }));
+        try {
+            const stalled = await sendDelete();
+            expect(stalled.statusCode, stalled.body).toBe(409);
+            expect([...rows.values()].filter(row => row.partition === `hosted:${removed.ownerId}:${removed.environmentId}`)).toHaveLength(1);
+        } finally {
+            timeout.mockRestore();
+            onClear = undefined;
+        }
         const deletion = await sendDelete();
         expect(deletion.statusCode, deletion.body).toBe(200);
         expect(deletion.json()).toMatchObject({ ok: true, environmentId: removed.environmentId });

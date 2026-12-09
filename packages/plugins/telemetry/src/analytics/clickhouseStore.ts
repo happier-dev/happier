@@ -7,6 +7,8 @@ import { projectWebVitalsPage, webVitalEvent, webVitalMetricSql, webVitalPageSiz
 
 const minute = 60_000;
 const liveMinutes = 30;
+// Match the official ClickHouse HTTP client's default request timeout.
+const requestTimeoutMs = 30_000;
 const millisecond = 'toUnixTimestamp64Milli(at)';
 const eventColumns = {
     partition: 'LowCardinality(String)',
@@ -155,7 +157,10 @@ export function createClickHouseAnalyticsStore(options: {
         let response: Response;
         let body: string;
         try {
-            response = await transport(url, { method: 'POST', headers, body: incoming ?? sql, redirect: 'error', signal });
+            response = await transport(url, {
+                method: 'POST', headers, body: incoming ?? sql, redirect: 'error',
+                signal: signal ?? AbortSignal.timeout(requestTimeoutMs),
+            });
             body = await response.text();
         } catch {
             throw httpError();
