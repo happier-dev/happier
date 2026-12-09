@@ -1301,6 +1301,34 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         expect(await auth.isSignedCredentialCurrent(db, { accountId: owner.id, tokenEpoch: owner.tokenEpoch, signInId: kept.id })).not.toBeNull();
     });
 
+    it('disconnects a signed Machine socket when its predecessor installation is retired', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+        const installationId = randomUUID();
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, installationId, installationPublicKey: new Uint8Array(32),
+            installationKeyIsPredecessor: true, metadata: 'opaque predecessor metadata',
+        } });
+        const signedCredential = {
+            accountId: owner.id, tokenEpoch: owner.tokenEpoch, legacySignIn: true,
+            predecessorMachine: { machineId: machine.id, installationId },
+        } satisfies Parameters<typeof auth.isSignedCredentialCurrent>[1];
+        const admitted = Object.assign(createFakeSocket({ data: { userId: owner.id,
+            clientType: 'machine-scoped', machineId: machine.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId, signedCredential,
+        } }), { disconnect: vi.fn() });
+        const sockets = [admitted] as unknown as Socket[];
+
+        expect(await auth.isSignedCredentialCurrent(db, signedCredential)).not.toBeNull();
+        await reconfirmMachineScopedSocketAdmissions(sockets);
+        expect(admitted.disconnect).not.toHaveBeenCalled();
+
+        const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal' } });
+        await db.machine.update({ where: { id: machine.id }, data: { signInId: signIn.id, installationKeyIsPredecessor: false } });
+
+        await reconfirmMachineScopedSocketAdmissions(sockets);
+        expect(admitted.disconnect).toHaveBeenCalledWith(true);
+    });
+
     // P03 ORCH 2026-11-16: a failed backstop read keeps the socket (no reconnect storm during a
     // database outage), logs on a default-on warn signal, and the next reconcile re-checks it.
     it('keeps a machine-scoped socket on a failed backstop read, reports it, and re-checks at the next reconcile', async () => {

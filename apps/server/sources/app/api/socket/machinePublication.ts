@@ -92,6 +92,12 @@ export async function isMachineScopedSocketAdmissionCurrent(socket: Socket, acco
 
 const RECONFIRM_BATCH_CHUNK_SIZE = 500;
 
+type SignedCredentialIdentity = Parameters<typeof auth.isSignedCredentialCurrent>[1];
+
+function canReconfirmSignedCredentialFromBatchedRecord(credential: SignedCredentialIdentity): boolean {
+    return !credential.terminal && credential.expectedAccountMode === undefined && !credential.predecessorMachine;
+}
+
 function chunkStrings(values: ReadonlySet<string>, size: number): string[][] {
     const all = [...values];
     const chunks: string[][] = [];
@@ -107,7 +113,7 @@ export async function reconfirmMachineScopedSocketAdmissions(sockets: Iterable<S
         socket: Socket;
         accountId: string;
         machineId: string | null;
-        signedCredential: Parameters<typeof auth.isSignedCredentialCurrent>[1] | undefined;
+        signedCredential: SignedCredentialIdentity | undefined;
     };
     const candidates: Candidate[] = [];
     const machineIds = new Set<string>();
@@ -118,7 +124,7 @@ export async function reconfirmMachineScopedSocketAdmissions(sockets: Iterable<S
         const data = socket.data as {
             userId?: unknown;
             signInId?: unknown;
-            signedCredential?: Parameters<typeof auth.isSignedCredentialCurrent>[1];
+            signedCredential?: SignedCredentialIdentity;
         } | undefined;
         const accountId = data?.userId;
         const machineId = readAuthenticatedMachineId(socket);
@@ -127,7 +133,7 @@ export async function reconfirmMachineScopedSocketAdmissions(sockets: Iterable<S
         candidates.push({ socket, accountId, machineId, signedCredential });
         if (machineId) machineIds.add(machineId);
         if (signedCredential && signedCredential.tokenEpoch !== undefined
-            && !signedCredential.terminal && signedCredential.expectedAccountMode === undefined) {
+            && canReconfirmSignedCredentialFromBatchedRecord(signedCredential)) {
             if (signedCredential.signInId !== undefined) signInIds.add(signedCredential.signInId);
             else accountOnlyIds.add(signedCredential.accountId);
         }
@@ -176,7 +182,7 @@ export async function reconfirmMachineScopedSocketAdmissions(sockets: Iterable<S
         try {
             let credentialCurrent = true;
             if (signedCredential) {
-                if (!signedCredential.terminal && signedCredential.expectedAccountMode === undefined) {
+                if (canReconfirmSignedCredentialFromBatchedRecord(signedCredential)) {
                     // The batch read the rows once above; the auth owner decides currentness on them.
                     const { signInId } = signedCredential;
                     const signIn = signInId === undefined ? undefined : signInsById.get(signInId);
