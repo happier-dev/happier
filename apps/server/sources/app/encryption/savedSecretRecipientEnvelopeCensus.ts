@@ -1,11 +1,9 @@
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
-import { type AccountPqCurrentBindingProof } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
     readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
 import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
-import { projectVerifiedOtherResourceRecipientV1,
-    type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
-import { readCurrentAccountPqBindingProofsInTx } from "./accountContentKeyAdmission";
+import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "./accountContentKeyAdmission";
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import * as privacyKit from "privacy-kit";
 
@@ -32,7 +30,7 @@ export const RESOURCE_RECIPIENT_ACCOUNT_SELECT = {
 } as const;
 
 export type ResourceRecipientAccountRow = AccountDisplayProfileRow & AccountRecipientEnvelopeReadinessRow & Readonly<{
-    signedXWingRecipient?: AccountPqCurrentBindingProof;
+    currentRecipient?: CurrentAccountResourceRecipient;
 }>;
 
 /** Attach signed keys only after the caller has resolved its authorized audience. */
@@ -40,10 +38,10 @@ export async function attachResourceRecipientPqBindingsInTx<Row extends Resource
     tx: Tx, accounts: readonly Row[],
 ): Promise<readonly Row[]> {
     if (!pqcWriterActivationEnabled || !accounts.length) return accounts;
-    const proofs = await readCurrentAccountPqBindingProofsInTx(tx, accounts.map(account => account.id));
+    const recipients = await readCurrentAccountResourceRecipientsInTx(tx, accounts.map(account => account.id));
     return accounts.map(account => {
-        const signedXWingRecipient = proofs.get(account.id);
-        return signedXWingRecipient ? { ...account, signedXWingRecipient } : account;
+        const currentRecipient = recipients.get(account.id);
+        return currentRecipient ? { ...account, currentRecipient } : account;
     });
 }
 
@@ -301,9 +299,9 @@ export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input:
 
 export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientAccountRow) {
     if (pqcWriterActivationEnabled) {
-        const proof = account.signedXWingRecipient;
-        if (!proof || account.encryptionMode !== "e2ee" || proof.binding.accountId !== account.id) return null;
-        return { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: projectVerifiedOtherResourceRecipientV1(proof.binding).bindingFingerprint };
+        const recipient = account.currentRecipient?.recipient;
+        if (!recipient || account.encryptionMode !== "e2ee" || recipient.recipientAccountId !== account.id) return null;
+        return { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: recipient.bindingFingerprint };
     }
     const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
     return readiness.status === "available"
@@ -398,7 +396,8 @@ export function projectResourceRecipientReadinessV1(
                 contentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
             }
             : readiness,
-        ...(account.signedXWingRecipient ? { signedXWingRecipient: account.signedXWingRecipient } : {}),
+        ...(account.currentRecipient ? { signedXWingRecipient: account.currentRecipient.signedXWingRecipient,
+            recipientEd25519Pk: account.currentRecipient.recipientEd25519Pk } : {}),
     };
 }
 

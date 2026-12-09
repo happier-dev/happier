@@ -4112,6 +4112,16 @@ Protocol wire schemas use the same fixed tag and byte-length checks as the
 envelope codec. The Session grant schema also requires a recipient key
 fingerprint alongside an OTHER envelope.
 
+The shared resource census can carry the signed Account X-Wing recipient with
+its independently admitted Ed25519 locator. The Home projects the locator from
+the Account record after qualifying the resource audience, including self or
+custodian. A sealer checks the proof against that locator and the captured Home
+and Account IDs. The fenced resource commit rechecks live access, the envelope
+suite and the recipient's current binding fingerprint. The predecessor wrap
+can still serve an admitted reader with matching predecessor custody. A
+predecessor wrap does not satisfy a current receipt or owed-census check after
+activation.
+
 ```mermaid
 flowchart LR
     subgraph "Key Wrapping"

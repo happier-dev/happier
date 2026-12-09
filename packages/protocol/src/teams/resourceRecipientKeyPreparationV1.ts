@@ -1,14 +1,14 @@
 import { hexToBytes } from '@noble/hashes/utils';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { verifyAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
-import { createAccountPqCurrentBindingSigningInput, type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
+import { createAccountPqCurrentBindingSigningInput, verifyAccountPqCurrentBinding, type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
 import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
 import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
-import type { ResourceAccessRecipientCensusV1, ResourceRecipientCensusRowV1,
+import type { ResourceAccessRecipientCensusV1, ResourceCurrentAccountRecipientV1, ResourceRecipientCensusRowV1,
   ResourceRecipientKeyEnvelopeInputV1, ResourceRecipientKeyEnvelopeCommitInputV1,
   ResourceRecipientKeyEnvelopeCommitResponseV1 } from './resourceGrantAccessV1.js';
 import type { AccountRecipientEnvelopeUnavailableReason } from '../account/encryptionMode.js';
@@ -32,6 +32,15 @@ export function projectVerifiedOtherResourceRecipientV1(binding: AccountPqCurren
     publicKey: decodeBase64(binding.xWingDraft11Pk, 'base64url'),
     bindingFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(binding)),
   };
+}
+
+/** For self/custodian or an addressed audience member, bind the proof to independently admitted facts. */
+export async function resolveVerifiedResourceRecipientV1(input: Readonly<Partial<ResourceCurrentAccountRecipientV1>
+  & { homeId: string; accountId: string }>): Promise<VerifiedOtherResourceRecipientV1 | null> {
+  const { signedXWingRecipient, recipientEd25519Pk, homeId, accountId } = input;
+  if (!signedXWingRecipient || !recipientEd25519Pk) return null;
+  const proof = await verifyAccountPqCurrentBinding(signedXWingRecipient, { homeId, accountId, ed25519Pk: recipientEd25519Pk });
+  return proof ? projectVerifiedOtherResourceRecipientV1(proof.binding) : null;
 }
 
 /** Only explicitly admitted recipients can produce a protected resource tuple. */
@@ -106,7 +115,9 @@ export function summarizeResourceRecipientReadinessV1(encryptionMode: ResourceAc
   if (encryptionMode === 'plain') return { readyCount: recipients.length, pendingCount: 0, unavailableCounts };
   let readyCount = 0, pendingCount = 0;
   for (const recipient of recipients) {
-    if (recipient.contentKey.status === 'unavailable') unavailableCounts[recipient.contentKey.reason]++;
+    if (recipient.contentKey.status === 'unavailable' && !recipient.signedXWingRecipient) {
+      unavailableCounts[recipient.contentKey.reason]++;
+    }
     else if (recipient.encryptedDataKey !== null) readyCount++;
     else pendingCount++;
   }
@@ -119,11 +130,12 @@ export function summarizeResourceRecipientReadinessV1(encryptionMode: ResourceAc
  * the resource carries. Unavailable recipients (Plain, setup required, inconsistent) are never owed.
  */
 export function isResourceRecipientEnvelopeOwedV1(
-  recipient: Pick<ResourceRecipientCensusRowV1, 'contentPublicKeyFingerprint' | 'recipientContentPublicKeyFingerprint' | 'encryptedDataKey'>
+  recipient: Pick<ResourceRecipientCensusRowV1, 'contentPublicKeyFingerprint' | 'recipientContentPublicKeyFingerprint' | 'encryptedDataKey' | 'signedXWingRecipient'>
     & Readonly<{ contentKey: Pick<ResourceRecipientCensusRowV1['contentKey'], 'status'>; encryptedProvenanceDataKey?: string | null }>,
   channels: Readonly<{ provenance?: boolean }> = {},
 ): boolean {
-  if (recipient.contentKey.status !== 'available') return false;
+  if (!recipient.contentPublicKeyFingerprint
+    || (recipient.contentKey.status !== 'available' && !recipient.signedXWingRecipient)) return false;
   return recipient.recipientContentPublicKeyFingerprint !== recipient.contentPublicKeyFingerprint || !recipient.encryptedDataKey
     || (channels.provenance === true && !recipient.encryptedProvenanceDataKey);
 }
@@ -216,6 +228,34 @@ export function prepareResourceRecipientKeyEnvelopesV1(params: Readonly<{
     !params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient) ? null : { encryptedDataKey: seal(params.dataKey, params.purpose) });
 }
 
+/** Seal the missing or replacement key channel for already admitted resource recipients. */
+export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
+  dataKey: Uint8Array;
+  recipients: readonly ResourceRecipientCensusRowV1[];
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  randomBytes: (length: number) => Uint8Array;
+  replaceExisting?: boolean;
+  homeId?: string;
+}>): Promise<ResourceRecipientKeyEnvelopeInputV1[]> {
+  if (!pqcWriterActivationEnabled) return prepareResourceRecipientKeyEnvelopesV1(params);
+  const prepared: ResourceRecipientKeyEnvelopeInputV1[] = [];
+  for (const row of params.recipients) {
+    if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;
+    if (!row.signedXWingRecipient || !row.recipientEd25519Pk || !params.homeId) {
+      throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+    }
+    const recipient = await resolveVerifiedResourceRecipientV1({ ...row, homeId: params.homeId, accountId: row.recipientAccountId });
+    if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
+      throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    }
+    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row)) continue;
+    prepared.push(await sealAccountRecipientDataKey({
+      dataKey: params.dataKey, purpose: params.purpose, randomBytes: params.randomBytes, recipient: { kind: 'other', recipient },
+    }));
+  }
+  return prepared;
+}
+
 /** Resource address validation and additional key channels remain in the resource adapter. */
 export async function runResourceRecipientKeyPreparationV1<Census extends ResourceAccessRecipientCensusV1>(params: Readonly<{
   dataKey: Uint8Array | null;
@@ -225,7 +265,9 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Resour
   readCensus: () => Promise<Census>;
   validateIdentity: (census: Census) => void;
   dataKeyChangedError?: () => Error;
-  prepare?: (input: Readonly<{ dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[] }>, census: Census) => ResourceRecipientKeyEnvelopeInputV1[];
+  homeId?: string;
+  prepare?: (input: Readonly<{ dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[] }>, census: Census) =>
+    ResourceRecipientKeyEnvelopeInputV1[] | Promise<ResourceRecipientKeyEnvelopeInputV1[]>;
   commit: (input: ResourceRecipientKeyEnvelopeCommitInputV1, census: Census) => Promise<ResourceRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
 }>): Promise<ResourceRecipientKeyEnvelopeCommitResponseV1> {
@@ -240,8 +282,8 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Resour
     throw params.dataKeyChangedError?.() ?? Object.assign(new Error('resource_data_key_changed'), { code: 'resource_data_key_changed' });
   }
   const input = { dataKey: params.dataKey, recipients: census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) };
-  const recipientKeyEnvelopes = params.prepare ? params.prepare(input, census)
-    : prepareResourceRecipientKeyEnvelopesV1({ ...input, purpose: params.purpose, randomBytes: params.randomBytes });
+  const recipientKeyEnvelopes = params.prepare ? await params.prepare(input, census)
+    : await sealResourceRecipientKeyEnvelopesV1({ ...input, purpose: params.purpose, randomBytes: params.randomBytes, homeId: params.homeId });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();
   return params.commit({ expectedDataEncryptionKey: census.dataEncryptionKey, recipientKeyEnvelopes }, census);

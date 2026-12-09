@@ -25,6 +25,8 @@ import {
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { AccountRecoveryRotationBindingV1Schema, computeAccountRecoveryHistoryDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 
@@ -268,21 +270,36 @@ async function readAccountPqBindingProof(state: Awaited<ReturnType<typeof readAc
 export async function readCurrentAccountPqBindingProofsInTx(
     tx: Tx, accountIds: readonly string[],
 ): Promise<ReadonlyMap<string, AccountPqCurrentBindingProof>> {
-    const proofs = new Map<string, AccountPqCurrentBindingProof>();
-    if (!accountIds.length) return proofs;
+    const recipients = await readCurrentAccountResourceRecipientsInTx(tx, accountIds);
+    return new Map([...recipients].map(([accountId, recipient]) => [accountId, recipient.signedXWingRecipient]));
+}
+
+export type CurrentAccountResourceRecipient = Readonly<ResourceCurrentAccountRecipientV1 & {
+    recipient: VerifiedOtherResourceRecipientV1;
+}>;
+
+/** Account IDs come from a qualified resource audience or the authenticated self/custodian. */
+export async function readCurrentAccountResourceRecipientsInTx(
+    tx: Tx, accountIds: readonly string[],
+): Promise<ReadonlyMap<string, CurrentAccountResourceRecipient>> {
+    const recipients = new Map<string, CurrentAccountResourceRecipient>();
+    if (!accountIds.length) return recipients;
     const homeId = await readCurrentServerIdentityId(process.env, tx);
-    if (!homeId) return proofs;
+    if (!homeId) return recipients;
     for (const ids of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1 })) {
         const accounts = await tx.account.findMany({
             where: { id: { in: [...ids] }, encryptionMode: "e2ee" },
             select: { id: true, ...accountPqEnrollmentSelect },
         });
         for (const account of accounts) {
-            const proof = await readAccountPqBindingProof(await readAccountPqEnrollmentState({ account, homeId, accountId: account.id }));
-            if (proof) proofs.set(account.id, proof);
+            const state = await readAccountPqEnrollmentState({ account, homeId, accountId: account.id });
+            const proof = await readAccountPqBindingProof(state);
+            if (!state || !proof) continue;
+            recipients.set(account.id, { signedXWingRecipient: proof, recipientEd25519Pk: state.expected.ed25519Pk,
+                recipient: projectVerifiedOtherResourceRecipientV1(proof.binding) });
         }
     }
-    return proofs;
+    return recipients;
 }
 
 /** Verify the target under the conversion's Account fence while source mode is still Plain. */

@@ -10,16 +10,23 @@ import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { PluginWebhookDeliveryContentV1Schema } from "@happier-dev/protocol/plugins/webhooks/deliveryV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from "@happier-dev/protocol/workflows/workflowRunDataKeyV1";
-import { projectVerifiedOtherResourceRecipientV1,
-    sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { projectVerifiedOtherResourceRecipientV1, resolveVerifiedResourceRecipientV1,
+    sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { verifyAccountPqCurrentBinding } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema,
     SavedSecretResourceRecipientEnvelopeV1Schema } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
-import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx,
+    readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx, readResourceRecipientEnvelopeRejectionV1,
     readTargetOwnerRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import tweetnacl from "tweetnacl";
 
+import { commitArtifactRecipientKeyEnvelopesInTx } from "@/app/artifacts/artifactAccessService";
+import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope,
+    validateResourceAccountEncryptionMigrationKeysInTx, validateResourceRecipientKeyEnvelopes } from "@/app/teams/resourceGrantAccess";
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
+import { ResourceRecipientCensusRowV1Schema } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
 import { writeAccountNotice } from "@/app/activity/writeAccountNotice";
 import { createPluginWebhookStoredEnvelopeV1 } from "@/app/plugins/webhooks/storedEnvelope";
 import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -46,9 +53,10 @@ describe("Home-written seals after Account recovery key rotation", () => {
         const { accountId, currentRecipient, retiredContent } = await createRotatedE2eeAccount({ seed: 39 });
         const census = await inReadSnapshot(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId }));
         expect(census.recipients).toHaveLength(1);
-        const { signedXWingRecipient } = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse(census.recipients[0]);
+        const { signedXWingRecipient, recipientEd25519Pk } = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse(census.recipients[0]);
         expect(signedXWingRecipient).toMatchObject({ binding: { v: 2, accountId } });
         const { publicKey } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { publicKey: true } });
+        expect(recipientEd25519Pk).toBe(encodeBase64(Buffer.from(publicKey!, "hex"), "base64url"));
         const proof = await verifyAccountPqCurrentBinding(signedXWingRecipient, {
             homeId: "srv_server_seals_rotation", accountId, ed25519Pk: encodeBase64(Buffer.from(publicKey!, "hex"), "base64url"),
         });
@@ -101,6 +109,73 @@ describe("Home-written seals after Account recovery key rotation", () => {
         };
         expect(readTargetOwnerRecipientEnvelopeRejectionV1({ ...input, targetRecipient })).toBeNull();
         expect(readTargetOwnerRecipientEnvelopeRejectionV1(input)).toBe("key_unavailable");
+        await expect(inReadSnapshot(tx => validateResourceAccountEncryptionMigrationKeysInTx(tx, {
+            ownerAccountId: accountId, toMode: "e2ee", targetRecipient, recipients: [], recipientKeyEnvelopes: [envelope],
+        }))).resolves.toBe(true);
+        await expect(inReadSnapshot(tx => validateResourceAccountEncryptionMigrationKeysInTx(tx, {
+            ownerAccountId: accountId, toMode: "e2ee", recipients: [], recipientKeyEnvelopes: [envelope],
+        }))).resolves.toBe(false);
+    });
+
+    it("commits an admitted shared resource OTHER key through the common Home write filter", async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 56 });
+        const receiver = await createRotatedE2eeAccount({ seed: 57 });
+        const admitted = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId, receiver.accountId]));
+        const currentRecipient = admitted.get(receiver.accountId);
+        if (!currentRecipient) throw new Error("Expected an enrolled receiver");
+        const account = await db.account.findUniqueOrThrow({ where: { id: receiver.accountId }, select: RECIPIENT_READINESS_SELECT });
+        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+        const access = { ownerAccountId: owner.accountId, level: "owner", encryptionMode: "e2ee" } as const;
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerKey = sealEncryptedDataKeyEnvelopeV1({ suite: "legacy", purpose: "artifact", dataKey,
+            recipientPublicKey: owner.retiredContent.publicKey, randomBytes: tweetnacl.randomBytes });
+        const historical = {
+            encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ suite: "legacy", purpose: "artifact", dataKey,
+                recipientPublicKey: receiver.retiredContent.publicKey, randomBytes: tweetnacl.randomBytes }),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(receiver.retiredContent.publicKey),
+        };
+        expect(projectResourceRecipientEnvelope(account, historical, readiness, currentRecipient)).toEqual(historical.encryptedDataKey);
+        expect(projectCurrentResourceRecipientEnvelope(account, historical, readiness, currentRecipient)).toBeNull();
+        const census = ResourceRecipientCensusRowV1Schema.parse(projectResourceRecipientCensusRow({
+            access, ownerDataEncryptionKey: ownerKey, account, readiness, currentRecipient, envelope: historical,
+        }));
+        expect(census.encryptedDataKey).toBeNull();
+        expect(census.recipientEd25519Pk).toBe(encodeBase64(Buffer.from(account.publicKey!, "hex"), "base64url"));
+        const homeId = "srv_server_seals_rotation";
+        const input = { ...census, homeId, accountId: receiver.accountId };
+        await expect(resolveVerifiedResourceRecipientV1(input)).resolves.toEqual(currentRecipient.recipient);
+        await expect(resolveVerifiedResourceRecipientV1({ ...input, recipientEd25519Pk: admitted.get(owner.accountId)!.recipientEd25519Pk }))
+            .resolves.toBeNull();
+        const fanout = { recipients: [census], purpose: "artifact" as const, homeId, dataKey, randomBytes: tweetnacl.randomBytes };
+        const [envelope] = await sealResourceRecipientKeyEnvelopesV1(fanout);
+        if (!envelope) throw new Error("Expected the shared sealer to fill the missing receipt");
+        await expect(sealResourceRecipientKeyEnvelopesV1({ ...fanout, recipients: [{ ...census, recipientEd25519Pk: undefined }] }))
+            .rejects.toMatchObject({ code: "recipient_key_unavailable" });
+        expect(validateResourceRecipientKeyEnvelopes([envelope])).toBe(true);
+        const artifact = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.accountId, header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: ownerKey,
+        } });
+        await db.artifactGrant.create({ data: { principalKind: "account", artifactId: artifact.id,
+            accountId: receiver.accountId, accessLevel: "view", createdByAccountId: owner.accountId } });
+        const commit = (item: typeof envelope) => inTx(tx => commitArtifactRecipientKeyEnvelopesInTx(tx, {
+            actorAccountId: owner.accountId, artifactId: artifact.id, expectedDataEncryptionKey: encodeBase64(ownerKey),
+            recipientKeyEnvelopes: [item],
+        }));
+        await expect(commit({ ...envelope, recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(receiver.retiredContent.publicKey) }))
+            .resolves.toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [receiver.accountId] } });
+        await expect(commit({ ...envelope, ...historical, encryptedDataKey: encodeBase64(historical.encryptedDataKey) }))
+            .resolves.toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [receiver.accountId] } });
+        await expect(commit(envelope)).resolves.toMatchObject({
+            ok: true, value: { appliedRecipientAccountIds: [receiver.accountId], skippedRecipientAccountIds: [] },
+        });
+        const row = await db.artifactKeyEnvelope.findFirstOrThrow({ where: { artifactId: artifact.id, recipientAccountId: receiver.accountId } });
+        expect(openEncryptedDataKeyEnvelopeV1({ envelope: row.encryptedDataKey, recipient: receiver.currentRecipient,
+            purpose: "artifact", kem: await loadXWingDraft11() })).toEqual(dataKey);
+        expect(projectCurrentResourceRecipientEnvelope(account, row, readiness, currentRecipient)).toEqual(new Uint8Array(row.encryptedDataKey));
+        await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id } });
+        await expect(commit(envelope)).resolves.toMatchObject({
+            ok: true, value: { appliedRecipientAccountIds: [], skippedRecipientAccountIds: [receiver.accountId] },
+        });
     });
 
     it("delivers an Account notice that only the current Account key opens", async () => {

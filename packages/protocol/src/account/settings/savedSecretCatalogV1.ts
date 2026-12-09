@@ -9,7 +9,6 @@ import {
 } from './savedSecretReferenceV1.js';
 import { SavedSecretResourceStoredContentV1Schema, SavedSecretStorageDescriptorV1Schema } from './savedSecretResourceContentSchemaV1.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
-import { AccountPqCurrentBindingProofSchema } from '../../crypto/accountPqCurrentBinding.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AccountDisplayProfileV1BaseSchema, readAccountNameFromLegacyProfileV1 } from '../accountDisplayProfileV1.js';
@@ -17,7 +16,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMo
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1 } from '../../crypto/accountContentKeyBindingFormatV1.js';
 import { TeamGroupNameProjectionV1Schema } from '../../teams/groupLabel.js';
-import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
+import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 
 export const SavedSecretResourceEncryptionModeV1Schema = lazyZodSchema(() => z.enum(['plain', 'e2ee']));
 export type SavedSecretResourceEncryptionModeV1 = z.infer<typeof SavedSecretResourceEncryptionModeV1Schema>;
@@ -223,7 +222,8 @@ export const SavedSecretResourceEnvelopeCensusRecipientV1Schema = lazyZodSchema(
       reason: AccountRecipientEnvelopeUnavailableReasonSchema,
     }),
   ]),
-  signedXWingRecipient: z.optional(AccountPqCurrentBindingProofSchema),
+  signedXWingRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.signedXWingRecipient),
+  recipientEd25519Pk: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.recipientEd25519Pk),
   envelopeStatus: z.enum(['prepared', 'missing', 'stale', 'invalid']),
 }));
 export type SavedSecretResourceEnvelopeCensusRecipientV1 = z.infer<

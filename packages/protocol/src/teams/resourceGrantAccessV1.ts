@@ -4,6 +4,8 @@ import { PrincipalRefV1Schema } from './principal.js';
 import { TeamGroupNameProjectionV1Schema } from './groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { SessionDataKeyEnvelopeBytesV1Schema, SessionDataKeyRecipientContentKeyV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
+import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
+import { AccountPqEnrollmentFactsV1Schema } from '../crypto/accountPqEnrollment.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 
 /** Shared grant/envelope vocabulary. Resource addresses and mutations stay resource-owned. */
@@ -53,9 +55,18 @@ export const ResourceRecipientKeyEnvelopeCommitInputV1Schema = lazyZodSchema(() 
   recipientKeyEnvelopes: ResourceRecipientKeyEnvelopesV1Schema,
 }));
 export type ResourceRecipientKeyEnvelopeCommitInputV1 = z.infer<typeof ResourceRecipientKeyEnvelopeCommitInputV1Schema>;
+/** The recipient proof and the locator obtained from the independently addressed Account. */
+export const ResourceCurrentAccountRecipientV1Schema = lazyZodSchema(() => z.strictObject({
+  signedXWingRecipient: AccountPqCurrentBindingProofSchema,
+  recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
+}));
+export type ResourceCurrentAccountRecipientV1 = z.infer<typeof ResourceCurrentAccountRecipientV1Schema>;
+
 export const ResourceRecipientCensusRowV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: z.string().check(z.minLength(1)),
   contentKey: SessionDataKeyRecipientContentKeyV1Schema,
+  signedXWingRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.signedXWingRecipient),
+  recipientEd25519Pk: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.recipientEd25519Pk),
   contentPublicKeyFingerprint: z.nullable(ContentPublicKeyFingerprintSchema),
   encryptedDataKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   recipientContentPublicKeyFingerprint: z.nullable(ContentPublicKeyFingerprintSchema),
