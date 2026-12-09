@@ -4,6 +4,7 @@ import { registerSessionAccessGrantRoutes } from "./registerSessionAccessGrantRo
 import { registerSessionAgentTransitionRoute } from "./registerSessionAgentTransitionRoute";
 import { registerSessionCreateOrLoadRoute } from "./registerSessionCreateOrLoadRoute";
 import { registerSessionDataKeyEnvelopeRoutes } from "./registerSessionDataKeyEnvelopeRoutes";
+import { registerSessionSecretGrantRoutes } from "./registerSessionSecretGrantRoutes";
 import { registerSessionDeleteRoute } from "./registerSessionDeleteRoute";
 import { registerSessionArchiveRoutes } from "./registerSessionArchiveRoutes";
 import { registerSessionListingRoutes } from "./registerSessionListingRoutes";
@@ -37,6 +38,7 @@ export function sessionRoutes(app: Fastify) {
     registerSessionOrganizationRoutes(app);
     registerSessionCreateOrLoadRoute(app);
     registerSessionDataKeyEnvelopeRoutes(app);
+    registerSessionSecretGrantRoutes(app);
     registerSessionArchiveRoutes(app);
     registerSessionMessageRoutes(app);
     registerSessionPatchRoute(app);

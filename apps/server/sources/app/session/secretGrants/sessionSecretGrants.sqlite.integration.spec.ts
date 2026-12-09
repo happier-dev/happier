@@ -1,14 +1,28 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from "@happier-dev/protocol";
 import {
     computeSessionSecretGrantRequestDigestV1,
+    openMachineSessionSecretGrantV1,
+    sealMachineSessionSecretGrantV1,
+    SessionSecretGrantResultV1Schema,
     type SessionSecretGrantMachineBodyV1,
+    type SessionSecretGrantRequestV1,
 } from "@happier-dev/protocol/deployments/machineSessionSecretGrantV1";
 import type { MachineSessionSecretGrantV1 } from "@happier-dev/protocol/deployments/machineSecretGrantV1";
+import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
+import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
+import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { auth } from "@/app/auth/auth";
 import { machineSecretGrantStorageKey } from "@/app/deployments/environmentSecretGrantRepository";
+import { setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -20,11 +34,13 @@ import {
     settleSessionRefreshImportInTx,
 } from "./sessionSecretGrants";
 
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({ pqcWriterActivationEnabled: true }));
+
 describe("Session-scoped Machine secret grants (SQLite integration)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-secret-grants-", initAuth: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-secret-grants-", initAuth: true });
     }, 120_000);
 
     afterAll(async () => {
@@ -36,19 +52,26 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             () => db.machineSecretGrant.deleteMany(),
             () => db.savedSecretResource.deleteMany(),
             () => db.accessKey.deleteMany(),
+            () => db.machineGrant.deleteMany(),
             () => db.session.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.machine.deleteMany(),
+            () => db.userRelationship.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
 
-    async function fixture() {
+    async function fixture(shared = false) {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" }, select: { id: true } });
+        const custodian = shared
+            ? await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } }) : account;
         const keys = tweetnacl.sign.keyPair();
-        const machine = await db.machine.create({ data: { id: "machine-r", accountId: account.id,
-            metadata: encodePlainMachineStoredContent({ host: "machine-r" }),
+        const machine = await db.machine.create({ data: { id: "machine-r", accountId: custodian.id,
+            metadata: encodePlainMachineStoredContent({ host: "machine-r", platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
             installationId: "installation-r", installationPublicKey: Buffer.from(keys.publicKey) } });
         await db.savedSecretResource.create({ data: { id: "resource-1", ownerAccountId: account.id, displayName: "Token",
             kind: "secret", encryptionMode: "plain", storedContent: "{}" } });
@@ -71,8 +94,8 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
                 sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } },
             privateKey: keys.secretKey }) });
         const access = (request: Parameters<typeof accessSessionSecretGrantsInTx>[2]) =>
-            inTx(tx => accessSessionSecretGrantsInTx(tx, account.id, request));
-        return { account, machine, sessionA, sessionB, target, savedSecretGrant, connectedGrant, signed, access };
+            inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: account.id, presentUserIssuer: false }, request));
+        return { account, custodian, machine, sessionA, sessionB, target, savedSecretGrant, connectedGrant, signed, access };
     }
 
     async function seedGrant(grant: MachineSessionSecretGrantV1) {
@@ -87,7 +110,72 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         } });
     }
 
-    it("refuses issuance until an authenticated Session-start issuer is available", async () => {
+    it.each(["owned", "shared"] as const)("issues a selected resource to the admitted %s Restricted installation", async (placement) => {
+        const f = await fixture(placement === "shared");
+        const target = f.target(f.sessionA.id);
+        const installationXWingSeed = randomBytes(32);
+        const installationXWingPublicKey = (await createXWingDraft11Recipient(installationXWingSeed)).publicKey;
+        const issuer = { homeId: await getOrCreateServerIdentityId(), accountId: f.account.id };
+        const recoverySecret = randomBytes(32);
+        const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
+            .toString("base64url");
+        const installationBinding = await signMachineInstallationBindingV1({
+            payload: { v: 1, homeId: issuer.homeId, accountId: f.custodian.id, machineId: target.machineId, installationId: target.installationId,
+                installationEd25519Pk: Buffer.from(f.machine.installationPublicKey!).toString("base64url"),
+                installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url") },
+            recoverySecret, accountMlDsa65Pk, randomBytes,
+        });
+        await db.machine.update({ where: { id: target.machineId }, data: {
+            accessClass: "restricted", installationBinding, installationXWingPublicKey: Buffer.from(installationXWingPublicKey),
+        } });
+        if (placement === "shared") {
+            await db.userRelationship.createMany({ data: [
+                { fromUserId: f.custodian.id, toUserId: f.account.id, status: "friend" },
+                { fromUserId: f.account.id, toUserId: f.custodian.id, status: "friend" },
+            ] });
+            expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+                actorAccountId: f.custodian.id, machineId: target.machineId,
+                principal: { kind: "account", accountId: f.account.id }, level: "view",
+            }))).toMatchObject({ kind: "saved", readiness: "ready" });
+        }
+        const sealSavedSecret = (resourceRevision: number) => sealMachineSessionSecretGrantV1({ issuer, installationXWingPublicKey, randomBytes,
+            subject: { v: 1, kind: "session", ...target,
+                credential: { kind: "savedSecret", resourceId: "resource-1", resourceRevision } },
+            content: { kind: "savedSecret", value: "selected-session-test-value" },
+        });
+        const grant = await sealSavedSecret(1);
+        const presentUser = await auth.createToken(f.account.id, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+        const automation = await auth.createToken(f.account.id, undefined, { kind: "terminal", authority: "account_automation", signIn: "new" });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const send = (payload: SessionSecretGrantRequestV1, token = presentUser) => app.inject({
+                method: "POST", url: `/v1/sessions/${payload.sessionId}/machine-secret-grants`,
+                headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            const issue: SessionSecretGrantRequestV1 = { operation: "set", ...target, grants: [grant] };
+            const issued = await send(issue);
+            expect(issued.statusCode, issued.body).toBe(200);
+            expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant] });
+            expect((await send(issue, automation)).statusCode).toBe(403);
+            expect((await send({ ...issue, grants: [await sealSavedSecret(2)] })).statusCode).toBe(400);
+            if (placement === "shared") {
+                expect((await send(f.signed({ operation: "read", ...target }))).statusCode).toBe(403);
+                await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
+                expect((await send(issue)).statusCode).toBe(403);
+                return;
+            }
+            const read = await send(f.signed({ operation: "read", ...target }));
+            expect(read.statusCode, read.body).toBe(200);
+            const decoded = SessionSecretGrantResultV1Schema.parse(read.json());
+            expect(decoded).toEqual({ ok: true, grants: [grant] });
+            if (!decoded.ok || !decoded.grants[0]) throw new Error("Expected the admitted Session grant");
+            expect(await openMachineSessionSecretGrantV1({ issuer, ...target, grant: decoded.grants[0], installationXWingSeed }))
+                .toEqual({ kind: "savedSecret", value: "selected-session-test-value" });
+            const other = await send(f.signed({ operation: "read", ...f.target(f.sessionB.id) }));
+            expect(other.json()).toEqual({ ok: true, grants: [] });
+        }, { authentication: "real" });
+    });
+
+    it("refuses issuance without an authenticated Session-start issuer", async () => {
         const f = await fixture();
         const target = f.target(f.sessionA.id);
         expect(await f.access({ operation: "set", ...target, grants: [f.savedSecretGrant(f.sessionA.id)] }))

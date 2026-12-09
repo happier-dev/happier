@@ -4378,6 +4378,14 @@ Account into their X-Wing context, and so do their Account refresh envelopes. On
 installation key is shared by every Home and Account on a CLI install, so a grant
 issued under one of them cannot open under another.
 
+The Session owner issues selected Saved Secret revisions and connected credentials
+through the Session grant endpoint using a signed-in app credential. Home checks
+the current Session placement and the Account-signed recipient binding of its
+Restricted installation. For a shared Machine, the admission identifies the
+installation's custodian and the Session owner's Account supplies the selected
+resource. A Machine read must prove possession of the exact admitted installation
+key. A cross-Account read also requires the Session-scoped invocation authority.
+
 Terminal pairings that advertise support in the authenticated installation candidate can
 receive an Account ML-DSA-65 public key inside the sealed terminal provisioning response.
 The terminal keeps that pin only with the matching Account-signed installation binding.

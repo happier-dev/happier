@@ -11,6 +11,7 @@ import {
     settleSessionRefreshImportInTx,
 } from "@/app/session/secretGrants/sessionSecretGrants";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
+import { isNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 
@@ -26,15 +27,20 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         if (request.validationError || request.params.sessionId !== request.body.sessionId) {
             return reply.code(400).send({ ok: false, error: "grant_invalid" });
         }
+        if (request.body.operation === "refresh") {
+            return reply.code(403).send({ ok: false, error: "machine_unavailable" });
+        }
+        const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request) };
         const access = (tx: Parameters<typeof accessSessionSecretGrantsInTx>[0]) =>
-            accessSessionSecretGrantsInTx(tx, request.userId, request.body);
+            accessSessionSecretGrantsInTx(tx, actor, request.body);
         const value = request.body.operation === "read" ? await inReadSnapshot(access) : await inTx(access);
         return reply.code(value.ok ? 200 : value.error === "grant_invalid" ? 400
             : value.error === "machine_unavailable" ? 403 : 404).send(value);
     });
+}
 
-    // Trusted-device import of refreshed credentials. No restricted binding: a
-    // Restricted Machine's login cannot list or clear Account refresh imports.
+/** Mounted alongside the trusted Account importer once write-back is available. */
+export function registerSessionSecretGrantRefreshImportRoutes(app: Fastify) {
     app.get("/v1/account/machine-secret-grant-refreshes", {
         preHandler: app.authenticate,
         schema: { response: { 200: z.strictObject({ imports: z.array(SessionRefreshImportV1Schema) }) } },

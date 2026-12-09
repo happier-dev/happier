@@ -52,10 +52,9 @@ describe("v2 session list publication privacy (SQLite integration)", () => {
         );
     }
 
-    it('keeps the unfinished Session secret grant transport unmounted', async () => {
+    it('keeps the unfinished Account secret grant refresh importer unmounted', async () => {
         await withApp(async app => {
             for (const [method, url] of [
-                ['POST', '/v1/sessions/session-1/machine-secret-grants'],
                 ['GET', '/v1/account/machine-secret-grant-refreshes'],
                 ['POST', '/v1/account/machine-secret-grant-refreshes/settle'],
             ] as const) {
