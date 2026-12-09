@@ -16,7 +16,7 @@ import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { buildDeploymentAccountChangeV1, DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
   DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
@@ -77,6 +77,8 @@ const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+const { flushHookEffects } = await import('@/dev/testkit/hooks/flushHookEffects');
 // Load the real Action entry before timing viewport behavior in a cold worker.
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -373,6 +375,44 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
     expect(document.activeElement).toBe(focusLink);
     expect(hasAvatar()).toBe(true);
     await act(async () => outside.focus());
+    await scroll(210 * 56);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('History target 210'));
+    const visibleEnvironment = environments[210]!;
+    const sendEnvironmentWake = async (environment: typeof visibleEnvironment) => {
+      await act(async () => publishHomeAccountChange(serverId, [buildDeploymentAccountChangeV1({
+        projectSourceId: environment.projectSourceId, environmentId: environment.id, revision: environment.revision,
+      }).entityId], { changeKinds: ['account'] }));
+      await flushHookEffects({ cycles: 20 });
+    };
+    const titleHeaderReads = () => homes.requests.filter(({ path, input }) => path === '/v1/artifacts/read'
+      && input && typeof input === 'object' && 'projection' in input && input.projection === 'headers'
+      && 'artifactIds' in input && Array.isArray(input.artifactIds)
+      && input.artifactIds.includes(visibleEnvironment.contentArtifactId)).length;
+    const visibleIds = namesVectors.at(-1);
+    const beforeWake = namesVectors.length;
+    const beforeHeaders = titleHeaderReads();
+    await sendEnvironmentWake(environments[0]!);
+    expect.soft(namesVectors.length, 'an unrelated Environment wake does not re-read drawn titles').toBe(beforeWake);
+    await act(async () => reactNativeWebAppState.emit('background'));
+    const renameAccount = await captureLazyActionAccountContext(serverId);
+    try {
+      const saved = await renameAccount.updateArtifactDocument({
+        artifactId: visibleEnvironment.contentArtifactId,
+        expectedRevision: { headerVersion: visibleEnvironment.contentHeaderVersion, bodyVersion: visibleEnvironment.contentBodyVersion },
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Renamed drawn Environment' }, body: '{}',
+      });
+      if (!saved.ok) throw new Error(saved.errorCode);
+      environments[210] = { ...visibleEnvironment, revision: visibleEnvironment.revision + 1,
+        contentHeaderVersion: saved.revision.headerVersion, contentBodyVersion: saved.revision.bodyVersion };
+    } finally { renameAccount.dispose(); }
+    await sendEnvironmentWake(environments[210]!);
+    expect.soft(namesVectors.slice(beforeWake), 'the hidden host admits no title list').toEqual([]);
+    expect.soft(titleHeaderReads(), 'the hidden host opens no renamed title headers').toBe(beforeHeaders);
+    expect.soft(screen.getTextContent()).toContain('History target 210');
+    await act(async () => reactNativeWebAppState.emit('active'));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Renamed drawn Environment'));
+    expect.soft(namesVectors.slice(beforeWake), 'one exact title refresh on return').toEqual([visibleIds]);
+    expect.soft(titleHeaderReads()).toBe(beforeHeaders + 1);
     membership.mockRestore();
     expect.soft(closedWhoVisits, 'offscreen requester membership visits while Who is closed').toBe(0);
     const who = 'machines.activity.filter.who';
@@ -389,6 +429,7 @@ it.each([390, 860])('windows 330 real Activity receipts and opens a revealed rec
       profileVectorSizes: profileVectors.map(ids => ids.length) });
 
   } finally {
+    await act(async () => reactNativeWebAppState.emit('active'));
     await screen.unmount();
     membership.mockRestore();
     timeline.remove();
@@ -451,16 +492,37 @@ it.each([390, 860])('pauses actor display work and offers the exact failed page 
   homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: environments, nextCursor: null } });
   const cutoffs: Array<number | undefined> = [];
   const releasePage = createDeferred<void>();
-  homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, { select: async input => {
+  const releaseRetry = createDeferred<void>();
+  const releaseEmptyRetry = createDeferred<void>();
+  const retrySignals: Array<AbortSignal | null | undefined> = [];
+  let holdRetry = false;
+  let noReceipts = false;
+  let holdEmptyRetry = false;
+  homes.answer(serverId, `POST ${DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1}`, { select: async (input, request) => {
     const { requestedAtToMs } = DeploymentReceiptReadBatchInputV1Schema.parse(input);
     cutoffs.push(requestedAtToMs);
     await releasePage.promise;
-    const remaining = rows.filter(row => requestedAtToMs === undefined || row.requestedAtMs < requestedAtToMs);
+    if (holdRetry && requestedAtToMs === undefined) {
+      retrySignals.push(request.signal);
+      await releaseRetry.promise;
+    }
+    if (holdEmptyRetry) await releaseEmptyRetry.promise;
+    const remaining = noReceipts ? [] : rows.filter(row => requestedAtToMs === undefined || row.requestedAtMs < requestedAtToMs);
     return { body: { ok: true, results: remaining.map(row => ({ environmentId: row.environmentId, items: [row], nextCursor: null })) } };
   } });
   const rect = () => ({ getBoundingClientRect: () => new DOMRect(0, 0, width, 2_000) });
+  const timeline = document.createElement('div');
+  timeline.getBoundingClientRect = rect().getBoundingClientRect;
+  const focusedRow = document.createElement('div');
+  focusedRow.dataset.collectionRow = 'receipt:retry-receipt-0';
+  const focusLink = document.createElement('a');
+  focusLink.href = '#retry-receipt-0';
+  focusedRow.append(focusLink);
+  timeline.append(focusedRow);
+  document.body.append(timeline);
   const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active currentUiContextActive><MachineFleetActivityView /></PluginSurfaceFocusEligibilityProvider>,
-    { createNodeMock: element => String(element.type) === 'ScrollView' ? { getInnerViewNode: rect } : rect() });
+    { createNodeMock: element => element.props.testID === 'machines.activity.timeline' ? timeline
+      : String(element.type) === 'ScrollView' ? { getInnerViewNode: rect } : rect() });
   try {
     const older = 'machines.activity.older';
     const first = 'machines.activity.receipt.retry-receipt-0';
@@ -512,16 +574,46 @@ it.each([390, 860])('pauses actor display work and offers the exact failed page 
     expect(screen.findHostByTestId(older)).toBeNull();
     await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'allowed');
     const retry = 'machines.activity.retry';
-    expect.soft(screen.findHostByTestId(retry)).not.toBeNull();
-    await press(screen.findHostByTestId(retry) ? retry : 'machines.activity.partial-action');
+    const warning = 'machines.activity.partial-action';
+    const receiptLink = screen.findHostByTestId(first);
+    await act(async () => focusLink.focus());
+    holdRetry = true;
+    await press(retry);
+    await vi.waitFor(() => expect(retrySignals).toHaveLength(1));
+    const signal = retrySignals[0];
+    expect.soft(screen.findHostByTestId(retry)?.props.accessibilityState?.busy, 'head Retry footer is busy').toBe(true);
+    expect.soft(screen.findHostByTestId(warning)?.props.accessibilityState?.busy, 'partial-coverage Retry is busy').toBe(true);
+    await press(retry);
+    await flushHookEffects({ cycles: 20 });
+    await press(warning);
+    await flushHookEffects({ cycles: 20 });
+    expect.soft(retrySignals, 'both controls share one head attempt').toHaveLength(1);
+    expect.soft(signal?.aborted, 'a repeated Retry does not cancel the attempt').toBe(false);
+    expect.soft(screen.findHostByTestId(first)).toBe(receiptLink);
+    expect.soft(document.activeElement).toBe(focusLink);
+    await act(async () => releaseRetry.resolve());
     await vi.waitFor(() => expect(screen.findHostByTestId(older)).not.toBeNull());
     expect(cutoffs).toEqual([undefined, rows[29]!.requestedAtMs + 1, undefined]);
     expect(screen.findByTestId(notice)).toBeNull();
+
+    noReceipts = true;
+    await press(warning);
+    const emptyRetry = 'machines.activity.partialEmpty.retry';
+    await vi.waitFor(() => expect(screen.findHostByTestId(emptyRetry)).not.toBeNull());
+    noReceipts = false;
+    holdEmptyRetry = true;
+    await press(emptyRetry);
+    expect.soft(screen.findHostByTestId(emptyRetry)?.props.accessibilityState?.busy, 'empty partial coverage also reports the pending head').toBe(true);
+    await act(async () => releaseEmptyRetry.resolve());
+    await vi.waitFor(() => expect(screen.findHostByTestId(first)).not.toBeNull());
   } finally {
     releasePage.resolve();
+    releaseRetry.resolve();
+    releaseEmptyRetry.resolve();
     releaseRun.resolve();
     await act(async () => reactNativeWebAppState.emit('active'));
     await screen.unmount();
+    timeline.remove();
   }
 }, 35_000);
 

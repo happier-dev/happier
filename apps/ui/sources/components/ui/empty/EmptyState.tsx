@@ -37,6 +37,7 @@ export type EmptyStatePrimaryAction = Readonly<{
     label: string;
     onPress: () => void | Promise<unknown>;
     disabled?: boolean;
+    busy?: boolean;
     testID?: string;
     /** The keyboard shortcut that does the same thing, drawn as a keycap inside the button. */
     shortcut?: string;
@@ -140,8 +141,8 @@ const EmptyStateLineLink = React.memo(function EmptyStateLineLink(props: Readonl
             testID={props.link.testID}
             accessibilityRole="button"
             accessibilityLabel={props.link.label}
-            accessibilityState={{ disabled: props.link.disabled === true }}
-            disabled={props.link.disabled}
+            accessibilityState={{ disabled: props.link.disabled === true || props.link.busy === true, busy: props.link.busy }}
+            disabled={props.link.disabled || props.link.busy}
             onPress={() => { void props.link.onPress(); }}
             hitSlop={hitArea.hitSlop}
             onLayout={hitArea.onLayout}
@@ -239,6 +240,7 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
             title={props.primaryAction.label}
             accessibilityLabel={props.primaryAction.label}
             disabled={props.primaryAction.disabled}
+            loading={props.primaryAction.busy}
             action={() => Promise.resolve(props.primaryAction!.onPress())}
             trailing={props.primaryAction.shortcut ? <KeyHint label={props.primaryAction.shortcut} tone="onFill" /> : undefined}
         />
@@ -255,6 +257,7 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
                 title={props.secondaryAction.label}
                 accessibilityLabel={props.secondaryAction.label}
                 disabled={props.secondaryAction.disabled}
+                loading={props.secondaryAction.busy}
                 action={() => Promise.resolve(props.secondaryAction!.onPress())}
             />
         </View>
@@ -273,6 +276,7 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
                     title={props.prompt.action.label}
                     accessibilityLabel={props.prompt.action.label}
                     disabled={props.prompt.action.disabled}
+                    loading={props.prompt.action.busy}
                     leading={<Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
                     action={() => Promise.resolve(props.prompt!.action.onPress())}
                 />

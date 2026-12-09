@@ -48,6 +48,7 @@ it('resumes only the interrupted continuation and replaces history on Retry, fil
   const hook = await renderHook(({ lifetime, machineId }) => useFleetActivityPage(lifetime, true, { machineId }),
     { initialProps: { lifetime: primary, machineId: 'primary-machine' } });
   const interrupted = createDeferred<typeof primaryPage>();
+  const heldHead = createDeferred<typeof primaryPage>();
   try {
     await vi.waitFor(() => expect(hook.getCurrent().state.items).toHaveLength(30));
     const first = hook.getCurrent().state;
@@ -56,6 +57,9 @@ it('resumes only the interrupted continuation and replaces history on Retry, fil
     await act(async () => hook.getCurrent().loadMore());
     await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledTimes(2));
     const signal = machineRpc.mock.calls[1]?.[0].signal;
+    await act(async () => hook.getCurrent().loadMore());
+    expect(machineRpc).toHaveBeenCalledTimes(2);
+    expect(signal.aborted).toBe(false);
     await act(async () => reactNativeWebAppState.emit('background'));
     expect(signal.aborted).toBe(true);
     await act(async () => reactNativeWebAppState.emit('active'));
@@ -65,7 +69,19 @@ it('resumes only the interrupted continuation and replaces history on Retry, fil
     expect(machineRpc).toHaveBeenCalledTimes(3);
     await act(async () => interrupted.resolve(primaryPage));
     expect(hook.getCurrent().state.items).toHaveLength(60);
+    const admitted = hook.getCurrent().state.items;
+    machineRpc.mockReturnValueOnce(heldHead.promise);
     await act(async () => hook.getCurrent().retry());
+    await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledTimes(4));
+    const headSignal = machineRpc.mock.calls[3]?.[0].signal;
+    await act(async () => {
+      hook.getCurrent().retry();
+      hook.getCurrent().retry();
+    });
+    expect.soft(hook.getCurrent().state.items).toBe(admitted);
+    expect.soft(headSignal.aborted).toBe(false);
+    expect.soft(machineRpc).toHaveBeenCalledTimes(4);
+    await act(async () => heldHead.resolve(primaryPage));
     await vi.waitFor(() => expect(hook.getCurrent().state.items).toHaveLength(30));
     expect(hook.getCurrent().state.nextCursor).toEqual(first.nextCursor);
     await hook.rerender({ lifetime: primary, machineId: 'filtered-machine' });
@@ -82,6 +98,7 @@ it('resumes only the interrupted continuation and replaces history on Retry, fil
   } finally {
     await act(async () => reactNativeWebAppState.emit('active'));
     interrupted.resolve(primaryPage);
+    heldHead.resolve(primaryPage);
     accountPage.resolve(operations(secondary.scope.accountId, 'filtered-machine', 1));
     await hook.unmount();
   }

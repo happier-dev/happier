@@ -22,7 +22,7 @@ export type FleetActivityState = Readonly<{
   unavailableSources: DeploymentActivityPageV1['unavailableSources'];
   failureCode: string | null;
   failedPage: 'head' | 'older' | null;
-  loadingMore: boolean;
+  pagePending: boolean;
 }>;
 
 const INITIAL: FleetActivityState = {
@@ -33,7 +33,7 @@ const INITIAL: FleetActivityState = {
   unavailableSources: [],
   failureCode: null,
   failedPage: null,
-  loadingMore: false,
+  pagePending: false,
 };
 
 const codeOf = (error: unknown) =>
@@ -75,7 +75,6 @@ export function useFleetActivityPage(
   presented: boolean,
   filter: FleetActivityFilter = NO_FILTER,
 ) {
-  const [generation, setGeneration] = React.useState(0);
   const hostViewed = useHostActivelyViewed();
   const active = presented && hostViewed;
   const filterMachineId = filter.machineId;
@@ -91,8 +90,8 @@ export function useFleetActivityPage(
   const update = React.useCallback((next: (previous: FleetActivityState) => FleetActivityState) => {
     setSnapshot(previous => ({ query, state: next(previous.query === query ? previous.state : INITIAL) }));
   }, [query]);
-  // A new query or explicit Retry starts at the head. Visibility only pauses its pending request.
-  const read = React.useMemo<ActivityRead>(() => ({ pending: { cursor: null }, controller: null }), [query, generation]);
+  // A new query starts at the head. Visibility only pauses its pending request.
+  const read = React.useMemo<ActivityRead>(() => ({ pending: { cursor: null }, controller: null }), [query]);
   const readPending = React.useCallback(() => {
     if (!active || !query.lifetime || !read.pending || read.controller) return;
     const { cursor } = read.pending;
@@ -115,7 +114,7 @@ export function useFleetActivityPage(
           unavailableSources: cursor ? [...previous.unavailableSources, ...page.unavailableSources] : page.unavailableSources,
           failureCode: null,
           failedPage: null,
-          loadingMore: false,
+          pagePending: false,
         }));
       })
       .catch((error: unknown) => {
@@ -127,7 +126,7 @@ export function useFleetActivityPage(
           status: cursor || previous.items.length > 0 ? 'ready' : 'failed',
           failureCode: codeOf(error),
           failedPage: cursor ? 'older' : 'head',
-          loadingMore: false,
+          pagePending: false,
         }));
       });
   }, [active, query, read, update]);
@@ -140,16 +139,16 @@ export function useFleetActivityPage(
     };
   }, [read, readPending]);
 
-  const loadMore = React.useCallback(() => {
-    if (!active || !query.lifetime || !state.nextCursor || read.pending) return;
-    read.pending = { cursor: state.nextCursor };
-    update(previous => ({ ...previous, loadingMore: true }));
+  const requestPage = React.useCallback((cursor: PendingPage['cursor']) => {
+    if (!active || !query.lifetime || read.pending) return;
+    read.pending = { cursor };
+    update(previous => ({ ...previous, pagePending: true }));
     readPending();
-  }, [active, query, read, readPending, state.nextCursor, update]);
+  }, [active, query, read, readPending, update]);
 
-  const retry = React.useCallback(
-    () => setGeneration((value) => value + 1),
-    [],
-  );
+  const loadMore = React.useCallback(() => {
+    if (state.nextCursor) requestPage(state.nextCursor);
+  }, [requestPage, state.nextCursor]);
+  const retry = React.useCallback(() => requestPage(null), [requestPage]);
   return { state, active, loadMore, retry, retryFailed: state.failedPage === 'older' ? loadMore : retry };
 }

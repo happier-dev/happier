@@ -63,8 +63,7 @@ it('keeps the mounted Account’s Activity policy on the first page and on conti
 
   await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'off');
   await act(async () => hook.getCurrent().loadMore());
-  await vi.waitFor(() => expect(hook.getCurrent().state.loadingMore).toBe(false));
-  expect.soft(hook.getCurrent().state.failureCode).toBe('action_disabled');
+  await vi.waitFor(() => expect(hook.getCurrent().state.failureCode).toBe('action_disabled'));
   expect.soft(machineRpc).toHaveBeenCalledTimes(reads);
   expect.soft(hook.getCurrent().state.items).toHaveLength(30);
 

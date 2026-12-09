@@ -136,7 +136,7 @@ export function MachineFleetActivityView() {
     }),
     [actorAccountId, kind, machineId, when],
   );
-  const { state, active: actorDemandActive, loadMore, retry, retryFailed } = useFleetActivityPage(
+  const { state, active: readActive, loadMore, retry, retryFailed } = useFleetActivityPage(
     lifetime,
     presented,
     filter,
@@ -270,7 +270,7 @@ export function MachineFleetActivityView() {
       title={t('projects.deployments.unavailableTitle')}
       diagnosticCode={state.failureCode}
       accessibilitySemantics="alert"
-      action={firstLoadFailed ? { label: t('common.retry'), onPress: retryFailed } : undefined}
+      action={firstLoadFailed ? { label: t('common.retry'), onPress: retryFailed, busy: state.pagePending } : undefined}
     />
   );
   return (
@@ -302,7 +302,7 @@ export function MachineFleetActivityView() {
             scene="homeOffline"
             title={t(`${s}.partialEmptyTitle`)}
             subtitle={t(`${s}.partial`)}
-            primaryAction={{ label: t('common.retry'), onPress: retry, testID: 'machines.activity.partialEmpty.retry' }}
+            primaryAction={{ label: t('common.retry'), onPress: retry, busy: state.pagePending, testID: 'machines.activity.partialEmpty.retry' }}
           />
         ) : (
           <EmptyState
@@ -322,7 +322,7 @@ export function MachineFleetActivityView() {
               lifetime={lifetime}
               onOpenReceipt={openReceipt}
               active={presented}
-              actorDemandActive={actorDemandActive}
+              readActive={readActive}
               language={language}
             />
           ) : null}
@@ -332,7 +332,7 @@ export function MachineFleetActivityView() {
               kind="warning"
               size="line"
               title={t(`${s}.partial`)}
-              action={{ label: t('common.retry'), onPress: retry }}
+              action={{ label: t('common.retry'), onPress: retry, busy: state.pagePending }}
             />
           ) : null}
         </ItemGroup>
@@ -344,7 +344,7 @@ export function MachineFleetActivityView() {
             testID={state.nextCursor ? 'machines.activity.older' : 'machines.activity.retry'}
             title={readFailure ? t('common.retry') : t('projects.deployments.pageOlder')}
             destination={readFailure ? undefined : true}
-            loading={state.loadingMore}
+            loading={state.pagePending}
             onPress={readFailure ? retryFailed : loadMore}
           />
         </ItemGroup>
@@ -357,13 +357,13 @@ type ActivityDay = ReturnType<typeof buildSessionListDateGroups<DeploymentActivi
 
 /** Day headings and their rails share the existing physical page scroller. */
 const ActivityDays = React.memo(function ActivityDays({
-  days, lifetime, onOpenReceipt, active, actorDemandActive, language,
+  days, lifetime, onOpenReceipt, active, readActive, language,
 }: Readonly<{
   days: readonly ActivityDay[];
   lifetime: ServerAccountScopeLifetime;
   onOpenReceipt: RowProps['onOpenReceipt'];
   active: boolean;
-  actorDemandActive: boolean;
+  readActive: boolean;
   language: ReturnType<typeof getPreferredLanguage>;
 }>) {
   const tracker = useOptionalPluginUiScrollActivityTracker();
@@ -380,7 +380,7 @@ const ActivityDays = React.memo(function ActivityDays({
   }, []);
   // The Who filter owns its loaded membership. The rows demand display names for their drawn actors only.
   const itemActors = React.useMemo(() => windowItems.map(activityItemActor), [windowItems]);
-  const actorPresentations = useDeploymentActorPresentations({ actors: itemActors, scope, accountLifetime: lifetime, active: actorDemandActive });
+  const actorPresentations = useDeploymentActorPresentations({ actors: itemActors, scope, accountLifetime: lifetime, active: readActive });
   const previousActors = React.useRef<ReadonlyMap<string, ActivityActorView>>(new Map());
   const actors = React.useMemo(() => new Map(windowItems.map((item, index) => [item.id, retainDeep(previousActors.current.get(item.id),
     activityActorView(itemActors[index] ?? null, actorPresentations[index], lifetime))] as const)),
@@ -388,7 +388,7 @@ const ActivityDays = React.memo(function ActivityDays({
   React.useLayoutEffect(() => { previousActors.current = actors; }, [actors]);
   const environmentIds = React.useMemo(() => [...new Set(windowItems.flatMap(item =>
     item.kind === 'receipt' ? [item.environment.id] : []))].sort(), [windowItems]);
-  const demand = React.useMemo(() => ({ mounted: true, visible: active, focused: active }), [active]);
+  const demand = React.useMemo(() => ({ mounted: true, visible: readActive, focused: readActive }), [readActive]);
   const deploymentController = useDeploymentAccountController(lifetime, environmentIds.length > 0, demand);
   const titles = useDeploymentEnvironmentTitles(deploymentController, environmentIds, demand);
   const request = React.useMemo<CollectionVirtualizerRequest<DeploymentActivityItemV1>>(() => ({
