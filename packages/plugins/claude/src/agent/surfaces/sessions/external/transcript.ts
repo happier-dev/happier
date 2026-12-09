@@ -1,3 +1,4 @@
+import { createExternalSessionNonTranscriptDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 import type { SessionMediaService } from '@happier-dev/plugin-sdk/sessions';
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
@@ -1587,12 +1588,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
         const diagnostics = [
             ...(withMalformedJsonDiagnostic(read.diagnostics, malformedJson) ?? []),
             ...(knownNonTranscriptPositions.length > 0
-                ? [{
-                    code: 'non_transcript_record_skipped',
-                    severity: 'benign' as const,
-                    count: knownNonTranscriptPositions.length,
-                    positions: knownNonTranscriptPositions.slice(0, 200),
-                }]
+                ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
                 : []),
             ...(unsupportedPositions.length > 0
                 ? [{
@@ -1663,12 +1659,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
     const diagnostics = [
         ...(withMalformedJsonDiagnostic(read.diagnostics, malformedJson) ?? []),
         ...(knownNonTranscriptPositions.length > 0
-            ? [{
-                code: 'non_transcript_record_skipped',
-                severity: 'benign' as const,
-                count: knownNonTranscriptPositions.length,
-                positions: knownNonTranscriptPositions.slice(0, 200),
-            }]
+            ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
             : []),
         ...(unsupportedPositions.length > 0
             ? [{

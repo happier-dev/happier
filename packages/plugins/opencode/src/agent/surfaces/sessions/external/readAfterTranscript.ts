@@ -1,3 +1,4 @@
+import { createExternalSessionNonTranscriptDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
   AgentExternalSessionTranscriptItem,
   AgentExternalSessionsManagedEndpointRead,
@@ -267,12 +268,7 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
         hasMore: page.truncated,
         diagnostics: [
           ...(knownNonTranscriptPositions.length > 0
-            ? [{
-                code: 'non_transcript_record_skipped',
-                severity: 'benign' as const,
-                count: knownNonTranscriptPositions.length,
-                positions: knownNonTranscriptPositions.slice(0, 200),
-              }]
+            ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
             : []),
           ...(unsupportedPositions.length > 0
             ? [{
@@ -295,12 +291,7 @@ export async function readAfterOpenCodeTranscript(params: Readonly<{
         ? {
             diagnostics: [
               ...(knownNonTranscriptPositions.length > 0
-                ? [{
-                    code: 'non_transcript_record_skipped',
-                    severity: 'benign' as const,
-                    count: knownNonTranscriptPositions.length,
-                    positions: knownNonTranscriptPositions.slice(0, 200),
-                  }]
+                ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
                 : []),
               ...(unsupportedPositions.length > 0
                 ? [{

@@ -1,3 +1,4 @@
+import { NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE } from '@happier-dev/plugin-sdk/sessions/external';
 import { open, stat } from 'node:fs/promises';
 import { isPluginError, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
@@ -682,7 +683,7 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
   skippedRecords?: readonly Readonly<{
     code:
       | 'malformed_record_skipped'
-      | 'non_transcript_record_skipped'
+      | typeof NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE
       | 'unsupported_record_skipped';
     position: number;
   }>[];
@@ -736,7 +737,7 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
   const skippedRecords: Array<{
     code:
       | 'malformed_record_skipped'
-      | 'non_transcript_record_skipped'
+      | typeof NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE
       | 'unsupported_record_skipped';
     position: number;
   }> = [];
@@ -753,7 +754,7 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
     const parsed = parseOhMyPiJsonlLine(line);
     const classification = classifyOhMyPiTranscriptRecord(parsed);
     if (classification.kind === 'known_non_transcript') {
-      skippedRecords.push({ code: 'non_transcript_record_skipped', position: lineStartOffset });
+      skippedRecords.push({ code: NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE, position: lineStartOffset });
       if (classification.treeEntry) {
         if (classification.treeEntry.parentId !== leafEntryId) {
           throw new OhMyPiExternalSessionSourceChangedError(
@@ -767,7 +768,7 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
       continue;
     }
     if (classification.kind === 'preamble') {
-      skippedRecords.push({ code: 'non_transcript_record_skipped', position: lineStartOffset });
+      skippedRecords.push({ code: NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE, position: lineStartOffset });
       nextPosition = nextLineStartOffset;
       nextItemStartIndex = undefined;
       continue;

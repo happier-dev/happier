@@ -1,3 +1,4 @@
+import { createExternalSessionNonTranscriptDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { isPluginError } from '@happier-dev/plugin-sdk';
@@ -2191,12 +2192,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             positions: projectedBranch.unsupportedPositions.slice(0, 200),
           }] : []),
           ...(knownNonTranscriptPositions.length > 0
-            ? [{
-                code: 'non_transcript_record_skipped',
-                severity: 'benign' as const,
-                count: knownNonTranscriptPositions.length,
-                positions: knownNonTranscriptPositions.slice(0, 200),
-              }]
+            ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)]
             : []),
         ];
         if (items.length === 0 && newBranch.length === 0 && !page.diagnostics?.length) {

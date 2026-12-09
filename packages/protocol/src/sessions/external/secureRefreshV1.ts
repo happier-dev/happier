@@ -37,6 +37,7 @@ export type ExternalSessionRefreshCursorIdentityV1 = z.infer<
 const READ_AFTER_BOUNDARY_MAX_LENGTH = 2_000;
 const READ_AFTER_DIAGNOSTIC_CODE_MAX_LENGTH = 128;
 const READ_AFTER_DIAGNOSTIC_MAX_ITEMS = 32;
+export const EXTERNAL_SESSION_READ_DIAGNOSTIC_MAX_POSITIONS = 200;
 
 // Keep opaque producer bytes before projecting a reply into the refresh wire format.
 export const ExternalSessionProducerReadAfterBoundarySchema = lazyZodSchema(() =>
@@ -49,7 +50,7 @@ function createReadDiagnosticSchema(code: ReturnType<typeof z.string>) {
     code,
     severity: z.enum(['benign', 'required']),
     count: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
-    positions: z.array(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))).check(z.maxLength(200)),
+    positions: z.array(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))).check(z.maxLength(EXTERNAL_SESSION_READ_DIAGNOSTIC_MAX_POSITIONS)),
   }).check(z.refine((diagnostic) => diagnostic.count >= diagnostic.positions.length, 'Diagnostic count must cover every reported position.'));
 }
 

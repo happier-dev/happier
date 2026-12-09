@@ -11,6 +11,8 @@ import {
   AgentExternalSessionTranscriptRawRecordSchema,
   compareExternalSessionCandidatePrecedence,
   createExternalSessionCandidateArrayByteCounter,
+  createExternalSessionNonTranscriptDiagnostic,
+  NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE,
   getAgentExternalSessionsInvocationFailure as invocationFailure,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
@@ -281,12 +283,9 @@ function mapReadAfterPage(
   }
   const diagnostics = [
     ...(page.diagnostics ?? []),
-    ...[...positionsByCode].map(([code, positions]) => ({
-      code,
-      severity: code === 'non_transcript_record_skipped' ? 'benign' as const : 'required' as const,
-      count: positions.length,
-      positions: positions.slice(0, 200),
-    })),
+    ...[...positionsByCode].map(([code, positions]) => code === NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE
+      ? createExternalSessionNonTranscriptDiagnostic(positions)
+      : { code, severity: 'required' as const, count: positions.length, positions: positions.slice(0, 200) }),
   ];
   // A bounded JSONL stop is ordinary pagination, not a discontinuity: every
   // real discontinuity (source replacement, branch change, in-place rewrite)

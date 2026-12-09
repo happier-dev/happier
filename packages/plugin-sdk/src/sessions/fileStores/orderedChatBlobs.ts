@@ -10,6 +10,7 @@ import {
   type AgentExternalSessionsResult,
   type AgentExternalSessionsTranscriptPage,
 } from '../../externalSessions.js';
+import { createExternalSessionNonTranscriptDiagnostic } from '../external/readDiagnostics.js';
 import { fitAgentExternalSessionsTranscriptPage } from '../external/transcriptPage.js';
 import { createExternalSessionUnsupportedTranscriptItem, isRecord } from './records.js';
 
@@ -179,12 +180,11 @@ export function readAfterOrderedChatRecords(input: OrderedChatRecordWindow & Rea
     if (diagnostics && input.failOnUnsupportedRecord && recordsRead > 0) {
       return { outcome: 'read_failed', diagnostics };
     }
-    const advanceDiagnostics = diagnostics ?? (items.length === 0 ? [{
-      code: recordsRead > 0 ? 'non_transcript_record_skipped' : 'native_frontier_renewed',
-      severity: 'benign' as const,
-      count: recordsRead || 1,
-      positions: [],
-    }] : undefined);
+    const advanceDiagnostics = diagnostics ?? (items.length === 0 ? [
+      recordsRead > 0
+        ? createExternalSessionNonTranscriptDiagnostic([], recordsRead)
+        : { code: 'native_frontier_renewed', severity: 'benign' as const, count: 1, positions: [] },
+    ] : undefined);
     return {
       outcome: 'advanced',
       items,

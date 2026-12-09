@@ -1,3 +1,4 @@
+import { createExternalSessionNonTranscriptDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 import { CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND, CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND } from './cursorKinds.js';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { createCodexNativeAppServerClient } from '../../../runtime/appServer/client.js';
@@ -2232,12 +2233,7 @@ async function readAfterCodexRolloutTranscript(
           diagnostics: [
             ...malformedSourceDiagnostics,
             ...(unsupportedPositions.length > 0 ? [{ code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const, count: unsupportedPositions.length, positions: unsupportedPositions.slice(0, 200) }] : []),
-            ...(knownNonTranscriptPositions.length > 0 ? [{
-              code: 'non_transcript_record_skipped',
-              severity: 'benign' as const,
-              count: knownNonTranscriptPositions.length,
-              positions: knownNonTranscriptPositions.slice(0, 200),
-            }] : []),
+            ...(knownNonTranscriptPositions.length > 0 ? [createExternalSessionNonTranscriptDiagnostic(knownNonTranscriptPositions)] : []),
           ],
         }
         : {}

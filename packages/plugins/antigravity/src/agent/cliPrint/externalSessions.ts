@@ -1,3 +1,4 @@
+import { createExternalSessionNonTranscriptDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
@@ -1004,12 +1005,7 @@ function mapReadAfterOutcome(
               diagnostics: [
                 ...(outcome.sourceDiagnostics ?? []),
                 ...(outcome.nonTranscriptPositions
-                  ? [{
-                      code: 'non_transcript_record_skipped',
-                      severity: 'benign' as const,
-                      count: outcome.nonTranscriptPositions.length,
-                      positions: outcome.nonTranscriptPositions.slice(0, 200),
-                    }]
+                  ? [createExternalSessionNonTranscriptDiagnostic(outcome.nonTranscriptPositions)]
                   : []),
                 ...(outcome.skippedPositions
                   ? [{
