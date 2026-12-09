@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { readInputPath } from '@happier-dev/plugin-sdk/actions';
 import { createDevcontainerProvider } from './provider.js';
 import { readDevcontainerEffectReview } from './effectReview.js';
 import { DevcontainerLaunchSchema, DevcontainerReviewQuerySchema, DevcontainerResourceSchema, type DevcontainerLaunch, type DevcontainerResource } from './schemas.js';
@@ -550,6 +551,9 @@ describe('Devcontainer native roles', () => {
       if (acquired.kind !== 'bound') throw new Error('Expected actual retained image');
       const retained = acquired.resource.value;
       expect(retained).toMatchObject({ containerId, runtime, storage: { kind: 'child', childPath: '/workspace' }, volumes: [{ name: volume, childPath: '/workspace' }] });
+      const provisioner = DEVCONTAINER_PLUGIN.manifest.contributes.machineProvisioners.find(entry => entry.id === acquired.resource.contributionRef.localId);
+      if (!provisioner?.resourceIdentityPath) throw new Error('Shared kept containers require a native resource identity');
+      expect(readInputPath(retained, provisioner.resourceIdentityPath)).toBe(containerId);
       expect(await kit.invokeAction('bootstrap', { resource: retained }, { surface: 'plugin' })).toMatchObject({ kind: 'native' });
       const executed = await kit.invokeAction('exec', { resource: retained, argv: ['printf', 'guest-command-complete'] }, { surface: 'plugin' });
       expect(executed).toMatchObject({ stdoutBase64: Buffer.from('guest-command-complete\n').toString('base64') });
@@ -561,8 +565,11 @@ describe('Devcontainer native roles', () => {
       expect(await kit.invokeAction('power', { resource: retained, intent: 'stop' }, { surface: 'plugin' })).toMatchObject({ kind: 'confirmed' });
       expect(await kit.invokeAction('power', { resource: retained, intent: 'start' }, { surface: 'plugin' })).toMatchObject({ kind: 'confirmed' });
       expect(requests.filter(request => request.args?.at(-1) === 'touch /workspace/prepared')).toHaveLength(1);
-      const rebuilt = await kit.invokeAction('rebuild', { resource: retained, reviewedEffectDigest, guestHome }, { surface: 'plugin' });
+      const rebuilt = DEVCONTAINER_RECONCILIATION_SCHEMAS.result.parse(await kit.invokeAction('rebuild',
+        { resource: retained, reviewedEffectDigest, guestHome }, { surface: 'plugin' }));
       expect(rebuilt).toMatchObject({ kind: 'bound', resource: { value: { containerId: 'b'.repeat(64), volumes: retained.volumes } } });
+      if (rebuilt.kind !== 'bound') throw new Error('Expected the replacement container');
+      expect(readInputPath(rebuilt.resource.value, provisioner.resourceIdentityPath)).toBe('b'.repeat(64));
       expect(requests.filter(request => request.args?.at(-1) === 'touch /workspace/prepared')).toHaveLength(2);
       expect(requests.filter(request => request.args?.[0] === 'run').map(request => request.args)).toEqual([
         expect.arrayContaining(['--network', 'host', '--mount', `type=volume,source=${volume},target=/workspace`, '--add-host', 'home.example.test:100.64.0.5']),

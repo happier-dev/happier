@@ -72,6 +72,7 @@ export const DEVCONTAINER_MACHINE_PROVISIONER = {
   description: 'Containers from your chosen image',
   enrollmentRole: 'sandbox',
   launchSchema: DevcontainerReviewQuerySchema.jsonSchema, resourceSchema: DevcontainerResourceSchema.jsonSchema,
+  resourceIdentityPath: 'containerId',
   platforms: ['darwin', 'linux', 'win32'],
   // Arbitrary images and authored devcontainers do not guarantee the kernel
   // privileges needed by an Agent's nested native sandbox.
