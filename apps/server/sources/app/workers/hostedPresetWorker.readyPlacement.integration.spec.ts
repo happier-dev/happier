@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { automationArmingGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { sealMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -33,6 +33,7 @@ import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContent
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
+import { issueRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
 import { startHostedPresetWorker } from './hostedPresetWorker';
 import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
@@ -148,7 +149,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         await createHostedPreset(plainAccount.id, presetId, 'stop', {
             machineId: controller.id, installationId: controllerInstallationId,
         });
-        const account = await createRotatedE2eeAccount({ existingAccountId: plainAccount.id });
+        const accountSeed = 17;
+        const account = await createRotatedE2eeAccount({ existingAccountId: plainAccount.id, seed: accountSeed });
+        const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
         const automationId = randomUUID();
         const accountBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.accountId));
         if (!accountBinding) throw new Error('Expected current Account signing binding');
@@ -220,6 +223,41 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     accountCurrentness: expect.objectContaining({ mode: 'e2ee' }),
                 },
             });
+            const guestInstallationId = randomUUID();
+            const guestXWing = await createXWingDraft11Recipient(randomBytes(32));
+            const guest = { installationId: guestInstallationId,
+                installationEd25519Pk: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+                installationXWingPk: Buffer.from(guestXWing.publicKey).toString('base64url') };
+            const managedId = randomUUID();
+            const machineId = randomUUID();
+            const storedArm = await readForRun();
+            if (storedArm.status !== 'available') throw new Error('Expected exact current arm');
+            const { grant } = storedArm;
+            const scope = { homeId, accountId: account.accountId, automationId, runId: run.run.id, automationRunId: run.run.id,
+                managedId, machineId, installationId: guestInstallationId, templateVersion: grant.templateVersion, armingGrantId: grant.armingGrantId };
+            const installationBinding = await signMachineInstallationBindingV1({
+                payload: { v: 1, homeId, accountId: account.accountId, machineId, ...guest },
+                accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk, recoverySecret, randomBytes,
+            });
+            const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext: new Uint8Array([19]), recipientXWingPublicKey: guestXWing.publicKey,
+                context: new TextEncoder().encode('test'), randomBytes });
+            const originProof = await signHostedRestrictedRunGrantOriginV1({ scope: { ...scope, ...guest }, sealedContent,
+                accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk, recoverySecret, randomBytes });
+            guestXWing.secretKey.fill(0);
+            if (!installationBinding || !originProof) throw new Error('Expected Account signing custody');
+            const issue = (runGrant: typeof restrictedRunGrant) => inTx(tx => issueRestrictedControllerEnrollmentInTx(tx, {
+                grant, accountBinding: accountBinding.proof, managedId, runId: run.run.id,
+                registration: { installationBinding, restrictedRunGrant: runGrant },
+            }));
+            const restrictedRunGrant = { v: 1 as const, ...scope, sealedContent, originProof };
+            const enrolled = await issue(restrictedRunGrant);
+            const verified = await auth.verifyToken(enrolled.token);
+            const claims = JSON.parse(Buffer.from(enrolled.token.split('.')[1]!, 'base64url').toString('utf8'));
+            expect(verified?.restrictedMachine).toEqual({ v: 1, homeId, machineId, installationId: guestInstallationId,
+                managedEnrollment: { managedId, requestId: run.run.id } });
+            expect(claims.restrictedMachine).toEqual(verified?.restrictedMachine);
+            await expect(issue({ ...restrictedRunGrant, installationId: controllerInstallationId }))
+                .rejects.toMatchObject({ code: 'permission_denied' });
             expect(await inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, { ...pin, controllerInstallationId: 'other-installation' })))
                 .toEqual({ status: 'automation_rearm_required' });
             expect(await inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, { ...pin, homeId: 'other-home' })))

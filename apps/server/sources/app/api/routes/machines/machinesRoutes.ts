@@ -401,6 +401,11 @@ export function machinesRoutes(app: Fastify) {
             managedEnrollment,
         } = request.body;
         const restricted = request.authRestrictedMachine;
+        if (restricted?.managedEnrollment && managedEnrollment && (!('managedId' in managedEnrollment)
+            || restricted.managedEnrollment.managedId !== managedEnrollment.managedId
+            || restricted.managedEnrollment.requestId !== managedEnrollment.requestId)) {
+            return reply.code(403).send({ error: 'credential_scope_denied' });
+        }
         if ((!restricted && installationDataEncryptionKey !== undefined)
             || (restricted && (replacesMachineId !== undefined || rePairSignIn))) {
             return reply.code(403).send({ error: 'credential_scope_denied' });
@@ -424,6 +429,9 @@ export function machinesRoutes(app: Fastify) {
                 include: { managedResource: true },
             }).then(decodeMachineStoredContent),
         ]);
+        if (restricted?.managedEnrollment && !machine && !managedEnrollment) {
+            return reply.code(403).send({ error: 'credential_scope_denied' });
+        }
         if (!accountStorageState) {
             return reply.code(500).send({ error: "internal" });
         }

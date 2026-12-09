@@ -33,6 +33,7 @@ export const RestrictedMachineCredentialScopeV1Schema = lazyZodSchema(() => z.st
   homeId: AuthTokenEvidenceString,
   machineId: AuthTokenEvidenceString,
   installationId: AuthTokenEvidenceString,
+    managedEnrollment: z.optional(z.strictObject({ managedId: AuthTokenEvidenceString, requestId: AuthTokenEvidenceString })),
 }));
 export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachineCredentialScopeV1Schema>;
 

@@ -1,6 +1,12 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedEnrollmentCorrelationV1Schema } from './managed/actionsV1.js';
+import { AccountArmedWorkflowGrantV1Schema, MachineAutomationRunSecretGrantV1Schema } from '../automations/automationApiV3.js';
+import { HostedRestrictedRunGrantOriginV1Schema } from '../deployments/machineSecretGrantV1.js';
+import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollment.js';
+import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
+import { AutomationAccountCurrentnessWitnessV1Schema } from '../automations/automationAccountCurrentnessV1.js';
+import { MachineInstallationBindingV1Schema } from './identity/machineInstallationBindingV1.js';
 import { MachinePublishedMetadataV1Schema } from './machinePublishedContentV1.js';
 
 /** Guest-only enrollment input. Home receives these fields in the Machine content envelope. */
@@ -45,3 +51,40 @@ export const DeploymentAppEnrollmentAdmissionResultV1Schema = lazyZodSchema(() =
   ok: z.literal(true), enrollment: DeploymentAppEnrollmentCorrelationV1Schema,
   enrollmentAccountId: id(), machineId: z.optional(id()),
 }));
+
+/** The approved Run's ciphertext and recipient proof travel on the existing private enrollment stdin. */
+export const ManagedRestrictedRunDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineAutomationRunSecretGrantV1Schema.shape,
+  originProof: HostedRestrictedRunGrantOriginV1Schema,
+}));
+const RestrictedRunEnrollmentBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  installationBinding: MachineInstallationBindingV1Schema,
+  restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema,
+}));
+export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
+  ...RestrictedRunEnrollmentBindingV1Schema.shape, managedId: id(), installationId: id(), token: id(),
+  accountMlDsa65Pk: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk,
+  accountXWingPk: AccountPqEnrollmentBindingV1Schema.shape.xWingDraft11Pk,
+}));
+export type ManagedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedRestrictedEnrollmentRegistrationV1Schema>;
+
+/** A signed controller requests the arm, then submits its binding/proof for scoped credential issuance. */
+export const ManagedRestrictedEnrollmentActionV1Schema = lazyZodSchema(() => z.strictObject({
+  correlation: ManagedEnrollmentCorrelationV1Schema,
+  restrictedEnrollment: z.union([
+    z.strictObject({ kind: z.literal('prepare') }),
+    z.strictObject({ kind: z.literal('issue'), ...RestrictedRunEnrollmentBindingV1Schema.shape }),
+  ]),
+}));
+export const ManagedRestrictedEnrollmentContextV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ kind: z.literal('full') }),
+  z.strictObject({
+    kind: z.literal('restricted'), grant: AccountArmedWorkflowGrantV1Schema, accountBinding: AccountPqCurrentBindingProofSchema,
+    frozenInputs: z.strictObject({
+      runId: id(), automationRunId: id(), definitionEnvelope: id(),
+      triggerEvidenceEnvelope: z.nullable(id()), triggerDefinitionEnvelope: z.nullable(id()),
+      accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
+    }),
+  }),
+]));
+export const ManagedRestrictedEnrollmentCredentialV1Schema = lazyZodSchema(() => z.strictObject({ token: id() }));

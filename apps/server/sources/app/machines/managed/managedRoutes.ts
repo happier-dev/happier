@@ -48,6 +48,9 @@ import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurrenceReportV1Schema,
     ManagedMachineSignInOccurrencesV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { issueRestrictedControllerEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from './restrictedControllerEnrollment';
 import { listPendingManagedMachineSignInOccurrences, reportManagedMachineSignInOccurrence } from './managedSignInOccurrence';
 
 type ControllerProof = Pick<FastifyRequest, "userId" | "externalActionExecutionAuthorized" | "externalActionExecutionMachineId" | "externalActionEffectActionId" | "externalActionExecutionRequestId" | "externalActionExecutionCustodianAccountId">;
@@ -790,10 +793,32 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         await requireManagedOperationRequest(request, request.body, ['machines.managed.acquire', 'machines.managed.bootstrap.retry']);
         return await createManagedBootstrapCredential(request.body);
     }));
-    app.post("/v1/machines/managed/controller/enrollment-context", { preHandler: app.authenticate, schema: { body: ManagedEnrollmentCorrelationV1Schema } }, async (request, reply) => respond(reply, async () => {
+    app.post("/v1/machines/managed/controller/enrollment-context", { preHandler: app.authenticate,
+        schema: { body: z.union([ManagedEnrollmentCorrelationV1Schema, ManagedRestrictedEnrollmentActionV1Schema]) } }, async (request, reply) => respond(reply, async () => {
+        const body = request.body;
+        if ('restrictedEnrollment' in body) {
+            reply.header('Cache-Control', 'no-store');
+            const { correlation, restrictedEnrollment } = body;
+            const conduct = async (tx: Tx) => {
+                const proof = await requireManagedOperationRequest(request, correlation, [MANAGED_ACQUIRE_ACTION_ID_V1], { snapshot: tx });
+                if (request.externalActionExecutionAuthorized !== true || proof.requestAuthority !== 'creation'
+                    || proof.requestId !== correlation.requestId || proof.row.controllerMachineId !== request.externalActionExecutionMachineId) {
+                    throw new ManagedMachineError('permission_denied');
+                }
+                const row = await requireManagedEnrollmentRowInTx(tx, proof.row, correlation,
+                    { controllerCustodianAccountId: proof.custodianAccountId });
+                if (restrictedEnrollment.kind === 'issue') await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');
+                const context = await readRestrictedControllerEnrollmentInTx(tx, row, correlation.requestId);
+                if (restrictedEnrollment.kind === 'prepare') return context;
+                if (context.kind !== 'restricted') throw new ManagedMachineError('intent_changed');
+                return await issueRestrictedControllerEnrollmentInTx(tx, { ...context, managedId: row.id,
+                    runId: correlation.requestId, registration: restrictedEnrollment });
+            };
+            return restrictedEnrollment.kind === 'prepare' ? await inReadSnapshot(conduct) : await inTx(conduct);
+        }
         return await inReadSnapshot(async tx => {
-            const { custodianAccountId, row } = await requireManagedOperationRequest(request, request.body, effects, { snapshot: tx });
-            return { machine: projectManagedMachine(await requireManagedEnrollmentRowInTx(tx, row, request.body,
+            const { custodianAccountId, row } = await requireManagedOperationRequest(request, body, effects, { snapshot: tx });
+            return { machine: projectManagedMachine(await requireManagedEnrollmentRowInTx(tx, row, body,
                 { controllerCustodianAccountId: custodianAccountId })) };
         });
     }));
