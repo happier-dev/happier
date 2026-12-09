@@ -17,6 +17,7 @@ import {
     isLegacyHomeCredentialDeniedForRoute,
     isRestrictedAuthTokenDeniedForRoute,
     admitRestrictedMachineActionRoute,
+    resolveRestrictedMachineRunAdmission,
     readRestrictedMachineSessionRoute,
     isApiTokenSessionRouteGranted,
     readRestrictedCredentialRouteSessionIds,
@@ -452,6 +453,9 @@ export function enableAuthentication(app: Fastify) {
         const authorityCeiling = headers[AUTHORITY_CEILING_HEADER_V1];
         if (authorityCeiling !== undefined) {
             request.authAuthority = narrowCredentialAuthority(request.authAuthority, authorityCeiling);
+        }
+        if (tokenKind === "restricted_machine") {
+            request.restrictedMachineRunAdmission = await resolveRestrictedMachineRunAdmission(request);
         }
         if (isRestrictedAuthTokenDeniedForRoute(request)) {
             const error = request.routeOptions?.config?.allowAccountDirectoryToken === true

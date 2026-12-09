@@ -9,7 +9,7 @@ import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalAc
 import type { ExternalProviderBrokerDispatch } from "@/app/api/routes/providers/registerExternalProviderApiRoutes";
 import type { TeamCredentialResourceTestBrokerDispatch } from "@/app/api/routes/providers/externalProviderBrokerDispatcher";
 import type { VerifiedApiTokenPrincipal, VerifiedAuthToken } from "@/app/auth/auth";
-import type { RestrictedMachineSessionAdmission } from "./utils/apiTokenRouteAdmission";
+import type { RestrictedMachineRunAdmission, RestrictedMachineSessionAdmission } from "./utils/apiTokenRouteAdmission";
 import type { AccountStoredContentCompatibilityEvaluation } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import type { AutomationReplyHandoffDispatchResultV1 } from '@happier-dev/protocol/automations/event';
@@ -163,6 +163,7 @@ declare module 'fastify' {
         authTerminalCredential?: VerifiedAuthToken["terminalCredential"];
         /** Current installation scope from a server-signed Restricted Machine credential. */
         authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];
+        restrictedMachineRunAdmission?: RestrictedMachineRunAdmission;
         /** Installed Session purpose admitted at HTTP ingress with the exact signed spawn. */
         restrictedMachineSessionAdmission?: RestrictedMachineSessionAdmission;
         /** Server-produced method/provider facts carried by the verified credential. */

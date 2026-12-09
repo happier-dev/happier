@@ -10,6 +10,15 @@ import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/pl
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
@@ -35,7 +44,6 @@ import {
 } from '@/app/machines/managed/hostedPresetController';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
 import { issueRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
@@ -157,10 +165,11 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         const controllerInstallationId = randomUUID();
+        const controllerKeys = tweetnacl.sign.keyPair();
         const controller = await db.machine.create({ data: {
             id: randomUUID(), accountId: plainAccount.id, active: true,
             installationId: controllerInstallationId,
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationPublicKey: controllerKeys.publicKey,
             metadata: 'controller',
         } });
         await createHostedPreset(plainAccount.id, presetId, 'stop', {
@@ -168,6 +177,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         });
         const accountSeed = 17;
         const account = await createRotatedE2eeAccount({ existingAccountId: plainAccount.id, seed: accountSeed });
+        // Rotation activates the Account's scoped OTHER write policy in production.
+        await db.account.update({ where: { id: account.accountId }, data: { accountScopedWriteV2At: new Date() } });
         const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
         const automationId = randomUUID();
         const accountBinding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.accountId));
@@ -374,30 +385,107 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect((await claim({ ...grant, sealedContent: nextGrant.sealedContent })).run).toBeNull();
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id }, select: { state: true, attempt: true } }))
                     .toEqual({ state: 'queued', attempt: 0 });
-                const claimed = await claim(grant);
-                expect(claimed.run).toMatchObject({ id: admitted.run.id, attempt: 1, state: 'claimed' });
-                expect((await claim(grant)).receiptReplay?.run).toMatchObject({ id: admitted.run.id, attempt: 1 });
-                expect((await claim(grant, randomUUID())).run).toBeNull();
-                expect(await claim({ ...grant, sealedContent: nextGrant.sealedContent })).toEqual({ run: null, accountCurrentness: null });
-                if (!claimed.accountCurrentness) throw new Error('Expected claimed Account currentness');
-                const pending = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } });
-                if (!pending.executionInputEnvelope) throw new Error('Expected frozen definition envelope');
-                const snapshot = {
-                    accountId: account.accountId, automationId, machineId: guest.id, runId: admitted.run.id,
-                    expectedAttempt: 1, expectedRevision: pending.revision, accountCurrentness: claimed.accountCurrentness,
-                    definitionEnvelope: pending.executionInputEnvelope,
-                    acceptedEnvelope: JSON.stringify({ t: 'encrypted', c: WORKFLOW_RUN_CIPHERTEXT_PREFIX + encodeBase64(randomBytes(64)) }),
-                    restrictedRunGrant: { ...grant, sealedContent: nextGrant.sealedContent },
-                };
-                await expect(resolveAutomationWorkflowAcceptedSnapshot(snapshot)).rejects.toMatchObject({ code: 'run_access_denied' });
-                await expect(resolveAutomationWorkflowAcceptedSnapshot({ ...snapshot, restrictedRunGrant: { ...grant, runId: run.run.id, automationRunId: run.run.id } }))
-                    .rejects.toMatchObject({ code: 'run_access_denied' });
-                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id },
-                    select: { revision: true, workflowAcceptedSnapshotEnvelope: true } })).toEqual({
-                    revision: pending.revision, workflowAcceptedSnapshotEnvelope: null,
-                });
-                expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.run.id }, select: { state: true, attempt: true } }))
-                    .toEqual({ state: 'queued', attempt: 0 });
+                const issued = await auth.createToken(account.accountId, {
+                    restrictedMachine: { v: 1, homeId, machineId: guest.id, installationId: guestInstallationId,
+                        managedEnrollment: { managedId: managed.id, requestId: admitted.run.id } },
+                }, { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signInId } });
+                await withAuthenticatedTestApp(http => {
+                    registerAutomationV3Routes(http);
+                    registerWorkflowRunStorageRoutes(http);
+                }, async http => {
+                    const claimPath = '/v3/automations/runs/claim';
+                    const bearer = { authorization: `Bearer ${issued}` };
+                    const payload = { machineId: guest.id, scope: 'workflow', restrictedRunGrant: grant };
+                    const post = (path: string, body: Record<string, unknown>, proof: 'own' | 'foreign' | 'unsigned', signedBody = body, requestNonce = randomUUID()) => http.inject({
+                        method: 'POST', url: path, payload: body,
+                        headers: { ...bearer, ...(proof === 'unsigned' ? {} : {
+                            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                                keyPair: proof === 'own' ? guestKeys : controllerKeys,
+                                machineId: proof === 'own' ? guest.id : controller.id,
+                                installationId: proof === 'own' ? guestInstallationId : controllerInstallationId,
+                                path, body: signedBody, nonce: requestNonce,
+                            }),
+                        }) },
+                    });
+                    const sibling = { ...payload, restrictedRunGrant: { ...grant, runId: run.run.id, automationRunId: run.run.id } };
+                    for (const refused of [
+                        await post(claimPath, payload, 'foreign'), await post(claimPath, payload, 'unsigned'),
+                        await post(claimPath, sibling, 'own'), await post(claimPath, payload, 'own', sibling),
+                    ]) {
+                        expect(refused.statusCode, refused.body).toBe(403);
+                        expect(refused.json()).toEqual({ error: 'present_user_required' });
+                    }
+                    const response = await post(claimPath, payload, 'own', payload, nonce);
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ run: { id: admitted.run.id, attempt: 1 } });
+                    const accountCurrentness = response.json().accountCurrentness;
+                    expect((await claim(grant)).receiptReplay?.run).toMatchObject({ id: admitted.run.id, attempt: 1 });
+                    expect((await claim(grant, randomUUID())).run).toBeNull();
+                    expect(await claim({ ...grant, sealedContent: nextGrant.sealedContent })).toEqual({ run: null, accountCurrentness: null });
+                    if (!accountCurrentness) throw new Error('Expected claimed Account currentness');
+                    const pending = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } });
+                    if (!pending.executionInputEnvelope) throw new Error('Expected frozen definition envelope');
+                    const snapshot = {
+                        accountId: account.accountId, automationId, machineId: guest.id, runId: admitted.run.id,
+                        expectedAttempt: 1, expectedRevision: pending.revision, accountCurrentness,
+                        definitionEnvelope: pending.executionInputEnvelope,
+                        acceptedEnvelope: JSON.stringify({ t: 'encrypted', c: WORKFLOW_RUN_CIPHERTEXT_PREFIX + encodeBase64(randomBytes(64)) }),
+                        restrictedRunGrant: { ...grant, sealedContent: nextGrant.sealedContent },
+                    };
+                    await expect(resolveAutomationWorkflowAcceptedSnapshot(snapshot)).rejects.toMatchObject({ code: 'run_access_denied' });
+                    await expect(resolveAutomationWorkflowAcceptedSnapshot({ ...snapshot, restrictedRunGrant: { ...grant, runId: run.run.id, automationRunId: run.run.id } }))
+                        .rejects.toMatchObject({ code: 'run_access_denied' });
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id },
+                        select: { revision: true, workflowAcceptedSnapshotEnvelope: true } })).toEqual({
+                        revision: pending.revision, workflowAcceptedSnapshotEnvelope: null,
+                    });
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.run.id }, select: { state: true, attempt: true } }))
+                        .toEqual({ state: 'queued', attempt: 0 });
+                    const runDataKey = randomBytes(32);
+                    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        mode: 'e2ee', runDataKey, randomBytes,
+                        binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.accountId, runId: pending.id },
+                        acceptedSnapshot: await materializeWorkflowAcceptedSnapshotFixture({
+                            definition: {
+                                version: 1, inputs: [],
+                                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+                                blocks: [{ kind: 'step', id: 'step', document: { text: 'Work', references: [], attachments: [] },
+                                    input: [], result: { kind: 'text' } }],
+                            },
+                            context: { source: { kind: 'automation', automationId }, machineId: guest.id, inputs: {},
+                                executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
+                                workspaceTarget: { project: { machineId: guest.id, directory: '/repo', checkoutRootPath: '/repo' } } },
+                        }),
+                    }));
+                    const ownerEnvelope = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                        recipient: projectVerifiedOtherResourceRecipientV1(accountBinding.binding),
+                        dataKey: runDataKey, purpose: 'workflow-run', kem: await loadXWingDraft11(), randomBytes,
+                    });
+                    runDataKey.fill(0);
+                    const storage = {
+                        operation: 'accepted-snapshot.resolve', publisherMachineId: guest.id,
+                        runId: pending.id, automationId, expectedAttempt: 1, expectedRevision: pending.revision,
+                        definitionEnvelope: pending.executionInputEnvelope, acceptedEnvelope, accountCurrentness,
+                        recipientKeyEnvelopes: [ownerEnvelope], restrictedRunGrant: grant,
+                    };
+                    const storagePath = WORKFLOW_RUN_STORAGE_HTTP_PATH;
+                    for (const refused of [
+                        await post(storagePath, storage, 'foreign'), await post(storagePath, storage, 'unsigned'),
+                        await post(storagePath, { ...storage, runId: run.run.id }, 'own'),
+                        await post(storagePath, { ...storage, expectedAttempt: 2 }, 'own'),
+                        await post(storagePath, { operation: 'get', runId: pending.id }, 'own'),
+                    ]) {
+                        expect(refused.statusCode, refused.body).toBe(403);
+                        expect(refused.json()).toEqual({ error: 'present_user_required' });
+                    }
+                    const resolved = await post(storagePath, storage, 'own');
+                    expect(resolved.statusCode, resolved.body).toBe(200);
+                    expect(resolved.json()).toMatchObject({ disposition: 'created', run: { id: pending.id } });
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: pending.id },
+                        select: { attempt: true, workflowAcceptedSnapshotEnvelope: true } }))
+                        .toEqual({ attempt: 1, workflowAcceptedSnapshotEnvelope: acceptedEnvelope });
+
+                }, { authentication: 'real' });
             }
         } finally {
             account.currentRecipient.secretKey.fill(0);

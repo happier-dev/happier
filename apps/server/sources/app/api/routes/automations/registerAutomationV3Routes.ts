@@ -93,6 +93,7 @@ import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorCon
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
     DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+    AUTOMATION_WORKER_CLAIM_HTTP_PATH,
     resolveExactAutomationWorkerPublisher,
     type AutomationWorkerPublisherDependencies,
 } from "./automationWorkerPublisher";
@@ -872,22 +873,19 @@ export function registerAutomationV3Routes(
         }
     });
 
-    app.post("/v3/automations/runs/claim", {
+    app.post(AUTOMATION_WORKER_CLAIM_HTTP_PATH, {
         preHandler: app.authenticate,
         schema: { body: AutomationV3WorkerClaimRequestSchema },
     }, async (request, reply) => {
         const body = request.body;
-        if ((request.authTokenKind === 'restricted_machine') !== Boolean(body.restrictedRunGrant)) {
-            return reply.code(401).send(null);
-        }
         const publisherInput = {
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
-            path: "/v3/automations/runs/claim",
+            path: AUTOMATION_WORKER_CLAIM_HTTP_PATH,
             machineId: body.machineId,
         };
-        const publisher = await (body.scope === 'workflow'
+        const publisher = request.restrictedMachineRunAdmission?.publisher ?? await (body.scope === 'workflow'
             ? resolveWorkflowAutomationWorkerPublisher({ ...publisherInput, purpose: 'claim', captureVerifiedMachine: true })
             : resolveExactAutomationWorkerPublisher({ ...publisherInput, captureVerifiedMachine: true }));
         if (!publisher || publisher.kind !== "publisherProof") {

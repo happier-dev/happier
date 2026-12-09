@@ -4449,8 +4449,9 @@ the enrolled installation bearer and the existing signed Action root name the
 same Home, custodian, Machine and installation. The signed proof also binds the
 Action, request ID and request envelope. The relay uses the requester's identity
 with `account_automation` authority. A missing or mismatched installation on a
-signed relay receives `credential_scope_denied`. The bare installation bearer
-still has enrollment authority only. The existing signed currentness check for
+signed relay receives `credential_scope_denied`. The installation bearer also
+authorizes enrollment and reads of its registered Machine detail and key
+envelope. The existing signed currentness check for
 the exact Action returns status. Live use requires a Restricted daemon consumer
 that presents the installation bearer alongside the signed Action proof.
 
@@ -4464,6 +4465,15 @@ key envelope or selected grants. The grant read also proves the exact request
 body under the installation key. The Home checks current placement for both
 reads. The installed transport exposes neither the Account's AccessKey data
 nor grant writes. The daemon must present both authorities for all three calls.
+
+For a Run pinned by an armed Always-On Automation enrollment, the installation
+can sign a Workflow claim and resolve the accepted snapshot for attempt one.
+Both requests carry the same sealed Run grant. Home matches the grant to the
+registered Home, Machine, installation and managed enrollment, then verifies
+the installation signature over the request body. The Run transaction checks
+current arming, assignment and attempt. The installed transport admits only
+the Account recipient envelope for that snapshot. Other operations receive
+`present_user_required`.
 
 ### Account signing enrollment storage (unreleased 0.3)
 

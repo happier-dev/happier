@@ -183,7 +183,7 @@ export function registerWorkflowRunStorageRoutes(
         }
         if (executorOperation) {
             if (publisherMachineId === undefined) return reply.code(401).send(null);
-            const publisher = await resolveWorkflowAutomationWorkerPublisher({
+            const publisher = request.restrictedMachineRunAdmission?.publisher ?? await resolveWorkflowAutomationWorkerPublisher({
                 dependencies,
                 accountId: request.userId,
                 request,
@@ -214,9 +214,6 @@ export function registerWorkflowRunStorageRoutes(
                 case "admit": return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, origin: body.origin, machineId: body.machineId, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
                 case "initialize": return await initializeWorkflowRunExecution({ accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, rootInvocation: body.rootInvocation, ...(body.rootLifecycle ? { rootLifecycle: body.rootLifecycle } : {}) });
                 case "accepted-snapshot.resolve":
-                    if ((request.authTokenKind === "restricted_machine") !== Boolean(body.restrictedRunGrant)) {
-                        return reply.code(401).send(null);
-                    }
                     return await resolveAutomationWorkflowAcceptedSnapshot({ accountId: request.userId, runId: body.runId, automationId: body.automationId, machineId: body.publisherMachineId, originSessionId: body.originSessionId, resultDelivery: body.resultDelivery, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, authentication, recipientKeyEnvelopes: body.recipientKeyEnvelopes, expectedAttempt: body.expectedAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, definitionEnvelope: body.definitionEnvelope, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, lifecyclePoolSelections, restrictedRunGrant: body.restrictedRunGrant, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}) });
                 case "get": {
                     if (body.projection) return await getWorkflowRunControl({ accountId: request.userId, runId: body.runId, projection: body.projection });

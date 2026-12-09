@@ -8,6 +8,8 @@ import {
 } from "@/app/plugins/installations/publisherProof";
 import { db } from '@/storage/db';
 
+export const AUTOMATION_WORKER_CLAIM_HTTP_PATH = "/v3/automations/runs/claim";
+
 type AutomationWorkerVerifiedPublisher = VerifiedPluginInstallationPublisher & Readonly<{
     /** Test seams may project the already-verified signed request identity. */
     requestNonce?: string;

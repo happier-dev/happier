@@ -19,6 +19,15 @@ import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionA
 import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
 import type { VerifiedRequestPrincipal } from "./verifyRequestPrincipal";
+import type { FastifyRequest } from "fastify";
+import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/machines/enrollmentV1";
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import {
+    AUTOMATION_WORKER_CLAIM_HTTP_PATH,
+    DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+    resolveExactAutomationWorkerPublisher,
+    type ExactAutomationWorkerPublisher,
+} from "@/app/api/routes/automations/automationWorkerPublisher";
 import { db } from "@/storage/db";
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
@@ -213,6 +222,7 @@ type AuthenticatedRouteRequest = Readonly<{
     authTokenLegacy?: unknown;
     authMachineId?: string | null;
     authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];
+    restrictedMachineRunAdmission?: RestrictedMachineRunAdmission;
     userId?: unknown;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
     apiTokenPrincipal?: Readonly<{ grant: ApiTokenGrantV1 }>;
@@ -242,6 +252,65 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     return typeof value === "object" && value !== null && !Array.isArray(value)
         ? value as Readonly<Record<string, unknown>>
         : null;
+}
+
+/** Authentication has already established the current exact registration. */
+export function resolveEnrolledRestrictedMachineScope(
+    scope: VerifiedAuthToken["restrictedMachine"],
+    registeredMachineId: string | null | undefined,
+): VerifiedAuthToken["restrictedMachine"] {
+    return scope && registeredMachineId === scope.machineId ? scope : undefined;
+}
+
+type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve";
+
+export type RestrictedMachineRunAdmission = Readonly<{
+    route: RestrictedMachineRunRoute;
+    publisher: ExactAutomationWorkerPublisher;
+}>;
+
+function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): RestrictedMachineRunRoute | undefined {
+    if (request.method !== "POST") return undefined;
+    if (request.routeOptions?.url === AUTOMATION_WORKER_CLAIM_HTTP_PATH) return "claim";
+    if (request.routeOptions?.url === WORKFLOW_RUN_STORAGE_HTTP_PATH
+        && readRecord(request.body)?.operation === "accepted-snapshot.resolve") return "accepted-snapshot.resolve";
+    return undefined;
+}
+
+/** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
+export async function resolveRestrictedMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
+    if (request.authTokenKind !== "restricted_machine") return undefined;
+    const route = readRestrictedMachineRunRoute(request);
+    const scope = resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId);
+    if (!route || !scope?.managedEnrollment) return undefined;
+    const body = readRecord(request.body);
+    const delivery = ManagedRestrictedRunDeliveryV1Schema.safeParse(body?.restrictedRunGrant);
+    if (!body || !delivery.success) return undefined;
+    const grant = delivery.data;
+    const enrollment = scope.managedEnrollment;
+    if (grant.homeId !== scope.homeId || grant.accountId !== request.userId || grant.machineId !== scope.machineId
+        || grant.installationId !== scope.installationId || grant.managedId !== enrollment.managedId
+        || grant.runId !== enrollment.requestId || grant.automationRunId !== enrollment.requestId) return undefined;
+    if (route === "claim") {
+        if (body.scope !== "workflow" || body.machineId !== scope.machineId) return undefined;
+    } else {
+        const envelopes = body.recipientKeyEnvelopes;
+        if (body.publisherMachineId !== scope.machineId || body.runId !== grant.runId || body.automationId !== grant.automationId
+            || body.expectedAttempt !== 1 || body.originSessionId !== undefined || body.resultDelivery !== undefined
+            || body.sourceArtifactId != null || body.visibleTeamId != null
+            || (Array.isArray(envelopes) && envelopes.some(entry => readRecord(entry)?.recipientAccountId !== request.userId))) {
+            return undefined;
+        }
+    }
+    const publisher = await resolveExactAutomationWorkerPublisher({
+        dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+        accountId: request.userId,
+        request,
+        path: route === "claim" ? AUTOMATION_WORKER_CLAIM_HTTP_PATH : WORKFLOW_RUN_STORAGE_HTTP_PATH,
+        machineId: scope.machineId,
+        captureVerifiedMachine: route === "claim",
+    });
+    return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
 }
 
 /** The incumbent static Session operation; query-selected semantics are admitted at this same boundary. */
@@ -447,6 +516,10 @@ export function isLegacyHomeCredentialDeniedForRoute(
 export function isRestrictedAuthTokenDeniedForRoute(
     request: AuthenticatedRouteRequest,
 ): boolean {
+    const runRoute = readRestrictedMachineRunRoute(request);
+    if (runRoute && readRecord(request.body)?.restrictedRunGrant !== undefined && request.authTokenKind !== "restricted_machine") {
+        return true;
+    }
     switch (request.authTokenKind) {
         case "account":
         case "terminal":
@@ -467,15 +540,17 @@ export function isRestrictedAuthTokenDeniedForRoute(
         case "restricted_machine": {
             const scope = request.authRestrictedMachine;
             if (!scope) return true;
+            if (runRoute) return request.restrictedMachineRunAdmission?.route !== runRoute;
             if (request.method === "GET") {
                 const path = request.routeOptions?.url;
                 // Before registration, the signed scope is present but its sign-in has no Machine binding.
                 return (path !== "/v1/machines/:id" && path !== "/v1/machines/:id/installation-data-key")
-                    || request.authMachineId !== scope.machineId || readRecord(request.params)?.id !== scope.machineId;
+                    || !resolveEnrolledRestrictedMachineScope(scope, request.authMachineId)
+                    || readRecord(request.params)?.id !== scope.machineId;
             }
             const body = readRecord(request.body);
             return request.routeOptions?.config?.allowRestrictedMachineRegistration !== true
-                || request.method !== "POST" || body?.id !== scope.machineId || body.installationId !== scope.installationId;
+                || request.method !== "POST" || !body || body.id !== scope.machineId || body.installationId !== scope.installationId;
         }
         case "ephemeral_session_runner":
             return !isEphemeralSessionRunnerRequestBound(request);
