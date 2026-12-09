@@ -8,10 +8,7 @@ import {
   GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS,
 } from '../../agents/generated/externalSession/sources.js';
 import { assertBackendExternalSessionSourceReferences } from '../../plugins/backendExternalSessionSourceReferences.js';
-import type {
-  PluginBackendExternalSessionSourceDeclarationV1,
-  PluginBackendExternalSessionSourceInstanceV1,
-} from '../../plugins/backendDefinitionV1.js';
+import type { PluginBackendExternalSessionSourceInstanceV1 } from '../../plugins/backendDefinitionV1.js';
 import {
   PluginAgentExternalSessionLinkDataSchema,
   type PluginAgentExternalSessionLinkData,
@@ -278,13 +275,13 @@ export const ExternalSessionsSourceSchema = z.pipe(z.unknown(), z.transform((val
 })) as ZodType<ExternalSessionsSource>;
 
 export function parseExternalSessionsSourceForDeclaration(
-  declaration: Pick<PluginBackendExternalSessionSourceDeclarationV1, 'sourceKind' | 'schema' | 'key'>,
+  declaration: ExternalSessionSourceDeclaration,
   source: unknown,
 ): ExternalSessionsSource | null {
   assertBackendExternalSessionSourceReferences(declaration);
   const envelope = ExternalSessionsSourceSchema.safeParse(source);
   if (!envelope.success) return null;
-  const parsed = buildExternalSessionSourceSchema(declaration as ExternalSessionSourceDeclaration).safeParse(envelope.data);
+  const parsed = buildExternalSessionSourceSchema(declaration).safeParse(envelope.data);
   return parsed.success ? parsed.data as ExternalSessionsSource : null;
 }
 
@@ -295,7 +292,7 @@ export function requestsExternalSessionCloudAccountV1(input: unknown): boolean {
 
 /** Source authentication is declared together with its required exact Account selector. */
 export function readExternalSessionCloudAccountSource(
-  declaration: Pick<PluginBackendExternalSessionSourceDeclarationV1, 'sourceKind' | 'schema' | 'key' | 'instances'>,
+  declaration: ExternalSessionSourceDeclaration,
   raw: unknown,
 ) {
   const instance = declaration.instances?.[0];
@@ -317,14 +314,14 @@ export function readBuiltInExternalSessionCloudAccountSource(raw: unknown) {
 }
 
 export function resolveExternalSessionsSourceKeyForDeclaration(
-  declaration: Pick<PluginBackendExternalSessionSourceDeclarationV1, 'sourceKind' | 'schema' | 'key'>,
+  declaration: ExternalSessionSourceDeclaration,
   source: unknown,
 ): string {
   const parsed = parseExternalSessionsSourceForDeclaration(declaration, source);
   if (!parsed) {
     throw new Error(`Invalid external-session source for declaration '${declaration.sourceKind}'`);
   }
-  return resolveExternalSessionDeclarationSourceKey(declaration as ExternalSessionSourceDeclaration, parsed);
+  return resolveExternalSessionDeclarationSourceKey(declaration, parsed);
 }
 
 export function resolveExternalSessionsSourceKey(source: ExternalSessionsSource): string {
