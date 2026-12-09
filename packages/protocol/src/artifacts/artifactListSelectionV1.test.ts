@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { artifactActionListSelectionV1, listArtifactHeadersV1 } from './artifactListSelectionV1.js';
 import { ArtifactListInputV1Schema } from './artifactActionsV1.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
 import { createRoleSourceReaderV1 } from '../prompts/roles/accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { readCompleteSkillLibraryInventoryV1 } from '../prompts/library/skills/readSkillLibraryCatalog.js';
@@ -13,6 +14,30 @@ const encodeCursor = (row: Readonly<{ artifactId: string }>) => row.artifactId;
 const completeKindCoverage = { status: 'complete', unclassifiedCount: 0 } as const;
 
 describe('Artifact coarse selection', () => {
+  it('lists both exact-kind Analytics Views for their requester only and keeps them out of the general browser', async () => {
+    const views = ['view-first', 'view-second'].map((artifactId, index) => ({
+      artifactId, ownerAccountId: 'owner', header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1 },
+      createdAt: 1, updatedAt: 3 - index,
+    }));
+    const ownerPrompt = { ...prompt, ownerAccountId: 'owner' };
+    const inventory = [...views, ownerPrompt];
+    const list = (requesterAccountId: string, input: unknown) => listArtifactHeadersV1({
+      options: artifactActionListSelectionV1(ArtifactListInputV1Schema.parse(input)),
+      encodeCursor,
+      // The Home inventory boundary only returns rows admitted for this requester.
+      readPage: async request => ({
+        items: inventory.filter(item => item.ownerAccountId === requesterAccountId
+          && (request?.kinds === undefined || request.kinds.includes(item.header.kind))),
+        kindCoverage: completeKindCoverage,
+      }),
+    });
+
+    const exact = { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1 };
+    expect((await list('owner', exact)).items).toEqual(views);
+    expect((await list('another-account', exact)).items).toEqual([]);
+    expect((await list('owner', {})).items).toEqual([ownerPrompt]);
+  });
+
   it('fills one Project Work page through other project headers without exposing the Project key to transport', async () => {
     const rows = ['first', 'second', 'third', 'linked'].map((artifactId, index) => ({
       artifactId, header: { kind: 'design_work.v1', projectKey: index === 3 ? 'selected' : 'other' },

@@ -1,4 +1,4 @@
-import { deriveArtifactCoarseKindV1, deriveArtifactKindV1, doesArtifactIndexedKindMatchV1, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1,
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactCoarseKindV1, deriveArtifactKindV1, doesArtifactIndexedKindMatchV1, type ArtifactCoarseKindV1, type ArtifactKindCoverageV1,
   type ArtifactTeamResourceKindV1 } from './artifactKindV1.js';
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '../approvals/approvalArtifactKindV1.js';
 import { throwIfAborted } from '../abortSignal.js';
@@ -43,7 +43,8 @@ export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'arti
     : { ...options, sort, headerFilter: header => header.projectKey === projectKey };
   if (requested === undefined) return { ...selection, ...(input.sharedWithTeamId ? {} : { browserListed: true }) };
   const selected = requested.filter(value => (kind === undefined || value === kind)
-    && (getArtifactKindPolicyV1(value).browserListed || isApprovalArtifactKindV1(value) || value === BOT_TEMPLATE_ARTIFACT_KIND_V1));
+    && (getArtifactKindPolicyV1(value).browserListed || isApprovalArtifactKindV1(value)
+      || value === BOT_TEMPLATE_ARTIFACT_KIND_V1 || value === ANALYTICS_VIEW_ARTIFACT_KIND_V1));
   return { ...selection, kinds: selected,
     ...(selected.some(isApprovalArtifactKindV1) && approvalStates !== undefined ? { approvalStates } : {}) };
 }
