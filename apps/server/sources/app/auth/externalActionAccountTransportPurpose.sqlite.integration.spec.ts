@@ -124,6 +124,65 @@ afterAll(async () => {
 });
 
 describe('signed Account Action transport purpose', () => {
+  it('creates a personal Saved Secret with its signed effect and refuses direct or expanded authority', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const otherAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const actionId = 'secrets.create';
+    const effectActionId = 'secrets.shared.create';
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [actionId] } };
+    const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+      label: plainPrivateLabel('Personal Saved Secret creation'), grant });
+    const principal = await auth.verifyPat(pat.token);
+    if (!principal.ok) throw new Error('Expected admitted API token');
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+      actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+    }, { input: { name: 'Fixture', kind: 'token' } });
+    const url = getActionSpec(effectActionId).serverTransport!.path;
+    const payload = { resourceId: crypto.randomUUID(), displayName: 'Fixture', kind: 'token', encryptionMode: 'plain',
+      storedContent: { t: 'plain', v: { v: 1, name: 'Fixture', kind: 'token', value: 'test-value' } } };
+    const signedHeaders = (body: typeof payload) => ({
+      ...currentAccountStoredContentCompatibilityHeaders,
+      [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+      [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+      [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+      [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+        effectActionId, target, installationId, requestId: root.binding.requestId, method: 'POST', path: url,
+        body, privateKey: keys.secretKey }),
+    });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    registerSavedSecretResourceRoutes(app);
+    try {
+      const raw = await app.inject({ method: 'POST', url, payload, headers: { authorization: `Bearer ${pat.token}` } });
+      expect(raw.statusCode).toBe(403);
+      const expanded = { ...payload, accountGrants: [otherAccount.id] };
+      const tampered = await app.inject({ method: 'POST', url, payload: expanded, headers: signedHeaders(payload) });
+      expect(tampered.statusCode).toBe(401);
+      const routed = await app.inject({ method: 'POST', url, payload, headers: signedHeaders(payload) });
+      expect(routed.statusCode, routed.body).toBe(200);
+      expect(routed.json()).toEqual({ resourceId: payload.resourceId, revision: 1 });
+      const promotedAudience = { ...expanded, resourceId: crypto.randomUUID() };
+      const denied = await app.inject({ method: 'POST', url, payload: promotedAudience, headers: signedHeaders(promotedAudience) });
+      expect(denied.statusCode).toBe(403);
+      expect(await db.savedSecretResource.findUnique({ where: { id: payload.resourceId }, select: { ownerAccountId: true } }))
+        .toEqual({ ownerAccountId: account.id });
+      expect(await db.savedSecretResource.findUnique({ where: { id: promotedAudience.resourceId } })).toBeNull();
+    } finally { await app.close(); }
+  });
+
   it('settles the Saved Secret deletion effect under its original scoped Action credential', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });

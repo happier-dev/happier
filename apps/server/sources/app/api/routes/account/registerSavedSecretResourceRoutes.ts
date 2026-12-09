@@ -3,12 +3,13 @@ import { z } from "zod/mini";
 
 import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
 import { type Fastify } from "../../types";
-import { requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { requireRouteActionAuthority } from "@/app/api/utils/requireRouteActionAuthority";
 import {
     createSavedSecretResourceInTx,
@@ -253,8 +254,9 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         return reply.send(result.value);
     });
 
-    routes.post(homeDomainActionPathForMethod("secrets.shared.create", "POST"), {
-        preHandler: [app.authenticate, requirePresentUser],
+    const createSavedSecretEffect = "secrets.shared.create";
+    routes.post(homeDomainActionPathForMethod(createSavedSecretEffect, "POST"), {
+        preHandler: [app.authenticate, requireRouteActionAuthority(createSavedSecretEffect, "account")],
         schema: {
             body: SharedSavedSecretCreateInputV1Schema,
             response: {
@@ -268,6 +270,15 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         const parsed = SharedSavedSecretCreateInputV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
         const body = parsed.data;
+        // A personal Action can create only owner custody. Sharing and hosted
+        // disclosure retain the person-class credential boundary.
+        if (request.authTokenKind === "api_token" && (
+            personalSavedSecretResourceMutationActionIdV1(request.externalActionRootActionId ?? "") !== createSavedSecretEffect
+            || body.accountGrants?.length || body.teamGrants?.length || body.groupGrants?.length
+            || body.keyEnvelopes?.some(envelope => envelope.recipientAccountId !== request.userId)
+            || (body.storedContent.t === "plain" && "hostedWorkerConsents" in body.storedContent.v
+                && body.storedContent.v.hostedWorkerConsents?.length)
+        )) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         const keyEnvelopes = decodeEnvelopes(body.keyEnvelopes);
         if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
         const authentication = readTeamOperationAuthenticationFromRequest(request);
