@@ -18160,7 +18160,7 @@ const french: TeamsTranslationRoot = {
             seatsHeadlineDetail: 'un par membre et administrateur',
             pricePerSeat: ({ price }: { price: string }) => `${price} par siège et par mois`,
             nextBill: ({ amount }: { amount: string }) => `prochaine facture ${amount}`,
-            freeHeadline: 'Team Free',
+            freeHeadline: 'Team gratuit',
             freeHeadlineDetail: ({ count, max }: { count: number; max: number }) => `${count} sur ${max} personnes`,
             freeSub: ({ max }: { max: number }) => `Jusqu’à ${max} personnes, gratuit. Passez à Team pour plus de sièges et des limites partagées.`,
             guestsLine: ({ count, cap }: { count: number; cap: number }) => `Invités ${count} sur ${cap} · gratuit`,

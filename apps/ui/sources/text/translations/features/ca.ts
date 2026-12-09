@@ -18098,7 +18098,7 @@ const catalan: TeamsTranslationRoot = {
             seatsHeadlineDetail: 'una per membre i administrador',
             pricePerSeat: ({ price }: { price: string }) => `${price} per plaça al mes`,
             nextBill: ({ amount }: { amount: string }) => `propera factura ${amount}`,
-            freeHeadline: 'Team Free',
+            freeHeadline: 'Team gratuït',
             freeHeadlineDetail: ({ count, max }: { count: number; max: number }) => `${count} de ${max} persones`,
             freeSub: ({ max }: { max: number }) => `Fins a ${max} persones, gratis. Passa a Team per tenir més places i límits compartits.`,
             guestsLine: ({ count, cap }: { count: number; cap: number }) => `Convidats ${count} de ${cap} · gratis`,

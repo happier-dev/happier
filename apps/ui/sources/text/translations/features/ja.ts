@@ -18020,7 +18020,7 @@ const japanese: TeamsTranslationRoot = {
             seatsHeadlineDetail: 'メンバーと管理者1人につき1つ',
             pricePerSeat: ({ price }: { price: string }) => `1シートあたり月額${price}`,
             nextBill: ({ amount }: { amount: string }) => `次回の請求 ${amount}`,
-            freeHeadline: 'Team Free',
+            freeHeadline: '無料の Team',
             freeHeadlineDetail: ({ count, max }: { count: number; max: number }) => `${max}人中${count}人`,
             freeSub: ({ max }: { max: number }) => `最大${max}人まで無料です。シートを増やして上限を共有するには、Team に切り替えてください。`,
             guestsLine: ({ count, cap }: { count: number; cap: number }) => `ゲスト ${cap}人中${count}人 · 無料`,

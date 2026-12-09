@@ -17960,7 +17960,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             seatsHeadlineDetail: '每位成员和管理员一个',
             pricePerSeat: ({ price }: { price: string }) => `每个席位每月 ${price}`,
             nextBill: ({ amount }: { amount: string }) => `下次账单 ${amount}`,
-            freeHeadline: 'Team Free',
+            freeHeadline: '免费 Team',
             freeHeadlineDetail: ({ count, max }: { count: number; max: number }) => `${count} / ${max} 人`,
             freeSub: ({ max }: { max: number }) => `最多 ${max} 人，免费。升级到 Team 可获得更多席位和共享额度。`,
             guestsLine: ({ count, cap }: { count: number; cap: number }) => `访客 ${count} / ${cap} · 免费`,

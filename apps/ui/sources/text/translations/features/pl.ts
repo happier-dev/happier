@@ -18112,7 +18112,7 @@ const polish: TeamsTranslationRoot = {
             seatsHeadlineDetail: 'po jednym na członka i administratora',
             pricePerSeat: ({ price }: { price: string }) => `${price} za miejsce miesięcznie`,
             nextBill: ({ amount }: { amount: string }) => `następna faktura ${amount}`,
-            freeHeadline: 'Team Free',
+            freeHeadline: 'Team za darmo',
             freeHeadlineDetail: ({ count, max }: { count: number; max: number }) => `${count} z ${max} osób`,
             freeSub: ({ max }: { max: number }) => `Do ${max} osób za darmo. Przejdź na Team, aby mieć więcej miejsc i wspólne limity.`,
             guestsLine: ({ count, cap }: { count: number; cap: number }) => `Goście ${count} z ${cap} · za darmo`,

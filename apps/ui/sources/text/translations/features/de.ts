@@ -17894,7 +17894,7 @@ const german: TeamsTranslationRoot = {
             seatsHeadlineDetail: 'einer pro Mitglied und Administrator',
             pricePerSeat: ({ price }: { price: string }) => `${price} pro Platz und Monat`,
             nextBill: ({ amount }: { amount: string }) => `nächste Rechnung ${amount}`,
-            freeHeadline: 'Team Free',
+            freeHeadline: 'Team kostenlos',
             freeHeadlineDetail: ({ count, max }: { count: number; max: number }) => `${count} von ${max} Personen`,
             freeSub: ({ max }: { max: number }) => `Bis zu ${max} Personen, kostenlos. Wechsle zu Team für mehr Plätze und gemeinsame Limits.`,
             guestsLine: ({ count, cap }: { count: number; cap: number }) => `Gäste ${count} von ${cap} · kostenlos`,

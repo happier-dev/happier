@@ -18123,7 +18123,7 @@ const russian: TeamsTranslationRoot = {
             seatsHeadlineDetail: 'по одному на участника и администратора',
             pricePerSeat: ({ price }: { price: string }) => `${price} за место в месяц`,
             nextBill: ({ amount }: { amount: string }) => `следующий счёт ${amount}`,
-            freeHeadline: 'Team Free',
+            freeHeadline: 'Бесплатный Team',
             freeHeadlineDetail: ({ count, max }: { count: number; max: number }) => `${count} из ${max} человек`,
             freeSub: ({ max }: { max: number }) => `До ${max} человек бесплатно. Перейдите на Team, чтобы получить больше мест и общие лимиты.`,
             guestsLine: ({ count, cap }: { count: number; cap: number }) => `Гости ${count} из ${cap} · бесплатно`,

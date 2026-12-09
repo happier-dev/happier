@@ -18020,7 +18020,7 @@ const spanish: TeamsTranslationRoot = {
             seatsHeadlineDetail: 'una por miembro y administrador',
             pricePerSeat: ({ price }: { price: string }) => `${price} por plaza al mes`,
             nextBill: ({ amount }: { amount: string }) => `próxima factura ${amount}`,
-            freeHeadline: 'Team Free',
+            freeHeadline: 'Team gratis',
             freeHeadlineDetail: ({ count, max }: { count: number; max: number }) => `${count} de ${max} personas`,
             freeSub: ({ max }: { max: number }) => `Hasta ${max} personas, gratis. Pasa a Team para tener más plazas y límites compartidos.`,
             guestsLine: ({ count, cap }: { count: number; cap: number }) => `Invitados ${count} de ${cap} · gratis`,
