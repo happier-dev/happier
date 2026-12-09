@@ -950,6 +950,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
     try {
       const networkTransport = this.options.networkTransport;
+      const rawIoCapture = { disableRawIoCapture: this.options.disableRawIoCapture === true };
       let stream: Stream;
       let settleHeldProcessExit: (() => void) | undefined;
       const pendingHolderDispatch = new Set<Promise<void>>();
@@ -960,6 +961,7 @@ export class AcpBackend implements CatalogAcpBackend {
           throw new Error('ACP backend cannot configure both a command and a network transport');
         }
         const networkStream = createAcpNetworkStream(networkTransport, {
+          ...rawIoCapture,
           onMessageWritten: (message) => {
             this.observeAcpTransportMessageWritten(message);
           },
@@ -1124,7 +1126,6 @@ export class AcpBackend implements CatalogAcpBackend {
     });
 
     // Create Web Streams from Node streams
-    const rawIoCapture = { disableRawIoCapture: this.options.disableRawIoCapture === true };
     const streams = nodeToWebStreams(
       spawnedProcess.stdin,
       spawnedProcess.stdout,

@@ -50,7 +50,7 @@ function observeMessageWrites(
 
 export function createAcpNetworkStream(
   transport: AcpBackendNetworkTransport,
-  options: Readonly<{ onMessageWritten: (message: AnyMessage) => void }>,
+  options: Readonly<{ disableRawIoCapture: boolean; onMessageWritten: (message: AnyMessage) => void }>,
 ): AcpNetworkStream {
   if (transport.kind === 'webSocket') {
     const stream = createWebSocketStream(transport.url, {
@@ -64,7 +64,7 @@ export function createAcpNetworkStream(
   }
 
   const socket = createConnection({ host: transport.host, port: transport.port });
-  const streams = nodeToWebStreams(socket, socket);
+  const streams = nodeToWebStreams(socket, socket, options);
   return Object.assign(createAcpNdJsonStream(streams.writable, streams.readable, options), {
     closeTransport() {
       socket.destroy();

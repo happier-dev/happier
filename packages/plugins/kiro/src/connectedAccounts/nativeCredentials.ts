@@ -19,11 +19,15 @@ export type KiroAcpCredential = Readonly<{
   authMethod?: 'external_idp';
 }>;
 
+export function isKiroAcpCredentialCurrent(expiresAt: string, nowMs: number): boolean {
+  return Date.parse(expiresAt) > nowMs + KIRO_ACP_TOKEN_MARGIN_MS;
+}
+
 export function readKiroAcpCredential(input: unknown, nowMs: number): KiroAcpCredential | null {
   if (!isRecord(input)) return null;
   const { accessToken, expiresAt, profileArn, provider } = input;
   if (typeof accessToken !== 'string' || !accessToken || /\s/u.test(accessToken)
-      || typeof expiresAt !== 'string' || !(Date.parse(expiresAt) > nowMs + KIRO_ACP_TOKEN_MARGIN_MS)
+      || typeof expiresAt !== 'string' || !isKiroAcpCredentialCurrent(expiresAt, nowMs)
       || typeof profileArn !== 'string' || !/^arn:aws(?:-[a-z0-9-]+)?:codewhisperer:[a-z0-9-]+:\d{12}:profile\/[a-z\d]+$/iu.test(profileArn)
       || (provider !== 'BuilderId' && provider !== 'Google' && provider !== 'Github'
         && provider !== 'Enterprise' && provider !== 'ExternalIdp' && provider !== 'Internal')) return null;

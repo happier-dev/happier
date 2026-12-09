@@ -1,7 +1,7 @@
 import { createAcpAgentRuntime, type AgentAcpRuntimeOptions, type AgentRuntimeContext, type AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
-import { KIRO_CREDENTIAL_FIELDS, readKiroAcpCredential } from '../../connectedAccounts/nativeCredentials.js';
+import { isKiroAcpCredentialCurrent, KIRO_CREDENTIAL_FIELDS, readKiroAcpCredential } from '../../connectedAccounts/nativeCredentials.js';
 import { KIRO_ACCOUNT_PURPOSE } from '../../connectedAccounts/runtime.js';
 import { KIRO_ACP_COMMAND } from '../acp/preflight.js';
 import { KIRO_ACP_RUNTIME_DEFINITION } from '../acp/runtimeDefinition.js';
@@ -22,6 +22,10 @@ const selectedTransport = {
   args: [...KIRO_ACP_COMMAND.args, '--agent-engine=v3', '--auth-method=client'],
 } satisfies AgentAcpRuntimeOptions['transport'];
 
+function requireKiroAccountReimport(): never {
+  throw new PluginError({ code: 'kiro_account_reimport_required', message: 'Import the selected Kiro CLI sign-in again.' });
+}
+
 async function resolveRuntimeOptions(context: AgentRuntimeContext): Promise<AgentAcpRuntimeOptions> {
   const accounts = context.services.connectedAccounts;
   const binding = await accounts.getBinding(KIRO_ACCOUNT_PURPOSE, { signal: context.signal });
@@ -32,7 +36,7 @@ async function resolveRuntimeOptions(context: AgentRuntimeContext): Promise<Agen
     const material = await accounts.materialize(KIRO_ACCOUNT_PURPOSE, { kind: 'environment', keys: [...KIRO_CREDENTIAL_FIELDS] },
       { expectedAccount: account, signal });
     const credential = readKiroAcpCredential(material.kind === 'environment' ? material.env : null, Date.now());
-    if (!credential) throw new PluginError({ code: 'kiro_account_reimport_required', message: 'Import the selected Kiro CLI sign-in again.' });
+    if (!credential) requireKiroAccountReimport();
     return credential;
   }
 
@@ -45,7 +49,9 @@ async function resolveRuntimeOptions(context: AgentRuntimeContext): Promise<Agen
       signal.throwIfAborted();
       const credential = initialCredential;
       initialCredential = null;
-      return credential ?? await materialize(signal);
+      if (!credential) return materialize(signal);
+      if (!isKiroAcpCredentialCurrent(credential.expiresAt, Date.now())) requireKiroAccountReimport();
+      return credential;
     } } },
   };
 }
