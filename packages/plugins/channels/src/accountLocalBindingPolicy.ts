@@ -1461,6 +1461,8 @@ export async function commitConversationBindingMutation(input: Readonly<{
   | Readonly<{ kind: 'conflict' }>
   | Readonly<{ kind: 'invalidResult' }>
 > {
+  const { deletionState } = input.current.binding;
+  if (deletionState !== 'none') return { kind: 'conflict' };
   const demandChanged = hasConversationBindingDeliveryDemandChanged(
     input.current.binding,
     input.binding,
@@ -1500,7 +1502,13 @@ export async function commitConversationBindingMutation(input: Readonly<{
   return persisted === undefined || connectionRevision === undefined
     ? { kind: 'invalidResult' }
     : { kind: 'updated', revision: persisted.revision, connectionRevision,
-      binding: { ...input.current.binding, ...input.binding, updatedAt: input.updatedAt } };
+      binding: {
+        ...input.current.binding,
+        ...input.binding,
+        allowedPrincipalIds: [...input.binding.allowedPrincipalIds],
+        deletionState,
+        updatedAt: input.updatedAt,
+      } };
 }
 
 /**
