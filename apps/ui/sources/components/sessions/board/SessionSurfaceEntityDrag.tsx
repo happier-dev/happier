@@ -10,7 +10,7 @@ import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteA
 import { EntityDragGripTrigger, EntityStagedMoveDock, useEntityStagedMoveHints, type EntityDragGripKeyEvent } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
 import { EntityDropSettledFeedback, type EntityDropSettledMatch } from '@/components/ui/treeDragDrop/ui/EntityDropSettledFeedback';
 import { describeEntityDropOutcome } from '@/components/ui/treeDragDrop/ui/entityDropOutcome';
-import { createEntityDragGestureAdapter, useEntityDragDomBinding, useEntityDropDomBinding, useEntityDragDropRuntime, useEntityDragDropSnapshot, useEntityDragSourceState, useEntityDropTargetState, TreeDropIndicatorLine, TreeDropOutline, type EntityDragCarry, type EntityDropDestination, type EntityDropTarget, type WindowBounds } from '@/components/ui/treeDragDrop';
+import { createEntityDragGestureAdapter, useEntityDragDomBinding, useEntityDropDomBinding, useEntityDragDropRuntime, useEntityDragSourceState, useEntityDropTargetState, TreeDropIndicatorLine, TreeDropOutline, type EntityDragCarry, type EntityDropDestination, type EntityDropTarget, type WindowBounds } from '@/components/ui/treeDragDrop';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { measureWindowBounds, readWindowBounds, toTreeDropMeasurableRef } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
 import type { TreeDropMeasurableRef } from '@/components/ui/treeDragDrop/registry/treeDropRegistryTypes';
@@ -52,6 +52,13 @@ export function sessionSurfaceMeasurable(node: unknown): TreeDropMeasurableRef |
     return toTreeDropMeasurableRef(node);
 }
 
+const EMPTY_CHOOSER_SECTIONS: ReturnType<typeof resolveSurfaceChooserSections> = Object.freeze([]);
+
+function hasSyncSurfaceBounds(node: unknown): boolean {
+    const ref = sessionSurfaceMeasurable(node);
+    return typeof ref?.getBoundingClientRectFn === 'function';
+}
+
 /** Mount-only adapter: the realm runtime owns the source, selection, cancellation and execution. */
 export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding | null) {
     const runtime = useEntityDragDropRuntime();
@@ -82,7 +89,11 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
         return drawn && minimum !== undefined && drawn.height < minimum ? { ...drawn, height: minimum } : drawn;
     }, [bounds]);
     const measure = React.useCallback(() => {
-        void measureWindowBounds(sessionSurfaceMeasurable(node.current)).then(value => { nativeBounds.current = value; runtime.refresh(); });
+        if (!node.current || hasSyncSurfaceBounds(node.current)) return;
+        void measureWindowBounds(sessionSurfaceMeasurable(node.current)).then(value => {
+            nativeBounds.current = value;
+            if (runtime.getSnapshot().phase !== 'idle') runtime.refresh();
+        });
     }, [runtime]);
     React.useEffect(() => {
         if (!binding) return;
@@ -127,7 +138,11 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
         .onEnd((event, success) => { void adapter.current?.end(success, { x: event.absoluteX, y: event.absoluteY }); })
         .onFinalize(() => adapter.current?.finalize()), [runtime, sourceId, domCarry]);
     React.useEffect(() => () => adapter.current?.cancel(), []);
-    const refresh = React.useCallback(() => { measure(); runtime.refresh(); }, [measure, runtime]);
+    const refresh = React.useCallback(() => {
+        const active = runtime.getSnapshot().phase !== 'idle';
+        if (!hasSyncSurfaceBounds(node.current)) measure();
+        if (active) runtime.refresh();
+    }, [measure, runtime]);
     const onLayout = React.useCallback((_event?: LayoutChangeEvent) => refresh(), [refresh]);
     const keyboardDestination = React.useCallback((intent: 'previous' | 'next' | 'in' | 'out', selected: EntityDropDestination | null) => {
         return resolveSessionSurfaceKeyboardRoute({ intent, selected, destinations: runtime.getDestinations(sourceId), sourceTargetId: targetId,
@@ -136,7 +151,10 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
     const getCompanionTarget = React.useCallback(() => latest.current?.getCompanionTarget?.(), []);
     const getBoardTarget = React.useCallback(() => latest.current?.getBoardTarget?.(), []);
     const getWidgetAreaTarget = React.useCallback(() => latest.current?.getWidgetAreaTarget?.(), []);
-    return { runtime, sourceId, targetId, node, ref, gesture, onLayout, refresh, getBounds: bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget };
+    return React.useMemo(
+        () => ({ runtime, sourceId, targetId, node, ref, gesture, onLayout, refresh, getBounds: bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget }),
+        [runtime, sourceId, targetId, ref, gesture, onLayout, refresh, bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget],
+    );
 }
 
 export type SessionSurfaceEntityDrag = ReturnType<typeof useSessionSurfaceEntityDrag>;
@@ -154,9 +172,9 @@ export function useSessionSurfaceCarriedStyle(drag: SessionSurfaceEntityDrag): t
 export function useSessionSurfaceGeometryRefresh(refresh: () => void) {
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-        window.addEventListener('scroll', refresh, true);
+        window.addEventListener('scroll', refresh, { capture: true, passive: true });
         window.addEventListener('resize', refresh);
-        return () => { window.removeEventListener('scroll', refresh, true); window.removeEventListener('resize', refresh); };
+        return () => { window.removeEventListener('scroll', refresh, { capture: true }); window.removeEventListener('resize', refresh); };
     }, [refresh]);
 }
 
@@ -189,7 +207,10 @@ export function SessionSurfaceEntityDragHandle(props: Readonly<{ drag: SessionSu
     const carry = React.useRef<EntityDragCarry | null>(null);
     const selected = React.useRef<EntityDropDestination | null>(null);
     const destinations = chooser.destinations;
-    const sections = resolveSurfaceChooserSections(destinations);
+    const sections = React.useMemo(
+        () => open ? resolveSurfaceChooserSections(destinations) : EMPTY_CHOOSER_SECTIONS,
+        [open, destinations],
+    );
     const onKeyDown = (event: EntityDragGripKeyEvent): boolean => {
         if (chooser.onMenuKeyDown(event)) return true;
         const staged = runtime.getSnapshot().phase === 'carrying' && runtime.getSnapshot().sourceId === sourceId;
@@ -234,24 +255,26 @@ type SurfaceFeedbackKind = 'session-board-item' | 'companion-item' | 'home-secti
  */
 export function SessionSurfaceEntityFeedback(props: Readonly<{ kind: SurfaceFeedbackKind; scope: EntityDragScopeV1 | null; address: import('@/sync/domains/session/sessionAddress').SessionAddress | null; widgetSurface?: import('@happier-dev/protocol/widgets').WidgetSurfaceRefV1; testID: string }>) {
     const runtime = useEntityDragDropRuntime();
-    // Leaf-only semantic subscription: neither the Board nor the rail subscribes to pointer frames.
-    const snapshot = useEntityDragDropSnapshot(runtime);
-    const hints = useEntityStagedMoveHints();
     const latest = React.useRef(props); latest.current = props;
+    // Leaf-only semantic subscription: only wakes when THIS surface has an active keyboard-staged move.
+    const stagedSnapshot = React.useSyncExternalStore(runtime.subscribe, () => {
+        const current = runtime.getSnapshot();
+        if (current.phase !== 'carrying' && current.phase !== 'pending') return null;
+        if (runtime.getPointer() !== null) return null;
+        if (!surfaceFeedbackMatches(current.item, latest.current)) return null;
+        if (current.sourceId !== null && runtime.describeSource(current.sourceId)?.announcementOwner === 'source') return null;
+        return current;
+    }, () => null);
+    const hints = useEntityStagedMoveHints();
     // A Home card keeps its lasting line under itself (HubWidgetSection), where the person released it;
     // the page-level host never repeats it far from the card.
     const settledMatch = React.useMemo<EntityDropSettledMatch>(() => ({
         item: item => item.kind !== 'home-section' && surfaceFeedbackMatches(item, latest.current),
     }), []);
-    // A foreground list announces and clears its own move from acknowledged
-    // order. The surrounding surface must not keep a second runtime-only voice.
-    const sourceAnnounces = snapshot.sourceId !== null && runtime.describeSource(snapshot.sourceId)?.announcementOwner === 'source';
-    const staged = (snapshot.phase === 'carrying' || snapshot.phase === 'pending') && surfaceFeedbackMatches(snapshot.item, props)
-        && !sourceAnnounces && runtime.getPointer() === null;
-    const outcome = staged ? describeEntityDropOutcome(snapshot) : null;
+    const outcome = stagedSnapshot ? describeEntityDropOutcome(stagedSnapshot) : null;
     return <EntityDropSettledFeedback runtime={runtime} match={settledMatch} testID={props.testID}>
         {outcome ? <EntityStagedMoveDock outcome={outcome} hints={hints} testID={`${props.testID}-preview`} /> : null}
-        <PoliteAccessibilityStatus announcement={describeHappierDropAnnouncement(outcome)} transitionKey={JSON.stringify([snapshot.phase, snapshot.targetId, outcome])} statusTestID={`${props.testID}-live-region`} />
+        <PoliteAccessibilityStatus announcement={describeHappierDropAnnouncement(outcome)} transitionKey={outcome ? JSON.stringify([stagedSnapshot?.phase, stagedSnapshot?.targetId, outcome]) : ''} statusTestID={`${props.testID}-live-region`} />
     </EntityDropSettledFeedback>;
 }
 

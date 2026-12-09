@@ -144,9 +144,15 @@ export function TerminalBackground() {
         };
 
         const resize = () => {
-            dpr = computeDpr();
-            cssWidth = window.innerWidth;
-            cssHeight = window.innerHeight;
+            const nextDpr = computeDpr();
+            const nextWidth = window.innerWidth;
+            const nextHeight = window.innerHeight;
+            if (nextDpr === dpr && nextWidth === cssWidth && nextHeight === cssHeight && cells.length > 0) {
+                return;
+            }
+            dpr = nextDpr;
+            cssWidth = nextWidth;
+            cssHeight = nextHeight;
             canvas.width = cssWidth * dpr;
             canvas.height = cssHeight * dpr;
             canvas.style.width = `${cssWidth}px`;
@@ -182,20 +188,28 @@ export function TerminalBackground() {
             ctx.fillText(cell.value, cell.x, cell.y);
         };
 
-        // Repaint the whole field at base opacity and forget in-flight flashes.
+        // Repaint ONLY cells with in-flight flashes back to base opacity (0 work when nothing is flashing).
         const resetToBase = () => {
-            drawAll();
+            if (active.size === 0) return;
+            for (const idx of active) {
+                const cell = cells[idx];
+                if (!cell) continue;
+                cell.flashUntil = 0;
+                drawCell(cell, 0);
+            }
             active.clear();
         };
 
-        // Pause flashing entirely while the user is actively scrolling, so the
-        // heavy work never lands mid-scroll (the documented cause of the
-        // "freeze then continue" stutter). The static field stays visible; the
-        // flash resumes the moment scrolling settles.
+        // Pause flashing entirely while the user is actively scrolling, cancelling any
+        // in-flight rAF loop immediately so 0 frames run mid-scroll.
         let isScrolling = false;
         let scrollTimer = 0;
         const onScroll = () => {
             isScrolling = true;
+            if (raf) {
+                cancelAnimationFrame(raf);
+                raf = 0;
+            }
             window.clearTimeout(scrollTimer);
             scrollTimer = window.setTimeout(() => {
                 isScrolling = false;

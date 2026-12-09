@@ -79,6 +79,7 @@ export type BoardCanvasProps = Readonly<{
 }>;
 
 const NO_WIDGETS: readonly BoardCanvasWidget[] = Object.freeze([]);
+const EMPTY_CHOOSER_SECTIONS: ReturnType<typeof resolveHappierDropChooserSections> = Object.freeze([]);
 
 function memberWidthPx(span: 1 | 2): number {
     return span === 2 ? cardWidthPx * 2 + gapPx : cardWidthPx;
@@ -301,10 +302,13 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
     const chooser = useEntityDragChooser(runtime, sourceId, () => latest.current.onPlaced?.());
     const chooserOpen = chooser.open;
     const destinations = chooser.destinations;
-    const sections = resolveHappierDropChooserSections({ options: destinations.map((destination, index) => ({
-        id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group,
-        refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
-    })), unavailableTitle: t('entityDragDrop.chooser.unavailable') });
+    const sections = React.useMemo(() => !chooserOpen ? EMPTY_CHOOSER_SECTIONS : resolveHappierDropChooserSections({
+        options: destinations.map((destination, index) => ({
+            id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group,
+            refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
+        })),
+        unavailableTitle: t('entityDragDrop.chooser.unavailable'),
+    }), [chooserOpen, destinations]);
     useEntityDragSource(runtime, { id: sourceId, scope: binding.scope, isCurrent: () => latest.current.binding.isCurrent()
         && readWorkBoardCanvasKeys(latest.current.binding.getContext()).includes(latest.current.member.key),
         getItem: () => {
@@ -357,9 +361,21 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
         props.onHeld(member.key, true);
         return () => props.onHeld(member.key, false);
     }, [state.active, member.key, props.onHeld]);
-    // Numeric motion updates only this carried card; the canvas never subscribes to pointer frames.
+    // Numeric motion updates only this carried card; pointer listeners attach strictly while this card is carried.
     React.useEffect(() => {
         let wasSource = false;
+        let unsubscribePointer: (() => void) | null = null;
+        const detachPointer = () => {
+            if (!unsubscribePointer) return;
+            unsubscribePointer();
+            unsubscribePointer = null;
+        };
+        const readAdmittedPoint = (snapshot: ReturnType<typeof runtime.getSnapshot>): BoardCanvasPoint | null => {
+            if (snapshot.admission?.status !== 'allowed') return null;
+            const parsed = WorkBoardActionInputSchemasV1['boards.apply'].safeParse(snapshot.admission.effect.input);
+            return parsed.success && parsed.data.intent.kind === 'set_positions'
+                ? parsed.data.intent.positionsByItemRef[member.key] ?? null : null;
+        };
         const settle = (point: BoardCanvasPoint) => {
             if (settleTarget.current?.x === point.x && settleTarget.current.y === point.y) return;
             settleTarget.current = point;
@@ -371,6 +387,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
         const update = () => {
             const snapshot = runtime.getSnapshot();
             if (snapshot.sourceId !== sourceId || snapshot.phase === 'idle') {
+                detachPointer();
                 if (!wasSource) return;
                 wasSource = false;
                 staged.current = null;
@@ -378,27 +395,31 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
                 return;
             }
             wasSource = true;
-            const parsed = snapshot.admission?.status === 'allowed'
-                ? WorkBoardActionInputSchemasV1['boards.apply'].safeParse(snapshot.admission.effect.input) : null;
-            const admitted = parsed?.success && parsed.data.intent.kind === 'set_positions'
-                ? parsed.data.intent.positionsByItemRef[member.key] : null;
             if (snapshot.phase === 'settled') {
+                detachPointer();
                 staged.current = null;
                 settle(snapshot.outcome?.status === 'applied'
-                    ? latest.current.binding.getContext().board.positionsByItemRef[member.key] ?? admitted ?? origin.current
+                    ? latest.current.binding.getContext().board.positionsByItemRef[member.key] ?? readAdmittedPoint(snapshot) ?? origin.current
                     : latest.current.position ?? origin.current);
                 return;
             }
-            if (snapshot.phase === 'pending') { if (admitted) settle(admitted); return; }
+            if (snapshot.phase === 'pending') {
+                detachPointer();
+                const admitted = readAdmittedPoint(snapshot);
+                if (admitted) settle(admitted);
+                return;
+            }
+            unsubscribePointer ??= runtime.subscribePointer(update);
             const pointer = runtime.getPointer();
-            const point = pointer ? canvas.readCarryPoint(member.key, pointer) : admitted;
+            const point = pointer ? canvas.readCarryPoint(member.key, pointer) : readAdmittedPoint(snapshot);
             if (!point) return;
             if (settleTarget.current) { cancelAnimation(translateX); cancelAnimation(translateY); }
             settleTarget.current = null;
             translateX.value = point.x - origin.current.x; translateY.value = point.y - origin.current.y;
         };
-        const unsubscribe = runtime.subscribe(update), unsubscribePointer = runtime.subscribePointer(update);
-        return () => { unsubscribe(); unsubscribePointer(); cancelAnimation(translateX); cancelAnimation(translateY); };
+        const unsubscribe = runtime.subscribe(update);
+        update();
+        return () => { unsubscribe(); detachPointer(); cancelAnimation(translateX); cancelAnimation(translateY); };
     }, [runtime, sourceId, member.key, canvas, translateX, translateY]);
     const gesture = React.useMemo(() => Gesture.Pan().enabled(Platform.OS !== 'web').runOnJS(true).minDistance(4)
         .onStart(event => {

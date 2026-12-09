@@ -25,6 +25,12 @@ import { t } from '@/text';
 import type { PluginEntityDragDropBinding } from './pluginEntityDragDropBinding';
 
 const ParentTarget = React.createContext<string | undefined>(undefined);
+const EMPTY_CHOOSER_SECTIONS: ReturnType<typeof resolveHappierDropChooserSections> = Object.freeze([]);
+
+function hasSyncTargetBounds(node: unknown): boolean {
+    const ref = toTreeDropMeasurableRef(node);
+    return typeof ref?.getBoundingClientRectFn === 'function';
+}
 
 function canStartRowCarry(event: DragEvent, host: HTMLElement): boolean {
     return !isSecondaryEntityRowControl(event, host) && !window.getSelection()?.toString();
@@ -75,7 +81,9 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
     }, [binding, mountId, props.sourceId, props.disabled, retire, revision]);
     const onDropOutcome = React.useRef(props.onDropOutcome);
     onDropOutcome.current = props.onDropOutcome;
+    const hasDropOutcome = props.onDropOutcome !== undefined;
     React.useEffect(() => {
+        if (!hasDropOutcome) return;
         let settled = false;
         return runtime.subscribe(() => {
             const snapshot = runtime.getSnapshot();
@@ -83,7 +91,7 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
                 if (!settled) { settled = true; onDropOutcome.current?.(snapshot.outcome); }
             } else settled = false;
         });
-    }, [runtime, sourceId]);
+    }, [runtime, sourceId, hasDropOutcome]);
     const attachDrag = useEntityDragDomBinding({ runtime, sourceId, enabled: enabled && pointerInteraction,
         canStart: canStartRowCarry, describe: () => runtime.describeSource(sourceId)?.title ?? '' });
     const gesture = React.useMemo(() => Gesture.Pan().minDistance(ENTITY_DRAG_ACTIVATION_DISTANCE_PX).runOnJS(true)
@@ -111,12 +119,16 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
         if (props.organizing !== true) gestureAdapter.current?.cancel();
     }, [props.organizing]);
 
+    const gripEnabled = enabled && !pointerInteraction && props.organizing === true;
     const destinations = chooser.destinations;
-    const sections = resolveHappierDropChooserSections({ options: destinations.map((destination, index) => ({
-        id: String(index), label: destination.label ?? (destination.admission.status === 'allowed'
-            ? destination.admission.effect.preview.verb : destination.admission.reason.message),
-        refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
-    })), unavailableTitle: t('entityDragDrop.chooser.unavailable') });
+    const sections = React.useMemo(() => !chooserOpen || !gripEnabled ? EMPTY_CHOOSER_SECTIONS : resolveHappierDropChooserSections({
+        options: destinations.map((destination, index) => ({
+            id: String(index), label: destination.label ?? (destination.admission.status === 'allowed'
+                ? destination.admission.effect.preview.verb : destination.admission.reason.message),
+            refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
+        })),
+        unavailableTitle: t('entityDragDrop.chooser.unavailable'),
+    }), [chooserOpen, gripEnabled, destinations]);
     const handleStagedKey = (key: string, repeat: boolean): boolean => {
         if (!enabled) return false;
         const carrying = runtime.getSnapshot().sourceId === sourceId && runtime.getSnapshot().phase === 'carrying';
@@ -151,19 +163,23 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
         const snapshot = runtime.getSnapshot();
         return keyboardCarry.current !== null && snapshot.sourceId === sourceId && snapshot.phase === 'carrying' && runtime.getPointer() === null;
     };
-    const rowOperation = {
+    const rowOpHandlers = React.useRef({ handleStagedKey, isKeyboardCarrying, openMoveSheet, title });
+    rowOpHandlers.current = { handleStagedKey, isKeyboardCarrying, openMoveSheet, title };
+    const moveLabel = t('commandPalette.hints.move');
+    const mentionLabel = t('entityDragDrop.composer.mentionInComposer');
+    const rowOperation = React.useMemo(() => ({
         // A row menu item: the menu already names its row, so the verb alone (the grip keeps the full name).
-        id: 'entity.move', label: t('commandPalette.hints.move'), disabled: !enabled,
-        onSelect: () => { if (!isKeyboardCarrying()) handleStagedKey(' ', false); },
+        id: 'entity.move', label: moveLabel, disabled: !enabled,
+        onSelect: () => { if (!rowOpHandlers.current.isKeyboardCarrying()) rowOpHandlers.current.handleStagedKey(' ', false); },
         onKeyDown: (key: string, event: unknown) => {
             const input = event as Readonly<{ repeat?: boolean }>;
-            return isKeyboardCarrying() && handleStagedKey(key, input.repeat === true);
+            return rowOpHandlers.current.isKeyboardCarrying() && rowOpHandlers.current.handleStagedKey(key, input.repeat === true);
         },
-        additionalOperations: [{ id: 'entity.mentionInComposer', label: t('entityDragDrop.composer.mentionInComposer'), disabled: !enabled,
-            onSelect: () => { void openMoveSheet({ runtime, sourceLabel: title, composerOnly: true,
+        additionalOperations: [{ id: 'entity.mentionInComposer', label: mentionLabel, disabled: !enabled,
+            onSelect: () => { void rowOpHandlers.current.openMoveSheet({ runtime, sourceLabel: rowOpHandlers.current.title, composerOnly: true,
                 prepareSource: () => mounted.current ? { sourceId: mounted.current.id, dispose: () => {} } : null }); } }],
-    };
-    const grip = enabled && !pointerInteraction && props.organizing === true ? <EntityDragGripChooser
+    }), [enabled, mentionLabel, moveLabel, runtime]);
+    const grip = gripEnabled ? <EntityDragGripChooser
         open={chooserOpen} onOpenChange={setChooserOpen} sections={sections}
         onSelect={key => { void chooser.select(destinations[Number(key)]); }}
         trigger={({ toggle }) => <GestureDetector gesture={gesture}><EntityDragGripTrigger onPress={toggle} accessibilityLabel={label}
@@ -231,7 +247,11 @@ export function PluginEntityDropTargetView(props: DropTargetProps & Readonly<{ b
     const attach = React.useCallback((value: unknown) => { node.current = value; attachDrop(value); }, [attachDrop]);
     const snapshot = useEntityDropTargetState(binding.runtime, targetId);
     return <ParentTarget.Provider value={targetId || parentId}><View ref={attach} testID={props.testID} style={props.style}
-        onLayout={() => { void refreshBounds().then(binding.refresh); }}>
+        onLayout={() => {
+            if (binding.runtime.getSnapshot().phase === 'idle' && hasSyncTargetBounds(node.current)) return;
+            if (hasSyncTargetBounds(node.current)) { binding.refresh(); return; }
+            void refreshBounds().then(() => { if (binding.runtime.getSnapshot().phase !== 'idle') binding.refresh(); });
+        }}>
         {props.children}
         {snapshot?.admission?.status === 'allowed' && (snapshot.phase === 'carrying' || snapshot.phase === 'pending') ? <View pointerEvents="none" style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}>
             <TreeDropOutline visual={{ kind: 'outline', targetId }} style={{ flex: 1 }} />

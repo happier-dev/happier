@@ -56,6 +56,7 @@ function literalFits(value: string): boolean {
         && !/^(["']).*\1$/u.test(value);
 }
 function sameSource(a: VariableSource, b: VariableSource): boolean {
+    if (a === b) return true;
     return JSON.stringify(a) === JSON.stringify(b);
 }
 function phasesOf(phase: BulkPhase) {
@@ -64,12 +65,18 @@ function phasesOf(phase: BulkPhase) {
 /** Lines grouped as the table reads them: a name bound identically for build and runtime is one entry. */
 function fileEntries(bindings: readonly EnvironmentSecretBindingV1[]) {
     const out: Array<{ name: string; phase: BulkPhase; source: VariableSource }> = [];
+    const byNameAndSource = new Map<string, { name: string; phase: BulkPhase; source: VariableSource }>();
     for (const binding of bindings) {
         if (binding.purpose !== 'variable') continue;
-        const sibling = out.find(entry => entry.name === binding.name && entry.phase !== 'both'
-            && entry.phase !== binding.phase && sameSource(entry.source, binding.source));
-        if (sibling) sibling.phase = 'both';
-        else out.push({ name: binding.name, phase: binding.phase, source: binding.source });
+        const key = `${binding.name}\0${JSON.stringify(binding.source)}`;
+        const sibling = byNameAndSource.get(key);
+        if (sibling && sibling.phase !== 'both' && sibling.phase !== binding.phase) {
+            sibling.phase = 'both';
+        } else {
+            const entry: { name: string; phase: BulkPhase; source: VariableSource } = { name: binding.name, phase: binding.phase, source: binding.source };
+            out.push(entry);
+            if (!sibling) byNameAndSource.set(key, entry);
+        }
     }
     return out;
 }
@@ -208,14 +215,28 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
         const variables = bindings.filter((binding): binding is VariableBinding => binding.purpose === 'variable');
         const currentById = new Map(variables.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
         const tokens = new Map<string, VariableSource[]>();
+        const tokenSourceKeys = new Map<string, Set<string>>();
+        const byNameAndToken = new Map<string, VariableSource>();
         const previousSources = new Map<string, VariableSource>();
         for (const binding of variables) {
             if (!previousSources.has(binding.name)) previousSources.set(binding.name, binding.source);
             const kept = token(binding.source, label);
             if (kept === null) continue;
-            const list = tokens.get(kept) ?? [];
-            if (!list.some(source => sameSource(source, binding.source))) list.push(binding.source);
-            tokens.set(kept, list);
+            const nameTokenKey = `${binding.name}\0${kept}`;
+            if (!byNameAndToken.has(nameTokenKey)) byNameAndToken.set(nameTokenKey, binding.source);
+            let seen = tokenSourceKeys.get(kept);
+            let list = tokens.get(kept);
+            if (!seen || !list) {
+                seen = new Set<string>();
+                list = [];
+                tokenSourceKeys.set(kept, seen);
+                tokens.set(kept, list);
+            }
+            const sourceKey = JSON.stringify(binding.source);
+            if (!seen.has(sourceKey)) {
+                seen.add(sourceKey);
+                list.push(binding.source);
+            }
         }
         const parsed: BulkRow[] = [];
         const desired = new Set<string>();
@@ -234,7 +255,7 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             if (rhs.startsWith('‹') && rhs.endsWith('›')) {
                 const candidates = tokens.get(rhs) ?? [];
                 // The name's own source first, so two secrets that read alike stay where they were.
-                source = variables.find(binding => binding.name === name && token(binding.source, label) === rhs)?.source
+                source = byNameAndToken.get(`${name}\0${rhs}`)
                     ?? (candidates.length === 1 ? candidates[0]! : null);
                 if (!source) return { ok: false, error: 'unknown_reference' };
                 value = '';
@@ -258,10 +279,13 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
                 classification, defaultPhase: explicit === undefined && source === null });
         }
         const names = new Set(parsed.map(entry => entry.name));
-        const lostIdentity = (name: string) => variables.some(binding => binding.name === name
-            && !desired.has(environmentSecretBindingIdentityV1(binding)));
+        const lostNames = new Set<string>();
+        for (const binding of variables) {
+            if (!desired.has(environmentSecretBindingIdentityV1(binding))) lostNames.add(binding.name);
+        }
         const rowsOut: BulkRow[] = [];
         const replaced: string[] = [];
+        const replacedSet = new Set<string>();
         for (const entry of parsed) {
             const identities = phasesOf(entry.phase).map(entryPhase =>
                 environmentSecretBindingIdentityV1({ purpose: 'variable', name: entry.name, phase: entryPhase }));
@@ -270,18 +294,26 @@ export function useEnvironmentSecretBindingsEditor(options: Readonly<{
             const desiredSource: VariableSource | null = entry.source
                 ?? (classification === 'plain' ? { kind: 'value', value: entry.value } : null);
             const unchanged = desiredSource !== null && was.every(binding => binding && sameSource(binding.source, desiredSource))
-                && !lostIdentity(entry.name);
+                && !lostNames.has(entry.name);
             if (unchanged) continue;
             if (classification === 'secret' && !entry.source) {
                 if (secretLiterals.has(entry.name)) return { ok: false, error: 'duplicate_identity' };
                 secretLiterals.add(entry.name);
             }
-            replaced.push(...identities.filter(identity => currentById.has(identity)));
+            for (const identity of identities) {
+                if (currentById.has(identity) && !replacedSet.has(identity)) {
+                    replacedSet.add(identity);
+                    replaced.push(identity);
+                }
+            }
             rowsOut.push(entry);
         }
         const removed = [...new Set(variables.filter(binding => !names.has(binding.name)).map(binding => binding.name))];
         for (const [identity] of currentById) {
-            if (!desired.has(identity) && !replaced.includes(identity)) replaced.push(identity);
+            if (!desired.has(identity) && !replacedSet.has(identity)) {
+                replacedSet.add(identity);
+                replaced.push(identity);
+            }
         }
         publishBulk({ scopeKey, rows: rowsOut, removed, replaced });
         return ok;

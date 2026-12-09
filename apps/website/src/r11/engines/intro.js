@@ -248,6 +248,7 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
   const layer = (cls, z) => { const c = document.createElement('canvas'); c.className = cls; c.setAttribute('aria-hidden', 'true'); return c; };
   // The letter wash is its own static layer, faded by opacity on the compositor (no full-screen blit per frame).
   const glassCanvas = layer('intro-glass'), washCanvas = layer('intro-wash'), digitCanvas = layer('intro-digits');
+  const glassCtx = glassCanvas.getContext('2d'), digitCtx = digitCanvas.getContext('2d');
   // The field and the mark, over the line: one layer, redrawn every frame of the overlay.
   const markCanvas = layer('intro-mark'), markCtx = markCanvas.getContext('2d');
   let remnant = null;
@@ -340,21 +341,25 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     // When the front reaches each part of the hero, that part settles in.
     const radius = (t2) => (maxR + width) * inOutSine(seg(t2, T.rel0, T.rel0 + T.rel));
     const reach = (el) => { const r = el.getBoundingClientRect(); const d = Math.hypot(r.left + r.width / 2 - O[0], r.top + r.height / 2 - O[1]); const s2 = clamp((d + width * 0.5) / (maxR + width)); return T.rel0 + T.rel * Math.acos(1 - 2 * s2) / Math.PI; };
+    const line1Els = copy.line1();
+    S.line1Set = new Set(line1Els);
     // With the carried line, the words under it wait until it has (nearly) landed, so it never glides across them.
-    S.radius = radius; S.when = new Map([...copy.rest, copy.line2, ...copy.line1()].map((el) => [el, carry && copy.rest.includes(el) ? Math.max(reach(el), T.glide[1] - 0.15) : reach(el)]));
+    S.radius = radius; S.when = new Map([...copy.rest, copy.line2, ...line1Els].map((el) => [el, carry && copy.rest.includes(el) ? Math.max(reach(el), T.glide[1] - 0.15) : reach(el)]));
     return S;
   }
 
   function drawOverlay(tt) {
     const S = set; const r = S.radius(tt);
-    // Glass: drawn once, then only while it clears.
-    if (!S.glassDrawn || r > 0) {
-      const g = glassCanvas.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, S.VW, S.VH);
+    // Glass: drawn once, then only while it clears; stop clearing once the radial front passes the viewport.
+    if ((!S.glassDrawn || (r > 0 && !S.glassCleared)) && glassCtx) {
+      const g = glassCtx; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, S.VW, S.VH);
       if (r < S.maxR + S.width) {
         g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(S.glass, 0, 0, S.VW, S.VH);
         if (r > 0) { g.globalCompositeOperation = 'destination-out'; const inner = Math.max(0, r - S.width);
           const gr = g.createRadialGradient(S.O[0], S.O[1], 0, S.O[0], S.O[1], r); gr.addColorStop(0, `rgba(0,0,0,${clamp(r / S.width).toFixed(3)})`); gr.addColorStop(inner / r, `rgba(0,0,0,${clamp(r / S.width).toFixed(3)})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
           g.fillStyle = gr; g.fillRect(0, 0, S.VW, S.VH); }
+      } else {
+        S.glassCleared = true;
       }
       S.glassDrawn = true;
     }
@@ -362,7 +367,7 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     if (S.lock) { const m0 = performance.now(); drawLock(tt); const K = S.lock; K.frames = (K.frames || 0) + 1; K.ms = (K.ms || 0) + performance.now() - m0; K.glyphs = (K.glyphs || 0) + Math.max(0, K.drawn); }
     // While the finished line holds, nothing in it moves: draw it once and leave the canvas alone.
     const holding = tt > T.asm1 + 0.02 && tt < T.leave0; if (holding && S.heldDrawn) return; S.heldDrawn = holding;
-    const ctx2 = digitCanvas.getContext('2d'); ctx2.setTransform(1, 0, 0, 1, 0, 0); ctx2.clearRect(0, 0, digitCanvas.width, digitCanvas.height);
+    const ctx2 = digitCtx; if (!ctx2) return; ctx2.setTransform(1, 0, 0, 1, 0, 0); ctx2.clearRect(0, 0, digitCanvas.width, digitCanvas.height);
     ctx2.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
     const [gw, gh] = S.sheetCell; const g2 = (d, tone, X, Y, a) => { if (a <= 0.01) return; ctx2.globalAlpha = a; ctx2.drawImage(S.sheet, d * gw * S.dpr, tone * gh * S.dpr, gw * S.dpr, gh * S.dpr, X - gw / 2, Y - gh / 2, gw, gh); };
     for (const c of S.cells) {
@@ -412,7 +417,7 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
 
   function paintOverlayCopy(tt) {
     const S = set;
-    for (const [el, at] of S.when) { if (S.carry && el === copy.line2) continue; const k = outCubic(seg(tt, at - 0.15, at + 0.4)); if (copy.line1().includes(el)) el.style.opacity = k.toFixed(3); else rise(el, k); }
+    for (const [el, at] of S.when) { if (S.carry && el === copy.line2) continue; const k = outCubic(seg(tt, at - 0.15, at + 0.4)); if (S.line1Set.has(el)) el.style.opacity = k.toFixed(3); else rise(el, k); }
     if (S.carry) {
       const { el, from, to } = S.carry; const k = inOutSine(seg(tt, T.glide[0], T.glide[1])), inK = outCubic(seg(tt, T.tailIn[0], T.tailIn[1]));
       if (k >= 1) { if (el.isConnected) { el.remove(); copy.line2.style.opacity = '1'; copy.line2.style.transform = ''; } }

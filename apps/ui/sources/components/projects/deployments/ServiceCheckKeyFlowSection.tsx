@@ -27,9 +27,31 @@ import { TELEMETRY_CHART_MIN_WIDTH_PX as CHART_MIN_WIDTH_PX, TelemetryChartHead 
 
 const m = 'projects.deployments.monitoring' as const;
 
+const MAX_CACHED_NUMBER_FORMATS = 32;
+let cachedNumberFormatCtor: unknown = null;
+const cachedNumberFormats = new Map<string, Intl.NumberFormat>();
+
 const formatClock = (ms: number) =>
   formatWithCachedDateTimeFormatter(ms, getPreferredLanguage(), { hour: 'numeric', minute: '2-digit' });
-const formatCount = (count: number) => new Intl.NumberFormat(getPreferredLanguage()).format(count);
+const formatCount = (count: number): string => {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') return String(count);
+  if (cachedNumberFormatCtor !== Ctor) {
+    cachedNumberFormats.clear();
+    cachedNumberFormatCtor = Ctor;
+  }
+  const locale: string = getPreferredLanguage() || 'default';
+  let formatter = cachedNumberFormats.get(locale);
+  if (!formatter) {
+    if (cachedNumberFormats.size >= MAX_CACHED_NUMBER_FORMATS) {
+      const oldest = cachedNumberFormats.keys().next().value;
+      if (oldest !== undefined) cachedNumberFormats.delete(oldest);
+    }
+    formatter = new Ctor(locale === 'default' ? undefined : locale);
+    cachedNumberFormats.set(locale, formatter);
+  }
+  return formatter.format(count);
+};
 
 type Interval = TelemetryMetricsReadResultV1['trend'][number];
 

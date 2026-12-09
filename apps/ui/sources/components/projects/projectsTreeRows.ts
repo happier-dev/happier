@@ -576,7 +576,9 @@ function folderName(rootPath: string): string {
  */
 export function labelProjectCheckouts(entries: readonly Readonly<{ branch?: string | null; folder: string }>[]): string[] {
     const names = entries.map(entry => entry.branch?.trim() || entry.folder);
-    return names.map((name, index) => name !== entries[index]!.folder && names.some((other, at) => at !== index && other === name)
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return names.map((name, index) => name !== entries[index]!.folder && (counts.get(name) ?? 0) > 1
         ? `${name} · ${entries[index]!.folder}` : name);
 }
 
@@ -653,13 +655,19 @@ export function buildProjectsTreeProjects<TRef extends Readonly<{
     previousProjects?: ProjectsTreeProject[];
 }>): ProjectsTreeProject[] {
     const previousByKey = new Map(input.previousProjects?.map(project => [project.key, project]));
+    const sourcesById = input.sources ? new Map(input.sources.map(candidate => [candidate.id, candidate])) : null;
     const projects = input.groups.flatMap((group) => {
         const first = group.items[0];
         if (!first) return [];
-        const sourceIds = new Set(group.items.flatMap(ref => ref.source ? [ref.source.sourceId] : []));
-        const source = sourceIds.size === 1
-            ? input.sources?.find(candidate => sourceIds.has(candidate.id)) ?? null
-            : null;
+        const sourceIds = new Set<string>();
+        for (const ref of group.items) {
+            if (ref.source) sourceIds.add(ref.source.sourceId);
+        }
+        let source: ProjectSourceV1 | null = null;
+        if (sourceIds.size === 1 && sourcesById) {
+            const [onlySourceId] = sourceIds;
+            source = onlySourceId ? sourcesById.get(onlySourceId) ?? null : null;
+        }
         const teamId = source ? readSourceTeamId(source) : null;
         const teamLabel = teamId ? input.teamName?.(teamId) ?? null : null;
         const sourceTarget = source && first.serverId && readProjectSourceLink({

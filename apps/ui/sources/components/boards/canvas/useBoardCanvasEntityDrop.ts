@@ -8,6 +8,12 @@ import { resolveWorkBoardEntityDrop, workBoardCanvasKey } from '../model/workBoa
 import type { WorkBoardEntityBinding } from '../model/workBoardEntityBinding';
 import { widgetEntitySourceRef, widgetMovementRefused } from '@/sync/ops/actions/widgetEntityMovement';
 
+/** Fast ref-shape check (0 layout reads): true when `readWindowBounds` can measure synchronously on demand. */
+function hasSyncWindowBounds(node: unknown): boolean {
+    const ref = toTreeDropMeasurableRef(node);
+    return typeof ref?.getBoundingClientRectFn === 'function';
+}
+
 /** XY is a shape strategy over keys and points; it does not branch on the card's content kind. */
 export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measured: React.RefObject<Map<string, BoardCanvasRect>>, snap: boolean) {
     const { runtime } = binding;
@@ -16,6 +22,7 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
     const viewport = React.useRef<unknown>(null);
     const nativeContent = React.useRef<WindowBounds | null>(null);
     const nativeViewport = React.useRef<WindowBounds | null>(null);
+    const cachedContentBounds = React.useRef<WindowBounds | null>(null);
     const grab = React.useRef<Readonly<{ key: string; offset: BoardCanvasPoint }> | null>(null);
     const shift = React.useRef(false);
     const snappingListeners = React.useRef(new Set<() => void>());
@@ -25,13 +32,39 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
     }, []);
     const latest = React.useRef({ binding, snap }); latest.current = { binding, snap };
     const readSnapping = React.useCallback(() => latest.current.snap || shift.current, []);
-    const contentBounds = React.useCallback(() => readWindowBounds(toTreeDropMeasurableRef(content.current)) ?? nativeContent.current, []);
+    const contentBounds = React.useCallback(() => {
+        const active = runtime.getSnapshot().phase !== 'idle';
+        if (active && cachedContentBounds.current) return cachedContentBounds.current;
+        const measuredBounds = readWindowBounds(toTreeDropMeasurableRef(content.current)) ?? nativeContent.current;
+        if (active && measuredBounds) cachedContentBounds.current = measuredBounds;
+        return measuredBounds;
+    }, [runtime]);
     const getBounds = React.useCallback(() => readWindowBounds(toTreeDropMeasurableRef(viewport.current)) ?? nativeViewport.current, []);
     const refresh = React.useCallback(() => {
-        void Promise.all([measureWindowBounds(toTreeDropMeasurableRef(content.current)), measureWindowBounds(toTreeDropMeasurableRef(viewport.current))])
-            .then(([inside, outside]) => { nativeContent.current = inside; nativeViewport.current = outside; runtime.refresh(); });
-        runtime.refresh();
+        cachedContentBounds.current = null;
+        const active = runtime.getSnapshot().phase !== 'idle';
+        const contentSync = content.current === null || hasSyncWindowBounds(content.current);
+        const viewportSync = viewport.current === null || hasSyncWindowBounds(viewport.current);
+        if (!active && contentSync && viewportSync) return;
+        if (contentSync && viewportSync) {
+            runtime.refresh();
+            return;
+        }
+        const contentRef = !contentSync ? toTreeDropMeasurableRef(content.current) : null;
+        const viewportRef = !viewportSync ? toTreeDropMeasurableRef(viewport.current) : null;
+        void Promise.all([
+            contentRef ? measureWindowBounds(contentRef) : Promise.resolve(nativeContent.current),
+            viewportRef ? measureWindowBounds(viewportRef) : Promise.resolve(nativeViewport.current),
+        ]).then(([inside, outside]) => {
+            nativeContent.current = inside;
+            nativeViewport.current = outside;
+            if (runtime.getSnapshot().phase !== 'idle') runtime.refresh();
+        });
+        if (active) runtime.refresh();
     }, [runtime]);
+    React.useEffect(() => runtime.subscribe(() => {
+        if (runtime.getSnapshot().phase === 'idle') cachedContentBounds.current = null;
+    }), [runtime]);
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
         const setShift = (next: boolean) => {
@@ -42,16 +75,17 @@ export function useBoardCanvasEntityDrop(binding: WorkBoardEntityBinding, measur
         };
         const modifier = (event: KeyboardEvent | DragEvent) => setShift(event.shiftKey);
         const blur = () => setShift(false);
-        window.addEventListener('scroll', refresh, true); window.addEventListener('resize', refresh);
+        window.addEventListener('scroll', refresh, { capture: true, passive: true }); window.addEventListener('resize', refresh);
         window.addEventListener('keydown', modifier); window.addEventListener('keyup', modifier); window.addEventListener('blur', blur);
         window.addEventListener('dragover', modifier, true); window.addEventListener('drop', modifier, true);
         return () => {
-            window.removeEventListener('scroll', refresh, true); window.removeEventListener('resize', refresh);
+            window.removeEventListener('scroll', refresh, { capture: true }); window.removeEventListener('resize', refresh);
             window.removeEventListener('keydown', modifier); window.removeEventListener('keyup', modifier); window.removeEventListener('blur', blur);
             window.removeEventListener('dragover', modifier, true); window.removeEventListener('drop', modifier, true);
         };
     }, [refresh, runtime]);
     const setGrab = React.useCallback((key: string, pointer: WindowPointer) => {
+        cachedContentBounds.current = null;
         const bounds = contentBounds();
         const position = latest.current.binding.getContext().board.positionsByItemRef[key] ?? measured.current.get(key);
         grab.current = bounds && position ? { key, offset: {

@@ -680,29 +680,39 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         scrollToOffset,
     });
     const measureDragViewport = React.useCallback(() => {
+        if (dragRuntime.getSnapshot().phase === 'idle') return;
         void measureWindowBounds(sessionSurfaceMeasurable(scrollRef.current)).then(bounds => {
             scrollWindow.current = bounds;
             scrollViewportTop.value = bounds?.y ?? 0;
-            dragRuntime.refresh();
+            if (dragRuntime.getSnapshot().phase !== 'idle') dragRuntime.refresh();
         });
     }, [dragRuntime, scrollViewportTop]);
     useSessionSurfaceGeometryRefresh(measureDragViewport);
     React.useEffect(() => {
         const update = () => {
             const current = dragRuntime.getSnapshot();
+            const matchesScope = current.phase === 'carrying'
+                && current.item?.scope.serverId === dragScope?.serverId
+                && current.item?.scope.accountId === dragScope?.accountId;
+            if (!matchesScope) {
+                dragAutoscrollActive.value = false;
+                dragPointerContentY.value = null;
+                return;
+            }
             const effect = current.admission?.status === 'allowed' ? current.admission.effect : null;
             const widgetMove = effect?.actionId === 'widgets.item.move'
                 ? WidgetInstanceActionInputSchemasV1['widgets.item.move'].safeParse(effect.input) : null;
             const targetsBoard = effect?.actionId === 'session.board.layout.update'
                 || widgetMove?.success && 'to' in widgetMove.data && widgetMove.data.to.surface.owner.kind === 'sessionBoard'
                     && widgetMove.data.to.surface.owner.sessionId === props.sessionId;
-            dragAutoscrollActive.value = current.phase === 'carrying' && !!targetsBoard
-                && current.item?.scope.serverId === dragScope?.serverId && current.item?.scope.accountId === dragScope?.accountId;
-            if (!dragAutoscrollActive.value) dragPointerContentY.value = null;
+            const wasActive = dragAutoscrollActive.value;
+            dragAutoscrollActive.value = !!targetsBoard;
+            if (!targetsBoard) dragPointerContentY.value = null;
+            else if (!wasActive) measureDragViewport();
         };
         update();
         return dragRuntime.subscribe(update);
-    }, [dragRuntime, dragScope, props.sessionId, dragAutoscrollActive, dragPointerContentY]);
+    }, [dragRuntime, dragScope, props.sessionId, dragAutoscrollActive, dragPointerContentY, measureDragViewport]);
     const widgetMovementSurface = React.useMemo(() => dragScope && dragAddress ? { ...dragScope.scope, owner: { kind: 'sessionBoard' as const, sessionId: dragAddress.sessionId } } : null, [dragScope, dragAddress]);
     const widgetMovement = useWidgetMovementAdmission(props.retained ? null : widgetMovementSurface, controller.snapshot);
     const admitWidgetMovement = widgetMovement.admit;

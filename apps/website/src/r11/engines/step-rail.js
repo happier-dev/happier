@@ -25,15 +25,30 @@ const SCROLL_CELL = 80;
 // The server's guess at fit(): the phone width it assumes and a label character's width at the phone size (14px).
 const PHONE_HINT = 360;
 const CHAR_HINT = 7.8;
-const measureCtx = typeof document === 'object' ? document.createElement('canvas').getContext('2d') : null;
-/** The widest single word of a label at its rendered font, so a fitted stop never splits or clips a word. */
-const wordWidth = (el) => {
-  if (!measureCtx) return 0;
+let measureCtx;
+const getMeasureCtx = () => {
+  if (measureCtx === undefined) {
+    measureCtx = typeof document === 'object' ? document.createElement('canvas').getContext('2d') : null;
+  }
+  return measureCtx;
+};
+/** The widest single word across labels sharing one font, resolving computed font once instead of N times. */
+const widestLabelWord = (labels) => {
+  const ctx = getMeasureCtx();
+  if (!ctx || !labels.length) return 0;
   // Built from the longhands: Chromium serializes the `font` shorthand as "" for these labels, and the canvas then
   // measured in its 10px default, so long words were judged to fit and overlapped their neighbours.
-  const s = getComputedStyle(el);
-  measureCtx.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
-  return Math.max(0, ...el.textContent.split(/\s+/).map((w) => measureCtx.measureText(w).width));
+  const s = getComputedStyle(labels[0]);
+  ctx.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+  let widest = 0;
+  for (const el of labels) {
+    for (const w of el.textContent.split(/\s+/)) {
+      if (!w) continue;
+      const width = ctx.measureText(w).width;
+      if (width > widest) widest = width;
+    }
+  }
+  return widest;
 };
 
 const esc = (s) =>
@@ -100,24 +115,25 @@ export function armStepRail(rail, { onPick } = {}) {
     const o = b.getBoundingClientRect();
     return { left: o.left - r.left + rail.scrollLeft, top: o.top - r.top + rail.scrollTop, width: o.width };
   };
-  const place = () => {
+  const place = (measured) => {
     const b = btns[at];
     if (!b || !agent) return;
-    const o = offset(b);
+    const o = measured || offset(b);
     agent.style.setProperty('--x', `${o.left + o.width / 2}px`);
     agent.style.setProperty('--y', `${o.top + 4}px`);
   };
   // Phones: fit every stop in the width when each label's longest word fits its share; otherwise show `shown` whole stops
   // (--cell wide, at least SCROLL_CELL) and scroll by whole stops. Wider layouts keep the stylesheet's even grid.
   let shown = 0;
+  const labels = [...rail.querySelectorAll('.ed-stop b')];
   const fit = () => {
     // Measure from the stylesheet's own layout (its padding), not the previous decision's.
-    rail.removeAttribute('data-fit');
-    rail.removeAttribute('data-scroll');
+    if (rail.hasAttribute('data-fit')) rail.removeAttribute('data-fit');
+    if (rail.hasAttribute('data-scroll')) rail.removeAttribute('data-scroll');
     shown = 0;
     const w = rail.clientWidth;
     if (!phoneQ.matches || !w) return;
-    const words = Math.max(0, ...[...rail.querySelectorAll('.ed-stop b')].map((b) => wordWidth(b)));
+    const words = widestLabelWord(labels);
     const pad = parseFloat(getComputedStyle(rail).paddingLeft) || 0;
     const fits = (w - 2 * pad) / btns.length >= Math.max(FIT_CELL, words + 8);
     rail.toggleAttribute('data-fit', fits);
@@ -145,13 +161,19 @@ export function armStepRail(rail, { onPick } = {}) {
   };
   const walk = (i, { jump = false } = {}) => {
     if (!agent) return;
-    // No current stop (a progress rail before it starts): the dot steps aside until a stop is current.
-    agent.style.opacity = i < 0 ? '0' : '';
-    if (i < 0) return;
+    if (i < 0) {
+      // No current stop (a progress rail before it starts): the dot steps aside until a stop is current.
+      agent.style.opacity = '0';
+      return;
+    }
+    const b = btns[i];
+    // Read layout geometry BEFORE mutating styles/attributes to avoid write-then-read reflow.
+    const measured = b ? offset(b) : null;
+    agent.style.opacity = '';
     at = i;
     const instant = jump || reduce || !placed;
     agent.toggleAttribute('data-jump', instant);
-    place();
+    if (measured) place(measured);
     if (instant) {
       agent.getBoundingClientRect();
       requestAnimationFrame(() => agent.toggleAttribute('data-jump', false));
@@ -195,21 +217,21 @@ export function armStepRail(rail, { onPick } = {}) {
     );
   });
   let lastW = -1;
-  const relayout = () => {
+  const relayout = (placeDot = true) => {
     if (rail.clientWidth !== lastW) {
       lastW = rail.clientWidth;
       fit();
       reveal(Math.max(0, at));
     }
-    place();
+    if (placeDot) place();
   };
-  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(relayout) : null;
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => relayout(true)) : null;
   ro?.observe(rail);
-  const refit = () => ((lastW = -1), relayout());
+  const refit = () => ((lastW = -1), relayout(true));
   phoneQ.addEventListener?.('change', refit, { signal: ac.signal });
   document.fonts?.ready.then(() => !ac.signal.aborted && refit()); // word widths change when the web font arrives
   requestAnimationFrame(() => {
-    relayout();
+    relayout(false);
     walk(at, { jump: true });
   });
 
