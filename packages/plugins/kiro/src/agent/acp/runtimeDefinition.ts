@@ -20,12 +20,22 @@ export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
         return isRecord(kiro) && Array.isArray(kiro.extensionMethods)
           && kiro.extensionMethods.includes(KIRO_STEER_METHOD);
       },
-      buildParams({ providerSessionId, content }) {
+      buildParams({ providerSessionId, inputIds, content }) {
         const [block] = content;
         if (content.length !== 1 || !isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') return null;
-        return { sessionId: providerSessionId, message: block.text };
+        return { sessionId: providerSessionId, message: block.text, messageId: inputIds[0] };
       },
       isAccepted: response => isRecord(response) && response.queued === true,
+      isRejected: response => isRecord(response) && response.queued === false,
+      projectDeliveryUpdate(request, update) {
+        if (!isRecord(request) || typeof request.messageId !== 'string'
+          || !isRecord(update) || !isRecord(update._meta) || !isRecord(update._meta.kiro)) return null;
+        const messageId = `steer-${request.messageId}`;
+        const { kiro } = update._meta;
+        if (kiro.kind === 'steering_injected' && kiro.messageId === messageId) return 'accepted';
+        if (kiro.kind === 'steering_cleared' && Array.isArray(kiro.messageIds) && kiro.messageIds.includes(messageId)) return 'rejected';
+        return null;
+      },
     },
   },
   history: {

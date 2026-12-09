@@ -18,16 +18,22 @@ const definitions = {
 };
 
 it.each([
-  { engine: 'kiro', advertise: true },
-  { engine: 'kiro', advertise: false },
-  { engine: 'kiro', advertise: true, disconnect: true },
-  { engine: 'grok', advertise: true },
-  { engine: 'antigravity', advertise: false },
-  { engine: 'ohmypi', advertise: true },
-  { engine: 'ohmypi', advertise: false },
-] as const)('enforces $engine ACP steering support (extension advertised: $advertise)', async (scenario) => {
+  { engine: 'kiro', advertise: true, description: 'accepts the exact injected input' },
+  { engine: 'kiro', advertise: true, dropped: true, description: 'rejects the exact cleared input' },
+  { engine: 'kiro', advertise: true, terminalWithoutReceipt: true, description: 'settles missing evidence before turn completion' },
+  { engine: 'kiro', advertise: false, description: 'refuses a session without the extension' },
+  { engine: 'kiro', advertise: true, disconnect: true, description: 'settles missing evidence before a failed process exit' },
+  { engine: 'kiro', advertise: true, disconnect: true, cleanExit: true, description: 'settles missing evidence before a clean process exit' },
+  { engine: 'grok', advertise: true, description: 'refuses undeclared concurrent prompts' },
+  { engine: 'antigravity', advertise: false, description: 'uses the declared concurrent prompt' },
+  { engine: 'ohmypi', advertise: true, description: 'accepts the negotiated extension receipt' },
+  { engine: 'ohmypi', advertise: false, description: 'refuses a session without the extension' },
+] as const)('$engine ACP steering $description', async (scenario) => {
   const { engine, advertise } = scenario;
   const disconnect = 'disconnect' in scenario;
+  const cleanExit = 'cleanExit' in scenario;
+  const dropped = 'dropped' in scenario;
+  const terminalWithoutReceipt = 'terminalWithoutReceipt' in scenario;
   const expectedSupport = engine === 'antigravity' || (advertise && engine !== 'grok');
   await withTempDir('acp-native-steering-', async cwd => {
     const marker = `steer-${engine}-applied-to-incumbent`;
@@ -37,6 +43,9 @@ it.each([
       const engine = ${JSON.stringify(engine)};
       const advertise = ${advertise};
       const disconnect = ${disconnect};
+      const cleanExit = ${cleanExit};
+      const dropped = ${dropped};
+      const terminalWithoutReceipt = ${terminalWithoutReceipt};
       const sessionId = 'vendor-session';
       const send = frame => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
       const chunk = text => send({ method: 'session/update', params: {
@@ -67,8 +76,30 @@ it.each([
             params.content?.[0]?.type === 'text' && params.content[0].text === params.text) ||
           (engine === 'ohmypi' && method === '_session/steering' && params.prompt?.[0]?.type === 'text')
         )) {
-          if (disconnect) process.exit(1);
-          const result = engine === 'kiro' ? { queued: true } : engine === 'grok' ? { status: 'queued' }
+          if (disconnect) process.exit(cleanExit ? 0 : 1);
+          if (engine === 'kiro') {
+            if (typeof params.messageId !== 'string') {
+              send({ id, error: { code: -32602, message: 'A caller identity is required for this fixture' } });
+              continue;
+            }
+            const messageId = 'steer-' + params.messageId;
+            const evidence = kiro => send({ method: 'session/update', params: {
+              sessionId, update: { sessionUpdate: 'session_info_update', _meta: { kiro } },
+            } });
+            evidence({ kind: 'steering_queued', messageId, content: params.message });
+            if (!terminalWithoutReceipt) send({ id, result: { queued: true, messageId } });
+            await setTimeout(50);
+            if (dropped) {
+              evidence({ kind: 'steering_injected', messageId: 'steer-other-input', content: params.message });
+              evidence({ kind: 'steering_cleared', messageIds: [messageId] });
+            } else if (!terminalWithoutReceipt) {
+              evidence({ kind: 'steering_injected', messageId, content: params.message });
+              chunk(params.message);
+            }
+            send({ id: original, result: { stopReason: 'end_turn' } });
+            continue;
+          }
+          const result = engine === 'grok' ? { status: 'queued' }
             : { outcome: 'injected', queue: 'steering' };
           chunk(params.message ?? params.text ?? params.prompt[0].text);
           send({ id: original, result: { stopReason: 'end_turn' } });
@@ -131,6 +162,17 @@ it.each([
         return;
       }
       await expect.poll(() => events.find(event => event.kind === 'turn-complete')).toMatchObject({ turnId: 'incumbent' });
+      if (dropped || terminalWithoutReceipt) {
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'] }));
+        const receipt = events.findIndex(event => (event.kind === 'input-rejected' || event.kind === 'input-custody-unknown')
+          && event.inputIds.includes('input-steer'));
+        expect(receipt).toBeGreaterThanOrEqual(0);
+        expect(events[receipt]).toMatchObject(dropped
+          ? { kind: 'input-rejected', diagnostic: { code: 'acp_steer_rejected' }, retryable: true }
+          : { kind: 'input-custody-unknown', issue: { code: 'acp_steer_custody_unknown' } });
+        expect(receipt).toBeLessThan(events.findIndex(event => event.kind === 'turn-complete'));
+        return;
+      }
       expect(events).toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-steer'], delivery }));
       expect(events.findIndex(event => event.kind === 'input-accepted' && event.inputIds.includes('input-steer')))
         .toBeLessThan(events.findIndex(event => event.kind === 'turn-complete'));

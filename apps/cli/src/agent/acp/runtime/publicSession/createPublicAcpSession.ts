@@ -128,7 +128,7 @@ import {
   buildAcpPromptContentBlocks,
 } from './buildAcpPromptContentBlocks';
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
-import { deliverAcpSteer, prepareAcpSteer } from './deliverAcpSteer';
+import { deliverAcpSteer, observeAcpSteerReceipt, prepareAcpSteer } from './deliverAcpSteer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
 import { projectAcpOutputDiagnostic, projectAcpSessionUpdate, projectAcpTerminalEvidence, publishAcpSessionUpdateDiagnostic, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
 import { buildUsageObservedMeasurementFromTokenCountMessage } from '../tokenCountForwarding';
@@ -819,7 +819,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let disposed = false;
   let runtimeEnded = false;
   let activeTurn: ActiveTurn | null = null;
-  const nativeSteerReceipts = new WeakMap<ActiveTurn, Set<Promise<void>>>();
+  type NativeSteerReceipt = Readonly<{
+    publication: Promise<void>;
+    observed: ReturnType<typeof observeAcpSteerReceipt>;
+  }>;
+  const nativeSteerReceipts = new WeakMap<ActiveTurn, Set<NativeSteerReceipt>>();
   type ProjectedBackendMessage = (AgentMessage & Readonly<{
     sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
   }>);
@@ -1344,10 +1348,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
 
+  function finishNativeSteerReceipts(turn: ActiveTurn): Promise<void[]> {
+    return Promise.all(Array.from(nativeSteerReceipts.get(turn) ?? [], ({ observed, publication }) => {
+      observed?.finish();
+      return publication;
+    }));
+  }
+
   /** Settle the captured turn only after its projected output and publications drain, preserving the barrier before successor admission. */
   function observeTurnCompletion(turn: ActiveTurn): void {
       void backend.waitForResponseComplete().then(async () => {
-        await Promise.all(nativeSteerReceipts.get(turn) ?? []);
+        await finishNativeSteerReceipts(turn);
         await drainPendingPublications();
         const outcome = backend.getLastTurnOutcome();
         const current = activeTurn;
@@ -1407,7 +1418,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         activeTurn = null;
         await backend.catchUpProviderTurns();
       }).catch(async (error) => {
-        await Promise.all(nativeSteerReceipts.get(turn) ?? []);
+        await finishNativeSteerReceipts(turn);
         await drainPendingPublications();
         const current = activeTurn;
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
@@ -2080,6 +2091,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       });
     }
     if (message.type === 'event' && message.name === 'session_info_update' && !disposed && !runtimeEnded) {
+      for (const receipt of activeTurn ? nativeSteerReceipts.get(activeTurn) ?? [] : []) {
+        receipt.observed?.observe(message.payload);
+      }
       const titleSession = dependencies.titleSession;
       const updateTitle = titleSession ? createAcpSessionInfoTitleUpdater(message.payload) : null;
       if (titleSession && updateTitle && !dependencies.signal.aborted && dependencies.isCurrent()) {
@@ -2552,16 +2566,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           if (extensionParams === null) {
             return { status: 'unsupported' as const, diagnostic: diagnostic('acp_steer_input_unsupported'), retryable: false };
           }
-          const receipts = nativeSteerReceipts.get(turn) ?? new Set<Promise<void>>();
+          const receipts = nativeSteerReceipts.get(turn) ?? new Set<NativeSteerReceipt>();
           nativeSteerReceipts.set(turn, receipts);
-          // Admission may be acknowledged after the vendor's original prompt has returned.
-          // Publish custody before exposing that original prompt's terminal event.
-          const receipt = Promise.resolve().then(async () => {
+          const observed = observeAcpSteerReceipt(providerSteer, extensionParams);
+          // Give each vendor dialect its own evidence while retaining one public terminal barrier.
+          const publication = Promise.resolve().then(async () => {
             try {
               const signal = sendOptions?.signal
                 ? AbortSignal.any([dependencies.signal, sendOptions.signal])
                 : dependencies.signal;
-              const disposition = await deliverAcpSteer(backend, providerSteer, extensionParams, signal);
+              const disposition = await deliverAcpSteer(backend, providerSteer, extensionParams, signal, observed);
               publishAgentSessionInputCustody(sendRequest, disposition === 'accepted'
                 ? { kind: 'accepted' }
                 : { kind: 'rejected', diagnostic: diagnostic('acp_steer_rejected'), retryable: true }, publish);
@@ -2573,11 +2587,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               }, publish);
             }
           });
+          const receipt = { publication, observed };
           receipts.add(receipt);
           // Install the input's authority before the vendor can request permission during delivery.
           turn.causalPermissionAuthority = sendRequest.causalPermissionAuthority;
           try {
-            await receipt;
+            await publication;
           } finally {
             receipts.delete(receipt);
           }

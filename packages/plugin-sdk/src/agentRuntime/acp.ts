@@ -249,9 +249,12 @@ export type AgentAcpInFlightSteerDefinition = Readonly<{
     /** ACP text/image blocks projected and verified by the host before dispatch. */
     content: readonly JsonValue[];
   }>): JsonValue;
+  /** Confirm the successful RPC reply. A dialect with delivery updates still needs a matching receipt. */
   isAccepted(response: JsonValue): boolean;
   /** A definite native refusal, safe for the host's existing retry/resend contract. */
   isRejected?(response: JsonValue): boolean;
+  /** When declared, a successful RPC only queues the input. Project the exact input's final receipt from a Session update. */
+  projectDeliveryUpdate?(request: JsonValue, update: JsonValue): 'accepted' | 'rejected' | null;
 }>;
 
 export type AgentAcpPromptUsageDefinition = Readonly<{
