@@ -1937,7 +1937,8 @@ export function createDiscussionRepository(options: Readonly<{
             updateThread(discussionId, { ...thread, messages });
         },
         refreshMessages: (discussionId: string, signal?: AbortSignal, refreshedRootId?: string, changedMessageSeqs?: ReadonlySet<number>) =>
-            refreshMessages(discussionId, signal, refreshedRootId, changedMessageSeqs).then(() => undefined),
+            refreshMessages(discussionId, signal, refreshedRootId,
+                changedMessageSeqs ? { seqs: changedMessageSeqs, exactOnly: false } : undefined).then(() => undefined),
         loadOlderMessages,
         create(input: Omit<CreateIntent, 'kind'>, signal?: AbortSignal) { return executeCreate({ kind: 'create', ...input }, signal); },
         post(input: Omit<PostIntent, 'kind'>, signal?: AbortSignal) { return executePost({ kind: 'post', ...input }, signal); },

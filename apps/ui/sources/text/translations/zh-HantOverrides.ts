@@ -7866,6 +7866,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               context_source_unavailable: "主工作階段的上下文無法使用，因此未能啟動新的工作階段。",
               database_transaction_timeout: "伺服器在建立此工作階段時逾時。請嘗試重新啟動工作階段。",
               SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在這台機器上重新載入 Happier，才能開始此步驟",
+              agent_session_fork_unavailable: '無法從此處建立原生工作階段分支。請選擇其他位置或開始新的工作階段。',
+              agent_cli_update_required: '此工作階段需要更新版本的代理程式 CLI。請更新代理程式 CLI 後重試。',
               AGENT_RESUME_PROVIDER_STATE_MISSING: "缺少繼續所需的代理程式原生狀態。請開始新的工作階段以繼續。",
               agent_resume_session_in_use: "此原生工作階段已在另一個程序中開啟。請先在該程序中關閉，再回到這裡繼續。",
               codex_refresh_free_auth_unsupported: "Codex 無法使用你已連結的帳號登入。請在 Codex 設定中檢查，然後重新啟動工作階段。",

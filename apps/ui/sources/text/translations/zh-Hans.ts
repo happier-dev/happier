@@ -9134,6 +9134,8 @@ export const zhHans: TranslationStructure = {
         context_source_unavailable: "主会话的上下文不可用，无法启动新会话。",
         database_transaction_timeout: "服务器在创建此会话时超时。请尝试重新启动会话。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "需要在这台机器上重新加载 Happier，才能开始此步骤",
+        agent_session_fork_unavailable: '无法从此处创建原生会话分支。请选择其他位置或开始新会话。',
+        agent_cli_update_required: '此会话需要更新版本的智能体 CLI。请更新智能体 CLI 后重试。',
         AGENT_RESUME_PROVIDER_STATE_MISSING: "缺少恢复所需的智能体原生状态。请开始新的会话以继续。",
         agent_resume_session_in_use: "此原生会话已在另一个进程中打开。请先在那里关闭，然后回到这里继续。",
         codex_refresh_free_auth_unsupported: "Codex 无法使用你已连接的账户登录。请在 Codex 设置中检查，然后重新启动会话。",

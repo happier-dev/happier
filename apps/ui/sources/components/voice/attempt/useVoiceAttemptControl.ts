@@ -229,7 +229,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const ownsVoiceRuntime = resolveDesktopWindowContext().role === 'primary';
     const router = useRouter();
     const navigateWithFocusReturn = useNavigationFocusReturn();
-    const readAttempt = useShallow(() => {
+    const readAttempt = useShallow((_state: void) => {
         const { hostedLeaseWarningMinutes: _warning, errorEffectAttempted: _effect, agentRuntime: _runtime, ...controls } = getVoiceSessionSnapshot();
         return { ...controls, expectedAttempt: getVoiceSessionPresentedAttemptId() };
     });
@@ -268,7 +268,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const savedSecretReferences = useSavedSecretReferenceResolver({
         scope: hasCredentialSlot ? currentAccountScope : null, includeMaterial: false,
         refs: credentialEntry && secrets ? listVoiceCredentialSavedSecretReferences({ entries: [credentialEntry],
-            settings: { voiceSettingsV1, secrets }, connectedPurposes }) : [],
+            settings: { voiceSettingsV1, secrets: secrets ?? [] }, connectedPurposes }) : [],
     });
     const { executeValue, isCurrent } = useMountedActionExecution(currentAccountScope);
     const commandBridge = useCurrentUiContextCommandBridge();
@@ -352,7 +352,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         // `null` for the global target: a global start binds no surface session by definition.
         startSessionId,
         voiceSettings: canonicalVoice,
-        credentialContext: { settings: { voiceSettingsV1, secrets }, connectedPurposes,
+        credentialContext: { settings: { voiceSettingsV1, secrets: secrets ?? [] }, connectedPurposes,
             resolveSavedSecret: savedSecretReferences.resolve },
     }), [bindingScope, capabilities?.requiresVoiceAgentFeature, capabilities?.allowsGlobalStart,
         voiceAgentFeatureEnabled, runtimePlatform, providerId, providerSettings, providerRegistryRevision,

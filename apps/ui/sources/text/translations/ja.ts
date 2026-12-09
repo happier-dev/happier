@@ -9756,6 +9756,8 @@ localTailscale: {
         context_source_unavailable: "親セッションのコンテキストを利用できなかったため、新しいセッションを開始できませんでした。",
         database_transaction_timeout: "このセッションの作成中にサーバーがタイムアウトしました。もう一度開始してください。",
         SOURCE_RUNTIME_RELOAD_REQUIRED: "このステップを開始するには、このマシンで Happier を再読み込みする必要があります",
+        agent_session_fork_unavailable: 'この位置からネイティブセッションを分岐できませんでした。別の位置を選ぶか、新しいセッションを開始してください。',
+        agent_cli_update_required: 'このセッションにはエージェントの CLI が古すぎます。CLI を更新して、もう一度お試しください。',
         AGENT_RESUME_PROVIDER_STATE_MISSING: "再開に必要なエージェントのネイティブ状態が見つかりません。続けるには新しいセッションを開始してください。",
         agent_resume_session_in_use: "このネイティブセッションは別のプロセスで開いています。そのプロセスで閉じてから、ここで再開してください。",
         codex_refresh_free_auth_unsupported: "Codex が接続済みアカウントでサインインできませんでした。Codex の設定で確認してから、セッションをもう一度開始してください。",

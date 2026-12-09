@@ -421,7 +421,7 @@ it('retains newly received history when an older summary read fails and then rec
         const staleSummary = repository.refreshSummary('discussion-a');
         await summaryStarted.promise;
         head = 2;
-        await repository.refreshMessages('discussion-a');
+        await repository.refreshMessages('discussion-a', undefined, undefined, new Set([2]));
         const received = repository.getSnapshot().threads['discussion-a']!.messages;
         expect(received.map(row => row.seq)).toEqual([1, 2]);
         pendingSummary.resolve(response({ error: 'discussions_unavailable' }, 409));

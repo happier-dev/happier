@@ -10325,6 +10325,8 @@ const enSession = {
       context_source_unavailable: "The new session couldn’t start because the lead session’s context was unavailable.",
       database_transaction_timeout: "The server timed out while creating this session. Try starting it again.",
       SOURCE_RUNTIME_RELOAD_REQUIRED: 'This machine needs a Happier reload before the step can start',
+      agent_session_fork_unavailable: 'The native Session could not fork from this point. Choose another point or start a new Session.',
+      agent_cli_update_required: 'The agent’s CLI is too old for this Session. Update the agent’s CLI and try again.',
       AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
       agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
       codex_refresh_free_auth_unsupported: "Codex couldn’t sign in with your connected account. Check it in Codex settings, then start the session again.",
