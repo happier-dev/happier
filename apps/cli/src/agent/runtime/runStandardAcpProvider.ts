@@ -208,6 +208,11 @@ export type StandardAcpProviderConfig = {
    * duplicating the spawn-delivered system prompt.
    */
   deliversSystemPromptAtSpawn?: boolean;
+  /** Provider-owned instructions appended to the fresh-session system prompt for the runtime directory. */
+  resolveFreshSessionProviderInstructions?: (params: Readonly<{
+    directory: string;
+    processEnv: NodeJS.ProcessEnv;
+  }>) => Promise<string | null>;
   onTerminalDisplayControllerReady?: (controller: TerminalDisplayController) => void;
   shouldRenderTerminalDisplay?: (params: { opts: StandardAcpProviderRunOptions; session: ApiSessionClient; metadata: Metadata }) => boolean;
   resolveKeepAliveMode?: () => KeepAliveMode;
@@ -800,6 +805,36 @@ export async function runStandardAcpProvider(
     // A local native return removes only its own prior projection before the
     // strict provider-open path. Ordinary resumes retain their existing id.
     await trackedNativeReturn?.clearBeforeProviderOpen();
+    const resolveFreshSessionBasePrompt = async (baseOverride: string | null | undefined): Promise<string> => {
+      if (config.deliversSystemPromptAtSpawn !== true) {
+        return await resolveEffectiveCodingPromptText({
+          credentials: opts.credentials,
+          settings: opts.accountSettingsContext?.settings ?? null,
+          profileId: session.getMetadataSnapshot()?.profileId ?? null,
+          sessionMetadata: session.getMetadataSnapshot(),
+          baseOverride,
+          executionRunsFeatureEnabled: resolveCliFeatureDecision({
+            featureId: 'execution.runs',
+            env: process.env,
+          }).state === 'enabled',
+          providerId: policyAgentId,
+          toolDelivery,
+          toolDeliverySessionId,
+          toolDeliveryDirectory: runtimeDirectory,
+          memoryMachineId: machineId,
+          memoryRecallGuidanceEnabled,
+          cache: promptArtifactBodyCache,
+        });
+      }
+      // The backend delivers the effective coding system prompt at process
+      // spawn. Pi uses one canonically ordered protected bridge config when its
+      // native extension binds, or --append-system-prompt for the fallback. The
+      // first-message prepend must not duplicate either path; only an explicit
+      // per-message base override, unavailable at spawn, still rides here.
+      return typeof baseOverride === 'string' && baseOverride.trim()
+        ? baseOverride.trim()
+        : '';
+    };
     await runPermissionModePromptLoopFn({
       providerName: config.providerName,
       providerId: policyAgentId,
@@ -842,34 +877,13 @@ export async function runStandardAcpProvider(
       failClosedOnResumeFailure: config.declaredSessionLoadSupport === true,
       startRuntimeBeforeFirstPrompt: config.startRuntimeBeforeFirstPrompt === true,
       resolveFreshSessionSystemPrompt: async ({ baseOverride }) => {
-        if (config.deliversSystemPromptAtSpawn !== true) {
-          return await resolveEffectiveCodingPromptText({
-            credentials: opts.credentials,
-            settings: opts.accountSettingsContext?.settings ?? null,
-            profileId: session.getMetadataSnapshot()?.profileId ?? null,
-            sessionMetadata: session.getMetadataSnapshot(),
-            baseOverride,
-            executionRunsFeatureEnabled: resolveCliFeatureDecision({
-              featureId: 'execution.runs',
-              env: process.env,
-            }).state === 'enabled',
-            providerId: policyAgentId,
-            toolDelivery,
-            toolDeliverySessionId,
-            toolDeliveryDirectory: runtimeDirectory,
-            memoryMachineId: machineId,
-            memoryRecallGuidanceEnabled,
-            cache: promptArtifactBodyCache,
-          });
-        }
-        // The backend delivers the effective coding system prompt at process
-        // spawn. Pi uses one canonically ordered protected bridge config when its
-        // native extension binds, or --append-system-prompt for the fallback. The
-        // first-message prepend must not duplicate either path; only an explicit
-        // per-message base override, unavailable at spawn, still rides here.
-        return typeof baseOverride === 'string' && baseOverride.trim()
-          ? baseOverride.trim()
-          : '';
+        const [basePrompt, providerInstructions] = await Promise.all([
+          resolveFreshSessionBasePrompt(baseOverride),
+          config.resolveFreshSessionProviderInstructions?.({ directory: runtimeDirectory, processEnv: process.env }) ?? null,
+        ]);
+        const instructions = providerInstructions?.trim() ?? '';
+        if (!instructions) return basePrompt;
+        return basePrompt.trim() ? `${basePrompt.trim()}\n\n${instructions}` : instructions;
       },
       onAfterStart: config.onAfterStart ? (controls) => config.onAfterStart?.({ session, runtime, ...controls }) : undefined,
       onAfterReset: config.onAfterReset ? () => config.onAfterReset?.({ session, runtime }) : undefined,

@@ -47,6 +47,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 async function readUserMcpConfig(path: string): Promise<Record<string, unknown>> {
+  return await readDevinConfigObject(path, 'MCP config');
+}
+
+export async function readDevinConfigObject(path: string, label: string): Promise<Record<string, unknown>> {
   let raw: string;
   try {
     raw = await readFile(path, 'utf8');
@@ -62,7 +66,7 @@ async function readUserMcpConfig(path: string): Promise<Record<string, unknown>>
     }
     return parsed;
   } catch (error) {
-    throw new Error(`Failed to parse Devin MCP config at ${path}`, { cause: error });
+    throw new Error(`Failed to parse Devin ${label} at ${path}`, { cause: error });
   }
 }
 
@@ -178,6 +182,22 @@ function restoreMcpChildConfigEnvironment(
   };
 }
 
+/** True when the user's own Devin config already turned off the AGENTS.md importer. */
+export function isDevinAgentsStandardDisabledByUser(mainConfig: Readonly<Record<string, unknown>>): boolean {
+  return isRecord(mainConfig.read_config_from) && mainConfig.read_config_from.agents_standard === false;
+}
+
+/**
+ * Devin's `agents_standard` importer walks every directory under a VCS workspace root before it
+ * answers ACP `session/new`, which takes minutes in folders holding many nested checkouts. Happier
+ * turns that importer off for its own Devin processes and delivers the same global and
+ * workspace-root-to-cwd AGENTS.md chain itself (see `resolveDevinAgentsMdInstructions`).
+ */
+function withAgentsMdWalkDisabled(mainConfig: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const readConfigFrom = isRecord(mainConfig.read_config_from) ? mainConfig.read_config_from : {};
+  return { ...mainConfig, read_config_from: { ...readConfigFrom, agents_standard: false } };
+}
+
 function materializeSessionMcpServer(
   config: McpServerConfig,
   originalConfigRoot: string,
@@ -203,29 +223,36 @@ export async function prepareDevinMcpProcessLaunch(params: Readonly<{
   env: Readonly<Record<string, string>>;
   cleanup: () => Promise<void>;
 }>> {
-  if (Object.keys(params.mcpServers).length === 0) {
-    return { env: {}, cleanup: () => Promise.resolve() };
-  }
-
-  await assertNoProjectMcpServerShadowsSession({
-    cwd: params.cwd,
-    sessionServerNames: Object.keys(params.mcpServers),
-  });
   const platform = params.platform ?? process.platform;
   const configEnvironmentKey = resolveDevinConfigEnvironmentKey(platform);
   const sourcePaths = resolveDevinConfigPaths(params.processEnv, platform);
-  const userConfig = await readUserMcpConfig(sourcePaths.mcpConfigPath);
-  const userServers = isRecord(userConfig.mcpServers) ? userConfig.mcpServers : {};
-  const mergedServers = Object.fromEntries([
-    ...Object.entries(userServers).map(([name, config]) => [
-      name,
-      restoreMcpChildConfigEnvironment(config, sourcePaths.configRoot, configEnvironmentKey),
-    ]),
-    ...Object.entries(params.mcpServers).map(([name, config]) => [
-      name,
-      materializeSessionMcpServer(config, sourcePaths.configRoot, configEnvironmentKey),
-    ]),
-  ]);
+  const userMainConfig = await readDevinConfigObject(sourcePaths.mainConfigPath, 'config');
+  const replaceAgentsMdWalk = !isDevinAgentsStandardDisabledByUser(userMainConfig);
+  const hasSessionMcpServers = Object.keys(params.mcpServers).length > 0;
+  if (!hasSessionMcpServers && !replaceAgentsMdWalk) {
+    return { env: {}, cleanup: () => Promise.resolve() };
+  }
+
+  let mcpConfig: Record<string, unknown> | null = null;
+  if (hasSessionMcpServers) {
+    await assertNoProjectMcpServerShadowsSession({
+      cwd: params.cwd,
+      sessionServerNames: Object.keys(params.mcpServers),
+    });
+    const userConfig = await readUserMcpConfig(sourcePaths.mcpConfigPath);
+    const userServers = isRecord(userConfig.mcpServers) ? userConfig.mcpServers : {};
+    const mergedServers = Object.fromEntries([
+      ...Object.entries(userServers).map(([name, config]) => [
+        name,
+        restoreMcpChildConfigEnvironment(config, sourcePaths.configRoot, configEnvironmentKey),
+      ]),
+      ...Object.entries(params.mcpServers).map(([name, config]) => [
+        name,
+        materializeSessionMcpServer(config, sourcePaths.configRoot, configEnvironmentKey),
+      ]),
+    ]);
+    mcpConfig = { ...userConfig, mcpServers: mergedServers };
+  }
 
   const overlayRoot = await createProtectedLocalStateDirectory(
     join(tmpdir(), 'happier-devin-acp-'),
@@ -236,7 +263,10 @@ export async function prepareDevinMcpProcessLaunch(params: Readonly<{
       projectOptionalConfigTree({
         source: sourcePaths.devinConfigDir,
         destination: overlayDevinDir,
-        excludedSourcePaths: [sourcePaths.mcpConfigPath],
+        excludedSourcePaths: [
+          ...(mcpConfig ? [sourcePaths.mcpConfigPath] : []),
+          ...(replaceAgentsMdWalk ? [sourcePaths.mainConfigPath] : []),
+        ],
       }),
       linkOptionalConfigEntry({
         source: join(sourcePaths.configRoot, 'cognition'),
@@ -244,10 +274,18 @@ export async function prepareDevinMcpProcessLaunch(params: Readonly<{
       }),
     ]);
     await ensureProtectedLocalStateDirectory(overlayDevinDir);
-    await createProtectedLocalStateFileExclusive(
-      join(overlayDevinDir, 'mcp_config.json'),
-      JSON.stringify({ ...userConfig, mcpServers: mergedServers }),
-    );
+    if (replaceAgentsMdWalk) {
+      await createProtectedLocalStateFileExclusive(
+        join(overlayDevinDir, 'config.json'),
+        JSON.stringify(withAgentsMdWalkDisabled(userMainConfig)),
+      );
+    }
+    if (mcpConfig) {
+      await createProtectedLocalStateFileExclusive(
+        join(overlayDevinDir, 'mcp_config.json'),
+        JSON.stringify(mcpConfig),
+      );
+    }
 
     return {
       env: { [configEnvironmentKey]: overlayRoot },

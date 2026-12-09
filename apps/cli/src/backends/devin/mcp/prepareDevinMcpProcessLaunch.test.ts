@@ -27,11 +27,12 @@ describe('prepareDevinMcpProcessLaunch', () => {
     createAbsolutePathSymlinkMock.mockClear();
   });
 
-  it('leaves the native Devin environment untouched when there are no session MCP servers', async () => {
+  it('leaves the native Devin environment untouched when the user already disabled AGENTS.md importing and there are no session MCP servers', async () => {
     await withTempDir('happier-devin-no-session-mcp-', async (cwd) => {
       const configRoot = join(cwd, 'config');
       await mkdir(join(configRoot, 'devin'), { recursive: true });
       await writeFile(join(configRoot, 'devin', 'mcp_config.json'), '{native-validation-is-not-ours', 'utf8');
+      await writeFile(join(configRoot, 'devin', 'config.json'), '{"read_config_from":{"agents_standard":false}}', 'utf8');
       const prepared = await prepareDevinMcpProcessLaunch({
         cwd,
         processEnv: { XDG_CONFIG_HOME: configRoot },
@@ -40,6 +41,34 @@ describe('prepareDevinMcpProcessLaunch', () => {
 
       expect(prepared.env).toEqual({});
       await prepared.cleanup();
+    });
+  });
+
+  it('replaces Devin\'s blocking workspace AGENTS.md walk with Happier-delivered instructions without session MCP servers', async () => {
+    await withTempDir('happier-devin-agents-walk-', async (cwd) => {
+      const configRoot = join(cwd, 'config');
+      await mkdir(join(configRoot, 'devin'), { recursive: true });
+      await writeFile(join(configRoot, 'devin', 'config.json'), '{"theme":"dark","read_config_from":{"claude":true}}', 'utf8');
+      await writeFile(join(configRoot, 'devin', 'mcp_config.json'), '{native-validation-is-not-ours', 'utf8');
+      const prepared = await prepareDevinMcpProcessLaunch({
+        cwd,
+        processEnv: { XDG_CONFIG_HOME: configRoot },
+        mcpServers: {},
+      });
+
+      try {
+        const overlayDevinDir = join(prepared.env.XDG_CONFIG_HOME, 'devin');
+        expect(JSON.parse(await readFile(join(overlayDevinDir, 'config.json'), 'utf8'))).toEqual({
+          theme: 'dark',
+          read_config_from: { claude: true, agents_standard: false },
+        });
+        expect((await lstat(join(overlayDevinDir, 'config.json'))).isSymbolicLink()).toBe(false);
+        expect((await lstat(join(overlayDevinDir, 'mcp_config.json'))).isSymbolicLink()).toBe(true);
+        expect(JSON.parse(await readFile(join(configRoot, 'devin', 'config.json'), 'utf8')).read_config_from)
+          .toEqual({ claude: true });
+      } finally {
+        await prepared.cleanup();
+      }
     });
   });
 
@@ -94,10 +123,8 @@ describe('prepareDevinMcpProcessLaunch', () => {
 
       try {
         expect(prepared.env.XDG_CONFIG_HOME).not.toBe(userConfigRoot);
-        expect(await readFile(join(prepared.env.XDG_CONFIG_HOME, 'devin', 'config.json'), 'utf8'))
-          .toBe('{"theme":"dark"}');
-        expect((await lstat(join(prepared.env.XDG_CONFIG_HOME, 'devin', 'config.json'))).isSymbolicLink())
-          .toBe(true);
+        expect(JSON.parse(await readFile(join(prepared.env.XDG_CONFIG_HOME, 'devin', 'config.json'), 'utf8')))
+          .toEqual({ theme: 'dark', read_config_from: { agents_standard: false } });
         expect((await lstat(join(prepared.env.XDG_CONFIG_HOME, 'devin', 'skills'))).isSymbolicLink())
           .toBe(true);
         expect((await lstat(join(prepared.env.XDG_CONFIG_HOME, 'cognition'))).isSymbolicLink())
@@ -171,7 +198,7 @@ describe('prepareDevinMcpProcessLaunch', () => {
     await withTempDir('happier-devin-link-failure-', async (root) => {
       const paths = resolveDevinConfigPaths({ HOME: root, XDG_CONFIG_HOME: root });
       await mkdir(paths.devinConfigDir, { recursive: true });
-      await writeFile(paths.mainConfigPath, '{"theme":"dark"}', 'utf8');
+      await writeFile(join(paths.devinConfigDir, 'AGENTS.md'), '# Global rules\n', 'utf8');
       createAbsolutePathSymlinkMock.mockRejectedValueOnce(new Error('link unavailable'));
 
       await expect(prepareDevinMcpProcessLaunch({

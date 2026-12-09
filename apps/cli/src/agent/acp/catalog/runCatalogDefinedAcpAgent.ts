@@ -27,6 +27,7 @@ export async function runCatalogDefinedAcpAgent(
   const backendOptionsResolver = await catalogEntry.getAcpRuntimeBackendOptionsResolver?.();
   const sessionModelAdapter = await catalogEntry.getAcpRuntimeSessionModelAdapter?.();
   const turnHooks = await catalogEntry.getAcpRuntimeTurnHooks?.();
+  const resolveFreshSessionProviderInstructions = await catalogEntry.getAcpRuntimeFreshSessionInstructionsResolver?.();
   await runStandardAcpProvider(opts, {
     flavor: agentId,
     backendDisplayName: displayTitle,
@@ -44,6 +45,7 @@ export async function runCatalogDefinedAcpAgent(
     },
     // Same catalog declaration the ACP protocol owner enforces against the negotiated handshake.
     declaredSessionLoadSupport: getBuiltInAcpConfig(agentId)?.supportsLoadSession === true,
+    ...(resolveFreshSessionProviderInstructions ? { resolveFreshSessionProviderInstructions } : {}),
     createRuntime: ({
       directory,
       machineId,

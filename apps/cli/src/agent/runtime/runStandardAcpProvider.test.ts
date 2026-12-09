@@ -758,6 +758,23 @@ describe('runStandardAcpProvider', () => {
     expect(firstMessagePrompt).toBe('EXPLICIT BASE');
   });
 
+  it('appends provider-owned fresh-session instructions for the runtime directory', async () => {
+    const harness = createHarness();
+    const resolveFreshSessionProviderInstructions = vi.fn(async ({ directory }: { directory: string }) => `PROVIDER RULES ${directory}`);
+    harness.config.resolveFreshSessionProviderInstructions = resolveFreshSessionProviderInstructions;
+    let firstMessagePrompt = '';
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      firstMessagePrompt = await params.resolveFreshSessionSystemPrompt({ baseOverride: 'EXPLICIT BASE' });
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+
+    const directory = resolveFreshSessionProviderInstructions.mock.calls[0]?.[0].directory;
+    expect(directory).toEqual(expect.any(String));
+    expect(firstMessagePrompt.startsWith('EXPLICIT BASE')).toBe(true);
+    expect(firstMessagePrompt.endsWith(`\n\nPROVIDER RULES ${directory}`)).toBe(true);
+  });
+
   it('in-flight steer controller calls steerPrompt with correct receiver', async () => {
     const harness = createHarness();
 

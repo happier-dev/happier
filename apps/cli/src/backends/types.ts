@@ -489,6 +489,11 @@ export type AgentCatalogEntry = Readonly<{
   getAcpRuntimeBackendOptionsResolver?: () => Promise<CatalogAcpRuntimeBackendOptionsResolver>;
   /** Provider-owned projection for ACP model identifiers encoded in config options. */
   getAcpRuntimeSessionModelAdapter?: () => Promise<CatalogAcpRuntimeSessionModelAdapter>;
+  /** Provider-owned instructions appended to the fresh-session system prompt (e.g. Devin's AGENTS.md chain). */
+  getAcpRuntimeFreshSessionInstructionsResolver?: () => Promise<(params: Readonly<{
+    directory: string;
+    processEnv: NodeJS.ProcessEnv;
+  }>) => Promise<string | null>>;
   /** Provider diagnostics delivered as ordinary assistant chunks use the shared turn owner. */
   getAcpRuntimeTurnHooks?: () => Promise<NonNullable<Parameters<typeof createAcpRuntime>[0]['hooks']>>;
   /**
