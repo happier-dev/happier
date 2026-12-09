@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { isRecord } from '@happier-dev/plugin-sdk';
 
+export const KIRO_IO_CONCURRENCY = 16;
 export const KIRO_CHAT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class KiroSourceError extends Error {
   constructor(readonly code: 'source_invalid' | 'unavailable' | 'candidate_not_found', message: string) { super(message); }
 }
 export const digest = (text: string) => createHash('sha256').update(text).digest('base64url');
+
+export type KiroMetadata = Readonly<{ record: Record<string, unknown>; path: string }>;
 
 export async function resolveKiroChatSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv) {
   if (source.kind !== 'kiroChatStore') throw new KiroSourceError('source_invalid', 'Only the Kiro v1 native chat store is supported; ACP V3 history is not characterized.');
@@ -32,11 +36,11 @@ export async function listKiroMetadata(root: string, signal: AbortSignal) {
   } catch { signal.throwIfAborted(); throw new KiroSourceError('unavailable', 'Kiro native history is unavailable.'); }
 }
 
-export async function readKiroMetadata(root: string, id: string, signal: AbortSignal) {
+export async function readKiroMetadata(root: string, id: string, signal: AbortSignal): Promise<KiroMetadata> {
   if (!KIRO_CHAT_UUID.test(id)) throw new KiroSourceError('source_invalid', 'Invalid Kiro native chat identity.');
   const path = join(root, `${id}.json`);
-  await confinedKiroFile(root, path, signal);
-  const text = await readFile(path, { encoding: 'utf8', signal });
+  const physical = await confinedKiroFile(root, path, signal);
+  const text = await readFile(physical, { encoding: 'utf8', signal });
   let record: unknown;
   try { record = JSON.parse(text); } catch { throw new KiroSourceError('source_invalid', 'Unreadable Kiro metadata.'); }
   if (!isRecord(record) || record.session_id !== id || (record.version !== undefined && record.version !== 'v1')
@@ -46,7 +50,11 @@ export async function readKiroMetadata(root: string, id: string, signal: AbortSi
   return { record, path };
 }
 
-export async function confinedKiroFile(root: string, path: string, signal: AbortSignal): Promise<string> {
+export async function confinedKiroFileWithStat(
+  root: string,
+  path: string,
+  signal: AbortSignal,
+): Promise<Readonly<{ physical: string; info: BigIntStats }>> {
   signal.throwIfAborted();
   const physical = await realpath(path).catch((error: unknown) => {
     if (isRecord(error) && error.code === 'ENOENT') return null;
@@ -54,6 +62,13 @@ export async function confinedKiroFile(root: string, path: string, signal: Abort
   });
   signal.throwIfAborted();
   if (!physical) throw new KiroSourceError('candidate_not_found', 'Kiro native chat file is unavailable.');
-  if (dirname(physical) !== root || !(await stat(physical)).isFile()) throw new KiroSourceError('source_invalid', 'Kiro native chat file escapes the admitted store.');
-  return physical;
+  const info = await stat(physical, { bigint: true });
+  if (dirname(physical) !== root || !info.isFile()) {
+    throw new KiroSourceError('source_invalid', 'Kiro native chat file escapes the admitted store.');
+  }
+  return { physical, info };
+}
+
+export async function confinedKiroFile(root: string, path: string, signal: AbortSignal): Promise<string> {
+  return (await confinedKiroFileWithStat(root, path, signal)).physical;
 }

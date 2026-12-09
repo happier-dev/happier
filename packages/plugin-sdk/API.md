@@ -4106,6 +4106,7 @@
 | `./sessions/file-stores` | `SessionFileStoreResolution` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreResolutionInput` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreRootDescriptorV1` | type | daemon |
+| `./sessions/file-stores` | `computeFileAppendWitness` | value | daemon |
 | `./sessions/file-stores` | `createExternalSessionContentSearchControl` | value | daemon |
 | `./sessions/file-stores` | `createExternalSessionUnsupportedTranscriptItem` | value | any |
 | `./sessions/file-stores` | `decodeIndexCursor` | value | daemon |
@@ -4133,6 +4134,7 @@
 | `./sessions/file-stores` | `scanJsonlSessionFile` | value | daemon |
 | `./sessions/file-stores` | `searchExternalSessionContent` | value | daemon |
 | `./sessions/file-stores` | `sessionFileNameMatchesSessionId` | value | daemon |
+| `./sessions/file-stores` | `verifyFileAppendWitness` | value | daemon |
 | `./sessions/subagents` | `ExecutionRunProfileContribution` | type | any |
 | `./sessions/subagents` | `ParticipantMessageV1` | type | any |
 | `./sessions/subagents` | `ParticipantRecipientV1` | type | any |
