@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstat, mkdir, open, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, utimes, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -41,16 +41,40 @@ test('scheduled controller maintenance retires only inactive old evidence and pr
     const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
   };
-  git('init', '--quiet');
+  git('init', '--quiet', '--initial-branch=v0.3');
+  await writeFile(path('.gitignore'), 'build/\n');
+  await writeFile(path('source.txt'), 'landed source\n');
+  git('add', '--', '.gitignore', 'source.txt');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'Fixture basis');
+  const nested = '.project/tmp/mixed-worktrees';
+  await mkdir(path(nested), { recursive: true });
+  for (const tree of ['clean', 'dirty', 'unpublished']) {
+    git('clone', '--quiet', '--no-hardlinks', root, path(nested, tree));
+  }
+  await writeFile(path(nested, 'dirty', 'source.txt'), 'unique local change\n');
+  await writeFile(path(nested, 'unpublished', 'source.txt'), 'unique committed change\n');
+  git('-C', path(nested, 'unpublished'), 'add', '--', 'source.txt');
+  git('-C', path(nested, 'unpublished'), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    'commit', '--quiet', '-m', 'Unpublished change');
+  for (const file of await readdir(path(nested), { recursive: true })) await utimes(path(nested, file), old, old);
   await mkdir(dirname(board), { recursive: true });
   const date = fresh.toISOString().slice(0, 10);
+  const outsideWindow = new Date(Date.now() - 73 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   await writeFile(board, [
     `### ${date} 00:00 UTC — active → Ops (act) — CLAIM — Still running`,
-    `### ${date} 00:01 UTC — Ops → perf-lane (act) — ASK — Profile still running`,
+    `### ${date} 00:01 UTC — perf-lane → mentioned-only (info) — CLAIM — Profile still running`,
+    'Notes mention body-only and terminal-tracking.',
+    `### ${outsideWindow} UTC — stale-sender → Ops (info) — CLAIM — Earlier activity`,
   ].join('\n'));
   const archived = path('.project/plans/2026-10-26-implementation/board-archive', `BOARD-before-${date}.md`);
   await mkdir(dirname(archived), { recursive: true });
-  await writeFile(archived, `### ${yesterday.toISOString().slice(0, 10)} 00:01 UTC — Ops → archived-active (act) — ASK — Still running\n`);
+  await writeFile(archived, `### ${yesterday.toISOString().slice(0, 10)} 00:01 UTC — archived-active → Ops (act) — ASK — Still running\n`);
+  await writeFile(path('.project/plans/2026-10-26-implementation/TRACKING.md'), [
+    '| Lane | Run | Status | Notes |',
+    '|---|---|---|---|',
+    '| open-tracking | run_test | ready for handoff | No recent board post |',
+    '| terminal-tracking | run_test | **SUPERSEDED** | pending follow-up in another lane |',
+  ].join('\n'));
 
   const evidence = {
     '.project/tmp/closed/REPORT.md': 'DONE\n',
@@ -66,6 +90,16 @@ test('scheduled controller maintenance retires only inactive old evidence and pr
     '.project/tmp/active/screenshot.png': 'capture',
     '.project/tmp/archived-active/REPORT.md': 'DONE\n',
     '.project/tmp/archived-active/screenshot.png': 'capture',
+    '.project/tmp/mentioned-only/REPORT.md': 'DONE\n',
+    '.project/tmp/mentioned-only/screenshot.png': 'capture',
+    '.project/tmp/body-only/REPORT.md': 'DONE\n',
+    '.project/tmp/body-only/screenshot.png': 'capture',
+    '.project/tmp/stale-sender/REPORT.md': 'DONE\n',
+    '.project/tmp/stale-sender/screenshot.png': 'capture',
+    '.project/tmp/open-tracking/REPORT.md': 'DONE\n',
+    '.project/tmp/open-tracking/screenshot.png': 'capture',
+    '.project/tmp/terminal-tracking/screenshot.png': 'capture',
+    '.project/tmp/history-lane/screenshot.png': 'capture',
     '.project/tmp/fresh/REPORT.md': 'DONE\n',
     '.project/tmp/fresh/screenshot.png': 'capture',
     '.project/tmp/fresh/recent.json': '{}',
@@ -76,11 +110,24 @@ test('scheduled controller maintenance retires only inactive old evidence and pr
     '.project/tmp/held/screenshot.png': 'capture',
     '.project/tmp/sessions-held/REPORT.md': 'DONE\n',
     '.project/tmp/sessions-held/opaque/turn.jsonl': 'transcript boundary',
+    '.project/tmp/sessions-held/opaque/nearby.png': 'ordinary capture',
+    '.project/tmp/sessions-held/sessions/internal.png': 'session attachment',
+    '.project/tmp/sessions-held/.codex/internal.png': 'agent state',
     '.project/tmp/sessions-held/screenshot.png': 'capture',
+    [`${nested}/clean/build/video.mp4`]: 'landed generated output',
+    [`${nested}/dirty/build/video.mp4`]: 'uncommitted tree output',
+    [`${nested}/unpublished/build/video.mp4`]: 'unpublished tree output',
+    [`${nested}/outside.png`]: 'capture beside worktrees',
     '.project/tmp/worktree-archive-1114/tree/source.tar.zst': 'unaudited archive',
     '.project/tmp/worktree-patches/screenshot.png': 'reserved root',
     '.project/tmp/parked/screenshot.png': 'reserved root',
-    '.project/tmp/p03-perf-areas/P03-LEDGER.md': '- ledger-active | run_test | wip | check\nEvidence: captures/pointed.png\n',
+    '.project/tmp/p03-perf-areas/P03-LEDGER.md': [
+      '## Live lanes',
+      '- ledger-active | run_test | wip | check',
+      '## History (done)',
+      '- history-lane | run_test | DONE | follow-up owed from a different lane',
+      'Evidence: captures/pointed.png',
+    ].join('\n'),
     '.project/tmp/p03-perf-areas/DISK-RECLAIM-OLD.png': 'reclaim list',
     '.project/tmp/p03-perf-areas/captures/pointed.png': 'referenced capture',
     '.project/tmp/p03-perf-areas/captures/other.png': 'expired capture',
@@ -116,6 +163,16 @@ test('scheduled controller maintenance retires only inactive old evidence and pr
   const removed = new Set([
     '.project/tmp/closed/dependencies/node_modules/pkg/output.js',
     '.project/tmp/closed/screenshot.png',
+    '.project/tmp/mentioned-only/screenshot.png',
+    '.project/tmp/body-only/screenshot.png',
+    '.project/tmp/stale-sender/screenshot.png',
+    '.project/tmp/terminal-tracking/screenshot.png',
+    '.project/tmp/history-lane/screenshot.png',
+    '.project/tmp/unknown/screenshot.png',
+    '.project/tmp/sessions-held/opaque/nearby.png',
+    '.project/tmp/sessions-held/screenshot.png',
+    `${nested}/clean/build/video.mp4`,
+    `${nested}/outside.png`,
     '.project/tmp/p03-perf-areas/captures/other.png',
     '.happier/design-lab/closed-design/video.mp4',
     '.happier/qa/closed-qa/trace.zip',

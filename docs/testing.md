@@ -1600,11 +1600,16 @@ path. It records both owners' results in the service log. The user manager needs
 lingering enabled to run after logout.
 On the Linux controller checkout, the same maintenance entry also retires
 disposable lane evidence older than seven days under `.project/tmp`,
-`.happier/design-lab`, and `.happier/qa`. It keeps live, active, and ambiguous
-lane material, tracked files, reports, small summaries, patches, archives of
-unlanded work, P03 ledger references, databases, and agent sessions and
-transcripts. Use `--evidence-only` for the controller inventory and add
-`--apply` to record which eligible paths it removes.
+`.happier/design-lab`, and `.happier/qa`. A lane is active when it posted to the
+board in the last 72 hours or has a current ledger row with a status other
+than Done, Superseded, or Closed. Old evidence with no current owner is
+eligible. Live trees, tracked files, reports, small summaries, patches,
+P03 ledger references, databases, and agent session data and transcripts
+are kept. These file and directory keeps allow neighboring captures in an
+inactive tree to expire. A nested Git worktree is kept if it has changes
+or its HEAD cannot be proven landed on `v0.3`. Use `--evidence-only` for
+the controller inventory and add `--apply` to record which eligible paths
+it removes.
 In current 0.3 development, a cold or incomplete command replica also requires room
 for its measured missing source bytes before creating its root or starting synchronization.
 Before remote dependency bootstrap, a cold Yarn checkout uses a matching admitted
