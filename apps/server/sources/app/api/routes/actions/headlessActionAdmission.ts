@@ -1,4 +1,5 @@
-import { normalizeActionsSettingsV1, resolveActionApprovalRouting } from "@happier-dev/protocol/actions";
+import { normalizeActionsSettingsV1 } from "@happier-dev/protocol/actions/actionSettings";
+import { resolveActionApprovalRouting } from "@happier-dev/protocol/actions/actionApprovalPolicy";
 import { getActionSpec, type ActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import { resolveCredentialActionAdmissionV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import type { ExternalActionServerPrincipalV1 } from "@happier-dev/protocol/actions/externalActionApi";

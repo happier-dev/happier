@@ -7,6 +7,7 @@ import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "@/app/session/access/sessionRecipients";
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
 import {
@@ -267,10 +268,14 @@ export async function readSessionMetadataOwnerAccountModes(
         ]]);
     }
 
-    const accounts = await client.account.findMany({
-        where: { id: { in: distinctAccountIds } },
+    const fetchAccountChunk = (chunk: readonly string[]) => client.account.findMany({
+        where: { id: { in: [...chunk] } },
         select: { id: true, ...sessionMetadataOwnerAccountCurrentnessSelect },
     });
+    const accounts: Awaited<ReturnType<typeof fetchAccountChunk>> = [];
+    for (const chunk of portableQueryChunks({ values: distinctAccountIds, bindingsPerValue: 1 })) {
+        accounts.push(...await fetchAccountChunk(chunk));
+    }
     if (accounts.length !== distinctAccountIds.length) {
         throw new SessionMetadataPrivacyUpgradeRequiredError();
     }

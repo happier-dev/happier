@@ -27,6 +27,11 @@ const snapshotSchema = z.object({ id: z.string().check(z.regex(/^[1-9][0-9]*$/))
   resource_type: z.literal('droplet'), regions: z.array(z.string()), tags: z.nullable(z.array(z.string())) });
 type Snapshot = z.infer<typeof snapshotSchema>;
 type Source = z.infer<typeof dropletSchema>;
+const dropletEnvelopeSchema = z.object({ droplet: dropletSchema });
+const dropletIdEnvelopeSchema = z.object({ droplet: z.object({ id: nativeId }) });
+const snapshotEnvelopeSchema = z.object({ snapshot: snapshotSchema });
+const imageIdEntrySchema = z.object({ id: nativeId });
+const actionEnvelopeSchema = z.object({ action: nativeActionSchema });
 class PreparationError extends Error {
   constructor(readonly code: string, readonly status?: number) { super(code); }
 }
@@ -82,7 +87,7 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
   async function sourceFor(operation: Operation): Promise<Source | null> {
     if (operation.dropletId !== undefined) {
       const result = await http('/droplets/' + operation.dropletId, 'GET', undefined, true);
-      return result.status === 404 ? null : checkSource(parse(z.object({ droplet: dropletSchema }), result.body).droplet, operation);
+      return result.status === 404 ? null : checkSource(parse(dropletEnvelopeSchema, result.body).droplet, operation);
     }
     const recovered = await transport.recoverTaggedDroplet(operation.operationTag, dropletSchema);
     if (recovered.kind === 'unavailable') throw unavailable(recovered);
@@ -94,12 +99,12 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
   }
   async function snapshotFor(snapshotId: string) {
     const result = await http('/snapshots/' + encodeURIComponent(snapshotId), 'GET', undefined, true);
-    return result.status === 404 ? null : parse(z.object({ snapshot: snapshotSchema }), result.body).snapshot;
+    return result.status === 404 ? null : parse(snapshotEnvelopeSchema, result.body).snapshot;
   }
   async function locate(operation: Operation) {
     const source = await sourceFor(operation);
     const ids = operation.snapshotId ? [operation.snapshotId] : source ? source.snapshot_ids.map(String)
-      : (await collection('/images?tag_name=' + encodeURIComponent(operation.operationTag), 'images', z.object({ id: nativeId }))).map(image => String(image.id));
+      : (await collection('/images?tag_name=' + encodeURIComponent(operation.operationTag), 'images', imageIdEntrySchema)).map(image => String(image.id));
     const fetched = new Array<Snapshot | null>(ids.length).fill(null);
     let nextIndex = 0;
     let firstError: unknown;
@@ -182,7 +187,7 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
         region: launch.regionSlug, size: launch.sizeSlug, image: launch.imageId, ipv6: launch.publicNetworking.ipv6,
         tags: [operation.operationTag], user_data: cloudInit, with_droplet_agent: false });
       allocated = true;
-      operation = { ...operation, dropletId: parse(z.object({ droplet: z.object({ id: nativeId }) }), created.body).droplet.id };
+      operation = { ...operation, dropletId: parse(dropletIdEnvelopeSchema, created.body).droplet.id };
       let source = await sourceFor(operation);
       while (source && source.status !== 'off') {
         if (source.status !== 'new' && source.status !== 'active') throw new PreparationError('digitalocean_preparation_source_state_unsupported');
@@ -192,7 +197,7 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
         source = await sourceFor(operation);
       }
       if (!source) throw new PreparationError('digitalocean_preparation_source_absent');
-      let action = parse(z.object({ action: nativeActionSchema }), (await http('/droplets/' + source.id + '/actions', 'POST',
+      let action = parse(actionEnvelopeSchema, (await http('/droplets/' + source.id + '/actions', 'POST',
         { type: 'snapshot', name: operation.operationTag })).body).action;
       const actionId = action.id;
       while (true) {
@@ -200,7 +205,7 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
         if (action.status === 'errored') throw new PreparationError('digitalocean_preparation_snapshot_failed');
         if (action.status === 'completed') break;
         await options.waitForObservation();
-        action = parse(z.object({ action: nativeActionSchema }), (await http('/actions/' + actionId)).body).action;
+        action = parse(actionEnvelopeSchema, (await http('/actions/' + actionId)).body).action;
       }
       while (true) {
         const found = await locate(operation); operation = found.operation;

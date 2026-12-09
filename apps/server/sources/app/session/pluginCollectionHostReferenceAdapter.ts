@@ -10,6 +10,7 @@ import {
 } from "@/app/session/access/sessionAccess";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 const AVAILABLE = Object.freeze({ status: "available" as const });
 const TOMBSTONE = Object.freeze({ status: "tombstone" as const });
@@ -80,11 +81,16 @@ export async function resolveSessionHostReferencesForAuthenticationInTx(input: R
         else unresolved.push(id);
     }
     if (unresolved.length === 0) return result;
-    const changes = await input.tx.accountChange.findMany({
-        where: { accountId: input.accountId, kind: "session", entityId: { in: unresolved } },
-        select: { entityId: true, sessionId: true },
-    });
-    const tombstones = new Set(changes.filter(change => change.sessionId === null).map(change => change.entityId));
+    const tombstones = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: unresolved, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const changes = await input.tx.accountChange.findMany({
+            where: { accountId: input.accountId, kind: "session", entityId: { in: [...chunk] } },
+            select: { entityId: true, sessionId: true },
+        });
+        for (const change of changes) {
+            if (change.sessionId === null) tombstones.add(change.entityId);
+        }
+    }
     for (const id of unresolved) result.set(id, tombstones.has(id) ? TOMBSTONE : UNAVAILABLE);
     return result;
 }

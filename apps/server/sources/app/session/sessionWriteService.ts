@@ -72,7 +72,7 @@ import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/ses
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, SessionOwnerMetadataEnvelopeV1Schema, SessionSharedMetadataV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentExpectationV1, type SessionOwnerMetadataEnvelopeV1, type SessionMetadataOwnerMigrationPatchV1, type SessionMetadataOwnerPatchV1, type SessionMetadataInactiveModelIntentOwnerPatchV1, type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionUserActionRequiredOccurrenceV1Schema, type SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { validateSessionOwnerDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol';
+import { validateSessionOwnerDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { projectSessionDisplayForRecipient } from './metadata/sessionMetadataRecipientProjection';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { isDeepStrictEqual } from "node:util";
@@ -4314,20 +4314,12 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                         : null
             : null;
         if (lifecycleEvent !== null && !params.archiveWaitingTurn) {
-            const reason = lastRuntimeIssue?.failureCause?.failureReason;
-            const source = lastRuntimeIssue?.source;
-            const providerLimited = lifecycleEvent === "parentTurnFailed" && (
-                source === "usage_limit" || source === "auth_error" ||
-                reason === "usage_limit" || reason === "rate_limit" ||
-                reason === "auth_expired" || reason === "authentication_required"
-            );
             const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
                 tx,
                 accountId: writeAuthority.accountId,
                 presetPoolSelections: params.presetPoolSelections,
                 sourceSession: { ...session, id: sessionId }, recipientAccountIds: access.recipientAccountIds,
                 sourceTurnFacts: parseStoredSessionTurnFacts(appliedTurn),
-                providerLimited,
                 occurrence: {
                     v: 1,
                     kind: "sessionLifecycle",

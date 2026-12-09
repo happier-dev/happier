@@ -1,6 +1,7 @@
 import { projectSessionFollowFactsV1, type SessionFollowFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 /** Shared projection for batched list reads and singular Follow facts. Malformed stored choices stay quiet. */
 export function projectSessionFollowFacts(row: Readonly<{
@@ -61,15 +62,17 @@ export async function listActivelyFollowingAccountIdsBySessionInTx(
     const unique = [...new Set(params.sessionIds)];
     const bySessionId = new Map<string, string[]>();
     if (unique.length === 0) return bySessionId;
-    const rows = await tx.accountSessionFollow.findMany({
-        where: { sessionId: { in: unique }, OR: ACTIVE_FOLLOW_WHERE },
-        select: { sessionId: true, accountId: true },
-    });
-    for (const row of rows) {
-        if (!row.sessionId) continue;
-        const list = bySessionId.get(row.sessionId);
-        if (list) list.push(row.accountId);
-        else bySessionId.set(row.sessionId, [row.accountId]);
+    for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.accountSessionFollow.findMany({
+            where: { sessionId: { in: [...chunk] }, OR: ACTIVE_FOLLOW_WHERE },
+            select: { sessionId: true, accountId: true },
+        });
+        for (const row of rows) {
+            if (!row.sessionId) continue;
+            const list = bySessionId.get(row.sessionId);
+            if (list) list.push(row.accountId);
+            else bySessionId.set(row.sessionId, [row.accountId]);
+        }
     }
     return bySessionId;
 }
@@ -119,10 +122,14 @@ export async function resolveSessionFollowFactsForAccountsInTx(
     tx: Pick<Tx, "accountSessionFollow">,
     params: Readonly<{ accountIds: readonly string[]; sessionId: string }>,
 ): Promise<ReadonlyMap<string, SessionFollowFactsV1>> {
-    const rows = params.accountIds.length === 0 ? [] : await tx.accountSessionFollow.findMany({
-        where: { sessionId: params.sessionId, accountId: { in: [...params.accountIds] } },
-        select: { accountId: true, following: true, followPolicy: true, notifyOnce: true, hasPersistentFollow: true },
-    });
-    const byAccountId = new Map(rows.map((row) => [row.accountId, projectSessionFollowFacts(row)]));
+    const distinctAccountIds = [...new Set(params.accountIds)];
+    const byAccountId = new Map<string, SessionFollowFactsV1>();
+    for (const chunk of portableQueryChunks({ values: distinctAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.accountSessionFollow.findMany({
+            where: { sessionId: params.sessionId, accountId: { in: [...chunk] } },
+            select: { accountId: true, following: true, followPolicy: true, notifyOnce: true, hasPersistentFollow: true },
+        });
+        for (const row of rows) byAccountId.set(row.accountId, projectSessionFollowFacts(row));
+    }
     return new Map(params.accountIds.map((accountId) => [accountId, byAccountId.get(accountId) ?? projectSessionFollowFacts(null)]));
 }

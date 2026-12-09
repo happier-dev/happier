@@ -111,15 +111,19 @@ export function createCrabboxPreparation(context: PluginInvocationContext) {
         if (retained.kind !== 'absent') return retained;
         directory = await createHappierTempDir({ purpose: 'happier-crabbox-prepare' });
         directory = await canonicalizePath(directory);
-        const copies: string[] = [];
-        for (const file of input.cli.files) {
-          const target = await canonicalizePath(join(directory, file.path));
-          if (target === directory || !isCanonicalAbsolutePathInsideRoot(directory, target) || file.path.includes('\\'))
+        const rootDirectory = directory;
+        const staged = await Promise.all(input.cli.files.map(async (file) => ({
+          file,
+          target: await canonicalizePath(join(rootDirectory, file.path)),
+        })));
+        for (const { file, target } of staged) {
+          if (target === rootDirectory || !isCanonicalAbsolutePathInsideRoot(rootDirectory, target) || file.path.includes('\\'))
             return { kind: 'refused' as const, code: 'invalid_request' };
-          await mkdir(dirname(target), { recursive: true });
-          await writeFile(target, Buffer.from(file.contentsBase64, 'base64'));
-          copies.push('COPY ' + JSON.stringify([file.path, '/tmp/happier-build/' + file.path]));
         }
+        const parentDirs = new Set(staged.map(({ target }) => dirname(target)));
+        await Promise.all([...parentDirs].map((parent) => mkdir(parent, { recursive: true })));
+        await Promise.all(staged.map(({ file, target }) => writeFile(target, Buffer.from(file.contentsBase64, 'base64'))));
+        const copies = staged.map(({ file }) => 'COPY ' + JSON.stringify([file.path, '/tmp/happier-build/' + file.path]));
         const command = ['sh', '-c', 'set -e\nmkdir -p /tmp/happier-build\n'
           + buildMachineProvisionerPreparationInstallScript({ cli: input.cli, stageDirectory: '/tmp/happier-build',
             readableRoot: '/opt/happier', setupScript: input.setupScript })

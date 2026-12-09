@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from "@happier-dev/protocol";
+import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from "@happier-dev/protocol/sessions/organization/constants";
 
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { readAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";

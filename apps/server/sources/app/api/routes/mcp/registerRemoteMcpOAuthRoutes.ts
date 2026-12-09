@@ -3,7 +3,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 
-import { API_TOKEN_FULL_GRANT_V1, PrivateLabelStoredV1Schema, type PrivateLabelStoredV1 } from "@happier-dev/protocol";
+import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { PrivateLabelStoredV1Schema, type PrivateLabelStoredV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
 import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 
 import type { Fastify } from "@/app/api/types";

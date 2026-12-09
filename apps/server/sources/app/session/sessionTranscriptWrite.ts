@@ -32,6 +32,7 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, type AccountDisplayProfileRow } from "@
 
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import { inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import {
     allocateSessionTranscriptSequenceInTx,
@@ -884,10 +885,14 @@ export async function writeHistoricalSessionMessageBatchInTx(
     }
 
     const orderedItems = [...itemByLocalId.values()];
-    const existing = await tx.sessionMessage.findMany({
-        where: { sessionId: params.sessionId, localId: { in: orderedItems.map(({ item }) => item.localId) } },
+    const fetchExistingChunk = async (chunk: readonly string[]) => decodeStoredSessionMessages(await tx.sessionMessage.findMany({
+        where: { sessionId: params.sessionId, localId: { in: [...chunk] } },
         select: { ...SESSION_TRANSCRIPT_WRITE_SELECT, surfaceItemReference: true, rowRevision: true, toolOutputExpiredAfterDays: true },
-    }).then(row => decodeStoredSessionMessages(row));
+    }));
+    const existing: Awaited<ReturnType<typeof fetchExistingChunk>> = [];
+    for (const chunk of portableQueryChunks({ values: orderedItems.map(({ item }) => item.localId), bindingsPerValue: 1, fixedBindings: 1 })) {
+        existing.push(...await fetchExistingChunk(chunk));
+    }
     const existingByLocalId = new Map(
         existing.flatMap((message) => message.localId ? [[message.localId, message] as const] : []),
     );
@@ -898,10 +903,14 @@ export async function writeHistoricalSessionMessageBatchInTx(
             && (stored.content.t === 'encrypted' || readSessionToolOutputBindingV1(stored.content.v).status === 'absent')
             ? [stored.id] : [];
     });
-    const inlineRowIds = new Set(legacyCandidates.length > 0 ? (await tx.sessionMessage.findMany({
-        where: { sessionId: params.sessionId, id: { in: legacyCandidates }, toolOutputBytes: null },
-        select: { id: true },
-    })).map(row => row.id) : []);
+    const inlineRowIds = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: legacyCandidates, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const chunkRows = await tx.sessionMessage.findMany({
+            where: { sessionId: params.sessionId, id: { in: [...chunk] }, toolOutputBytes: null },
+            select: { id: true },
+        });
+        for (const row of chunkRows) inlineRowIds.add(row.id);
+    }
     for (const { item } of orderedItems) {
         const stored = existingByLocalId.get(item.localId);
         const matchesLegacyContent = stored !== undefined && inlineRowIds.has(stored.id)

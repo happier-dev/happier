@@ -1,6 +1,7 @@
 import { SESSION_FOLDER_MAX_DEPTH } from '@happier-dev/protocol/sessions/folders/folderSettings';
 
 import type { SessionOrganizationTx } from "./types";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 export interface ActiveSessionOrganizationFolderRef {
     readonly id: string;
@@ -21,17 +22,22 @@ export async function findActiveSessionOrganizationFoldersById(params: Readonly<
     const folderIds = Array.from(new Set(params.folderIds.filter((folderId) => folderId.length > 0)));
     if (folderIds.length === 0) return [];
 
-    return await params.tx.sessionOrganizationFolder.findMany({
-        where: {
-            accountId: params.accountId,
-            id: { in: folderIds },
-            archivedAt: null,
-        },
-        select: {
-            id: true,
-            folderKey: true,
-        },
-    });
+    const results: ActiveSessionOrganizationFolderRef[] = [];
+    for (const chunk of portableQueryChunks({ values: folderIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await params.tx.sessionOrganizationFolder.findMany({
+            where: {
+                accountId: params.accountId,
+                id: { in: [...chunk] },
+                archivedAt: null,
+            },
+            select: {
+                id: true,
+                folderKey: true,
+            },
+        });
+        results.push(...rows);
+    }
+    return results;
 }
 
 export async function resolveActiveSessionOrganizationFolderById(params: Readonly<{

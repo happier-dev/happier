@@ -4,6 +4,7 @@ import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machin
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 import { isHostedMachineProvider } from '@/app/workers/hostedMachineProvisionerTargets';
 
@@ -209,10 +210,19 @@ export async function settleHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
 /** Release Account-erasure holds only after the recorded resource is absent. */
 export async function settleErasedHostedSandboxLeasesInTx(tx: Tx, accountId: string, endedAt: Date): Promise<boolean> {
     const leases = await tx.hostedSandboxLease.findMany({ where: { accountId, status: { in: [...activeStatuses, 'hibernated'] } } });
+    if (leases.length === 0) return true;
+    const distinctMachineIds = [...new Set(leases.map(lease => lease.managedMachineId))];
+    const machinesById = new Map<string, Readonly<{ custodianAccountId: string; allocation: string }>>();
+    for (const chunk of portableQueryChunks({ values: distinctMachineIds, bindingsPerValue: 1 })) {
+        const machines = await tx.managedMachine.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, custodianAccountId: true, allocation: true },
+        });
+        for (const machine of machines) machinesById.set(machine.id, machine);
+    }
     let pending = false;
     for (const lease of leases) {
-        const machine = await tx.managedMachine.findUnique({ where: { id: lease.managedMachineId },
-            select: { custodianAccountId: true, allocation: true } });
+        const machine = machinesById.get(lease.managedMachineId) ?? null;
         const absent = machine?.custodianAccountId === accountId && machine.allocation === 'confirmed-absent';
         const neverStarted = !machine && lease.status === 'reserved' && !lease.providerResourceId && lease.resource === null;
         if (!absent && !neverStarted) {

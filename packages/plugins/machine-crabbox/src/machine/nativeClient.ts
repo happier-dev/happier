@@ -43,6 +43,16 @@ const CoordinatorLeaseSchema = z.object({
     releaseDeletesServer: z.optional(z.boolean()),
 });
 type CoordinatorLease = z.infer<typeof CoordinatorLeaseSchema>;
+const CheckpointUseClaimResponseSchema = z.object({
+    claim: z.string(),
+    checkpoint: z.object({
+        id: z.string(),
+        provider: z.string(),
+        image: z.object({ id: z.string(), kind: z.string() }),
+    }),
+});
+const ConflictErrorResponseSchema = z.object({ error: z.string() });
+const CoordinatorLeaseEnvelopeSchema = z.object({ lease: CoordinatorLeaseSchema });
 
 function timestamp(value: string | undefined): number | undefined {
     if (!value) return undefined;
@@ -118,8 +128,7 @@ export class CrabboxCoordinatorClient {
                 }
                 const response = await this.send(resource, 'POST', `/v1/checkpoints/${encodeURIComponent(checkpointID)}/use`, { action: 'begin' }, signal);
                 if (!response?.ok) throw new CrabboxNativeError(readMachineProvisionerCredentialRefusal(response?.status) ?? 'native_transport_unknown');
-                const claim = z.object({ claim: z.string(), checkpoint: z.object({ id: z.string(), provider: z.string(),
-                    image: z.object({ id: z.string(), kind: z.string() }) }) }).safeParse(await response.json());
+                const claim = CheckpointUseClaimResponseSchema.safeParse(await response.json());
                 if (!claim.success || !claim.data.claim || claim.data.checkpoint.id !== checkpointID
                     || claim.data.checkpoint.provider !== launch.backendId || claim.data.checkpoint.image.id !== launch.nativeImageId
                     || claim.data.checkpoint.image.kind !== (launch.backendId === 'aws' ? 'aws-ami' : 'gcp-machine-image'))
@@ -210,7 +219,7 @@ export class CrabboxCoordinatorClient {
         if (missingOkay && response.status === 404) return null;
         if (!response.ok) {
             if (method === 'PUT' && response.status === 409) {
-                const rejection = z.object({ error: z.string() }).safeParse(await response.json().catch(() => undefined));
+                const rejection = ConflictErrorResponseSchema.safeParse(await response.json().catch(() => undefined));
                 if (rejection.success && rejection.data.error === 'fixed_lease_terminal') throw new CrabboxNativeError('native_lease_ended', { localCause: 'native_lease_ended' });
             }
             throw new CrabboxNativeError(readMachineProvisionerCredentialRefusal(response.status) ?? 'native_transport_unknown', {
@@ -219,7 +228,7 @@ export class CrabboxCoordinatorClient {
         }
         let decoded: unknown;
         try { decoded = await response.json(); } catch { throw new CrabboxNativeError('native_response_invalid'); }
-        const result = z.object({ lease: CoordinatorLeaseSchema }).safeParse(decoded);
+        const result = CoordinatorLeaseEnvelopeSchema.safeParse(decoded);
         if (!result.success) throw new CrabboxNativeError('native_response_invalid');
         const lease = result.data.lease;
         if (lease.id !== resource.leaseId || lease.provider !== resource.backendId || lease.org !== resource.namespace) throw new CrabboxNativeError('native_identity_mismatch');

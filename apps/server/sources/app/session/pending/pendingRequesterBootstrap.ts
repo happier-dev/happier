@@ -6,6 +6,7 @@ import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryp
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 
 /** Only the admitted installation can recover opaque birth custody, then acknowledge its local persistence. */
@@ -38,11 +39,18 @@ export async function accessPendingRequesterBootstrap(input: Readonly<{
             row.session.accountId === input.custodianAccountId && row.bootstrap.success
             && row.bootstrap.data.kind === 'own_content_root_v1' && row.bootstrap.data.installationId === input.installationId
                 ? [row.sessionId] : []) : [];
-        const ownSessionKeys = ownSessionIds.length > 0 && await readOwnSessionContentRootTargetInTx(tx, {
+        const distinctOwnSessionIds = [...new Set(ownSessionIds)];
+        const ownSessionKeys: Array<Readonly<{ sessionId: string; encryptedDataKey: Uint8Array }>> = [];
+        if (distinctOwnSessionIds.length > 0 && await readOwnSessionContentRootTargetInTx(tx, {
             accountId: input.custodianAccountId, machineId: input.machineId, installationId: input.installationId,
-        }) === 'ready' ? await tx.sessionDataKeyEnvelope.findMany({ where: {
-            sessionId: { in: ownSessionIds }, recipientAccountId: input.custodianAccountId,
-        }, select: { sessionId: true, encryptedDataKey: true } }) : [];
+        }) === 'ready') {
+            for (const chunk of portableQueryChunks({ values: distinctOwnSessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                const rowsChunk = await tx.sessionDataKeyEnvelope.findMany({ where: {
+                    sessionId: { in: [...chunk] }, recipientAccountId: input.custodianAccountId,
+                }, select: { sessionId: true, encryptedDataKey: true } });
+                ownSessionKeys.push(...rowsChunk);
+            }
+        }
         const ownSelfSessions = new Set(ownSessionKeys.filter(row =>
             readEncryptedDataKeyEnvelopeV1Tag(row.encryptedDataKey) === ENCRYPTED_DATA_KEY_SELF_TAG).map(row => row.sessionId));
         for (const row of startupRows) {

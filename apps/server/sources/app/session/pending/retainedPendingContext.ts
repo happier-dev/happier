@@ -2,6 +2,7 @@ import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPub
 import { isSessionInputTargetCurrentForPublisherInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 
 export function readPendingFollowWakeCoalescingSource(inputAdmissionReceipt: unknown): string | undefined {
@@ -20,14 +21,21 @@ export async function readInheritedQuietPendingContextInTx(
     sessionId: string,
     localIds: readonly string[],
 ): Promise<string[]> {
-    if (localIds.length === 0) return [];
-    const claimed = await tx.sessionPendingMessage.findMany({
-        where: { sessionId, localId: { in: [...localIds] }, status: 'queued', deliveryState: 'delivering', targetExecutionRunId: null },
-        select: { localId: true, inputAdmissionReceipt: true, autonomousExchangeCause: true },
-    });
-    return claimed.filter(row => isQuietPendingContext(
-        readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt), row.autonomousExchangeCause,
-    )).map(row => row.localId);
+    const distinctLocalIds = [...new Set(localIds)];
+    if (distinctLocalIds.length === 0) return [];
+    const matched: string[] = [];
+    for (const chunk of portableQueryChunks({ values: distinctLocalIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const claimed = await tx.sessionPendingMessage.findMany({
+            where: { sessionId, localId: { in: [...chunk] }, status: 'queued', deliveryState: 'delivering', targetExecutionRunId: null },
+            select: { localId: true, inputAdmissionReceipt: true, autonomousExchangeCause: true },
+        });
+        for (const row of claimed) {
+            if (isQuietPendingContext(readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt), row.autonomousExchangeCause)) {
+                matched.push(row.localId);
+            }
+        }
+    }
+    return matched;
 }
 
 /** Claimed information may stay queued while a natural input omits it from context. */
