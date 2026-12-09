@@ -1,10 +1,8 @@
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import * as registryUiBehavior from '@/agents/registry/registryUiBehavior';
 import { createSessionFixture } from '../fixtures/sessionFixtures';
 import { createAccountEncryptionModeModuleMock } from './accountEncryptionMode';
-import { createRegistryUiBehaviorModuleMock } from './registryUiBehavior';
 import type { ExpoRouterParams } from './router';
 import { createTokenStorageModuleMock } from './tokenStorage';
 
@@ -146,7 +144,19 @@ describe('UI testkit mock factories', () => {
         const restoreNative = installOptionalNativeModuleForTests('ExpoWidgets', fixtureModule);
         expect(requireNativeModule('ExpoWidgets')).toBe(fixtureModule);
         restoreNative();
-        const { createWidget, createLiveActivity } = await import('expo-widgets');
+        const { createRequire } = await import('node:module');
+        const { evaluateInstalledExpoModule } = await import('../runtime/installedExpoPathSerializer');
+        const require = createRequire(import.meta.url);
+        // The default SDK bridge is a web no-op. Exercise its real Widget
+        // wrapper against the iOS native port this contract describes.
+        const nativeWidgetsSdk = {
+            ...await import('expo-widgets'),
+            ...await evaluateInstalledExpoModule(require.resolve('expo-widgets/build/Widgets.js'), {
+                'react-native': { Platform: { OS: 'ios' } },
+                './ExpoWidgets': requireNativeModule('ExpoWidgets'),
+            }),
+        };
+        const { createWidget, createLiveActivity } = nativeWidgetsSdk;
         const widget = createWidget<{ title: string }>('boundary-widget', () => React.createElement('View'));
         const date = new Date(1_234);
         widget.updateTimeline([{ date, props: { title: 'captured' } }]);
@@ -155,7 +165,7 @@ describe('UI testkit mock factories', () => {
         const { createExpoWidgetsModuleMock } = await import('./expoWidgets');
         const updateSnapshot = vi.fn();
         const widgets = await createExpoWidgetsModuleMock({
-            importOriginal: () => import('expo-widgets'),
+            importOriginal: async () => nativeWidgetsSdk,
             widgets: { 'recorded-widget': { updateSnapshot } },
             addUserInteractionListener: () => ({ remove() {} }),
         });
@@ -322,20 +332,6 @@ describe('UI testkit mock factories', () => {
         expect(moduleMock.TokenStorage.getCredentials).toBeTypeOf('function');
         expect(moduleMock.TokenStorage.accountDirectoryAuthCredentials.get).toBeTypeOf('function');
         expect(moduleMock.subscribeHomeCredentialMutations(listener)).toBeTypeOf('function');
-    });
-
-    it('creates a complete registry UI behavior module mock with caller overrides', () => {
-        const supportsEditableSessionGoals = vi.fn(() => true);
-
-        const moduleMock = createRegistryUiBehaviorModuleMock({
-            supportsEditableSessionGoals,
-        });
-
-        expect(Object.keys(moduleMock).sort()).toEqual(Object.keys(registryUiBehavior).sort());
-        expect(moduleMock.isAttachedSessionTerminalAvailableForSession).toBeTypeOf('function');
-        expect(moduleMock.isAttachedSessionTerminalAvailableForSession(createSessionFixture())).toBe(false);
-        expect(moduleMock.supportsEditableSessionGoals).toBeTypeOf('function');
-        expect(moduleMock.supportsEditableSessionGoals).toBe(supportsEditableSessionGoals);
     });
 
     it('creates a ToolSectionView mock that preserves sibling exports', async () => {
