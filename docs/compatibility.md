@@ -1,5 +1,10 @@
 # Compatibility and version skew
 
+## Capture endpoint requests (unreleased 0.3)
+
+The closed Capture Trace-list input accepts an optional `endpoint` with the existing service, method and route key. The selected collector filters before paging; omission keeps the existing all-requests list. This selector is not safely ignorable: matching 0.3 SDK, collector and UI readers load together under the unpublished direct cut. Earlier development readers reject it rather than show unrelated requests. Source admission, stored capture formats and wire epoch V1 are unchanged. The inspected `../0.2` basis `6b38678be9e0c65582054006fde3a65144d63ee2` has no Capture operand module.
+
+
 ## Growth crawl history (unreleased 0.3)
 
 The authenticated Home site crawl endpoint runs `seo_crawl` through the existing

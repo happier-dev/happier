@@ -23,6 +23,7 @@ import { useTelemetryCaptureLogFilters } from '@/components/projects/deployments
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import {
   TelemetryMenu,
   TelemetryRequestDetail,
@@ -33,6 +34,7 @@ import {
   TelemetryCaptureTransportContext,
   createTelemetryCaptureReads,
   createTelemetryCaptureTransport,
+  useTelemetryCaptureEndpointSelection,
   telemetryCaptureFailureCode,
   telemetryCaptureFailure,
   type TelemetryCaptureReads,
@@ -155,14 +157,15 @@ export function LocalServiceCaptureView(
     status?.kind === 'ready' ? status.status.enabled !== false : null;
   // The trace the person opened beside Traces; the first one is shown until they pick (`CaptureTraces` detail).
   const [openTraceId, setOpenTraceId] = React.useState<string | null>(null);
+  const { endpoint, filters: endpointFilter, open: openEndpoint, close: closeEndpoint } = useTelemetryCaptureEndpointSelection(reads, view === 'endpoints');
   const logFilters = useTelemetryCaptureLogFilters(reads);
   const { state, more, refresh } = useTelemetryCaptureList(
     lifetime,
     reads,
     active && enabled !== null,
-    view,
+    endpoint ? 'traces' : view,
     WINDOW_MS[windowId],
-    view === 'logs' ? logFilters.selection : undefined,
+    view === 'logs' ? logFilters.selection : endpointFilter,
   );
   const retry = React.useCallback(() => {
     setAttempt(value => value + 1);
@@ -297,7 +300,7 @@ export function LocalServiceCaptureView(
   // request (lab dbCapture-tracep), nor to a capture that did not answer.
   const [detailIsPage, setDetailIsPage] = React.useState(false);
   const windowShown = enabled !== null && bodyKind !== 'unavailable' && bodyKind !== 'off'
-    && !(view === 'traces' && detailIsPage);
+    && !((view === 'traces' || endpoint) && detailIsPage);
   const windowBar = (
     <View style={styles.bar}>
       <Text
@@ -402,6 +405,7 @@ export function LocalServiceCaptureView(
         items={data.items}
         loading={state.reading}
         locale={locale}
+        onOpen={endpoint => { openEndpoint(endpoint); setOpenTraceId(null); }}
         more={
           data.nextCursor ? { onPress: more, busy: state.loadingMore } : null
         }
@@ -506,6 +510,9 @@ export function LocalServiceCaptureView(
           />
         ) : null}
         {windowShown ? windowBar : null}
+        {endpoint && !detailIsPage ? <TextLinkButton testID="telemetry.capture.endpoint.back"
+          label={t('deploymentTelemetry.tabs.endpoints')} tone="quiet" size="meta"
+          onPress={() => { closeEndpoint(); setOpenTraceId(null); }} /> : null}
         {view === 'logs' && bodyKind === 'list' ? <SelectionListFilterChips placement="inline"
           filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
       </View>

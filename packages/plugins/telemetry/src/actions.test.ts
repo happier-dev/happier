@@ -157,6 +157,38 @@ describe('capture Action producer bindings', () => {
         } finally { fixture.close(); }
     });
 
+    it.each(['api', ''])('pages only requests for the selected endpoint through the public Trace-list Action (%s)', async serviceName => {
+        const fixture = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(fixture.db);
+            const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const source = { kind: 'worktree' as const, ...project, workspaceId: 'workspace' };
+            const endpoint = { serviceName, method: 'GET', route: '/items' };
+            const request = { worktree: 'selected', kind: 'span' as const, source: 'otlp' as const,
+                spanKind: 2, serviceName: endpoint.serviceName || null, endpointMethod: endpoint.method, endpointRoute: endpoint.route };
+            await runtime.store.write([
+                { ...request, id: 'matching-new', at: 5 }, { ...request, id: 'matching-old', at: 1 },
+                { ...request, id: 'other-route', at: 6, endpointRoute: '/other' },
+                { ...request, id: 'other-method', at: 7, endpointMethod: 'POST' },
+                { ...request, id: 'other-service', at: 8, serviceName: 'web' },
+                { ...request, id: 'other-source', at: 9, worktree: 'other' },
+            ]);
+            const plugin = definePlugin({ id: database.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, version: '0.0.0', displayName: 'Capture control',
+                actions: createCaptureActions(createCaptureSelectedSourceReaders({ source, partition: 'selected', runtime })),
+            });
+            const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+            try {
+                const action = databaseActionLocalIdV1(database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1);
+                const first = database.DatabaseCaptureTracesListResultV1Schema.parse(await host.invokeAction(action, { source, endpoint, page: { limit: 1 } }));
+                expect(first).toMatchObject({ ok: true, items: [{ id: 'matching-new' }] });
+                if (!first.ok) throw new Error('Expected the endpoint requests');
+                expect(first.items).toHaveLength(1);
+                const next = await host.invokeAction(action, { source, endpoint, page: { limit: 1, before: first.nextCursor } });
+                expect(next).toMatchObject({ ok: true, items: [{ id: 'matching-old' }] });
+            } finally { await host.dispose(); }
+        } finally { fixture.close(); }
+    });
+
     it('registers canonical public Actions over the real SQLite reader and excludes demanded bodies from summaries', async () => {
         const fixture = createCaptureSqliteFixture();
         try {

@@ -88,6 +88,7 @@ export function CaptureEndpoints(
     loading: boolean;
     locale: string;
     actions?: readonly CaptureEndpointAction[];
+    onOpen?: (endpoint: DatabaseCaptureEndpointV1) => void;
     more?: CapturePageMore | null;
   }>,
 ) {
@@ -200,6 +201,7 @@ export function CaptureEndpoints(
       empty={text('plugins.telemetry.capture.noRequests', 'Waiting for the first request')}
       {...(actions && actions.length > 0 ? { useRowActions } : {})}
       more={props.more ?? null}
+      onOpen={props.onOpen ? view => props.onOpen?.(view.endpoint) : undefined}
     />
   );
 }

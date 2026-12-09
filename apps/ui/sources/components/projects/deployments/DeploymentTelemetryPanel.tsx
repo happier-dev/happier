@@ -72,6 +72,7 @@ import {
   TelemetryCaptureTransportContext,
   createHostedAnalyticsReads,
   createTelemetryCaptureReads,
+  useTelemetryCaptureEndpointSelection,
   createTelemetryCaptureTransport,
   readTelemetryCaptureListSnapshot,
   readTelemetryCaptureStatusSnapshot,
@@ -472,12 +473,13 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   const chosenTab = selection && selection.entry === props.initialTelemetryTab ? selection.tab : props.initialTelemetryTab ?? 'endpoints';
   // A capability turned off in settings takes its view with it; the tab falls back to Endpoints.
   const tab = tabIds.includes(chosenTab) ? chosenTab : 'endpoints';
+  const { endpoint, filters: endpointFilter, open: openEndpoint, close: closeEndpoint } = useTelemetryCaptureEndpointSelection(reads, tab === 'endpoints');
   const [windowId, setWindowId] = React.useState<WindowId>('day');
   const [llmFilter, setLlmFilter] = React.useState<Readonly<{
     reads: TelemetryCaptureReads;
     selection: TelemetryAppLlmCallSelection;
   }> | null>(null);
-  const onSelectTab = React.useCallback((id: TelemetryTab) => { setSelection({ entry: props.initialTelemetryTab, tab: id }); setOpenTrace(null); }, [props.initialTelemetryTab]);
+  const onSelectTab = React.useCallback((id: TelemetryTab) => { setSelection({ entry: props.initialTelemetryTab, tab: id }); setOpenTrace(null); closeEndpoint(); }, [props.initialTelemetryTab, closeEndpoint]);
   const onSelectWindow = React.useCallback((id: WindowId) => { setWindowId(id); setOpenTrace(null); }, []);
   const collectorStatus = useMachineServiceResource({
     accountLifetime: lifetime,
@@ -511,7 +513,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   const captureTab = isCaptureTab(tab) ? tab : null;
   const logFilters = useTelemetryCaptureLogFilters(reads);
   const { state, more, discardOlder, refresh } = useTelemetryCaptureList(lifetime, reads, active && !trace && captureTab !== null,
-    captureTab ?? 'endpoints', WINDOW_MS[windowId], captureTab === 'logs' ? logFilters.selection : undefined);
+    endpoint ? 'traces' : captureTab ?? 'endpoints', WINDOW_MS[windowId], captureTab === 'logs' ? logFilters.selection : endpointFilter);
   const retry = React.useCallback(() => {
     void refreshStatus?.();
     void refresh?.();
@@ -640,6 +642,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       reads={reads} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} />
   ) : data?.list === 'endpoints' ? (
     <CaptureEndpoints items={data.items} loading={state.reading} locale={locale}
+      onOpen={endpoint => { openEndpoint(endpoint); setOpenTraceId(null); }}
       actions={endpointActions}
       more={data.nextCursor ? { onPress: more, busy: state.loadingMore } : null} />
   ) : data?.list === 'traces' ? (
@@ -734,6 +737,9 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       />
       {captureTab === 'logs' ? <SelectionListFilterChips placement="inline"
         filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
+      {endpoint ? <TextLinkButton testID="telemetry.capture.endpoint.back"
+        label={t('deploymentTelemetry.tabs.endpoints')} tone="quiet" size="meta"
+        onPress={() => { closeEndpoint(); setOpenTraceId(null); }} /> : null}
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
       <CoreCollectionScope>{body}</CoreCollectionScope>

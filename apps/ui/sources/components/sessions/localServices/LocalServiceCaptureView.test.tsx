@@ -168,6 +168,43 @@ describe('LocalServiceCaptureView', () => {
       alert.mockRestore();
     }
   });
+  it('opens an endpoint’s matching requests and their existing Trace detail', async () => {
+    const endpoint = { serviceName: 'api', method: 'GET', route: '/invoices/:id', requestCount: 1, errorCount: 0,
+      errorRate: 0, totalDurationMs: 40, databaseTimeMs: 0 };
+    const request = { id: 'matching', worktree: 'checkout-main', kind: 'span', source: 'otlp', at: Date.now(),
+      traceId: 'matching-trace', spanId: 'matching', spanKind: 2, serviceName: 'api', endpointMethod: 'GET', endpointRoute: endpoint.route };
+    const { invoke, calls } = machine(call => {
+      if (call.actionId.endsWith('/capture/status')) return { ok: true, source, coverage, enabled: true };
+      if (call.actionId.endsWith('/capture/endpoints/list')) return { ok: true, source, items: [endpoint] };
+      if (call.actionId.endsWith('/capture/trace/get')) return { ok: true, source, traceId: request.traceId,
+        summaries: [request], repeatedQueries: [], slowChildSpans: [], logCorrelations: [] };
+      return { ok: true, source, items: [request] };
+    });
+    const screen = await renderScreen(view(invoke));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.endpoint.GET /invoices/:id');
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.trace.matching')).not.toBeNull();
+      expect(calls.find(call => call.actionId.endsWith('/capture/traces/list'))?.input).toMatchObject({
+        source, endpoint: { serviceName: 'api', method: 'GET', route: '/invoices/:id' },
+      });
+      await reportCollectionLayout(screen, 'telemetry.capture.traces', { width: 358, height: 800 });
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.trace.matching');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
+      expect(calls.find(call => call.actionId.endsWith('/capture/trace/get'))?.input).toMatchObject({ source, traceId: request.traceId });
+      const backToTraces = screen.findAll(node => node.props.accessibilityLabel === 'Traces' && typeof node.props.onPress === 'function').at(-1);
+      expect(backToTraces).toBeDefined();
+      await act(async () => { backToTraces!.props.onPress(); });
+      await settle();
+      await screen.pressByTestIdAsync('telemetry.capture.endpoint.back');
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.GET /invoices/:id')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('filters Logs through the capture Action and keeps those filters on older pages', async () => {
     const logs = [
       { id: 'api-error', worktree: 'checkout-main', kind: 'log', source: 'otlp', at: 300, serviceName: 'api', severityNumber: 17, bodyPrefix: 'api failed', bodyPrefixTruncated: false },

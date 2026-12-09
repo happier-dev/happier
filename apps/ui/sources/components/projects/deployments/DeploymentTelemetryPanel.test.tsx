@@ -256,6 +256,25 @@ const answers = (call: Call, admittedSource: DatabaseCaptureSourceV1 = source) =
 };
 
 describe('Environment Telemetry tabs', () => {
+  it('opens an Environment endpoint’s requests in the existing Trace drill-in', async () => {
+    const { invoke, calls } = collector(answers);
+    const screen = await mount(invoke);
+    try {
+      await screen.pressByTestIdAsync('telemetry.capture.endpoint.POST /checkout');
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.trace.req-1')).not.toBeNull();
+      expect(calls.find(call => call.actionId.endsWith('/capture/traces/list'))).toMatchObject({
+        collectorMachineId: 'collector', input: { source, endpoint: { serviceName: checkout.serviceName, method: checkout.method, route: checkout.route } },
+      });
+      await screen.pressByTestIdAsync('telemetry.capture.trace.req-1');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
+      await screen.pressByTestIdAsync('telemetry.capture.endpoint.back');
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('filters Environment Logs by service and severity at the selected collector', async () => {
     const logs = [
       { id: 'api-error', worktree: 'environment:production', kind: 'log', source: 'otlp', at: Date.now(), serviceName: 'api', severityNumber: 17, bodyPrefix: 'api failed', bodyPrefixTruncated: false },

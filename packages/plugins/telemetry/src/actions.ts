@@ -241,6 +241,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         },
         async listCapturedTraces(input: database.DatabaseCaptureTracesListInputV1) {
             return readSummaryPage({ ...input.page, since: input.since, until: input.until, worktree: selected.partition, kind: 'span',
+                endpoint: input.endpoint,
                 ...(input.appLlmCalls ? { appLlmCalls: input.appLlmCalls } : { spanKind: 2 }) });
         },
         async getCapturedTrace(input: database.DatabaseCaptureTraceGetInputV1): Promise<database.DatabaseCaptureTraceGetResultV1> {

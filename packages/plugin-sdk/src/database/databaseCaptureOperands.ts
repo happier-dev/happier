@@ -24,16 +24,17 @@ export const databaseCaptureSelectedPage = {
     ...databaseCaptureSourceInput, page: DatabaseCapturePageV1Schema, since: z.optional(time), until: z.optional(time),
 };
 const { serviceName, serviceVersion } = DatabaseCaptureCostsReadInputV1Schema.shape;
+export const DatabaseCaptureEndpointCursorV1Schema = z.strictObject({ serviceName: z.string(), method: id, route: id });
 export const DatabaseCaptureTracesListInputV1Schema = z.strictObject({
     ...databaseCaptureSelectedPage,
     appLlmCalls: z.optional(z.strictObject({ serviceName, serviceVersion })),
+    endpoint: z.optional(DatabaseCaptureEndpointCursorV1Schema),
 });
 export const DatabaseCaptureTraceGetInputV1Schema = z.strictObject({
     ...databaseCaptureSourceInput, ...databaseCaptureQueryScope,
     evidence: z.optional(z.literal('application')),
     traceId: id, page: z.strictObject({ limit: DatabaseCapturePageV1Schema.shape.limit }),
 });
-export const DatabaseCaptureEndpointCursorV1Schema = z.strictObject({ serviceName: z.string(), method: id, route: id });
 export const DatabaseCaptureEndpointsListInputV1Schema = z.strictObject({
     ...databaseCaptureSourceInput,
     page: z.strictObject({ limit: DatabaseCapturePageV1Schema.shape.limit, before: z.optional(DatabaseCaptureEndpointCursorV1Schema) }),

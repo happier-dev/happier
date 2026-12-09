@@ -204,6 +204,10 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   if (input.traceId) { predicates.push('traceId = ?'); params.push(input.traceId); }
   if (input.spanKind !== undefined) { predicates.push('spanKind = ?'); params.push(input.spanKind); }
   if (input.serviceName !== undefined) { predicates.push('serviceName = ?'); params.push(input.serviceName); }
+  if (input.endpoint) {
+   predicates.push("COALESCE(serviceName,'') = ? AND endpointMethod = ? AND endpointRoute = ?");
+   params.push(input.endpoint.serviceName, input.endpoint.method, input.endpoint.route);
+  }
   if (input.serviceVersion !== undefined) { predicates.push('serviceVersion = ?'); params.push(input.serviceVersion); }
   if (input.endpoints !== undefined) {
    predicates.push(`(endpointMethod, endpointRoute) IN (
@@ -824,6 +828,7 @@ export type CaptureExceptionGroupsInput = Readonly<{ worktree: string; limit: nu
  after?: Readonly<{ lastAt: number; fingerprint: string }> }>;
 export type CaptureExceptionOccurrencesInput = Readonly<{ worktree: string; fingerprint: string; limit: number; before?: Readonly<{ at: number; id: string }> }>;
 export type CaptureListInput = Readonly<{worktree: string; databaseMember?: DatabaseWorktreeTargetV1; applicationEvidenceOnly?: boolean; appLlmCalls?: DatabaseCaptureTracesListInputV1['appLlmCalls']; kind?: CaptureSummary['kind'] | 'databaseActivity'; traceId?: string; spanKind?: number; serviceName?: string; serviceVersion?: string;
+ endpoint?: CaptureEndpointCursor;
  excludeServiceNames?: ReadonlySet<string | undefined>;
  endpoints?: readonly Readonly<{ method: string; route: string }>[];
  severityNumber?: number; since?: number; until?: number; limit: number; before?: Readonly<{at:number; id:string}>}>;

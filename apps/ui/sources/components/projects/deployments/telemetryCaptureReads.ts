@@ -215,6 +215,20 @@ export type TelemetryCaptureListFilters = TelemetryCaptureLogSelection & Readonl
   appLlmCalls?: TelemetryAppLlmCallSelection;
   endpoint?: DatabaseCaptureEndpointCursorV1;
 }>;
+
+/** Both capture surfaces navigate an endpoint through the same selected Trace-list operand. */
+export function useTelemetryCaptureEndpointSelection(reads: TelemetryCaptureReads | null, active: boolean) {
+  const [selected, setSelected] = React.useState<Readonly<{
+    reads: TelemetryCaptureReads | null; endpoint: DatabaseCaptureEndpointCursorV1;
+  }> | null>(null);
+  const endpoint = active && selected?.reads === reads ? selected.endpoint : null;
+  const filters = React.useMemo(() => endpoint ? { endpoint } : undefined, [endpoint]);
+  const open = React.useCallback(({ serviceName, method, route }: DatabaseCaptureEndpointV1) => {
+    setSelected({ reads, endpoint: { serviceName, method, route } });
+  }, [reads]);
+  const close = React.useCallback(() => setSelected(null), []);
+  return { endpoint, filters, open, close };
+}
 export type TelemetryMetricsSelection = Readonly<{ serviceName?: string; serviceVersion?: string }>;
 export type TelemetryCapturePage<Item, Cursor> = Readonly<{
   items: readonly Item[];
