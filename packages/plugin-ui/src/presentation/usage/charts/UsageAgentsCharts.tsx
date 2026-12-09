@@ -335,26 +335,64 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
   const { weeks, coverage } = props.model;
   const { totalColumn, formatTotal } = props.labels.values;
   const showTotals = props.model.width === 'amount' && totalColumn !== undefined && formatTotal !== undefined;
-  const shareOf = (week: UsageRiverModel['weeks'][number], id: string | null) => week.shares === null
-    ? null : week.shares.find(entry => entry.agentId === id)?.share ?? (coverage ? null : 0);
+  const agentsById = new Map<string, UsageChartAgent>();
+  for (let i = 0; i < props.agents.length; i += 1) {
+    const agent = props.agents[i]!;
+    if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
+  }
+  const shortNameFast = (id: string | null) => id === null ? props.labels.unknownAgent : agentsById.get(id)?.shortName ?? agentsById.get(id)?.name ?? id;
+  const fullNameFast = (id: string | null) => id === null ? props.labels.unknownAgent : agentsById.get(id)?.name ?? id;
   const qualify = (value: string) => coverage ? `${value} · ${coverage.short}` : value;
   const weight = (week: UsageRiverModel['weeks'][number]) => props.model.width === 'share' ? 1 : week.total ?? 0;
   const height = width !== null && width < 480 ? 150 : 190;
+  // Index per-week shares and accumulate member weights in one O(W * M) pass before sorting.
+  const weekShareMaps: (Map<string | null, number> | null)[] = new Array(weeks.length);
+  const weekWeights: number[] = new Array(weeks.length);
+  const positiveMembers = new Set<string | null>();
+  const weightedTotals = new Map<string | null, number>();
+  for (let w = 0; w < weeks.length; w += 1) {
+    const week = weeks[w]!;
+    const weekWeight = weight(week);
+    weekWeights[w] = weekWeight;
+    const rawShares = week.shares;
+    if (rawShares === null) {
+      weekShareMaps[w] = null;
+      continue;
+    }
+    const shareMap = new Map<string | null, number>();
+    for (let s = 0; s < rawShares.length; s += 1) {
+      const entry = rawShares[s]!;
+      if (!shareMap.has(entry.agentId)) {
+        shareMap.set(entry.agentId, entry.share);
+        if (entry.share > 0) {
+          positiveMembers.add(entry.agentId);
+          weightedTotals.set(entry.agentId, (weightedTotals.get(entry.agentId) ?? 0) + entry.share * weekWeight);
+        }
+      }
+    }
+    weekShareMaps[w] = shareMap;
+  }
+  const shareAt = (weekIndex: number, id: string | null): number | null => {
+    const shareMap = weekShareMaps[weekIndex];
+    if (shareMap === null || shareMap === undefined) return null;
+    const found = shareMap.get(id);
+    return found !== undefined ? found : (coverage ? null : 0);
+  };
   // Every member with a share, the unattributed one included (it is part of the composition, never dropped).
-  const members: (string | null)[] = [...props.agents.map((agent) => agent.id), ...(weeks.some((week) => (shareOf(week, null) ?? 0) > 0) ? [null] : [])];
-  const order = members.filter((id) => weeks.some((week) => (shareOf(week, id) ?? 0) > 0))
-    .sort((a, b) => weeks.reduce((sum, week) => sum + (shareOf(week, a) ?? 0) * weight(week), 0) - weeks.reduce((sum, week) => sum + (shareOf(week, b) ?? 0) * weight(week), 0));
+  const members: (string | null)[] = [...props.agents.map((agent) => agent.id), ...(positiveMembers.has(null) ? [null] : [])];
+  const order = members.filter((id) => positiveMembers.has(id))
+    .sort((a, b) => (weightedTotals.get(a) ?? 0) - (weightedTotals.get(b) ?? 0));
   const weekLabels = weeks.map(week => week.partial ? props.labels.partialWeek(week.start, week.end) : props.labels.week(week.start));
-  const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? props.theme.colors.mutedText;
+  const colour = (id: string | null) => (id === null ? undefined : agentsById.get(id))?.color ?? props.theme.colors.mutedText;
   const drawing = width !== null && weeks.length >= 2 ? (() => {
-        const max = Math.max(...weeks.map(weight)) || 1;
+        const max = Math.max(...weekWeights) || 1;
         const inset = 4;
         const mid = (height - 20) / 2, half = mid - 6, x = (index: number) => inset + (index / (weeks.length - 1)) * (width - 2 * inset);
-        let floor = weeks.map((week) => -(weight(week) / max) * half);
+        let floor = weekWeights.map((w) => -(w / max) * half);
         const bands = order.map((id) => {
           const low = floor.slice();
-          const shares = weeks.map(week => shareOf(week, id));
-          const high = weeks.map((week, index) => low[index]! + ((shares[index] ?? 0) * weight(week) / max) * half * 2);
+          const shares = weekShareMaps.map((_, weekIndex) => shareAt(weekIndex, id));
+          const high = weekWeights.map((w, index) => low[index]! + ((shares[index] ?? 0) * w / max) * half * 2);
           floor = high;
           const segments: string[] = [];
           const segmentBounds: Array<{ first: number; last: number; left: number; right: number } | undefined> = [];
@@ -405,7 +443,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
               band,
               // A band is named by agent and share (lab u3ens-A); the cohort qualifier and its reasons stay in the tooltip and
               // Values, one press away, never on the drawing or chained under it (design clarity 1203 #22, #23).
-              text: props.labels.inline(shortName(props.agents, band.id, props.labels.unknownAgent), share, weekLabels[index]!),
+              text: props.labels.inline(shortNameFast(band.id), share, weekLabels[index]!),
             });
             const place = (index: number, labels: readonly ReturnType<typeof label>[]) => {
               // Measure each centred label against the visible part of its own band and the card inset.
@@ -526,7 +564,7 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
             }
             if (pointerY < mid - high || pointerY > mid - low) continue;
             return { key: `${band.id}-${index}`, testID: props.testID ? `${props.testID}.week.${index}.${band.id}` : undefined,
-              datum: { keyboard: false, label: `${props.label} · ${fullName(props.agents, band.id, props.labels.unknownAgent)} · ${weekLabels[index]}`,
+              datum: { keyboard: false, label: `${props.label} · ${fullNameFast(band.id)} · ${weekLabels[index]}`,
                 value: qualify(exactPercent(share)), subtitle: showTotals && weeks[index]!.total !== null ? `${totalColumn}: ${formatTotal(weeks[index]!.total!)}` : undefined,
                 color: colour(band.id) }, bounds: { x: left, y: 0, width: right - left, height } };
           }
@@ -555,15 +593,15 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
     {/* When no band has room for its name, the shared key names every colour under the plot. */}
     {/* How the shares are counted is said when the values open (82E). */}
     <UsageChartValues lead={drawing?.unnamed ? <UsageChartKey theme={props.theme} testID={`${props.testID}.key`} items={order.slice().reverse().map((id) => ({
-      id: id ?? 'unknown', label: shortName(props.agents, id, props.labels.unknownAgent),
+      id: id ?? 'unknown', label: shortNameFast(id),
       swatch: { kind: 'dot' as const, color: colour(id) } }))} /> : null} reading={caption || undefined} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       hasRows={weeks.length > 0}
       table={() => ({ columns: [{ label: props.labels.values.weekColumn }, ...(showTotals ? [{ label: totalColumn }] : []),
-        ...order.slice().reverse().map((id) => ({ label: shortName(props.agents, id, props.labels.unknownAgent), priority: 'secondary' as const }))],
+        ...order.slice().reverse().map((id) => ({ label: shortNameFast(id), priority: 'secondary' as const }))],
         rows: weeks.map((week, index) => [weekLabels[index]!, ...(showTotals ? [week.total === null ? unknown
           : formatHappierDataValueWithPrecision(formatHappierDataValue(week.total), formatTotal(week.total))] : []),
         ...order.slice().reverse().map((id) => {
-          const share = shareOf(week, id);
+          const share = shareAt(index, id);
           return share === null ? unknown : qualify(formatHappierDataValueWithPrecision(exactPercent(share), props.labels.values.percent(share)));
         })] as const) })} />
   </UsageChartColumn>;

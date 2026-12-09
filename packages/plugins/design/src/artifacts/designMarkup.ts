@@ -50,11 +50,16 @@ export function isDesignCssProperty(property: string): boolean {
     return cssProperties.has(property) || isCustomProperty(property);
 }
 
+const CSS_VALUE_CACHE_MAX = 512;
+const complexCssValueCache = new Map<string, boolean>();
+
 export function isDesignCssValue(value: string): boolean {
     // Reject CSS escapes and comments so the token parser and browser see the same function names.
     if (/[\\<>{};@\u0000]/u.test(value) || value.includes('/*')) return false;
     // Without functions or quoted strings, no CSS function allowlist or unclosed token checks can fail.
     if (!value.includes('(') && !value.includes('"') && !value.includes("'")) return true;
+    const cached = complexCssValueCache.get(value);
+    if (cached !== undefined) return cached;
     let safe = true;
     valueParser(value).walk(token => {
         if ('unclosed' in token && token.unclosed) safe = false;
@@ -71,6 +76,11 @@ export function isDesignCssValue(value: string): boolean {
         }
         return safe;
     });
+    if (complexCssValueCache.size >= CSS_VALUE_CACHE_MAX) {
+        const oldest = complexCssValueCache.keys().next().value;
+        if (oldest !== undefined) complexCssValueCache.delete(oldest);
+    }
+    complexCssValueCache.set(value, safe);
     return safe;
 }
 
@@ -96,7 +106,60 @@ export function parseDesignStylesheet(source: string, report?: (line: number, me
     }
 }
 
+const FAST_CSS_DISALLOWED_SYNTAX = /[\u0000\\{}@"'<>]/u;
+const FAST_CSS_PROP_PATTERN = /^[a-zA-Z_-][a-zA-Z0-9_-]*$/u;
+const FAST_CSS_IMPORTANT_PATTERN = /^(.*?)\s*!\s*important$/iu;
+
+type FastDeclarationsOutcome =
+    | Readonly<{ kind: 'parsed'; styles: DesignStylesV1; hasImportant: boolean; hasUppercaseProp: boolean }>
+    | Readonly<{ kind: 'invalid' }>
+    | Readonly<{ kind: 'fallback' }>;
+
+function tryParseDesignCssDeclarationsFast(source: string): FastDeclarationsOutcome {
+    const length = source.length;
+    if (length === 0) return { kind: 'parsed', styles: {}, hasImportant: false, hasUppercaseProp: false };
+    if (source.includes('/*') || FAST_CSS_DISALLOWED_SYNTAX.test(source)) {
+        return { kind: 'fallback' };
+    }
+    const styles: DesignStylesV1 = {};
+    let hasImportant = false;
+    let hasUppercaseProp = false;
+    let cursor = 0;
+    while (cursor < length) {
+        let semi = source.indexOf(';', cursor);
+        if (semi === -1) semi = length;
+        const segment = source.slice(cursor, semi).trim();
+        cursor = semi + 1;
+        if (segment.length === 0) continue;
+        const colon = segment.indexOf(':');
+        if (colon === -1) return { kind: 'fallback' };
+        const rawProp = segment.slice(0, colon).trim();
+        if (!FAST_CSS_PROP_PATTERN.test(rawProp)) return { kind: 'fallback' };
+        let name: string;
+        if (rawProp.startsWith('--')) {
+            name = rawProp;
+        } else {
+            name = rawProp.toLowerCase();
+            if (name !== rawProp) hasUppercaseProp = true;
+        }
+        if (!isDesignCssProperty(name)) return { kind: 'invalid' };
+        let rawValue = segment.slice(colon + 1).trim();
+        if (rawValue.includes('!')) {
+            const importantMatch = FAST_CSS_IMPORTANT_PATTERN.exec(rawValue);
+            if (!importantMatch) return { kind: 'fallback' };
+            rawValue = `${importantMatch[1]!.trim()} !important`;
+            hasImportant = true;
+        }
+        if (!isDesignCssValue(rawValue)) return { kind: 'invalid' };
+        styles[name] = rawValue;
+    }
+    return { kind: 'parsed', styles, hasImportant, hasUppercaseProp };
+}
+
 export function parseDesignCssDeclarations(source: string): DesignStylesV1 | undefined {
+    const fast = tryParseDesignCssDeclarationsFast(source);
+    if (fast.kind === 'parsed') return fast.styles;
+    if (fast.kind === 'invalid') return undefined;
     const stylesheet = parseDesignStylesheet(source);
     if (!stylesheet || stylesheet.nodes.some(node => node.type !== 'decl' && node.type !== 'comment')) return undefined;
     const entries: [string, string][] = [];
@@ -324,16 +387,30 @@ export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe
                 const attributes: Record<string, string> = { ...metadata?.attributes };
                 const styles: DesignStylesV1 = {};
                 if (node.attribs.style) {
-                    if (options?.rejectUnsafe && !parseDesignCssDeclarations(node.attribs.style)) refuse();
-                    if (repo) {
-                        const declarations = parseDesignCssDeclarations(node.attribs.style);
-                        if (declarations) Object.assign(styles, declarations);
-                        else report(node, 'Unsupported inline styles.');
+                    const fast = tryParseDesignCssDeclarationsFast(node.attribs.style);
+                    if (fast.kind === 'parsed' && (repo || (!fast.hasImportant && !fast.hasUppercaseProp))) {
+                        Object.assign(styles, fast.styles);
                     } else {
-                        const rules = sanitizeDesignCss(`x {${node.attribs.style}}`);
-                        rules?.walkDecls(declaration => {
-                            if (declaration.parent === rules.first) styles[declaration.prop] = declaration.value;
-                        });
+                        let parsedForReject: DesignStylesV1 | undefined;
+                        if (options?.rejectUnsafe) {
+                            parsedForReject = fast.kind === 'parsed'
+                                ? fast.styles
+                                : fast.kind === 'invalid'
+                                    ? undefined
+                                    : parseDesignCssDeclarations(node.attribs.style);
+                            if (!parsedForReject) refuse();
+                        }
+                        if (repo) {
+                            const declarations = parsedForReject
+                                ?? (fast.kind === 'invalid' ? undefined : parseDesignCssDeclarations(node.attribs.style));
+                            if (declarations) Object.assign(styles, declarations);
+                            else report(node, 'Unsupported inline styles.');
+                        } else {
+                            const rules = sanitizeDesignCss(`x {${node.attribs.style}}`);
+                            rules?.walkDecls(declaration => {
+                                if (declaration.parent === rules.first) styles[declaration.prop] = declaration.value;
+                            });
+                        }
                     }
                 }
                 let assetId: string | undefined;

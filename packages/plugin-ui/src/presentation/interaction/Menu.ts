@@ -346,12 +346,37 @@ export function useHappierMenuInteraction<Item extends HappierMenuInteractionIte
   const itemIndexByIdRef = useRef(input.itemIndexById);
   itemIndexByIdRef.current = input.itemIndexById;
   const typeaheadRef = useRef<{ value: string; timer: ReturnType<typeof setTimeout> | null }>({ value: '', timer: null });
-  const typeahead = useMemo(() => {
+  const typeaheadCacheRef = useRef<{
+    items: readonly Item[];
+    itemIndexById: ReadonlyMap<string, number> | undefined;
+    getItemLabel: (item: Item) => string | undefined;
+    data: Readonly<{
+      items: readonly HappierMenuItemDescriptor[];
+      prefixIndex?: readonly Readonly<{ label: string; itemIndex: number }>[];
+    }>;
+  } | null>(null);
+  const readTypeahead = useCallback(() => {
+    const cached = typeaheadCacheRef.current;
+    if (
+      cached !== null
+      && cached.items === input.items
+      && cached.itemIndexById === input.itemIndexById
+      && cached.getItemLabel === input.getItemLabel
+    ) {
+      return cached.data;
+    }
     const items = input.items.map((item) => ({ id: item.id, disabled: item.disabled, label: input.getItemLabel(item) }));
     const prefixIndex = input.itemIndexById ? items.flatMap((item, itemIndex) => !item.disabled && item.label
       ? [{ label: item.label.toLocaleLowerCase(), itemIndex }] : [])
       .sort((a, b) => a.label < b.label ? -1 : a.label > b.label ? 1 : a.itemIndex - b.itemIndex) : undefined;
-    return { items, prefixIndex };
+    const data = { items, prefixIndex };
+    typeaheadCacheRef.current = {
+      items: input.items,
+      itemIndexById: input.itemIndexById,
+      getItemLabel: input.getItemLabel,
+      data,
+    };
+    return data;
   }, [input.getItemLabel, input.itemIndexById, input.items]);
 
   const clearTypeahead = useCallback(() => {
@@ -448,6 +473,7 @@ export function useHappierMenuInteraction<Item extends HappierMenuInteractionIte
         if (input.enableTypeahead === false) return false;
         if (typeaheadRef.current.timer) clearTimeout(typeaheadRef.current.timer);
         typeaheadRef.current.value += action.value.toLocaleLowerCase();
+        const typeahead = readTypeahead();
         selectFromKeyboard(resolveHappierMenuTypeahead({
           items: typeahead.items,
           prefixIndex: typeahead.prefixIndex,
@@ -463,7 +489,7 @@ export function useHappierMenuInteraction<Item extends HappierMenuInteractionIte
       case 'none':
         return false;
     }
-  }, [input, selectFromKeyboard, selectedIndex, typeahead]);
+  }, [input, readTypeahead, selectFromKeyboard, selectedIndex]);
 
   return {
     selectedIndex,
@@ -532,15 +558,39 @@ export function resolveHappierMenuSelection(input: Readonly<{
   direction: -1 | 1;
   wrap: boolean;
 }>): number {
-  const enabled = input.items.flatMap((item, index) => item.disabled ? [] : [index]);
-  if (enabled.length === 0) return -1;
-  const current = enabled.indexOf(input.selectedIndex);
-  if (current < 0) return input.direction > 0 ? enabled[0]! : enabled.at(-1)!;
-  const raw = current + input.direction;
-  const next = input.wrap
-    ? (raw + enabled.length) % enabled.length
-    : Math.max(0, Math.min(enabled.length - 1, raw));
-  return enabled[next]!;
+  const { items, selectedIndex, direction, wrap } = input;
+  const length = items.length;
+  if (length === 0) return -1;
+  const hasCurrent = Number.isInteger(selectedIndex)
+    && selectedIndex >= 0
+    && selectedIndex < length
+    && !items[selectedIndex]!.disabled;
+  if (!hasCurrent) {
+    if (direction > 0) {
+      for (let i = 0; i < length; i += 1) {
+        if (!items[i]!.disabled) return i;
+      }
+      return -1;
+    }
+    for (let i = length - 1; i >= 0; i -= 1) {
+      if (!items[i]!.disabled) return i;
+    }
+    return -1;
+  }
+  for (let i = selectedIndex + direction; i >= 0 && i < length; i += direction) {
+    if (!items[i]!.disabled) return i;
+  }
+  if (!wrap) return selectedIndex;
+  if (direction > 0) {
+    for (let i = 0; i <= selectedIndex; i += 1) {
+      if (!items[i]!.disabled) return i;
+    }
+  } else {
+    for (let i = length - 1; i >= selectedIndex; i -= 1) {
+      if (!items[i]!.disabled) return i;
+    }
+  }
+  return selectedIndex;
 }
 
 export type HappierResolvedPopoverPlacement = 'top' | 'bottom' | 'left' | 'right';

@@ -61,13 +61,134 @@ function specificity(selectors: Selector[]): Specificity {
     return weight;
 }
 
-function compileSelector(selector: Selector[]) {
+const COMPILED_SELECTOR_CACHE_MAX = 256;
+const compiledSelectorCache = new Map<string, ((elem: Element) => boolean) | null>();
+
+function compileSelectorCached(cacheKey: string, selector: Selector[]) {
+    const cached = compiledSelectorCache.get(cacheKey);
+    if (cached !== undefined) return cached ?? undefined;
+    let compiled: ((elem: Element) => boolean) | null;
     try {
-        return compile<AnyNode, Element>([selector], { xmlMode: true, cacheResults: false });
+        compiled = compile<AnyNode, Element>([selector], { xmlMode: true, cacheResults: false });
     } catch {
         // Dynamic and pseudo-element selectors have no one-shot scene match.
-        return undefined;
+        compiled = null;
     }
+    if (compiledSelectorCache.size >= COMPILED_SELECTOR_CACHE_MAX) {
+        const oldest = compiledSelectorCache.keys().next().value;
+        if (oldest !== undefined) compiledSelectorCache.delete(oldest);
+    }
+    compiledSelectorCache.set(cacheKey, compiled);
+    return compiled ?? undefined;
+}
+
+type DesignElementEntry = readonly [id: string, element: Element];
+type DesignDomIndex = Readonly<{
+    elements: Map<string, Element>;
+    allEntries: readonly DesignElementEntry[];
+    byId: Map<string, DesignElementEntry[]>;
+    byClass: Map<string, DesignElementEntry[]>;
+    byTag: Map<string, DesignElementEntry[]>;
+}>;
+
+function indexDesignDom(tree: DesignLayerTreeV1): DesignDomIndex {
+    const elements = designDom(tree);
+    const allEntries: DesignElementEntry[] = [];
+    const byId = new Map<string, DesignElementEntry[]>();
+    const byClass = new Map<string, DesignElementEntry[]>();
+    const byTag = new Map<string, DesignElementEntry[]>();
+    for (const entry of elements) {
+        allEntries.push(entry);
+        const element = entry[1];
+        const tag = element.name;
+        let tagBucket = byTag.get(tag);
+        if (!tagBucket) {
+            tagBucket = [];
+            byTag.set(tag, tagBucket);
+        }
+        tagBucket.push(entry);
+        const idAttr = element.attribs.id;
+        if (idAttr) {
+            let idBucket = byId.get(idAttr);
+            if (!idBucket) {
+                idBucket = [];
+                byId.set(idAttr, idBucket);
+            }
+            idBucket.push(entry);
+        }
+        const classAttr = element.attribs.class;
+        if (classAttr) {
+            const len = classAttr.length;
+            let pos = 0;
+            while (pos < len) {
+                while (pos < len && classAttr.charCodeAt(pos) <= 32) pos += 1;
+                if (pos >= len) break;
+                let end = pos + 1;
+                while (end < len && classAttr.charCodeAt(end) > 32) end += 1;
+                const cls = classAttr.slice(pos, end);
+                let clsBucket = byClass.get(cls);
+                if (!clsBucket) {
+                    clsBucket = [];
+                    byClass.set(cls, clsBucket);
+                }
+                if (clsBucket[clsBucket.length - 1] !== entry) clsBucket.push(entry);
+                pos = end + 1;
+            }
+        }
+    }
+    return { elements, allEntries, byId, byClass, byTag };
+}
+
+function isCombinator(type: SelectorType): boolean {
+    return type === SelectorType.Child
+        || type === SelectorType.Descendant
+        || type === SelectorType.Adjacent
+        || type === SelectorType.Sibling
+        || type === SelectorType.ColumnCombinator;
+}
+
+const EMPTY_ELEMENT_ENTRIES: readonly DesignElementEntry[] = [];
+
+function resolveSelectorCandidates(
+    selector: Selector[],
+    index: DesignDomIndex,
+): Readonly<{ candidates: readonly DesignElementEntry[]; exact: boolean }> {
+    let compoundStart = selector.length;
+    while (compoundStart > 0 && !isCombinator(selector[compoundStart - 1]!.type)) {
+        compoundStart -= 1;
+    }
+    let best: readonly DesignElementEntry[] | null = null;
+    let singleDirectMatch = selector.length === 1;
+    for (let i = compoundStart; i < selector.length; i += 1) {
+        const token = selector[i]!;
+        let bucket: readonly DesignElementEntry[] | undefined;
+        if (token.type === SelectorType.Tag && token.namespace === null) {
+            bucket = index.byTag.get(token.name) ?? EMPTY_ELEMENT_ENTRIES;
+        } else if (
+            token.type === SelectorType.Attribute
+            && token.namespace === null
+            && token.ignoreCase !== true
+            && token.name === 'id'
+            && token.action === AttributeAction.Equals
+        ) {
+            bucket = index.byId.get(token.value) ?? EMPTY_ELEMENT_ENTRIES;
+        } else if (
+            token.type === SelectorType.Attribute
+            && token.namespace === null
+            && token.ignoreCase !== true
+            && token.name === 'class'
+            && token.action === AttributeAction.Element
+        ) {
+            bucket = index.byClass.get(token.value) ?? EMPTY_ELEMENT_ENTRIES;
+        } else {
+            singleDirectMatch = false;
+            continue;
+        }
+        if (bucket.length === 0) return { candidates: EMPTY_ELEMENT_ENTRIES, exact: true };
+        if (best === null || bucket.length < best.length) best = bucket;
+    }
+    if (best === null) return { candidates: index.allEntries, exact: false };
+    return { candidates: best, exact: singleDirectMatch };
 }
 
 export function findDesignLayers(tree: DesignLayerTreeV1, selector: string): string[] {
@@ -85,10 +206,66 @@ function inlineStylesOnly(frame: DesignFrameV1): ReadonlyMap<string, DesignStyle
     return out;
 }
 
+type ParsedCascadeDecl = Readonly<{ prop: string; value: string; important: boolean }>;
+type ParsedCascadeSelector = Readonly<{
+    selector: Selector[];
+    cacheKey: string;
+    normalWeight: Specificity;
+    importantWeight: Specificity;
+}>;
+type ParsedCascadeRule = Readonly<{
+    selectors: readonly ParsedCascadeSelector[];
+    decls: readonly ParsedCascadeDecl[];
+}>;
+
+const PARSED_CASCADE_CACHE_MAX = 64;
+const parsedCascadeCache = new Map<string, readonly ParsedCascadeRule[]>();
+
+function extractCascadeRules(stylesheet: postcss.Root): readonly ParsedCascadeRule[] {
+    const rules: ParsedCascadeRule[] = [];
+    stylesheet.walkRules(rule => {
+        if (rule.parent?.type !== 'root') return;
+        let parsedSelectors: Selector[][];
+        try { parsedSelectors = parse(rule.selector); }
+        catch { return; }
+        const decls: ParsedCascadeDecl[] = [];
+        rule.walkDecls(declaration => {
+            decls.push({ prop: declaration.prop, value: declaration.value, important: declaration.important });
+        });
+        if (decls.length === 0) return;
+        const single = parsedSelectors.length === 1;
+        const selectors: ParsedCascadeSelector[] = new Array(parsedSelectors.length);
+        for (let i = 0; i < parsedSelectors.length; i += 1) {
+            const selector = parsedSelectors[i]!;
+            const rank = specificity(selector);
+            selectors[i] = {
+                selector,
+                cacheKey: single ? `1:${rule.selector}` : `n:${i}:${rule.selector}`,
+                normalWeight: [0, rank[1], rank[2], rank[3]],
+                importantWeight: [2, rank[1], rank[2], rank[3]],
+            };
+        }
+        rules.push({ selectors, decls });
+    });
+    return rules;
+}
+
+function getParsedCascadeRules(stylesheetText: string): readonly ParsedCascadeRule[] {
+    const cached = parsedCascadeCache.get(stylesheetText);
+    if (cached !== undefined) return cached;
+    const rules = extractCascadeRules(postcss.parse(stylesheetText));
+    if (parsedCascadeCache.size >= PARSED_CASCADE_CACHE_MAX) {
+        const oldest = parsedCascadeCache.keys().next().value;
+        if (oldest !== undefined) parsedCascadeCache.delete(oldest);
+    }
+    parsedCascadeCache.set(stylesheetText, rules);
+    return rules;
+}
+
 /** Apply author rules in specificity and source order, then author inline declarations. */
 export function inlineDesignCascade(frame: DesignFrameV1): ReadonlyMap<string, DesignStylesV1> {
     if (!frame.stylesheet.trim()) return inlineStylesOnly(frame);
-    return computeDesignCascade(frame, postcss.parse(frame.stylesheet));
+    return applyDesignCascadeRules(frame, getParsedCascadeRules(frame.stylesheet));
 }
 
 export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame.frameId): DesignFrameV1 {
@@ -98,40 +275,44 @@ export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame
 }
 
 function computeDesignCascade(frame: DesignFrameV1, stylesheet: postcss.Root): ReadonlyMap<string, DesignStylesV1> {
-    let hasTopLevelRule = false;
-    for (const node of stylesheet.nodes) {
-        if (node.type === 'rule') { hasTopLevelRule = true; break; }
-    }
-    if (!hasTopLevelRule) return inlineStylesOnly(frame);
-    const elements = designDom(frame.layerTree);
+    return applyDesignCascadeRules(frame, extractCascadeRules(stylesheet));
+}
+
+function applyDesignCascadeRules(
+    frame: DesignFrameV1,
+    rules: readonly ParsedCascadeRule[],
+): ReadonlyMap<string, DesignStylesV1> {
+    if (rules.length === 0) return inlineStylesOnly(frame);
+    const domIndex = indexDesignDom(frame.layerTree);
+    const { elements } = domIndex;
     const matchesById = new Map<string, Map<string, { weight: Specificity; value: string }>>();
-    stylesheet.walkRules(rule => {
-        if (rule.parent?.type !== 'root') return;
-        let selectors: Selector[][];
-        try { selectors = parse(rule.selector); }
-        catch { return; }
-        for (const selector of selectors) {
-            const rank = specificity(selector);
-            const matches = compileSelector(selector);
-            if (!matches) continue;
-            for (const [id, element] of elements) {
-                if (!matches(element)) continue;
+    for (let r = 0; r < rules.length; r += 1) {
+        const { selectors, decls } = rules[r]!;
+        for (let i = 0; i < selectors.length; i += 1) {
+            const { selector, cacheKey, normalWeight, importantWeight } = selectors[i]!;
+            const { candidates, exact } = resolveSelectorCandidates(selector, domIndex);
+            if (candidates.length === 0) continue;
+            const matches = exact ? null : compileSelectorCached(cacheKey, selector);
+            if (!exact && !matches) continue;
+            for (let c = 0; c < candidates.length; c += 1) {
+                const [id, element] = candidates[c]!;
+                if (matches && !matches(element)) continue;
                 let properties = matchesById.get(id);
                 if (!properties) {
                     properties = new Map();
                     matchesById.set(id, properties);
                 }
-                rule.walkDecls(declaration => {
-                    const weight: Specificity = [...rank];
-                    weight[0] = Number(declaration.important) * 2;
+                for (let d = 0; d < decls.length; d += 1) {
+                    const declaration = decls[d]!;
+                    const weight = declaration.important ? importantWeight : normalWeight;
                     const previous = properties.get(declaration.prop);
                     if (!previous || compare(previous.weight, weight) <= 0) {
                         properties.set(declaration.prop, { value: declaration.value, weight });
                     }
-                });
+                }
             }
         }
-    });
+    }
     const out = new Map<string, DesignStylesV1>();
     for (const id of elements.keys()) {
         const layer = frame.layerTree.nodes[id]!;
@@ -141,11 +322,18 @@ function computeDesignCascade(frame: DesignFrameV1, stylesheet: postcss.Root): R
             continue;
         }
         if (layer.kind === 'element') {
-            for (const [property, value] of Object.entries(layer.styles)) {
-                if ((properties.get(property)?.weight[0] ?? 0) < 2) properties.set(property, { value, weight: [1, 0, 0, 0] });
+            for (const property in layer.styles) {
+                if (!Object.hasOwn(layer.styles, property)) continue;
+                if ((properties.get(property)?.weight[0] ?? 0) < 2) {
+                    properties.set(property, { value: layer.styles[property]!, weight: [1, 0, 0, 0] });
+                }
             }
         }
-        out.set(id, Object.fromEntries([...properties].map(([property, declaration]) => [property, declaration.value])));
+        const merged: DesignStylesV1 = {};
+        for (const [property, declaration] of properties) {
+            merged[property] = declaration.value;
+        }
+        out.set(id, merged);
     }
     return out;
 }

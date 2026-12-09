@@ -158,72 +158,190 @@ export function boundsOfPoints(points: readonly ImagePointV1[]): ImageRectV1 {
   return points.length ? { x: left, y: top, width: right - left, height: bottom - top } : { x: 0, y: 0, width: 0, height: 0 };
 }
 
-function distanceToSegment(point: ImagePointV1, from: ImagePointV1, to: ImagePointV1): number {
-  const dx = to.x - from.x, dy = to.y - from.y;
-  const lengthSquared = dx * dx + dy * dy;
-  const t = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1, ((point.x - from.x) * dx + (point.y - from.y) * dy) / lengthSquared));
-  return Math.hypot(point.x - from.x - t * dx, point.y - from.y - t * dy);
-}
+const pointsBoundsCache = new WeakMap<readonly ImagePointV1[], Readonly<{ length: number; first: ImagePointV1 | undefined; last: ImagePointV1 | undefined; bounds: ImageRectV1 }>>();
 
-/** Stationary points of squared distance to a quadratic; endpoints are tested separately. */
-function cubicRoots(a: number, b: number, c: number, d: number): readonly number[] {
-  if (a === 0) {
-    if (b === 0) return c === 0 ? [] : [-d / c];
-    const discriminant = c * c - 4 * b * d;
-    return discriminant < 0 ? [] : [(-c + Math.sqrt(discriminant)) / (2 * b), (-c - Math.sqrt(discriminant)) / (2 * b)];
+function cachedBoundsOfPoints(points: readonly ImagePointV1[]): ImageRectV1 {
+  const len = points.length;
+  const first = points[0];
+  const last = len > 0 ? points[len - 1] : undefined;
+  const cached = pointsBoundsCache.get(points);
+  if (cached && cached.length === len && cached.first === first && cached.last === last) {
+    return cached.bounds;
   }
-  const offset = b / (3 * a);
-  const p = c / a - b * b / (3 * a * a);
-  const q = 2 * (b / a) ** 3 / 27 - b * c / (3 * a * a) + d / a;
-  const discriminant = (q / 2) ** 2 + (p / 3) ** 3;
-  if (discriminant > 0) return [Math.cbrt(-q / 2 + Math.sqrt(discriminant)) + Math.cbrt(-q / 2 - Math.sqrt(discriminant)) - offset];
-  if (discriminant === 0) { const root = Math.cbrt(-q / 2); return [2 * root - offset, -root - offset]; }
-  const radius = 2 * Math.sqrt(-p / 3);
-  const angle = Math.acos(Math.max(-1, Math.min(1, 3 * q / (p * radius)))) / 3;
-  return [0, 1, 2].map(index => radius * Math.cos(angle - index * 2 * Math.PI / 3) - offset);
+  const bounds = boundsOfPoints(points);
+  pointsBoundsCache.set(points, { length: len, first, last, bounds });
+  return bounds;
 }
 
-function distanceToQuadratic(point: ImagePointV1, from: ImagePointV1, control: ImagePointV1, to: ImagePointV1): number {
-  const ax = from.x - 2 * control.x + to.x, ay = from.y - 2 * control.y + to.y;
-  const bx = 2 * (control.x - from.x), by = 2 * (control.y - from.y);
-  const cx = from.x - point.x, cy = from.y - point.y;
-  const candidates = [0, 1, ...cubicRoots(2 * (ax * ax + ay * ay), 3 * (ax * bx + ay * by),
-    bx * bx + by * by + 2 * (ax * cx + ay * cy), bx * cx + by * cy).filter(t => t > 0 && t < 1)];
-  return Math.min(...candidates.map(t => Math.hypot(ax * t * t + bx * t + cx, ay * t * t + by * t + cy)));
+function distanceToSegmentSq(px: number, py: number, fx: number, fy: number, tx: number, ty: number): number {
+  const dx = tx - fx, dy = ty - fy;
+  const lengthSquared = dx * dx + dy * dy;
+  const t = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1, ((px - fx) * dx + (py - fy) * dy) / lengthSquared));
+  const rx = px - fx - t * dx;
+  const ry = py - fy - t * dy;
+  return rx * rx + ry * ry;
 }
+
+const TWO_PI_OVER_3 = (2 * Math.PI) / 3;
+
+/** Zero-allocation squared distance from a point to a quadratic Bezier segment. */
+function distanceToQuadraticSq(
+  px: number,
+  py: number,
+  fromX: number,
+  fromY: number,
+  controlX: number,
+  controlY: number,
+  toX: number,
+  toY: number,
+): number {
+  const ax = fromX - 2 * controlX + toX, ay = fromY - 2 * controlY + toY;
+  const bx = 2 * (controlX - fromX), by = 2 * (controlY - fromY);
+  const cx = fromX - px, cy = fromY - py;
+  // Endpoints t = 0 and t = 1.
+  let best = cx * cx + cy * cy;
+  const endX = ax + bx + cx, endY = ay + by + cy;
+  const endSq = endX * endX + endY * endY;
+  if (endSq < best) best = endSq;
+
+  const a = 2 * (ax * ax + ay * ay);
+  const b = 3 * (ax * bx + ay * by);
+  const c = bx * bx + by * by + 2 * (ax * cx + ay * cy);
+  const d = bx * cx + by * cy;
+
+  const evalRoot = (t: number) => {
+    if (t > 0 && t < 1) {
+      const rx = (ax * t + bx) * t + cx;
+      const ry = (ay * t + by) * t + cy;
+      const sq = rx * rx + ry * ry;
+      if (sq < best) best = sq;
+    }
+  };
+
+  if (a === 0) {
+    if (b === 0) {
+      if (c !== 0) evalRoot(-d / c);
+      return best;
+    }
+    const discriminant = c * c - 4 * b * d;
+    if (discriminant >= 0) {
+      const sqrtD = Math.sqrt(discriminant);
+      evalRoot((-c + sqrtD) / (2 * b));
+      evalRoot((-c - sqrtD) / (2 * b));
+    }
+    return best;
+  }
+
+  const invA = 1 / a;
+  const bOverA = b * invA;
+  const offset = bOverA / 3;
+  const p = c * invA - bOverA * offset;
+  const q = 2 * offset * offset * offset - offset * c * invA + d * invA;
+  const halfQ = q * 0.5;
+  const thirdP = p / 3;
+  const discriminant = halfQ * halfQ + thirdP * thirdP * thirdP;
+  if (discriminant > 0) {
+    const sqrtD = Math.sqrt(discriminant);
+    evalRoot(Math.cbrt(-halfQ + sqrtD) + Math.cbrt(-halfQ - sqrtD) - offset);
+  } else if (discriminant === 0) {
+    const root = Math.cbrt(-halfQ);
+    evalRoot(2 * root - offset);
+    evalRoot(-root - offset);
+  } else {
+    const radius = 2 * Math.sqrt(-thirdP);
+    const angle = Math.acos(Math.max(-1, Math.min(1, (3 * q) / (p * radius)))) / 3;
+    evalRoot(radius * Math.cos(angle) - offset);
+    evalRoot(radius * Math.cos(angle - TWO_PI_OVER_3) - offset);
+    evalRoot(radius * Math.cos(angle - 2 * TWO_PI_OVER_3) - offset);
+  }
+  return best;
+}
+
+function hitTestMarkBounds(mark: ImageMarkV1, scale: number, strokeWidth: number, measureText?: MeasureMarkText): ImageRectV1 {
+  switch (mark.kind) {
+    case 'rectangle':
+    case 'blur':
+    case 'element':
+      return mark.rect;
+    case 'step': {
+      const radius = strokeWidth * ANNOTATOR_GEOMETRY.stepRadius;
+      return { x: mark.at.x - radius, y: mark.at.y - radius, width: radius * 2, height: radius * 2 };
+    }
+    case 'text': {
+      if (!measureText) throw new Error('Text geometry requires measured text extents');
+      const fontSize = MARK_TEXT_SIZE[mark.size] * scale;
+      const lines = mark.text.split('\n');
+      let maxWidth = 0;
+      for (let i = 0; i < lines.length; i += 1) {
+        const w = measureText(lines[i]!, fontSize);
+        if (w > maxWidth) maxWidth = w;
+      }
+      const padding = strokeWidth;
+      return { x: mark.at.x, y: mark.at.y, width: maxWidth + padding * 2, height: lines.length * fontSize * 1.25 + padding * 2 };
+    }
+    default:
+      return getMarkGeometry(mark, scale, 1, measureText).bounds;
+  }
+}
+
 export function hitTestMarks(marks: readonly ImageMarkV1[], point: ImagePointV1, scale = 1, measureText?: MeasureMarkText, options: Readonly<{ crop?: ImageRectV1; screenToImage?: number }> = {}): ImageMarkV1 | null {
   const crop = options.crop;
-  if (crop && (point.x < crop.x || point.y < crop.y || point.x > crop.x + crop.width || point.y > crop.y + crop.height)) return null;
+  const px = point.x, py = point.y;
+  if (crop && (px < crop.x || py < crop.y || px > crop.x + crop.width || py > crop.y + crop.height)) return null;
+  const screenScale = options.screenToImage ?? scale;
   for (let i = marks.length - 1; i >= 0; i--) {
     const mark = marks[i]!;
     const stroke = 'size' in mark ? MARK_STROKE[mark.size] : MARK_STROKE.m;
-    const tolerance = Math.max(stroke * scale / 2 + ANNOTATOR_GEOMETRY.hitPadding * (options.screenToImage ?? scale), ANNOTATOR_GEOMETRY.minimumHitTolerance * (options.screenToImage ?? scale));
+    const strokeWidth = stroke * scale;
+    const tolerance = Math.max(strokeWidth / 2 + ANNOTATOR_GEOMETRY.hitPadding * screenScale, ANNOTATOR_GEOMETRY.minimumHitTolerance * screenScale);
     if (mark.kind === 'arrow') {
       const shape = arrowGeometry(mark, scale);
-      if (shape && (insideTriangle(point, mark.to, shape.left, shape.right) || distanceToSegment(point, mark.from, shape.base) <= tolerance
-        || distanceToSegment(point, mark.to, shape.left) <= tolerance || distanceToSegment(point, mark.to, shape.right) <= tolerance)) return mark;
+      const tolSq = tolerance * tolerance;
+      if (shape && (insideTriangle(point, mark.to, shape.left, shape.right)
+        || distanceToSegmentSq(px, py, mark.from.x, mark.from.y, shape.base.x, shape.base.y) <= tolSq
+        || distanceToSegmentSq(px, py, mark.to.x, mark.to.y, shape.left.x, shape.left.y) <= tolSq
+        || distanceToSegmentSq(px, py, mark.to.x, mark.to.y, shape.right.x, shape.right.y) <= tolSq)) return mark;
       continue;
     }
     if (mark.kind === 'freehand' || mark.kind === 'highlighter') {
-      const radius = mark.kind === 'highlighter' ? Math.max(tolerance, stroke * scale * 2) : tolerance;
-      let from = mark.points[0];
-      if (!from) continue;
-      for (let sample = 1; sample < mark.points.length; sample++) {
-        const control = mark.points[sample - 1]!, current = mark.points[sample]!;
-        const to = { x: (control.x + current.x) / 2, y: (control.y + current.y) / 2 };
-        if (distanceToQuadratic(point, from, control, to) <= radius) return mark;
-        from = to;
+      const points = mark.points;
+      const len = points.length;
+      if (len === 0) continue;
+      const radius = mark.kind === 'highlighter' ? Math.max(tolerance, strokeWidth * 2) : tolerance;
+      // The midpoint quadratic curve lies strictly inside the convex hull (and AABB) of its control points.
+      const strokeBounds = cachedBoundsOfPoints(points);
+      if (px < strokeBounds.x - radius || py < strokeBounds.y - radius
+        || px > strokeBounds.x + strokeBounds.width + radius || py > strokeBounds.y + strokeBounds.height + radius) continue;
+      const radiusSq = radius * radius;
+      let fromX = points[0]!.x;
+      let fromY = points[0]!.y;
+      for (let sample = 1; sample < len; sample++) {
+        const control = points[sample - 1]!, current = points[sample]!;
+        const toX = (control.x + current.x) * 0.5;
+        const toY = (control.y + current.y) * 0.5;
+        const minX = fromX < control.x ? (fromX < toX ? fromX : toX) : (control.x < toX ? control.x : toX);
+        const maxX = fromX > control.x ? (fromX > toX ? fromX : toX) : (control.x > toX ? control.x : toX);
+        if (px >= minX - radius && px <= maxX + radius) {
+          const minY = fromY < control.y ? (fromY < toY ? fromY : toY) : (control.y < toY ? control.y : toY);
+          const maxY = fromY > control.y ? (fromY > toY ? fromY : toY) : (control.y > toY ? control.y : toY);
+          if (py >= minY - radius && py <= maxY + radius) {
+            if (distanceToQuadraticSq(px, py, fromX, fromY, control.x, control.y, toX, toY) <= radiusSq) return mark;
+          }
+        }
+        fromX = toX;
+        fromY = toY;
       }
-      if (distanceToSegment(point, from, mark.points.at(-1)!) <= radius) return mark;
+      const last = points[len - 1]!;
+      if (distanceToSegmentSq(px, py, fromX, fromY, last.x, last.y) <= radiusSq) return mark;
       continue;
     }
     if (mark.kind === 'ellipse') {
       const rx = mark.rect.width / 2 + tolerance, ry = mark.rect.height / 2 + tolerance;
-      if (((point.x - mark.rect.x - mark.rect.width / 2) / rx) ** 2 + ((point.y - mark.rect.y - mark.rect.height / 2) / ry) ** 2 <= 1) return mark;
+      if (((px - mark.rect.x - mark.rect.width / 2) / rx) ** 2 + ((py - mark.rect.y - mark.rect.height / 2) / ry) ** 2 <= 1) return mark;
       continue;
     }
-    const { bounds } = getMarkGeometry(mark, scale, 1, measureText);
-    if (point.x >= bounds.x - tolerance && point.y >= bounds.y - tolerance && point.x <= bounds.x + bounds.width + tolerance && point.y <= bounds.y + bounds.height + tolerance) return mark;
+    const bounds = hitTestMarkBounds(mark, scale, strokeWidth, measureText);
+    if (px >= bounds.x - tolerance && py >= bounds.y - tolerance && px <= bounds.x + bounds.width + tolerance && py <= bounds.y + bounds.height + tolerance) return mark;
   }
   return null;
 }

@@ -30,7 +30,9 @@ export function createPdfCanvasViewer(input: Readonly<{
     let disposed = false;
     let scale = input.scale;
     const EMPTY_MATCHES: readonly PdfFindMatch[] = [];
-    let matchesByPage = new Map<number, PdfFindMatch[]>();
+    type PageMatchBucket = { ranges: PdfFindMatch[]; sortedDisjoint: boolean };
+    let matchesByPage = new Map<number, PageMatchBucket>();
+    let lastMatchesInput: readonly PdfFindMatch[] | null = null;
     let currentMatch: PdfFindMatch | null = null;
     let pendingReveal: PdfFindMatch | null = null;
     const listeners = new AbortController();
@@ -38,8 +40,10 @@ export function createPdfCanvasViewer(input: Readonly<{
         page: number; element: HTMLDivElement; visible: boolean; mounted: boolean; pageProxy: PdfCanvasPage | null;
         active: object | null; task: ReturnType<PdfCanvasPage['render']> | null; text: PdfTextLayerHandle | null;
         appliedMatches: readonly PdfFindMatch[]; appliedCurrent: PdfFindMatch | null; markedDivs: Set<HTMLElement>;
+        marksByRange: Map<PdfFindMatch, HTMLElement[]>;
     };
     const slots: Slot[] = [];
+    const textSlots = new Set<Slot>();
     const slotsByElement = new Map<Element, Slot>();
     const sameMatchRanges = (left: readonly PdfFindMatch[], right: readonly PdfFindMatch[]) => {
         if (left === right) return true;
@@ -52,6 +56,7 @@ export function createPdfCanvasViewer(input: Readonly<{
         slot.active = null;
         slot.task?.cancel(); slot.task = null;
         slot.text?.cancel(); slot.text = null;
+        textSlots.delete(slot);
         if (slot.mounted) {
             for (const canvas of slot.element.querySelectorAll('canvas')) { canvas.width = 0; canvas.height = 0; }
             slot.element.replaceChildren();
@@ -60,6 +65,7 @@ export function createPdfCanvasViewer(input: Readonly<{
         slot.appliedMatches = EMPTY_MATCHES;
         slot.appliedCurrent = null;
         slot.markedDivs.clear();
+        slot.marksByRange.clear();
     };
     const reveal = () => {
         if (!pendingReveal) return;
@@ -73,44 +79,110 @@ export function createPdfCanvasViewer(input: Readonly<{
     };
     const highlight = (slot: Slot) => {
         if (!slot.text) return;
-        const ranges = matchesByPage.get(slot.page) ?? EMPTY_MATCHES;
+        const bucket = matchesByPage.get(slot.page);
+        const ranges = bucket?.ranges ?? EMPTY_MATCHES;
+        const sortedDisjoint = bucket?.sortedDisjoint ?? true;
         const slotCurrent = currentMatch !== null && currentMatch.page === slot.page ? currentMatch : null;
-        if (slot.appliedCurrent === slotCurrent && sameMatchRanges(slot.appliedMatches, ranges)) return;
+        const rangesUnchanged = sameMatchRanges(slot.appliedMatches, ranges);
+        if (slot.appliedCurrent === slotCurrent && rangesUnchanged) return;
+        if (rangesUnchanged) {
+            // Only the active match indicator moved on this already-highlighted page: toggle data-pdf-find-current in O(1).
+            if (slot.appliedCurrent) {
+                const previousMarks = slot.marksByRange.get(slot.appliedCurrent);
+                if (previousMarks) {
+                    for (let i = 0; i < previousMarks.length; i += 1) delete previousMarks[i]!.dataset.pdfFindCurrent;
+                }
+            }
+            if (slotCurrent) {
+                const nextMarks = slot.marksByRange.get(slotCurrent);
+                if (nextMarks) {
+                    for (let i = 0; i < nextMarks.length; i += 1) nextMarks[i]!.dataset.pdfFindCurrent = '';
+                }
+            }
+            slot.appliedCurrent = slotCurrent;
+            return;
+        }
         slot.appliedMatches = ranges;
         slot.appliedCurrent = slotCurrent;
+        slot.marksByRange.clear();
         if (ranges.length === 0 && slot.markedDivs.size === 0) return;
+        const doc = container.ownerDocument;
         let offset = 0;
         let divIndex = 0;
+        let rangeCursor = 0;
+        const rangeCount = ranges.length;
         for (const item of slot.text.items) {
             if (!('str' in item) || typeof item.str !== 'string') continue;
+            const str = item.str;
+            const len = str.length;
             const div = slot.text.textDivs[divIndex++];
-            const end = offset + item.str.length;
+            const end = offset + len;
             if (div) {
-                let hasOverlap = false;
-                for (const range of ranges) {
-                    if (Math.max(0, range.start - offset) < Math.min(item.str.length, range.end - offset)) {
-                        hasOverlap = true;
-                        break;
+                if (sortedDisjoint) {
+                    while (rangeCursor < rangeCount && ranges[rangeCursor]!.end <= offset) {
+                        rangeCursor += 1;
                     }
-                }
-                if (hasOverlap) {
-                    div.replaceChildren();
-                    let cursor = 0;
+                    let overlapEnd = rangeCursor;
+                    while (overlapEnd < rangeCount && ranges[overlapEnd]!.start < end) {
+                        overlapEnd += 1;
+                    }
+                    if (overlapEnd > rangeCursor && len > 0) {
+                        div.replaceChildren();
+                        let cursor = 0;
+                        for (let r = rangeCursor; r < overlapEnd; r += 1) {
+                            const range = ranges[r]!;
+                            const start = range.start > offset ? range.start - offset : 0;
+                            const stop = range.end < end ? range.end - offset : len;
+                            if (start >= stop) continue;
+                            div.append(doc.createTextNode(str.slice(cursor, start)));
+                            const mark = doc.createElement('mark');
+                            mark.dataset.pdfFindMatch = '';
+                            if (slotCurrent === range) mark.dataset.pdfFindCurrent = '';
+                            mark.textContent = str.slice(start, stop);
+                            div.append(mark);
+                            let markList = slot.marksByRange.get(range);
+                            if (!markList) { markList = []; slot.marksByRange.set(range, markList); }
+                            markList.push(mark);
+                            cursor = stop;
+                        }
+                        div.append(doc.createTextNode(str.slice(cursor)));
+                        slot.markedDivs.add(div);
+                    } else if (slot.markedDivs.has(div)) {
+                        div.replaceChildren(doc.createTextNode(str));
+                        slot.markedDivs.delete(div);
+                    }
+                } else {
+                    let hasOverlap = false;
                     for (const range of ranges) {
-                        const start = Math.max(0, range.start - offset);
-                        const stop = Math.min(item.str.length, range.end - offset);
-                        if (start >= stop) continue;
-                        div.append(container.ownerDocument.createTextNode(item.str.slice(cursor, start)));
-                        const mark = container.ownerDocument.createElement('mark');
-                        mark.dataset.pdfFindMatch = '';
-                        if (slotCurrent === range) mark.dataset.pdfFindCurrent = '';
-                        mark.textContent = item.str.slice(start, stop); div.append(mark); cursor = stop;
+                        if (Math.max(0, range.start - offset) < Math.min(len, range.end - offset)) {
+                            hasOverlap = true;
+                            break;
+                        }
                     }
-                    div.append(container.ownerDocument.createTextNode(item.str.slice(cursor)));
-                    slot.markedDivs.add(div);
-                } else if (slot.markedDivs.has(div)) {
-                    div.replaceChildren(container.ownerDocument.createTextNode(item.str));
-                    slot.markedDivs.delete(div);
+                    if (hasOverlap) {
+                        div.replaceChildren();
+                        let cursor = 0;
+                        for (const range of ranges) {
+                            const start = Math.max(0, range.start - offset);
+                            const stop = Math.min(len, range.end - offset);
+                            if (start >= stop) continue;
+                            div.append(doc.createTextNode(str.slice(cursor, start)));
+                            const mark = doc.createElement('mark');
+                            mark.dataset.pdfFindMatch = '';
+                            if (slotCurrent === range) mark.dataset.pdfFindCurrent = '';
+                            mark.textContent = str.slice(start, stop);
+                            div.append(mark);
+                            let markList = slot.marksByRange.get(range);
+                            if (!markList) { markList = []; slot.marksByRange.set(range, markList); }
+                            markList.push(mark);
+                            cursor = stop;
+                        }
+                        div.append(doc.createTextNode(str.slice(cursor)));
+                        slot.markedDivs.add(div);
+                    } else if (slot.markedDivs.has(div)) {
+                        div.replaceChildren(doc.createTextNode(str));
+                        slot.markedDivs.delete(div);
+                    }
                 }
             }
             offset = end + ('hasEOL' in item && item.hasEOL ? 1 : 0);
@@ -139,6 +211,7 @@ export function createPdfCanvasViewer(input: Readonly<{
                 const text = await input.createTextLayer(page, viewport, layer);
                 if (disposed || slot.active !== identity) { text.cancel(); return; }
                 slot.text = text;
+                textSlots.add(slot);
                 await text.render();
                 if (disposed || slot.active !== identity) return;
                 highlight(slot); reveal();
@@ -165,7 +238,7 @@ export function createPdfCanvasViewer(input: Readonly<{
             element.style.width = `${viewport.width}px`; element.style.height = `${viewport.height}px`;
             const slot: Slot = {
                 page, element, visible: false, mounted: false, pageProxy: page === 1 ? first : null, active: null, task: null, text: null,
-                appliedMatches: EMPTY_MATCHES, appliedCurrent: null, markedDivs: new Set(),
+                appliedMatches: EMPTY_MATCHES, appliedCurrent: null, markedDivs: new Set(), marksByRange: new Map(),
             };
             slots.push(slot); slotsByElement.set(element, slot); fragment.append(element);
         }
@@ -215,14 +288,34 @@ export function createPdfCanvasViewer(input: Readonly<{
             container.scrollLeft = scroll.left; container.scrollTop = scroll.top;
         },
         setFindMatches(next: readonly PdfFindMatch[], current: PdfFindMatch | null) {
+            const previousCurrent = currentMatch;
+            currentMatch = current;
+            if (next === lastMatchesInput) {
+                if (previousCurrent === current) return;
+                if (previousCurrent) {
+                    const prevSlot = slots[previousCurrent.page - 1];
+                    if (prevSlot?.text) highlight(prevSlot);
+                }
+                if (current && current.page !== previousCurrent?.page) {
+                    const nextSlot = slots[current.page - 1];
+                    if (nextSlot?.text) highlight(nextSlot);
+                }
+                return;
+            }
+            lastMatchesInput = next;
             matchesByPage = new Map();
             for (const match of next) {
                 let bucket = matchesByPage.get(match.page);
-                if (!bucket) { bucket = []; matchesByPage.set(match.page, bucket); }
-                bucket.push(match);
+                if (!bucket) {
+                    bucket = { ranges: [match], sortedDisjoint: true };
+                    matchesByPage.set(match.page, bucket);
+                } else {
+                    const prev = bucket.ranges[bucket.ranges.length - 1]!;
+                    if (bucket.sortedDisjoint && prev.end > match.start) bucket.sortedDisjoint = false;
+                    bucket.ranges.push(match);
+                }
             }
-            currentMatch = current;
-            for (const slot of slots) if (slot.text) highlight(slot);
+            for (const slot of textSlots) highlight(slot);
         },
         revealMatch(match: PdfFindMatch) { pendingReveal = match; reveal(); },
         goToPage(page: number) { const slot = slots[Math.max(0, Math.min(slots.length - 1, Math.floor(page) - 1))]; if (slot) container.scrollTop = slot.element.offsetTop; },
