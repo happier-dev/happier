@@ -3,6 +3,7 @@ import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { type VoiceSessionReleaseBody, voiceSessionReleaseBodySchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
+import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { completeVoiceSession, readVoiceSessionCompletionLease } from "./voiceSessionComplete";
 
@@ -40,6 +41,23 @@ export function registerVoiceSessionReleaseRoute(app: Fastify): void {
                 if (!result.ok && result.reason === "upstream_error") {
                     return reply.code(503).send({ ok: false, reason: "upstream_error" as const });
                 }
+            } else if (lease) {
+                await inHostedVoiceWrite(async tx => {
+                    const now = new Date();
+                    // Claim and release both condition their write on this lease
+                    // remaining available. A claimed lease belongs to settlement.
+                    await tx.voiceSessionLease.updateMany({
+                        where: {
+                            id: leaseId,
+                            accountId: request.userId,
+                            claimedAt: null,
+                            providerConversationId: null,
+                            expiresAt: { gt: now },
+                            conversation: null,
+                        },
+                        data: { expiresAt: now },
+                    });
+                });
             }
         } catch {
             return reply.code(503).send({ ok: false, reason: "upstream_error" as const });
@@ -47,7 +65,6 @@ export function registerVoiceSessionReleaseRoute(app: Fastify): void {
 
         // Deliberately existence-oblivious: release is idempotent and must not
         // disclose whether another Account owns the supplied lease id.
-        // Without provider-attested completion, leave the reservation and quota intact.
         return reply.send({ ok: true as const });
     });
 }

@@ -55,7 +55,7 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
                 where: available,
                 select: {
                     reservedSeconds: true, attestedDurationSeconds: true, claimedAt: true,
-                    endedAt: true, providerConversationId: true, providerUsage: true,
+                    endedAt: true, providerConversationId: true, providerUsage: true, expiresAt: true,
                 },
             });
             if (!lease) return notFound;
@@ -65,10 +65,12 @@ export function registerVoiceBridgeLeaseRoutes(app: Fastify, onLeaseCommitted?: 
             const attestedDurationSeconds = lease.attestedDurationSeconds ?? 0;
             if (attestedDurationSeconds >= lease.reservedSeconds) return notFound;
 
+            // The observed expiry also makes a concurrent unclaimed release win if it writes first.
             // The previous socket id fences late reports and simultaneous reconnects.
             const claim = await tx.voiceSessionLease.updateMany({
                 where: {
-                    ...available, providerConversationId: lease.providerConversationId, endedAt: lease.endedAt,
+                    ...available, expiresAt: lease.expiresAt,
+                    providerConversationId: lease.providerConversationId, endedAt: lease.endedAt,
                 },
                 data: {
                     providerConversationId: sessionId, claimedAt: lease.claimedAt ?? now,

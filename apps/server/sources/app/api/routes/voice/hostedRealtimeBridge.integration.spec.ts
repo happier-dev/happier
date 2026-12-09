@@ -158,6 +158,8 @@ it.each([
 ] as const)("preserves Voice Pack credit through $billingState", async ({ billingState, monthlySeconds }) => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-grace-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "1",
+        VOICE_PROVIDER_USD_PER_MINUTE: "0.10",
         HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], teams: null, supporter: null }),
         HAPPIER_VOICE_PACKS__CONFIG: undefined,
         VOICE_MAX_SESSION_SECONDS: "360",
@@ -273,6 +275,8 @@ it("keeps an active Team's monthly Voice through a scheduled cancellation period
     const productId = "897b5f06-d925-45a8-8de7-af2815372d02";
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-team-period-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "1",
+        VOICE_PROVIDER_USD_PER_MINUTE: "0.10",
         HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], supporter: null,
             teams: { freeSeats: 0, limitsFromPlanId: paidVoicePlan.id, polarProductId: productId,
                 seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] } }),
@@ -297,10 +301,14 @@ it("keeps an active Team's monthly Voice through a scheduled cancellation period
         };
         billingRoutes(app, { env: process.env, fetchImpl: async (input) => {
             const url = new URL(String(input));
-            if (url.pathname !== "/v1/subscriptions/" || url.searchParams.get("metadata[team_id]") !== team.id) {
-                return new Response(null, { status: 404 });
+            if (url.searchParams.get("metadata[team_id]") !== team.id) return new Response(null, { status: 404 });
+            if (url.pathname === "/v1/orders/") {
+                return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
             }
-            return Response.json({ items: [subscription], pagination: { max_page: 1, total_count: 1 } });
+            if (url.pathname === "/v1/subscriptions/") {
+                return Response.json({ items: [subscription], pagination: { max_page: 1, total_count: 1 } });
+            }
+            return new Response(null, { status: 404 });
         } });
         const deliver = async () => {
             const body = JSON.stringify({ type: "subscription.updated", data: { metadata: subscription.metadata } });
@@ -509,14 +517,14 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
 });
 
 
-it("clamps the global UTC-day grant and refuses concurrent minting across accounts at the cap", async () => {
+it("requires a provider budget for a paid JSON catalog and enforces it across accounts", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-global-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
-        VOICE_FREE_MINUTES_PER_MONTH: "10",
+        HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], teams: null, supporter: null }),
         VOICE_MAX_SESSION_SECONDS: "60",
         VOICE_GLOBAL_MAX_MINUTES_PER_DAY: "2",
-        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "0.20",
-        VOICE_PROVIDER_USD_PER_MINUTE: "0.20",
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: undefined,
+        VOICE_PROVIDER_USD_PER_MINUTE: undefined,
         VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
         VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
         VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
@@ -531,22 +539,31 @@ it("clamps the global UTC-day grant and refuses concurrent minting across accoun
         now.setUTCHours(12, 0, 0, 0);
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(now);
-        const first = await db.account.create({ data: { encryptionMode: "plain" } });
-        const second = await db.account.create({ data: { encryptionMode: "plain" } });
+        const accountData = { encryptionMode: "plain", plan: paidVoicePlan.id, planSource: "manual" } as const;
+        const first = await db.account.create({ data: accountData });
+        const second = await db.account.create({ data: accountData });
+        const mint = (id: string) => app.inject({
+            method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": id }, payload: {},
+        });
+        const unconfigured = await mint(first.id);
+        expect(unconfigured.statusCode).toBe(503);
+        expect(unconfigured.json()).toEqual({ allowed: false, reason: "misconfigured" });
+        expect(await db.voiceSessionLease.count({ where: { accountId: first.id } })).toBe(0);
+
+        vi.stubEnv("VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX", "0.20");
+        vi.stubEnv("VOICE_PROVIDER_USD_PER_MINUTE", "0.20");
         await db.voiceConversation.create({ data: {
             accountId: first.id, providerId: "elevenlabs_agents", providerConversationId: first.id,
             createdAt: now, startedAt: now, endedAt: now, durationSeconds: 37, grantedBy: "free",
             grantPeriodKey: resolveVoiceQuotaWindow(now).periodKey,
         } });
-        const mint = (id: string) => app.inject({
-            method: "POST", url: "/v1/voice/token", headers: { "x-test-user-id": id }, payload: {},
-        });
         const results = await Promise.all([mint(first.id), mint(second.id)]);
         const bodies = results.map(response => response.json());
         expect(results.map(response => response.statusCode).sort(), JSON.stringify(bodies)).toEqual([200, 503]);
         expect(bodies).toContainEqual(expect.objectContaining({ allowed: true, reservedSeconds: 23 }));
         expect(bodies).toContainEqual({ allowed: false, reason: "voice_global_cap_reached" });
     } finally {
+        vi.unstubAllEnvs();
         vi.useRealTimers();
         await app.close();
         await harness.close();

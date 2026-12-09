@@ -159,6 +159,18 @@ describe("Account plan state on a real database", () => {
         });
     });
 
+    it("projects Cloud Free Voice limits from the catalog even when self-hosted overrides are set", async () => {
+        process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+        process.env.VOICE_FREE_MINUTES_PER_MONTH = '5';
+        process.env.VOICE_MAX_CONCURRENT_SESSIONS = '3';
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
+        const response = await getPlan(account.id, '?includeQuota=1');
+        expect(response.statusCode).toBe(200);
+        const plan = AccountPlanResponseV1Schema.parse(response.json());
+        expect(plan.limits).toMatchObject({ voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 });
+        expect(plan.quota?.meters).toContainEqual(expect.objectContaining({ metric: 'voice_seconds', limit: 0 }));
+    });
+
     it("projects live plan counts and available sandbox credits only on quota reads", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
@@ -205,6 +217,10 @@ describe("Account plan state on a real database", () => {
             statements.length = 0;
             await client.$transaction(tx => readAccountPlanInTx(tx, { ...params, includeQuota: true }));
             expect(statements.some(query => /HostedUsageBucket|UsageGrant/.test(query))).toBe(true);
+            // The one Voice quota read supplies both reservation charges and active sessions.
+            const leaseReads = statements.filter(query => /VoiceSessionLease/i.test(query));
+            expect(leaseReads.length).toBeGreaterThan(0);
+            expect(leaseReads.filter(query => /\bCOUNT\s*\(/i.test(query))).toHaveLength(0);
             // Plan, quota, and Voice consume the same Account entitlement decision.
             expect(statements.filter(query => /FROM\s+"Account"\s+account/i.test(query))).toHaveLength(1);
         } finally { await client.$disconnect(); }

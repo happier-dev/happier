@@ -761,7 +761,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(await mintVoiceLease(app, user.id, "s-next")).toEqual(expect.any(String));
     });
 
-    it("does not release an issued token with no provider identity or expose another Account's lease", async () => {
+    it("reclaims an unconnected lease only for its owner and never bills it", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-unidentified-release" }, select: { id: true } });
         const other = await db.account.create({ data: { publicKey: "pk-voice-other-release" }, select: { id: true } });
         vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ token: "token_without_id" }))));
@@ -770,17 +770,24 @@ describe("voiceRoutes (integration, sqlite)", () => {
         await app.ready();
         const minted = await mintVoiceLeaseWithBindingNonce(app, user.id, "s-unidentified");
         const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: minted.leaseId } });
-        for (const { leaseId, userId } of [
-            { leaseId: minted.leaseId, userId: user.id },
-            { leaseId: "unknown-lease", userId: user.id },
-            { leaseId: minted.leaseId, userId: other.id },
-        ]) {
-            expect((await app.inject({
+        const release = async (leaseId: string, userId: string) => {
+            const response = await app.inject({
                 method: "POST", url: "/v1/voice/session/release",
                 headers: { "x-test-user-id": userId }, payload: { leaseId },
-            })).json()).toEqual({ ok: true });
-        }
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ ok: true });
+        };
+        await release("unknown-lease", user.id);
+        await release(minted.leaseId, other.id);
         expect((await db.voiceSessionLease.findUniqueOrThrow({ where: { id: minted.leaseId } })).expiresAt).toEqual(lease.expiresAt);
+
+        await release(minted.leaseId, user.id);
+        await release(minted.leaseId, user.id);
+        expect(await db.voiceConversation.findUnique({ where: { leaseId: minted.leaseId } })).toBeNull();
+        expect((await db.voiceSessionLease.findUniqueOrThrow({ where: { id: minted.leaseId } })).expiresAt.getTime())
+            .toBeLessThan(lease.expiresAt.getTime());
+        expect(await mintVoiceLease(app, user.id, "s-after-release")).not.toBe(minted.leaseId);
     });
 
     it("allows a new token immediately after completion when max concurrent sessions is 1", async () => {

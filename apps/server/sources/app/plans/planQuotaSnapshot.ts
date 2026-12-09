@@ -73,7 +73,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         ? await readHostedTeamLimitsInTx(tx, entitlement.team.id, input.env, now) : null;
     if (teamLimits && !teamLimits.ok) return null;
     const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
-    const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions, wallet, vault, resets] = await Promise.all([
+    const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, wallet, vault, resets] = await Promise.all([
         readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now }),
         readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement),
         countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now),
@@ -81,8 +81,6 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
             session: { accountId: input.accountId } } }),
         tx.automationRun.count({ where: { accountId: input.accountId,
             state: { in: ['queued', 'claimed', 'running'] } } }),
-        tx.voiceSessionLease.count({ where: { accountId: input.accountId, expiresAt: { gt: now },
-            conversation: null } }),
         readSandboxWalletInTx(tx, input.accountId, now),
         tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
             select: { dayKey: true, vaultBytes: true, measuredMask: true } }),
@@ -97,7 +95,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     return { period: formatUtcUsagePeriod(now), expiresAt: utcUsagePeriodExpiresAt(now).toISOString(),
         resets: resets.flatMap(grant => grant.expiresAt ? [{ grantId: grant.id, meter: grant.meter,
             amount: grant.amount, claimExpiresAt: grant.expiresAt.toISOString() }] : []),
-        live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions,
+        live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions: voice.activeSessions,
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
             sandboxAvailableMillicredits: Math.max(0, wallet.availableIncluded + wallet.availablePurchased),
             ...(vault && (vault.measuredMask & measuredVaultBytes) !== 0

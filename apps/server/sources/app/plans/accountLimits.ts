@@ -145,8 +145,10 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean, cloudCata
     // `domains` is the configured policy, not the effective one (which reads keep-forever while
     // retention is disabled): limits describe the tier, the sweep still obeys `enabled`.
     const domains = readRetentionPolicyFromEnv(env).domains;
-    const voiceMinutesPerMonth = parseOptionalPositiveIntEnv(env.VOICE_FREE_MINUTES_PER_MONTH);
-    const voiceConcurrentSessions = parseOptionalPositiveIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS);
+    const voiceMinutesPerMonth = cloudCatalog ? HAPPIER_CLOUD_FREE_LIMITS_V1.voiceMinutesPerMonth
+        : parseOptionalPositiveIntEnv(env.VOICE_FREE_MINUTES_PER_MONTH);
+    const voiceConcurrentSessions = cloudCatalog ? HAPPIER_CLOUD_FREE_LIMITS_V1.voiceConcurrentSessions
+        : parseOptionalPositiveIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS);
     const registeredPersistentMachinesMax = parseOptionalNonNegativeIntEnv(env.HAPPIER_MACHINES__REGISTERED_PERSISTENT_MAX)
         ?? (hasPaidPlans ? HAPPIER_CLOUD_FREE_LIMITS_V1.registeredPersistentMachinesMax ?? undefined : undefined);
     const concurrentInteractiveRuns = parseOptionalNonNegativeIntEnv(env.HAPPIER_RUNS__CONCURRENT_INTERACTIVE_MAX)
