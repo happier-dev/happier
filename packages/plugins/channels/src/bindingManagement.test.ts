@@ -2121,6 +2121,12 @@ describe('Channels target-persisting binding management', () => {
       bindingId: 'binding-1',
       revision: 6,
       authorityEpoch: 2,
+      binding: expect.objectContaining({
+        id: 'binding-1',
+        authorityEpoch: 2,
+        enabled: true,
+        inboundDebounceMs: 1_500,
+      }),
     });
 
     expect(collection.batches).toEqual([[
