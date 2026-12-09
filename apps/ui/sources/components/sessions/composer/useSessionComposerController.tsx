@@ -4690,6 +4690,14 @@ export function useSessionComposerController({
         });
         return outcome.kind === 'opened';
     }, [router, sessionAccountLifetime, sessionId, sessionRouteServerId]);
+    // The one tap that continues with history: a failed Resume's alert and a start failure whose
+    // conversation is gone both open this same continuation, so its approval rows always move.
+    const continueWithHistory = React.useCallback(() => {
+        fireAndForget(continueFromTranscript().catch((error: unknown) => {
+            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('session.resumeFailed'));
+            return false;
+        }), { tag: 'SessionComposer.continueWithHistory' });
+    }, [continueFromTranscript]);
 
     // Explicit Resume and accepted input wake failures share the same recovery projection.
     const presentResumeFailureRecovery = React.useCallback((presentation: ReturnType<typeof resolveResumeFailurePresentation>,
@@ -4716,14 +4724,11 @@ export function useSessionComposerController({
             ...(presentation.recovery === 'connected_accounts' ? {
                 recovery: { label: t('connectedServices.title'), onPress: () => router.push('/(app)/settings/connected-services') },
             } : canContinue ? {
-                recovery: { label: t('common.continue'), onPress: () => fireAndForget(continueFromTranscript().catch((error: unknown) => {
-                    Modal.alert(t('common.error'), error instanceof Error ? error.message : t('session.resumeFailed'));
-                    return false;
-                }), { tag: 'SessionComposer.resumeFailure.continue' }) },
+                recovery: { label: t('common.continue'), onPress: continueWithHistory },
             } : {}),
         });
         return true;
-    }, [continueFromTranscript, currentAgentLabel, ownerMetadata?.machineId, presentMachineAgentRefusal, reachableMachineTarget?.machineId,
+    }, [continueWithHistory, currentAgentLabel, ownerMetadata?.machineId, presentMachineAgentRefusal, reachableMachineTarget?.machineId,
         router, sessionAccountScopeKey, sessionRouteServerId]);
 
     // A send that could not resume a stopped Session keeps the row queued behind
@@ -8951,6 +8956,7 @@ export function useSessionComposerController({
         hasComposerInput,
         startFailureNotice,
         startFailureRetry,
+        continueWithHistory,
         isHiddenSystemSessionSession,
         sessionAccountScope,
         router,

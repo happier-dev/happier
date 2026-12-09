@@ -743,6 +743,25 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('continues a start failure whose conversation is gone through the same draft flow as a failed Resume', async () => {
+        updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 301,
+            code: 'AGENT_RESUME_PROVIDER_STATE_MISSING',
+            failureCause: { phase: 'thread_open', failureReason: 'unclassified_provider_error', retryable: false },
+        } });
+        modalMockState.current?.spies.show.mockClear();
+        const screen = await renderSessionView();
+        try {
+            await screen.pressByTestIdAsync('session-start-failure-continue-with-history');
+            // The child is this Session to the person: the continuation carries its "allow for this Session" rows.
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String), continuation: '1' }),
+            })));
+            expect(modalMockState.current?.spies.show).not.toHaveBeenCalled();
+            expect(resumeCalls()).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the owner app composer unavailable when owner facts prove context cannot be restored', async () => {
         updateSession({ metadata: { ...currentSession().metadata!, codexSessionId: '', forkV1: {
             v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 7,

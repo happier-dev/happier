@@ -15,8 +15,9 @@ import { storage } from '@/sync/domains/state/storage';
  * Opens the existing fork strategy modal on this Session's latest state and lets it submit Replay
  * itself, so the modal stays the one progress, approval, failure and unknown-outcome surface. Every
  * fact it passes is the same one the other fork entry points resolve (header menu, transcript rows).
- * One-step "continue with this history" entry points use it: an external Session's footer, and a
- * start failure whose Agent conversation is gone.
+ * An external Session's footer uses it for its one-step "continue with this history". A Session of
+ * its own whose conversation is gone continues through the composer's continuation instead, which
+ * carries its "allow for this Session" approvals.
  */
 export function useSessionReplayForkLauncher(params: Readonly<{
     sessionId: string;
