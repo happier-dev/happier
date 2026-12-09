@@ -1,6 +1,6 @@
 import React from 'react';
 import { View } from 'react-native';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { measureNativeLayout } from '@/dev/testkit/render/measureNativeLayout';
@@ -10,30 +10,6 @@ import { installAgentInputCommonModuleMocks } from '../agentInputTestHelpers';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 installAgentInputCommonModuleMocks();
-
-vi.mock('@/components/ui/text/Text', () => ({
-    Text: 'Text',
-}));
-
-vi.mock('@/components/ui/lists/Item', () => ({
-    Item: (props: Record<string, unknown>) => React.createElement('Item', props, null),
-}));
-
-vi.mock('@/components/ui/lists/ItemGroup', () => ({
-    ItemGroup: (props: { children?: React.ReactNode }) => React.createElement('ItemGroup', props, props.children),
-}));
-
-vi.mock('@/components/ui/lists/ItemList', () => ({
-    ItemListStatic: (props: { children?: React.ReactNode }) => React.createElement('ItemListStatic', props, props.children),
-}));
-
-vi.mock('./AgentInputChipPickerOptionSelector', () => ({
-    AgentInputChipPickerOptionSelector: () => React.createElement(
-        'View',
-        { testID: 'agent-input-chip-picker.option-rail' },
-        null,
-    ),
-}));
 
 describe('AgentInputChipPickerPanel layout', () => {
     it('keeps overflowing detail content measurable inside the bounded split detail scroller', async () => {
