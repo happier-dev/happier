@@ -32,6 +32,7 @@ import { claimReferralCode, issueCustomerReferralCode } from './accountReferralA
 import { AffonsoReferralUnavailableError, createAffonsoReferralValidator } from './affonsoReferral';
 import { readNativeReferralOffers, resolveAppleReferralReward, resolveNativeReferralOffer } from './nativeReferralOffers';
 import { hasCustomerReferralPrice, readNewPayingCustomerStatus } from './customerReferralEligibility';
+import { readPolarAccountPlanSubscription } from './accountPlanSubscription';
 import { removeRevokedPolarReferralCredits } from './customerReferralRewards';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
@@ -78,14 +79,24 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             body: NativeReferralOfferInputV1Schema,
-            response: { 200: NativeReferralOfferV1Schema, 403: PresentUserRequiredResponseSchema, 503: CustomerReferralProviderUnavailableV1Schema },
+            response: {
+                200: NativeReferralOfferV1Schema,
+                403: PresentUserRequiredResponseSchema,
+                409: z.object({ error: z.literal('polar_subscription_active') }),
+                503: CustomerReferralProviderUnavailableV1Schema,
+            },
         },
     }, async (request, reply) => {
         reply.header('cache-control', 'no-store');
         const plans = await referralPlans(request);
-        if (!plans || !nativeReferralOffers || !revenueCat) return reply.send({ kind: 'none' });
-        const input = { accountId: request.userId, plans, catalog: nativeReferralOffers, revenueCat };
+        if (!plans || !revenueCat) return reply.send({ kind: 'none' });
         try {
+            if (!('purpose' in request.body) && polar) {
+                const payer = await readPolarAccountPlanSubscription(polar, request.userId, plans);
+                if (payer.status !== 'none') return reply.code(409).send({ error: 'polar_subscription_active' });
+            }
+            if (!nativeReferralOffers) return reply.send({ kind: 'none' });
+            const input = { accountId: request.userId, plans, catalog: nativeReferralOffers, revenueCat };
             if ('purpose' in request.body) return reply.send(await resolveAppleReferralReward(input));
             if (!polar) return reply.send({ kind: 'none' });
             return reply.send(await resolveNativeReferralOffer({ ...request.body, ...input, polar }));

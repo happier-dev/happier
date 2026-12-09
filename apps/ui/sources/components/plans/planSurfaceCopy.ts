@@ -18,13 +18,14 @@ const FREE_COLUMN_ID = 'free';
 export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'opened'>): string {
     switch (result) {
         case 'store_subscription_active': return t('planSurface.storeSubscriptionActive');
+        case 'polar_subscription_active': return t('planSurface.webSubscriptionActive');
         case 'unavailable': return t('planSurface.checkoutUnavailable');
         case 'failed': return t('planSurface.checkoutOpenFailed');
     }
 }
 
 export function formatPlanCheckoutActionError(errorCode: string | undefined): string {
-    if (errorCode === 'store_subscription_active') return formatPlanCheckoutError(errorCode);
+    if (errorCode === 'store_subscription_active' || errorCode === 'polar_subscription_active') return formatPlanCheckoutError(errorCode);
     return formatPlanCheckoutError(errorCode === 'checkout_unavailable' ? 'unavailable' : 'failed');
 }
 

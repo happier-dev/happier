@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HAPPIER_CLOUD_ORIGIN as HAPPIER_CLOUD_SERVER_URL } from '@happier-dev/cli-common/happierCloud';
+import type { PlanDefinitionV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import { refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
@@ -11,7 +12,16 @@ import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntim
 import { applySupporterCode, buildCheckoutUrl, checkPurchaseAgain, claimGithubSponsorship, openBillingManage, openPlanCheckout, openSupporterCheckout, redeemAppleReferralReward, resolvePurchaseRef } from './purchaseFlow';
 
 const browserOpen = vi.hoisted(() => vi.fn(async (_url: string) => true));
+const storeSdk = vi.hoisted(() => ({
+    LOG_LEVEL: { DEBUG: 'DEBUG' }, setLogLevel: vi.fn(), configure: vi.fn(),
+    getOfferings: vi.fn(async () => ({ current: null, all: {} })),
+}));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-purchases', () => ({ default: storeSdk, LOG_LEVEL: storeSdk.LOG_LEVEL }));
+vi.mock('@/config', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/config')>();
+    return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key' } };
+});
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: browserOpen }));
 
 type Call = Readonly<{ method: string; url: string; body: string | null }>;
@@ -32,6 +42,7 @@ describe('purchaseFlow', () => {
     let calls: Call[] = [];
     let supporterRecord: unknown = null;
     let billingReference: 'account' | 'supporter_code' | undefined;
+    let plans: PlanDefinitionV1[];
     let checkout: () => Response;
     let portal: () => Response;
     let referral: () => Response | Promise<Response>;
@@ -42,6 +53,7 @@ describe('purchaseFlow', () => {
         browserOpen.mockClear();
         supporterRecord = null;
         billingReference = undefined;
+        plans = [];
         checkout = () => Response.json({ url: 'https://polar.sh/checkout/session-1' });
         referral = () => Response.json({ kind: 'none' });
         portal = () => Response.json({ error: 'billing_customer_missing' }, { status: 404 });
@@ -64,7 +76,7 @@ describe('purchaseFlow', () => {
             if (url.endsWith('/v1/account/plan')) {
                 return new Response(JSON.stringify({
                     ...planBody,
-                    offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: null, portalUrl: null, billingReference },
+                    offers: { baseLimits: null, graceDays: 0, plans, teams: null, supporter: null, portalUrl: null, billingReference },
                 }), { status: 200 });
             }
             // Reachability probes and anything else the transport asks for.
@@ -138,6 +150,30 @@ describe('purchaseFlow', () => {
             Platform.OS = originalPlatform;
             first.dispose();
             second?.dispose();
+        }
+    });
+
+    it('sends an existing web payer to their portal without starting a native purchase', async () => {
+        const platform = Platform.OS;
+        Platform.OS = 'ios';
+        const scope = await activateStorageAccountScope({ serverId: 'billing-home', accountId: 'acct-1' });
+        const plan = {
+            id: 'plus', name: 'Plus', limits: planBody.limits,
+            prices: [{ interval: 'month' as const, amountMinor: 699, currency: 'usd', storeOfferingId: 'plus-monthly' }],
+        };
+        plans = [plan];
+        billingReference = 'account';
+        referral = () => Response.json({ error: 'polar_subscription_active' }, { status: 409 });
+        portal = () => Response.json({ url: 'https://polar.sh/happier/portal/existing-account' });
+        storeSdk.configure.mockClear();
+        try {
+            await refreshAccountPlan();
+            await expect(openPlanCheckout({ plan, interval: 'month', accountId: 'acct-1' })).resolves.toBe('polar_subscription_active');
+            expect(browserOpen).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal/existing-account');
+            expect(storeSdk.configure).not.toHaveBeenCalled();
+        } finally {
+            scope.dispose();
+            Platform.OS = platform;
         }
     });
 

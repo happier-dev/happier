@@ -991,6 +991,39 @@ describe("RevenueCat billing on SQLite", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it("refuses native plan checkout while Polar still bills the account without referral configuration", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const productId = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, teams: null, supporter: null, plans: [
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
+            ] }),
+            REVENUECAT_SECRET_KEY: "rc-test-secret",
+            REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test",
+        };
+        const polar = createFakePolar();
+        const active = subscription(account.id, PLUS.id, { product_id: productId });
+        polar.state.subscriptions.push(active);
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl: polar.fetchImpl });
+        try {
+            const checkout = () => app.inject({ method: "POST", url: "/v1/billing/referral-offer",
+                headers: { "x-test-user-id": account.id },
+                payload: { planId: PLUS.id, store: "app_store" } });
+            const refused = await checkout();
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ error: "polar_subscription_active" });
+
+            active.status = "canceled";
+            const admitted = await checkout();
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            expect(admitted.json()).toEqual({ kind: "none" });
+        } finally {
+            await app.close();
+        }
+    });
+
     it.each(["app_store", "play_store"])("refuses a second monthly plan checkout while %s still bills the account", async (store) => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const product = "dev.happier.app.plus.monthly";

@@ -1655,6 +1655,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         refreshFailedLine: ({ time }: { time: string }) => `無法重新整理 · 截至 ${time}`,
         checkoutUnavailable: '暫時還不能購買。請稍後再來看看。',
         storeSubscriptionActive: '請在 App Store 或 Google Play 中管理目前的訂閱。',
+        webSubscriptionActive: '請在 Happier 網頁帳單頁面管理目前的訂閱。',
         checkoutOpenFailed: '無法開啟購買頁面。',
         manageOpenFailed: '無法開啟帳單頁面。',
         checkFailed: '暫時無法檢查。請稍後再試一次。',

@@ -38,7 +38,7 @@ import * as z from 'zod/mini';
  * Native store operations use the account reference offered by the Home.
  */
 
-export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active';
+export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active';
 export type SupporterCodeApplyResult = 'applied' | 'invalid' | 'not_found' | 'conflict' | 'failed';
 
 /** Expo web also hosts the desktop shell. */
@@ -198,7 +198,7 @@ export async function openPlanCheckout(params: Readonly<{
     const scope = storeScope(params.accountId);
     if (!scope) return 'unavailable';
     const store = Platform.OS === 'ios' ? 'app_store' : Platform.OS === 'android' ? 'play_store' : null;
-    if (store && params.interval === 'month' && price.storeProductId) {
+    if (store && params.interval === 'month') {
         try {
             const offer = await postNativeReferralOffer({ planId: params.plan.id, store });
             if (!scope.shouldContinue()) return 'unavailable';
@@ -214,7 +214,12 @@ export async function openPlanCheckout(params: Readonly<{
                     product: `plan:${params.plan.id}:month`, returnUrl: new URL(SETTINGS_ROUTES.plan, HAPPIER_APP_LINK_ORIGIN).href });
             }
             if (offer.kind !== 'none') return 'failed';
-        } catch {
+        } catch (error) {
+            if (error instanceof PlanSurfaceRequestError && error.status === 409 && error.code === 'polar_subscription_active') {
+                if (!scope.shouldContinue()) return 'unavailable';
+                await openBillingManage(getAccountPlanEntry().data?.offers?.portalUrl ?? null);
+                return scope.shouldContinue() ? 'polar_subscription_active' : 'unavailable';
+            }
             return 'failed';
         }
     }

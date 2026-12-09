@@ -26036,6 +26036,7 @@ const enPlanSurface = {
         refreshFailedLine: ({ time }: { time: string }) => `Couldn’t refresh · as of ${time}`,
         checkoutUnavailable: 'Checkout isn’t available yet. Check back soon.',
         storeSubscriptionActive: 'Manage your active subscription in the App Store or Google Play.',
+        webSubscriptionActive: 'Manage your active subscription in Happier web billing.',
         checkoutOpenFailed: 'Couldn’t open the checkout page.',
         manageOpenFailed: 'Couldn’t open the billing page.',
         checkFailed: 'Couldn’t check right now. Try again in a moment.',

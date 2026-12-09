@@ -1800,6 +1800,7 @@ export const pt: TranslationStructure = {
         refreshFailedLine: ({ time }: { time: string }) => `Não foi possível atualizar · dados das ${time}`,
         checkoutUnavailable: 'A compra ainda não está disponível. Volte em breve.',
         storeSubscriptionActive: 'Gerencie sua assinatura ativa na App Store ou no Google Play.',
+        webSubscriptionActive: 'Gerencie sua assinatura ativa na página de cobrança do Happier na web.',
         checkoutOpenFailed: 'Não foi possível abrir a página de compra.',
         manageOpenFailed: 'Não foi possível abrir a página de cobrança.',
         checkFailed: 'Não foi possível verificar agora. Tente de novo em instantes.',

@@ -1748,6 +1748,7 @@ export const ja: TranslationStructure = {
         refreshFailedLine: ({ time }: { time: string }) => `更新できませんでした · ${time} 時点`,
         checkoutUnavailable: '購入はまだご利用いただけません。もうしばらくお待ちください。',
         storeSubscriptionActive: '有効なサブスクリプションは App Store または Google Play で管理してください。',
+        webSubscriptionActive: '有効なサブスクリプションは Happier のウェブ決済ページで管理してください。',
         checkoutOpenFailed: '購入ページを開けませんでした。',
         manageOpenFailed: '請求ページを開けませんでした。',
         checkFailed: '現在確認できません。少し待ってからもう一度お試しください。',

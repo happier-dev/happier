@@ -1764,6 +1764,7 @@ export const zhHans: TranslationStructure = {
         refreshFailedLine: ({ time }: { time: string }) => `无法刷新 · 截至 ${time}`,
         checkoutUnavailable: '暂时还不能购买。请稍后再来看看。',
         storeSubscriptionActive: '请在 App Store 或 Google Play 中管理当前订阅。',
+        webSubscriptionActive: '请在 Happier 网页账单页面管理当前订阅。',
         checkoutOpenFailed: '无法打开购买页面。',
         manageOpenFailed: '无法打开账单页面。',
         checkFailed: '暂时无法检查。请稍后重试。',
