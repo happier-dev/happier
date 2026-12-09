@@ -1187,6 +1187,42 @@ describe('plugin daemon database owner', () => {
         }
     }, 60_000);
 
+    it('round-trips SEO history through the daemon database SQL policy', async () => {
+        const { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } = await import('@happier-dev/plugin-sdk/storage');
+        const { seoDatabase, SEO_HISTORY_ORDER } = await import('../../../../../../packages/plugins/seo/src/database');
+        const { exportSiteHistoryPage, importGrowthHistoryPage } = await import('../../../../../../packages/plugins/seo/src/growthHistoryTransfer');
+        const happyHomeDir = await makeHappyHome();
+        const signal = new AbortController().signal;
+        const owner = createPluginDaemonDatabaseOwner({
+            pluginId: 'happier.seo',
+            limits: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1,
+            paths: resolvePluginStorePaths({ happyHomeDir }),
+            signal,
+            isOccurrenceCurrent: () => true,
+            declarations: [{
+                id: 'seo',
+                migrations: seoDatabase.migrations.map(({ version, id }) => ({ version, id })),
+                incumbentQueryFixtureId: seoDatabase.incumbentQueryFixture.id,
+            }],
+        });
+        try {
+            const db = await owner.storage.database('seo', seoDatabase);
+            for (const table of SEO_HISTORY_ORDER) {
+                await expect(exportSiteHistoryPage(db, 'fixture', table, null, signal))
+                    .resolves.toEqual({ rows: [], nextCursor: null });
+            }
+            await db.execute("INSERT INTO search_daily VALUES ('fixture','gsc','example','2026-12-01',3,20,0.15,2,12)");
+            const retained = await exportSiteHistoryPage(db, 'fixture', 'search_daily', null, signal);
+            expect(retained.rows).toHaveLength(1);
+            await db.execute("DELETE FROM search_daily WHERE site_id='fixture'");
+            await importGrowthHistoryPage(db, 'fixture', retained.rows, signal);
+            await expect(db.query("SELECT clicks FROM search_daily WHERE site_id='fixture'")).resolves.toEqual([{ clicks: 3 }]);
+        } finally {
+            await owner.close();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    }, sequentialWorkerTestTimeoutMs);
+
     it('opens a host-derived database only after the exact declared runtime contract is supplied', async () => {
         const happyHomeDir = await makeHappyHome();
         const controller = new AbortController();

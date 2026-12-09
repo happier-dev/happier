@@ -8,11 +8,11 @@ export { finalizeGrowthHistoryImport } from './crawlRepository.js';
 export { SEO_HISTORY_TABLES } from './database.js';
 export type { SeoHistoryTable } from './database.js';
 
-type SqlColumn = { name: string; pk: number };
+type SqlColumn = { name: string };
 type SqlRow = Record<string, DaemonDatabaseValue>;
 
 async function columns(db: DaemonDatabaseReadTransaction, table: SeoHistoryTable) {
-    const result = await db.query<SqlColumn>(`PRAGMA table_info(${table})`);
+    const result = await db.query<SqlColumn>(`SELECT name FROM pragma_table_info('${table}') ORDER BY cid`);
     if (!result.length || result.some(column => !/^[a-z_][a-z0-9_]*$/.test(column.name))) {
         throw new PluginError({ code: 'seo_history_schema_unavailable' });
     }
@@ -32,7 +32,7 @@ function parseCursor(after: string | null, size: number): DaemonDatabaseValue[] 
 export async function exportSiteHistoryPage(db: DaemonDatabase, siteId: string, table: SeoHistoryTable,
     after: string | null, signal: AbortSignal): Promise<{ rows: GrowthRow[]; nextCursor: string | null }> {
     const descriptor = SEO_HISTORY_TABLES[table];
-    if (!descriptor) throw new PluginError({ code: 'seo_history_table_invalid' });
+    if (!Object.hasOwn(SEO_HISTORY_TABLES, table)) throw new PluginError({ code: 'seo_history_table_invalid' });
     const fields = await columns(db, table);
     const keys: readonly string[] = descriptor.key;
     const cursor = parseCursor(after, keys.length);
@@ -97,7 +97,7 @@ export async function importGrowthHistoryPage(db: DaemonDatabase, siteId: string
             if (!normalized) continue;
             const { table, row } = normalized;
             const descriptor = SEO_HISTORY_TABLES[table];
-            if (!descriptor) throw new PluginError({ code: 'seo_history_table_invalid' });
+            if (!Object.hasOwn(SEO_HISTORY_TABLES, table)) throw new PluginError({ code: 'seo_history_table_invalid' });
             const keys: readonly string[] = descriptor.key;
             if (item.kind === 'seoHistory' && item.id !== JSON.stringify([SEO_HISTORY_ORDER.indexOf(table), table, ...keys.map(key => row[key])])) {
                 throw new PluginError({ code: 'seo_history_row_invalid' });
