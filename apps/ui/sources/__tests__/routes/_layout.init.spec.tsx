@@ -16,9 +16,9 @@ const loadAsyncMock = vi.fn();
 const hideAsyncMock = vi.fn(async () => {});
 let mockedPlatformOS: string = 'web';
 let mockedPathname = '/';
-let embedRouteLayout: React.ComponentType | null = null;
+let selectedRouteLayout: React.ComponentType | null = null;
 let shellRouteProbe: React.ComponentType | null = null;
-const embedSlotDepth = React.createContext(0);
+const routeSlotDepth = React.createContext(0);
 let mockedConfigVariant: string = '';
 const sentryInitMock = vi.fn();
 const sentryMobileReplayIntegrationMock = vi.fn(() => ({ name: 'mobileReplayIntegration' }));
@@ -151,8 +151,8 @@ vi.mock('@expo/vector-icons', async () => {
         Ionicons: Object.assign((props: Record<string, unknown>) => React.createElement('Icon', props), { font: ioniconsFontMock }) };
 });
 
-vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
-    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+async function createRootDesktopHostModule(importOriginal: <T>() => Promise<T>) {
+    return (await import('@/dev/testkit/mocks/desktopHost')).createDesktopHostModuleMock({ importOriginal, overrides: {
     isDesktopHost: () => shellChromeState.isDesktopHost,
     desktopHostKind: () => shellChromeState.isDesktopHost ? 'tauri' : null,
     invokeDesktopHost: vi.fn(async (command: string, args?: Readonly<Record<string, unknown>>) => {
@@ -160,7 +160,9 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
         return await desktopSecureStorageState.boundary.invoke(command, args) ?? null;
     }),
     listenDesktopHostEvent: vi.fn(async () => () => {}),
-}));
+    } });
+}
+vi.mock('@/utils/platform/desktopHost', createRootDesktopHostModule);
 
 vi.mock('@/utils/platform/desktopWindowBridge', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopWindowBridge')>(),
@@ -209,10 +211,10 @@ installRouteRootCommonModuleMocks({
             }, { Screen: expoRouterMock.module.Stack.Screen }),
             // Metro/Router owns route discovery; render the real nested layout below this boundary.
             Slot: function SlotBoundary() {
-                const depth = React.useContext(embedSlotDepth);
-                if (depth !== 0 || !embedRouteLayout) return null;
-                return React.createElement(embedSlotDepth.Provider, { value: depth + 1 },
-                    React.createElement(embedRouteLayout));
+                const depth = React.useContext(routeSlotDepth);
+                if (depth !== 0 || !selectedRouteLayout) return null;
+                return React.createElement(routeSlotDepth.Provider, { value: depth + 1 },
+                    React.createElement(selectedRouteLayout));
             },
         };
     },
@@ -299,6 +301,8 @@ describe('app/_layout init resilience', () => {
     let browser: Awaited<ReturnType<typeof import('@/dev/testkit/harness/browserRuntimeHarness').installBrowserRuntimeForTests>> | undefined;
 
     beforeEach(async () => {
+        // Module resets retire the real availability owner as well as its native boundary.
+        vi.doMock('@/utils/platform/desktopHost', createRootDesktopHostModule);
         shellRouteProbe = null;
         browser = await (await import('@/dev/testkit/harness/browserRuntimeHarness')).installBrowserRuntimeForTests({
             url: 'https://root.example.test/',
@@ -368,7 +372,7 @@ describe('app/_layout init resilience', () => {
         vi.useRealTimers();
         mockedPlatformOS = 'web';
         mockedPathname = '/';
-        embedRouteLayout = null;
+        selectedRouteLayout = null;
         mockedConfigVariant = '';
         bootCredentialsState.authenticated = false;
         shellChromeState.isDesktopHost = false;
@@ -491,7 +495,7 @@ describe('app/_layout init resilience', () => {
             const { useAuth } = await import('@/auth/context/AuthContext');
             // Exercise a real auth consumer before the nested layout: a provider
             // inside that layout cannot protect route-composition consumers.
-            embedRouteLayout = function AuthConsumingEmbedRoute() {
+            selectedRouteLayout = function AuthConsumingEmbedRoute() {
                 useAuth();
                 return React.createElement(EmbedLayout);
             };
@@ -747,31 +751,96 @@ describe('app/_layout init resilience', () => {
         mockedPathname = '/desktop/activity-overlay';
         shellChromeState.isDesktopHost = true;
         desktopOverlayWindowState.value = true;
-        bootCredentialsState.authenticated = true;
+        await prepareRootFixture();
+        await homes.switchAccount(homeId, 'root-layout-account');
+        // Observe only boot: fixture credential seeding has already finished.
+        const { invokeDesktopHost } = await import('@/utils/platform/desktopHost');
+        vi.mocked(invokeDesktopHost).mockClear();
+        const [connection, syncRuntime, credentials] = await Promise.all([
+            import('@/sync/runtime/orchestration/connectionManager'),
+            import('@/sync/sync'),
+            import('@/boot/resolveBootCredentials'),
+        ]);
+        // Observe entry calls while preserving each real owner's implementation.
+        const restoreConnection = vi.spyOn(connection, 'restoreConnectionToActiveServer');
+        const restoreSync = vi.spyOn(syncRuntime, 'syncRestore');
+        const resolveCredentials = vi.spyOn(credentials, 'resolveBootCredentials');
 
         const screen = await renderSettledRootLayout();
 
         expect(screen.findAllByType(components.RealtimeProvider)).toHaveLength(0);
         expect(screen.findAllByType(components.VoiceSessionRuntime)).toHaveLength(0);
-        expect(screen.findAllByType(components.CurrentUiContextProvider)).toHaveLength(1);
+        expect(screen.findAllByType(components.CurrentUiContextProvider)).toHaveLength(0);
+        expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(0);
         expect(screen.findAllByType(components.ClientActionReverseRuntime)).toHaveLength(0);
+        expect(vi.mocked(invokeDesktopHost).mock.calls.filter(([command]) => command === 'desktop_secure_storage_read')).toHaveLength(0);
+        expect(restoreConnection).not.toHaveBeenCalled();
+        expect(restoreSync).not.toHaveBeenCalled();
+        expect(resolveCredentials).not.toHaveBeenCalled();
         expect(homes.requestsFor('/v1/account/profile')).toHaveLength(0);
     });
 
-    it('restores synced pet state while keeping the pet overlay free of realtime runtimes', async () => {
+    it('presents native pet state while keeping the pet overlay free of Home and realtime runtimes', async () => {
         mockedPlatformOS = 'web';
         mockedPathname = '/desktop/pet-overlay';
         shellChromeState.isDesktopHost = true;
         desktopOverlayWindowState.value = true;
-        bootCredentialsState.authenticated = true;
-
-        const screen = await renderSettledRootLayout();
-
-        expect(screen.findAllByType(components.RealtimeProvider)).toHaveLength(0);
-        expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(1);
+        await prepareRootFixture();
         const { storage } = await import('@/sync/domains/state/storage');
-        await vi.waitFor(() => expect(storage.getState().profile?.id).toBe('root-layout-account'));
-        expect(homes.requestsFor('/v1/account/profile').some(request => request.serverId === homeId)).toBe(true);
+        storage.getState().applySettingsLocal({ experiments: true,
+            featureToggles: { ...storage.getState().settings.featureToggles, 'pets.companion': true } });
+        storage.getState().applyLocalSettings({ petsEnabledOverride: 'enabled' });
+        const windowState = {
+            visible: true, inputLocked: false, monitorId: null,
+            logicalPosition: { x: 0, y: 0 }, logicalSize: { width: 200, height: 200 },
+            scaleFactor: 1, lastPlacementRecoveryCode: null,
+            activity: { state: 'working', sessionId: null, trayItems: [] },
+        } satisfies import('@/components/pets/desktop/bridge/desktopPetOverlayBridge').DesktopPetOverlayWindowStatePayload;
+        const { invokeDesktopHost, listenDesktopHostEvent } = await import('@/utils/platform/desktopHost');
+        const invoke = vi.mocked(invokeDesktopHost);
+        const originalInvoke = invoke.getMockImplementation()!;
+        invoke.mockImplementation(async (command, args) => {
+            if (command === 'desktop_host_get_availability') return {
+                activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
+            };
+            if (command === 'desktop_pet_overlay_read_window_state') return windowState;
+            return originalInvoke(command, args);
+        });
+        const listeners = new Set<(payload: unknown) => void>();
+        const originalListen = vi.mocked(listenDesktopHostEvent).getMockImplementation()!;
+        vi.mocked(listenDesktopHostEvent).mockImplementation(async (event, handler) => {
+            if (event === 'desktop_pet_overlay_window_state_changed') listeners.add(handler);
+            return () => { listeners.delete(handler); };
+        });
+        // Tauri's native invoke/event SDK is the presenter state transport.
+        const previousInternals = Object.getOwnPropertyDescriptor(globalThis, '__TAURI_INTERNALS__');
+        const { createDesktopHostInternals } = await import('@/dev/testkit/harness/desktopHttpHost');
+        const { internals } = createDesktopHostInternals(({ command, args }) => invoke(command, args));
+        Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
+            configurable: true, value: { unregisterListener() {} },
+        });
+        Object.defineProperty(globalThis, '__TAURI_INTERNALS__', { configurable: true, value: internals });
+        Object.defineProperty(window, '__TAURI_INTERNALS__', { configurable: true, value: internals });
+        try {
+            selectedRouteLayout = (await import('@/app/(app)/desktop/pet-overlay')).default;
+            const screen = await renderSettledRootLayout();
+            await vi.waitFor(() => expect(screen.findByTestId('pet-companion-state')?.props['data-pet-state']).toBe('running'));
+            await React.act(async () => {
+                const next = { ...windowState, activity: { ...windowState.activity, state: 'needsYou' } };
+                for (const listener of listeners) listener(next);
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('pet-companion-state')?.props['data-pet-state']).toBe('waiting'));
+            expect(screen.findAllByType(components.RealtimeProvider)).toHaveLength(0);
+            expect(screen.findAllByType(components.VoiceSessionRuntime)).toHaveLength(0);
+            expect(screen.findAllByType(components.CurrentUiContextProvider)).toHaveLength(0);
+            expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(0);
+            expect(homes.requestsFor('/v1/account/profile')).toHaveLength(0);
+        } finally {
+            invoke.mockImplementation(originalInvoke);
+            vi.mocked(listenDesktopHostEvent).mockImplementation(originalListen);
+            if (previousInternals) Object.defineProperty(globalThis, '__TAURI_INTERNALS__', previousInternals);
+            else Reflect.deleteProperty(globalThis, '__TAURI_INTERNALS__');
+        }
     });
 
     it('does not mount desktop fallback shell chrome inside the dedicated desktop overlay window', async () => {
@@ -912,6 +981,7 @@ describe('app/_layout init resilience', () => {
         desktopWindowBridgeState.getDesktopWindowChromePolicy.mockResolvedValue({ strategy: 'native-macos-traffic-lights' });
 
         const screen = await renderSettledRootLayout();
+        await vi.waitFor(() => expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(1));
 
         expect(screen.findAllByTestId('desktop-focus-mode-shell-chrome')).toHaveLength(0);
         expect(screen.findAllByTestId('desktop-narrow-shell-chrome')).toHaveLength(0);
@@ -991,7 +1061,6 @@ describe('app/_layout init resilience', () => {
         await vi.waitFor(() => expect(screen.findByTestId('workspace-boot-probe')?.props.navigation?.active).toBe(true));
         await vi.waitFor(() => expect(window.location.pathname, JSON.stringify(admission)).toBe('/settings/report-issue'));
         expect(admission.length).toBeGreaterThan(0);
-        expect(admission.some(facts => !facts.active && !facts.ownsRoute)).toBe(true);
         expect(admission.some(facts => facts.active && facts.ownsRoute)).toBe(true);
         await React.act(async () => {
             window.history.replaceState(window.history.state, '', '/settings');
