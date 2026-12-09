@@ -21256,6 +21256,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         checkFirstDeploymentHealth: { title: "デプロイ状態を先にチェック", description: "スケジュールでデプロイ状態を静かに確認し、異常が見つかった場合のみエージェントを起動します。" },
         checkFirstDependencyAdvisory: { title: "依存関係アドバイザリを先にチェック", description: "新しい依存関係アドバイザリを先に静かに確認し、対応が必要な場合のみエージェントを起動します。" },
         checkFirstFlakyTestEvidence: { title: "不安定なテストを先にチェック", description: "繰り返す不安定なテスト失敗を先に静かに確認し、証拠が溜まった場合のみエージェントを起動します。" },
+        notifyWhenSessionBlocked: { title: "セッションがブロックされたら通知", description: "セッションがブロックされ、解除のために確認が必要になったときに通知を受け取ります。" },
+        triageSessionQuestions: { title: "セッションの質問をトリアージ", description: "保留中の意思決定の質問を先に静かに確認し、不完全な依頼を差し戻すか、承認プロファイルの範囲内で回答し、判断できない場合は安全に棄権します。" },
         sessionNotifyDescription: "このセッションのエージェントがあなたの入力を必要とするたびに通知します。",
         sessionDailySummaryDescription: "毎日09:00にここで要約します。",
         sessionTestDescription: "ターンが完了・失敗・キャンセルされるたびに、編集可能なテストコマンドを実行します。",

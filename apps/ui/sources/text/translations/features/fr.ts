@@ -21379,6 +21379,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         checkFirstDeploymentHealth: { title: "Santé du déploiement avant agent", description: "Vérifiez discrètement la santé du déploiement selon un calendrier et ne réveillez un agent qu’en cas d’anomalie." },
         checkFirstDependencyAdvisory: { title: "Avis de dépendances avant agent", description: "Vérifiez d’abord discrètement les nouveaux avis de dépendances et ne réveillez un agent que si des avis exploitables apparaissent." },
         checkFirstFlakyTestEvidence: { title: "Tests instables avant agent", description: "Vérifiez d’abord discrètement les échecs répétés de tests instables et ne réveillez un agent que lorsque les preuves s’accumulent." },
+        notifyWhenSessionBlocked: { title: "Me prévenir lorsqu’une session est bloquée", description: "Recevez une notification dès qu’une session est bloquée et a besoin de votre attention pour la débloquer." },
+        triageSessionQuestions: { title: "Trier les questions de session", description: "Vérifiez d’abord discrètement les demandes de décision en attente, renvoyez celles qui sont incomplètes ou répondez dans les limites de votre profil d’approbation en vous abstenant en cas de doute." },
         sessionNotifyDescription: "Une notification dès que l’agent de cette session a besoin de ton intervention.",
         sessionDailySummaryDescription: "Un résumé ici chaque jour à 09:00.",
         sessionTestDescription: "Exécute une commande de test modifiable après chaque tour terminé, échoué ou annulé.",

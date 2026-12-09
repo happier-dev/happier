@@ -18,6 +18,7 @@ export type Copy = Readonly<{
     checkFirstCiFailure: ExampleCopy; checkFirstSentryRegression: ExampleCopy;
     checkFirstDeploymentHealth: ExampleCopy; checkFirstDependencyAdvisory: ExampleCopy;
     checkFirstFlakyTestEvidence: ExampleCopy;
+    notifyWhenSessionBlocked: ExampleCopy; triageSessionQuestions: ExampleCopy;
     repairUntilItPasses: ExampleCopy; triageAnIssue: ExampleCopy; morningDigest: ExampleCopy; deployOnPush: ExampleCopy;
     notifyWhenAgentWaits: ExampleCopy; dailySummaryInSession: ExampleCopy; memoryUpkeepInSession: ExampleCopy;
     installDepsInWorktree: ExampleCopy; testAfterEveryTurn: ExampleCopy; noSessions: string;
@@ -47,6 +48,8 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         checkFirstDeploymentHealth: { title: 'Check-first deployment health', description: 'Check deployment health quietly on a schedule and wake an agent only when findings appear.' },
         checkFirstDependencyAdvisory: { title: 'Check-first dependency advisory', description: 'Check for new dependency advisories quietly first and wake an agent only when actionable ones appear.' },
         checkFirstFlakyTestEvidence: { title: 'Check-first flaky test evidence', description: 'Check for repeated flaky test failures quietly first and wake an agent only when evidence accumulates.' },
+        notifyWhenSessionBlocked: { title: 'Notify me when a session is blocked', description: 'Get a notification whenever a session is blocked and needs your attention to unblock it.' },
+        triageSessionQuestions: { title: 'Triage session questions', description: 'Check pending decision asks quietly first, bounce incomplete asks, or answer within your approval profile and abstain safely.' },
         sessionNotifyDescription: "A notification whenever this session’s agent needs your input.",
         sessionDailySummaryDescription: "A summary here every day at 09:00.",
         sessionTestDescription: "Run an editable test command after every completed, failed or cancelled turn.",

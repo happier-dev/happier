@@ -21348,6 +21348,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         checkFirstDeploymentHealth: { title: "Najpierw sprawdź stan wdrożenia", description: "Po cichu sprawdzaj stan wdrożenia według harmonogramu i obudź agenta dopiero, gdy pojawią się problemy." },
         checkFirstDependencyAdvisory: { title: "Najpierw sprawdź alerty zależności", description: "Najpierw po cichu sprawdź nowe alerty zależności i obudź agenta dopiero, gdy pojawią się istotne zgłoszenia." },
         checkFirstFlakyTestEvidence: { title: "Najpierw sprawdź niestabilne testy", description: "Najpierw po cichu sprawdź powtarzające się błędy niestabilnych testów i obudź agenta, gdy zbierze się materiał dowodowy." },
+        notifyWhenSessionBlocked: { title: "Powiadom mnie, gdy sesja jest zablokowana", description: "Otrzymuj powiadomienie za każdym razem, gdy sesja jest zablokowana i wymaga Twojej uwagi do odblokowania." },
+        triageSessionQuestions: { title: "Segreguj pytania z sesji", description: "Najpierw po cichu sprawdź oczekujące pytania decyzyjne, odeślij niekompletne prośby lub odpowiedz w ramach profilu zatwierdzania i bezpiecznie wstrzymaj się w razie wątpliwości." },
         sessionNotifyDescription: "Powiadomienie za każdym razem, gdy agent tej sesji potrzebuje twojej odpowiedzi.",
         sessionDailySummaryDescription: "Podsumowanie tutaj codziennie o 09:00.",
         sessionTestDescription: "Uruchamia edytowalne polecenie testowe po każdej zakończonej, nieudanej lub anulowanej turze.",

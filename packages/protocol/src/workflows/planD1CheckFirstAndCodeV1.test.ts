@@ -18,8 +18,13 @@ import {
   createWorkflowBlock,
   findWorkflowBlockListRef,
   insertWorkflowBlock,
+  moveWorkflowBlock,
+  rewriteWorkflowBlockReferences,
+  updateWorkflowBlock,
   type WorkflowDefinitionDraftV1,
 } from './workflowDefinitionEditV1.js';
+import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
+import { collectWorkflowLeavesV1, deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
 import {
   WorkflowMachineCommandInputV1Schema,
   isAcceptedCommandExitCodeV1,
@@ -241,5 +246,145 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       expect(serialized.toLowerCase()).not.toContain('auto-merge');
       expect(WorkflowBlockSchema.safeParse(template!.definition.blocks[0]).success).toBe(true);
     }
+  });
+
+  it('materializes, projects destinations, edits, and validates code and finish blocks cleanly', async () => {
+    const def = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [{ name: 'repo', valueType: 'string', required: false, default: 'happier' }],
+      defaults: {
+        conversation: { kind: 'existing_session', sessionId: 'session-default', machineId: 'machine-1' },
+      },
+      observationFingerprint: { kind: 'result', producer: { blockId: 'check' }, path: ['fingerprint'] },
+      blocks: [
+        {
+          kind: 'code',
+          id: 'check',
+          name: 'Check repo',
+          code: 'return { hasWork: false, fingerprint: "abc", note: "clean" };',
+          input: [{ kind: 'input', name: 'repo' }],
+          output: {
+            kind: 'json',
+            schema: {
+              type: 'object',
+              properties: {
+                hasWork: { type: 'boolean' },
+                fingerprint: { type: 'string' },
+                note: { type: 'string' },
+              },
+              additionalProperties: false,
+            },
+          },
+          onFailure: {
+            then: 'stop',
+            steps: [{ kind: 'finish', id: 'fallback-finish', outcome: 'no_work' }],
+          },
+        },
+        {
+          kind: 'finish',
+          id: 'done-early',
+          name: 'Nothing to do',
+          outcome: 'no_work',
+          summary: { kind: 'result', producer: { blockId: 'check' }, path: ['note'] },
+          onlyWhen: {
+            kind: 'compare',
+            operator: 'eq',
+            left: { kind: 'result', producer: { blockId: 'check' }, path: ['hasWork'] },
+            right: { kind: 'literal', value: false },
+          },
+        },
+      ],
+    });
+
+    // 1. Leaf traversal & destination projection: code and finish are included; finish never inherits session destinations.
+    expect(collectWorkflowLeavesV1(def).map((leaf) => [leaf.id, leaf.kind])).toEqual([
+      ['check', 'code'],
+      ['fallback-finish', 'finish'],
+      ['done-early', 'finish'],
+    ]);
+    const destinations = deriveWorkflowDestinationsV1({ definition: def });
+    expect(destinations.leaves.find((entry) => entry.blockId === 'done-early')?.sessionIds).toEqual([]);
+    expect(destinations.leaves.find((entry) => entry.blockId === 'check')?.sessionIds).toEqual(['session-default']);
+
+    // 2. Materialization succeeds for code + finish without adding execution onto finish blocks.
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      purpose: 'run',
+      definition: def,
+      context: {
+        source: { kind: 'inline' },
+        inputs: { repo: 'happier' },
+        machineId: 'machine-1',
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-1', directory: '/project', checkoutRootPath: '/project' } },
+        origin: { kind: 'direct' },
+        authorization: { principal: { kind: 'host' } },
+      },
+      admission: { kind: 'user', admitLeaf: async () => ({ allowed: true }) },
+      effects: {
+        readWorkflowDefinition: async () => null,
+        resolveTargetAvailability: async () => true,
+      },
+    });
+    expect(materialized.ok).toBe(true);
+    if (materialized.ok) {
+      expect(materialized.snapshot.materializedLeaves.map((entry) => [entry.blockId, entry.kind])).toEqual([
+        ['check', 'code'],
+        ['fallback-finish', 'finish'],
+        ['done-early', 'finish'],
+      ]);
+      const finishSidecar = materialized.snapshot.materializedLeaves.find((entry) => entry.blockId === 'done-early');
+      expect(finishSidecar?.selection).toEqual({});
+      const concreteFinish = materialized.snapshot.definition.blocks[1];
+      expect(concreteFinish?.kind).toBe('finish');
+      expect('execution' in (concreteFinish ?? {})).toBe(false);
+    }
+
+    // 3. Edit helpers handle code (with onFailure) and finish cleanly.
+    const draft: WorkflowDefinitionDraftV1 = { name: 'Check-first', inputs: def.inputs, defaults: def.defaults, blocks: def.blocks };
+    const updatedNested = updateWorkflowBlock(draft, 'fallback-finish', (block) => ({ ...block, name: 'Fallback quiet finish' }));
+    expect(updatedNested.blocks[0]?.kind === 'code' && updatedNested.blocks[0].onFailure?.steps?.[0]?.name).toBe('Fallback quiet finish');
+    const updatedFinish = updateWorkflowBlock(draft, 'done-early', (block) => ({ ...block, name: 'Quiet exit' }));
+    expect(updatedFinish.blocks[1]?.name).toBe('Quiet exit');
+    expect(moveWorkflowBlock(draft, 'done-early', 'in')).toBe(draft);
+
+    const rewrittenCode = rewriteWorkflowBlockReferences(def.blocks[0]!, {
+      reference: (ref) => (ref.kind === 'input' && ref.name === 'repo' ? { ...ref, name: 'project' } : ref),
+      producer: (producer) => producer,
+      inputName: (name) => (name === 'repo' ? 'project' : name),
+      child: (child) => child,
+    });
+    expect(rewrittenCode.kind === 'code' && rewrittenCode.input[0]).toEqual({ kind: 'input', name: 'project', path: [] });
+    const rewrittenFinish = rewriteWorkflowBlockReferences(def.blocks[1]!, {
+      reference: (ref) => (ref.kind === 'result' && ref.producer.blockId === 'check'
+        ? { ...ref, producer: { ...ref.producer, blockId: 'inspect' } }
+        : ref),
+      producer: (producer) => producer,
+      inputName: (name) => name,
+      child: (child) => child,
+    });
+    expect(rewrittenFinish.kind === 'finish' && rewrittenFinish.summary).toEqual({
+      kind: 'result',
+      producer: { blockId: 'inspect', scope: { kind: 'current' } },
+      path: ['note'],
+    });
+
+    // 4. Validation catches broken observationFingerprint and finish.summary references.
+    const invalidDef = WorkflowDefinitionV1Schema.parse({
+      ...def,
+      observationFingerprint: { kind: 'result', producer: { blockId: 'missing-producer' }, path: ['id'] },
+      blocks: [
+        def.blocks[0]!,
+        {
+          kind: 'finish',
+          id: 'done-early',
+          outcome: 'no_work',
+          summary: { kind: 'result', producer: { blockId: 'missing-summary-producer' }, path: ['text'] },
+        },
+      ],
+    });
+    const invalidResult = validateWorkflowDefinition(invalidDef);
+    expect(invalidResult.valid).toBe(false);
+    expect(invalidResult.issues.some((issue) => issue.path === '/observationFingerprint/producer/blockId' && issue.blockId === undefined)).toBe(true);
+    expect(invalidResult.issues.some((issue) => issue.path === '/blocks/1/summary/producer/blockId' && issue.blockId === 'done-early')).toBe(true);
   });
 });

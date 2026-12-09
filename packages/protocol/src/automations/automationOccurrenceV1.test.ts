@@ -377,4 +377,74 @@ describe('Automation occurrence V1', () => {
     expect(AutomationOccurrenceEvidenceEqualityTagV1Schema.safeParse('A'.repeat(43) + '=').success)
       .toBe(false);
   });
+
+  it('derives deterministic occurrence keys for U2 signal events with optional sourceTurnId while preserving legacy sessionLifecycle keys', () => {
+    const legacyParentTurn = {
+      v: 1 as const,
+      kind: 'sessionLifecycle' as const,
+      event: 'parentTurnCompleted' as const,
+      sourceSessionId: 'session-1',
+      sourceTurnId: 'turn-1',
+      occurredAt: 1_700_000_000_000,
+    };
+    const legacyUserAction = {
+      v: 1 as const,
+      kind: 'sessionLifecycle' as const,
+      event: 'userActionRequired' as const,
+      sourceSessionId: 'session-1',
+      sourceTurnId: 'turn-1',
+      requestKind: 'permission' as const,
+      requestId: 'req-1',
+      occurredAt: 1_700_000_000_000,
+    };
+    // Exact byte-for-byte legacy keys for non-signal sessionLifecycle events.
+    const parentTurnKey = deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: legacyParentTurn });
+    const userActionKey = deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: legacyUserAction });
+    expect(parentTurnKey).toBe(deriveAutomationOccurrenceKeyV1({
+      triggerId: 'trigger-1',
+      evidence: { ...legacyParentTurn, occurredAt: legacyParentTurn.occurredAt + 5000 },
+    }));
+    expect(userActionKey).not.toBe(parentTurnKey);
+
+    const signalWithoutTurn = {
+      v: 1 as const,
+      kind: 'sessionLifecycle' as const,
+      event: 'contextNearLimit' as const,
+      sourceSessionId: 'session-1',
+      signalId: 'ctx-90',
+      occurredAt: 1_700_000_000_000,
+    };
+    const signalWithTurn = {
+      ...signalWithoutTurn,
+      sourceTurnId: 'turn-1',
+    };
+    const keyWithoutTurn = deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: signalWithoutTurn });
+    const keyWithTurn = deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: signalWithTurn });
+    const keyFallbackTimestamp = deriveAutomationOccurrenceKeyV1({
+      triggerId: 'trigger-1',
+      evidence: {
+        v: 1,
+        kind: 'sessionLifecycle',
+        event: 'sessionIdle',
+        sourceSessionId: 'session-1',
+        occurredAt: 1_700_000_000_000,
+      },
+    });
+    expect(keyWithoutTurn).toHaveLength(43);
+    expect(keyWithoutTurn).not.toBe(keyWithTurn);
+    expect(keyWithoutTurn).toBe(deriveAutomationOccurrenceKeyV1({
+      triggerId: 'trigger-1',
+      evidence: { ...signalWithoutTurn, occurredAt: signalWithoutTurn.occurredAt + 1234 },
+    }));
+    expect(keyFallbackTimestamp).not.toBe(deriveAutomationOccurrenceKeyV1({
+      triggerId: 'trigger-1',
+      evidence: {
+        v: 1,
+        kind: 'sessionLifecycle',
+        event: 'sessionIdle',
+        sourceSessionId: 'session-1',
+        occurredAt: 1_700_000_000_001,
+      },
+    }));
+  });
 });

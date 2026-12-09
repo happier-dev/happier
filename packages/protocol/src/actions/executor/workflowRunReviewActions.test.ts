@@ -690,4 +690,54 @@ describe('Account review Actions', () => {
     expect(h.rows.get(heldId)!.contentEnvelope).toBe(before);
     expect(h.rows.get(heldId)!.index.contentRevision).toBe('4');
   });
+
+  it('rejects review actions on finish leaves and validates code leaves against their output contract', async () => {
+    const finishDef = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: {},
+      blocks: [{ kind: 'finish', id: 'draft', outcome: 'no_work' }],
+    });
+    const finishHarness = harness({ definition: finishDef, progress: { blockKind: 'finish' } });
+    await expect(finishHarness.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result' },
+      context: actor,
+    })).rejects.toMatchObject({ code: 'ineligible_state' });
+
+    const codeDef = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: {},
+      blocks: [{
+        kind: 'code',
+        id: 'draft',
+        code: 'return "continue";',
+        output: { kind: 'decision', decisions: ['continue', 'stop'] },
+        pauseForReview: true,
+      }],
+    });
+    const codeHarness = harness({
+      definition: codeDef,
+      progress: { blockKind: 'code', result: 'continue' },
+      materializedLeaves: [{
+        sourceKey: '$root',
+        blockId: 'draft',
+        kind: 'code',
+        selection: {},
+        authoredWorkspace: { kind: 'inherit' },
+        executionTarget: { kind: 'session' },
+      }],
+    });
+    await expect(codeHarness.owner.execute({
+      actionId: 'workflow.run.invocations.publish_draft',
+      input: { ...target, value: 'invalid-choice' },
+      context: actor,
+    })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(codeHarness.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result', value: 'stop' },
+      context: actor,
+    })).resolves.toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed' } });
+  });
 });

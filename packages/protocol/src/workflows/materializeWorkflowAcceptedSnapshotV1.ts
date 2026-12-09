@@ -126,7 +126,8 @@ function usesWorkflowContext(definition: WorkflowDefinitionV1, origin: 'session'
     : reference.kind === 'session_context' || reference.kind === 'session_context_field';
   for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
     if ('onlyWhen' in block && block.onlyWhen && collectWorkflowConditionValueReferences(block.onlyWhen).some(isContext)) return true;
-    if ((block.kind === 'step' || block.kind === 'wait') && block.input?.some(isContext)) return true;
+    if ((block.kind === 'step' || block.kind === 'wait' || block.kind === 'code') && block.input?.some(isContext)) return true;
+    if (block.kind === 'finish' && block.summary && isContext(block.summary)) return true;
     if (block.kind === 'action' || block.kind === 'workflow') {
       for (const binding of Object.values(block.input)) {
         if (listWorkflowActionFieldReferencesV1(binding)
@@ -712,6 +713,20 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     for (const leaf of leaves) {
       const frozen = replay?.snapshot.materializedLeaves.find(entry => entry.sourceKey === sourceKey && entry.blockId === leaf.id);
       if (replay && (!frozen || frozen.kind !== leaf.kind)) return invalidInput(leaf.id);
+      if (leaf.kind === 'finish') {
+        const executionTarget = frozen?.executionTarget ?? input.context.executionTarget;
+        const sidecar: WorkflowMaterializedLeafV1 = {
+          sourceKey,
+          blockId: leaf.id,
+          kind: 'finish',
+          selection: frozen ? structuredClone(frozen.selection) : {},
+          executionTarget,
+          authoredWorkspace: frozen?.authoredWorkspace ?? { kind: 'inherit' },
+        };
+        targetById.set(leaf.id, executionTarget);
+        materializedLeaves.push(sidecar);
+        continue;
+      }
       if (!replay && leaf.kind === 'step' && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects) {
         return invalidInput(leaf.id);
       }

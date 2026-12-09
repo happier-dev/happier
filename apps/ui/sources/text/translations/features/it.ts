@@ -21320,6 +21320,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         checkFirstDeploymentHealth: { title: "Controlla prima lo stato del deploy", description: "Controlla silenziosamente lo stato del deploy a orario programmato e sveglia un agente solo se emergono problemi." },
         checkFirstDependencyAdvisory: { title: "Controlla prima gli avvisi sulle dipendenze", description: "Controlla prima silenziosamente nuovi avvisi sulle dipendenze e sveglia un agente solo se sono azionabili." },
         checkFirstFlakyTestEvidence: { title: "Controlla prima i test instabili", description: "Controlla prima silenziosamente i fallimenti ripetuti di test instabili e sveglia un agente solo quando si accumulano prove." },
+        notifyWhenSessionBlocked: { title: "Avvisami quando una sessione è bloccata", description: "Ricevi una notifica ogni volta che una sessione è bloccata e richiede la tua attenzione per sbloccarla." },
+        triageSessionQuestions: { title: "Smista le domande della sessione", description: "Controlla prima silenziosamente le richieste di decisione in sospeso, respingi quelle incomplete o rispondi entro il tuo profilo di approvazione astenendoti in modo sicuro." },
         sessionNotifyDescription: "Una notifica ogni volta che l’agente di questa sessione ha bisogno del tuo intervento.",
         sessionDailySummaryDescription: "Un riepilogo qui ogni giorno alle 09:00.",
         sessionTestDescription: "Esegue un comando di test modificabile dopo ogni turno completato, fallito o annullato.",

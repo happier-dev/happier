@@ -604,34 +604,6 @@ export const WORKFLOW_STARTERS = [
    {
     "k": "if",
     "g": "branch",
-    "label": "Recover the source after a refused Action",
-    "note": "branch",
-    "depth": 7
-   },
-   {
-    "k": "you",
-    "g": "review",
-    "label": "Resume source",
-    "note": "waits for you",
-    "depth": 8
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Resume this source writer",
-    "note": "Happier Action",
-    "depth": 8
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Observe source writer running",
-    "note": "Happier Action",
-    "depth": 8
-   },
-   {
-    "k": "if",
-    "g": "branch",
     "label": "Check the result: Verify the exact final snapshot",
     "note": "branch",
     "depth": 7
@@ -642,34 +614,6 @@ export const WORKFLOW_STARTERS = [
     "label": "Prepare the destination restore",
     "note": "Happier Action",
     "depth": 8
-   },
-   {
-    "k": "if",
-    "g": "branch",
-    "label": "Recover the source after a refused Action",
-    "note": "branch",
-    "depth": 8
-   },
-   {
-    "k": "you",
-    "g": "review",
-    "label": "Resume source",
-    "note": "waits for you",
-    "depth": 9
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Resume this source writer",
-    "note": "Happier Action",
-    "depth": 9
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Observe source writer running",
-    "note": "Happier Action",
-    "depth": 9
    },
    {
     "k": "if",
@@ -688,34 +632,6 @@ export const WORKFLOW_STARTERS = [
    {
     "k": "if",
     "g": "branch",
-    "label": "Recover the source after a refused Action",
-    "note": "branch",
-    "depth": 9
-   },
-   {
-    "k": "you",
-    "g": "review",
-    "label": "Resume source",
-    "note": "waits for you",
-    "depth": 10
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Resume this source writer",
-    "note": "Happier Action",
-    "depth": 10
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Observe source writer running",
-    "note": "Happier Action",
-    "depth": 10
-   },
-   {
-    "k": "if",
-    "g": "branch",
     "label": "Check the result: Restore the verified final snapshot",
     "note": "branch",
     "depth": 9
@@ -730,34 +646,6 @@ export const WORKFLOW_STARTERS = [
    {
     "k": "if",
     "g": "branch",
-    "label": "Recover the source after a refused Action",
-    "note": "branch",
-    "depth": 10
-   },
-   {
-    "k": "you",
-    "g": "review",
-    "label": "Resume source",
-    "note": "waits for you",
-    "depth": 11
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Resume this source writer",
-    "note": "Happier Action",
-    "depth": 11
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Observe source writer running",
-    "note": "Happier Action",
-    "depth": 11
-   },
-   {
-    "k": "if",
-    "g": "branch",
     "label": "Check the result: Read the exact destination service",
     "note": "branch",
     "depth": 10
@@ -768,34 +656,6 @@ export const WORKFLOW_STARTERS = [
     "label": "Verify current serving health",
     "note": "Happier Action",
     "depth": 11
-   },
-   {
-    "k": "if",
-    "g": "branch",
-    "label": "Recover the source after a refused Action",
-    "note": "branch",
-    "depth": 11
-   },
-   {
-    "k": "you",
-    "g": "review",
-    "label": "Resume source",
-    "note": "waits for you",
-    "depth": 12
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Resume this source writer",
-    "note": "Happier Action",
-    "depth": 12
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Observe source writer running",
-    "note": "Happier Action",
-    "depth": 12
    },
    {
     "k": "if",
@@ -919,6 +779,125 @@ export const WORKFLOW_STARTERS = [
    {
     "k": "if",
     "g": "branch",
+    "label": "Check whether the Action returned a result",
+    "note": "branch",
+    "depth": 11
+   },
+   {
+    "k": "you",
+    "g": "review",
+    "label": "Resume source",
+    "note": "waits for you",
+    "depth": 12
+   },
+   {
+    "k": "action",
+    "g": "terminal",
+    "label": "Resume this source writer",
+    "note": "Happier Action",
+    "depth": 12
+   },
+   {
+    "k": "action",
+    "g": "terminal",
+    "label": "Observe source writer running",
+    "note": "Happier Action",
+    "depth": 12
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "Check whether the Action returned a result",
+    "note": "branch",
+    "depth": 10
+   },
+   {
+    "k": "you",
+    "g": "review",
+    "label": "Resume source",
+    "note": "waits for you",
+    "depth": 11
+   },
+   {
+    "k": "action",
+    "g": "terminal",
+    "label": "Resume this source writer",
+    "note": "Happier Action",
+    "depth": 11
+   },
+   {
+    "k": "action",
+    "g": "terminal",
+    "label": "Observe source writer running",
+    "note": "Happier Action",
+    "depth": 11
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "Check whether the Action returned a result",
+    "note": "branch",
+    "depth": 9
+   },
+   {
+    "k": "you",
+    "g": "review",
+    "label": "Resume source",
+    "note": "waits for you",
+    "depth": 10
+   },
+   {
+    "k": "action",
+    "g": "terminal",
+    "label": "Resume this source writer",
+    "note": "Happier Action",
+    "depth": 10
+   },
+   {
+    "k": "action",
+    "g": "terminal",
+    "label": "Observe source writer running",
+    "note": "Happier Action",
+    "depth": 10
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "Check whether the Action returned a result",
+    "note": "branch",
+    "depth": 8
+   },
+   {
+    "k": "you",
+    "g": "review",
+    "label": "Resume source",
+    "note": "waits for you",
+    "depth": 9
+   },
+   {
+    "k": "action",
+    "g": "terminal",
+    "label": "Resume this source writer",
+    "note": "Happier Action",
+    "depth": 9
+   },
+   {
+    "k": "action",
+    "g": "terminal",
+    "label": "Observe source writer running",
+    "note": "Happier Action",
+    "depth": 9
+   },
+   {
+    "k": "you",
+    "g": "review",
+    "label": "Ignore another backup source",
+    "note": "waits for you",
+    "depth": 7
+   },
+   {
+    "k": "if",
+    "g": "branch",
     "label": "Recover a missing final source snapshot",
     "note": "branch",
     "depth": 6
@@ -985,16 +964,9 @@ export const WORKFLOW_STARTERS = [
     "label": "Review source writers",
     "note": "waits for you",
     "depth": 1
-   },
-   {
-    "k": "you",
-    "g": "review",
-    "label": "Needs decision",
-    "note": "waits for you",
-    "depth": 0
    }
   ],
-  "steps": 2
+  "steps": 1
  },
  {
   "key": "restore-drill",
@@ -1464,5 +1436,313 @@ export const WORKFLOW_STARTERS = [
    }
   ],
   "steps": 5
+ },
+ {
+  "key": "check-first-ci-failure",
+  "title": "Check-first CI failure",
+  "text": "Run a quiet check for failing CI jobs first; wake an agent only when something actually fails.",
+  "session": false,
+  "trigger": {
+   "g": "clock",
+   "label": "On a schedule",
+   "note": "turn it on"
+  },
+  "nodes": [
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Check CI status",
+    "note": "",
+    "depth": 0
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "If nothing needs attention",
+    "note": "branch",
+    "depth": 0
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Nothing to do",
+    "note": "",
+    "depth": 1
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Investigate failing CI checks",
+    "note": "Scout role · read-only",
+    "depth": 1
+   }
+  ],
+  "steps": 2
+ },
+ {
+  "key": "check-first-sentry-regression",
+  "title": "Check-first Sentry regression",
+  "text": "Filter Sentry regressions with a quiet code check and wake an agent only when triage is needed.",
+  "session": false,
+  "trigger": {
+   "g": "m:sentry",
+   "label": "A new Sentry issue",
+   "note": "event"
+  },
+  "nodes": [
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Check Sentry regressions",
+    "note": "",
+    "depth": 0
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "If nothing needs attention",
+    "note": "branch",
+    "depth": 0
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Nothing to do",
+    "note": "",
+    "depth": 1
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Triage Sentry regression",
+    "note": "Scout role · read-only",
+    "depth": 1
+   }
+  ],
+  "steps": 2
+ },
+ {
+  "key": "check-first-deployment-health",
+  "title": "Check-first deployment health",
+  "text": "Check deployment health quietly on a schedule and wake an agent only when findings appear.",
+  "session": false,
+  "trigger": {
+   "g": "clock",
+   "label": "On a schedule",
+   "note": "turn it on"
+  },
+  "nodes": [
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Check deployment health",
+    "note": "",
+    "depth": 0
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "If nothing needs attention",
+    "note": "branch",
+    "depth": 0
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Nothing to do",
+    "note": "",
+    "depth": 1
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Diagnose deployment health issue",
+    "note": "Scout role · read-only",
+    "depth": 1
+   }
+  ],
+  "steps": 2
+ },
+ {
+  "key": "check-first-dependency-advisory",
+  "title": "Check-first dependency advisory",
+  "text": "Check for new dependency advisories quietly first and wake an agent only when actionable ones appear.",
+  "session": false,
+  "trigger": {
+   "g": "clock",
+   "label": "Mondays at 09:00",
+   "note": "turn it on"
+  },
+  "nodes": [
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Check dependency advisories",
+    "note": "",
+    "depth": 0
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "If nothing needs attention",
+    "note": "branch",
+    "depth": 0
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Nothing to do",
+    "note": "",
+    "depth": 1
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Assess dependency advisories",
+    "note": "Scout role · read-only",
+    "depth": 1
+   }
+  ],
+  "steps": 2
+ },
+ {
+  "key": "check-first-flaky-test-evidence",
+  "title": "Check-first flaky test evidence",
+  "text": "Check for repeated flaky test failures quietly first and wake an agent only when evidence accumulates.",
+  "session": false,
+  "trigger": {
+   "g": "clock",
+   "label": "On a schedule",
+   "note": "turn it on"
+  },
+  "nodes": [
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Check flaky test runs",
+    "note": "",
+    "depth": 0
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "If nothing needs attention",
+    "note": "branch",
+    "depth": 0
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Nothing to do",
+    "note": "",
+    "depth": 1
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Collect flaky-test evidence",
+    "note": "Scout role · read-only",
+    "depth": 1
+   }
+  ],
+  "steps": 2
+ },
+ {
+  "key": "notify-when-session-blocked",
+  "title": "Notify me when a session is blocked",
+  "text": "Get a notification whenever a session is blocked and needs your attention to unblock it.",
+  "session": true,
+  "trigger": {
+   "g": "sessions",
+   "label": "The agent needs you",
+   "note": "in this session"
+  },
+  "nodes": [
+   {
+    "k": "action",
+    "g": "bell",
+    "label": "Tell me the session is blocked",
+    "note": "Happier Action",
+    "depth": 0
+   }
+  ],
+  "steps": 1
+ },
+ {
+  "key": "triage-session-questions",
+  "title": "Triage session questions",
+  "text": "Check pending decision asks quietly first, bounce incomplete asks, or answer within your approval profile and abstain safely.",
+  "session": true,
+  "trigger": {
+   "g": "sessions",
+   "label": "The agent needs you",
+   "note": "in this session"
+  },
+  "nodes": [
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Check whether the decision ask needs triage",
+    "note": "",
+    "depth": 0
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "If nothing needs triage",
+    "note": "branch",
+    "depth": 0
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Nothing to triage",
+    "note": "",
+    "depth": 1
+   },
+   {
+    "k": "agent",
+    "g": "agent",
+    "label": "Triage the pending decision question",
+    "note": "Scout role · read-only",
+    "depth": 1
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "Fail closed on abstain",
+    "note": "branch",
+    "depth": 1
+   },
+   {
+    "k": "action",
+    "g": "bell",
+    "label": "Leave decision for the person",
+    "note": "Happier Action",
+    "depth": 2
+   },
+   {
+    "k": "if",
+    "g": "branch",
+    "label": "Bounce incomplete ask or answer within ApprovalProfile",
+    "note": "branch",
+    "depth": 2
+   },
+   {
+    "k": "action",
+    "g": "rocket",
+    "label": "Request changes on incomplete ask",
+    "note": "Happier Action",
+    "depth": 3
+   },
+   {
+    "k": "action",
+    "g": "rocket",
+    "label": "Answer within ApprovalProfile bounds",
+    "note": "Happier Action",
+    "depth": 3
+   }
+  ],
+  "steps": 2
  }
 ];

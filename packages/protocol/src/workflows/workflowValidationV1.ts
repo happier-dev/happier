@@ -478,7 +478,7 @@ function validateValueReference(
   state: WalkState,
   reference: WorkflowValueReference,
   path: string,
-  blockId: string,
+  blockId: string | undefined,
   options?: Readonly<{ allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
@@ -652,7 +652,7 @@ function validateCondition(
   }
 }
 
-function validateStepExecution(state: WalkState, step: WorkflowLeafV1, path: string): void {
+function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, { kind: 'finish' }>, path: string): void {
   const execution = step.execution;
   // Roles are resolved at admission. Static validation recognizes the chosen Role
   // without consulting mutable Account settings or choosing a target class.
@@ -822,7 +822,7 @@ function validateDocumentInputs(
 
 function validateNonAgentLeaf(
   state: WalkState,
-  leaf: Exclude<WorkflowLeafV1, WorkflowStep>,
+  leaf: Extract<WorkflowLeafV1, { kind: 'action' | 'workflow' | 'wait' }>,
   path: string,
   allowAggregateCondition = false,
 ): void {

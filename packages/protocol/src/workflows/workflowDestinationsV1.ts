@@ -43,7 +43,7 @@ export function collectWorkflowLeavesV1(definition: Parameters<typeof workflowDe
 function collectWorkflowLeafPositionsV1(definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): Array<{ leaf: WorkflowLeafV1; ordinal: number }> {
   const leaves: Array<{ leaf: WorkflowLeafV1; ordinal: number }> = [];
   for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition), 'execution')) {
-    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow') {
+    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish') {
       leaves.push({ leaf: block, ordinal: leaves.length + 1 });
     }
   }
@@ -151,6 +151,10 @@ export function deriveWorkflowDestinationsV1(input: Readonly<{
       };
       for (const position of collectWorkflowLeafPositionsV1(frame.definition)) {
         const leaf = position.leaf;
+        if (leaf.kind === 'finish') {
+          visit(frame.sourceKey, leaf.id, {}, position);
+          continue;
+        }
         const conversation = leaf.execution?.conversation ?? frame.definition.defaults.conversation;
         let boundInput: Parameters<typeof visit>[4];
         if (conversation?.kind === 'input') boundInput = sessionInput(conversation.name);

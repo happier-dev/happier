@@ -288,13 +288,16 @@ export function updateWorkflowBlock<TDraft extends WorkflowDraftLists>(
         case 'step':
         case 'action':
         case 'workflow':
-        case 'wait': {
+        case 'wait':
+        case 'code': {
           if (!block.onFailure?.steps) return block;
           const steps = rewriteList(block.onFailure.steps);
           if (steps === block.onFailure.steps) return block;
           listChanged = true;
           return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
         }
+        case 'finish':
+          return block;
         case 'parallel': {
           let branchChanged = false;
           const branches = block.branches.map((branch): WorkflowParallelBranch => {
@@ -472,6 +475,9 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     case 'workflow': return { ...block, ...guarded, ...failure, input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])) };
     case 'wait': return { ...block, ...guarded, ...failure,
       ...(block.input === undefined ? {} : { input: block.input.map(reference) }) };
+    case 'code': return { ...block, ...guarded, ...failure, input: block.input.map(reference) };
+    case 'finish': return { ...block, ...guarded,
+      ...(block.summary === undefined ? {} : { summary: reference(block.summary) }) };
     case 'parallel': return { ...block, ...guarded, branches: block.branches.map((branch) => ({ ...branch, blocks: branch.blocks.map(rewrite.child) })) };
     case 'if': return { ...block, ...guarded, when: condition(block.when), then: block.then.map(rewrite.child), otherwise: block.otherwise.map(rewrite.child) };
     case 'group': return { ...block, ...guarded, body: block.body.map(rewrite.child),
@@ -914,6 +920,8 @@ function resolveDefaultChildListRef(container: WorkflowBlock): WorkflowBlockList
     case 'action':
     case 'workflow':
     case 'wait':
+    case 'code':
+    case 'finish':
       return null;
   }
 }

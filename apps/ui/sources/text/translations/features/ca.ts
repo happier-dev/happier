@@ -21336,6 +21336,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         checkFirstDeploymentHealth: { title: "Comprova primer la salut del desplegament", description: "Comprova silenciosament la salut del desplegament segons un horari i desperta un agent només si hi ha incidències." },
         checkFirstDependencyAdvisory: { title: "Comprova primer els avisos de dependències", description: "Comprova silenciosament nous avisos de dependències i desperta un agent només quan n’hi hagi d’accionables." },
         checkFirstFlakyTestEvidence: { title: "Comprova primer les proves inestables", description: "Comprova silenciosament errors repetits de proves inestables i desperta un agent només quan s’acumuli evidència." },
+        notifyWhenSessionBlocked: { title: "Avisa’m quan una sessió estigui bloquejada", description: "Rep una notificació sempre que una sessió estigui bloquejada i necessiti la teva atenció per desbloquejar-la." },
+        triageSessionQuestions: { title: "Classifica les preguntes de la sessió", description: "Comprova primer silenciosament les peticions de decisió pendents, retorna les incompletes o respon dins del teu perfil d’aprovació i absten-te de forma segura." },
         sessionNotifyDescription: "Una notificació cada cop que l’agent d’aquesta sessió necessiti la teva resposta.",
         sessionDailySummaryDescription: "Un resum aquí cada dia a les 09:00.",
         sessionTestDescription: "Executa una ordre de prova editable després de cada torn completat, fallit o cancel·lat.",

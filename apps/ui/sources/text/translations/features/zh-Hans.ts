@@ -21196,6 +21196,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         checkFirstDeploymentHealth: { title: "先检查部署健康状态", description: "按计划静默检查部署健康状态，仅在发现异常时唤醒代理。" },
         checkFirstDependencyAdvisory: { title: "先检查依赖安全公告", description: "先静默检查新的依赖公告，仅在出现可处理公告时唤醒代理。" },
         checkFirstFlakyTestEvidence: { title: "先检查不稳定测试证据", description: "先静默检查重复出现的不稳定测试失败，仅在证据累积时唤醒代理。" },
+        notifyWhenSessionBlocked: { title: "会话受阻时通知我", description: "每当会话受阻并需要你处理以解除阻塞时接收通知。" },
+        triageSessionQuestions: { title: "分诊会话问题", description: "先静默检查待处理的决策请求，退回不完整的请求，或在审批配置范围内作答并安全弃权。" },
         sessionNotifyDescription: "每当此会话的代理需要你的输入时发送通知。",
         sessionDailySummaryDescription: "每天 09:00 在这里生成摘要。",
         sessionTestDescription: "在每个完成、失败或取消的回合后运行可编辑的测试命令。",

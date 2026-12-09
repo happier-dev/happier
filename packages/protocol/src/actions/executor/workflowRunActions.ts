@@ -151,7 +151,9 @@ function isStructuralRecoveryFrame(kind: WorkflowProgressEnvelopeV1['blockKind']
     case 'workflow': return true;
     case 'step':
     case 'action':
-    case 'wait': return false;
+    case 'wait':
+    case 'code':
+    case 'finish': return false;
   }
   // A new executable leaf must supply its own observation contract, not
   // inherit the absence of agent activity on the existing structural frames.
@@ -3286,11 +3288,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       frozenChildren: opened.accepted.frozenChildren, invocation: row,
       keyOfInvocation: invocation => invocation.index.id,
       readInvocation: id => readPriorProgress(row.index.runId, id, opened, signal) });
-    if (!structure || structure.leaf.kind === 'workflow') throw workflowError('ineligible_state');
+    if (!structure || structure.leaf.kind === 'workflow' || structure.leaf.kind === 'finish') throw workflowError('ineligible_state');
     return { ...structure, leaf: structure.leaf };
   };
 
   const reviewResultContract = (opened: OpenedRun, structure: Awaited<ReturnType<typeof reviewStructure>>): ExecutionRunProfileResultContract | undefined => {
+    if (structure.leaf.kind === 'code') return structure.leaf.output;
     if (structure.leaf.kind !== 'action') return structure.leaf.result;
     const frozen = opened.accepted.materializedLeaves.find(entry => entry.sourceKey === structure.sourceKey
       && entry.blockId === structure.leaf.id && entry.kind === 'action');
