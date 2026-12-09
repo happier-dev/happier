@@ -13,7 +13,7 @@ import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/pr
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
+import { readRetryableSavedReviewWorkCwd } from '@/agent/runtime/bridges/executionRun/reviewSavedWork';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readOrCreateDeviceLocalSecretStorage } from './deviceLocalSecretStorage';
@@ -954,8 +954,7 @@ async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string):
   const prior = previous.state;
   const priorInput = readRecord(prior.intentInput);
   const priorRound = ReviewRoundBindingV1Schema.safeParse(priorInput.reviewRound);
-  if (prior.intent !== 'review' || prior.runClass !== 'bounded' || prior.status === 'running'
-    || (prior.status === 'succeeded' && readRetainedReviewFindings(prior)?.reviewOutcome !== 'partial')
+  if (readRetryableSavedReviewWorkCwd(prior) !== cwd
     || prior.sessionId !== run.sessionId
     || !isDeepStrictEqual(prior.launch?.projectSourceRef, run.launch?.projectSourceRef)
     || prior.profileId !== run.profileId || !isDeepStrictEqual(prior.profileSourceCustody, run.profileSourceCustody)
@@ -965,35 +964,30 @@ async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string):
     || !priorRound.success || priorRound.data.reviewId !== round.data.reviewId
     || priorRound.data.roundOrdinal >= round.data.roundOrdinal) return null;
 
-  const root = finiteReviewWorkRoot(previousId);
-  try {
-    if (await readProtectedLocalStateFile(join(root, 'prepared')) !== cwd) return null;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
-    throw error;
-  }
-  const data = join(root, 'data');
+  const data = join(finiteReviewWorkRoot(previousId), 'data');
   await verifyProtectedLocalStatePath(data, 'directory');
   return data;
 }
 
 /** Storage and retry eligibility for the existing finite Review Run. Vendor state stays opaque. */
-export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string): Promise<Readonly<{
+export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
+  retainPreparedCheckpoint: () => Promise<void>): Promise<Readonly<{
   directory: string;
   phase: 'prepare' | 'continue';
   markPrepared: () => Promise<void>;
 }>> {
   const root = finiteReviewWorkRoot(run.runId);
   const directory = join(root, 'data');
-  const prepared = join(root, 'prepared');
   const fail = () => new PluginError({ code: 'review_work_unavailable',
     message: 'The Review Run could not open its saved work.' });
   const markPrepared = async () => {
-    try { await writeProtectedLocalStateFileAtomic(prepared, cwd); }
+    try { await retainPreparedCheckpoint(); }
     catch { throw fail(); }
   };
   try {
     const source = await findFiniteReviewRetrySource(run, cwd);
+    const input = readRecord(run.intentInput);
+    if (!source && typeof input.reviewRetryFromRunId === 'string' && input.reviewRoundSettlement === 'execution') throw fail();
     await ensureProtectedLocalStateDirectory(resolveExecutionRunMarkerDir());
     await ensureProtectedLocalStateDirectory(root);
     if (source) {

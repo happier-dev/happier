@@ -497,7 +497,7 @@ describe('canonical review Run comments', () => {
     ]);
   });
 
-  it.each(['ephemeral', 'resumable', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
+  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });
     repositories.push(fixture.rootPath);
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'first round();\n');
@@ -517,9 +517,10 @@ describe('canonical review Run comments', () => {
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'second round();\n');
     const comments = createReviewRunCommentService({ cwd: fixture.rootPath,
       scope: { workspace: { machineId: 'machine-1', path: fixture.rootPath } }, execute: transport(), reviewRecords: records });
-    const initial: ExecutionRunState = { ...run(), status: 'succeeded',
+    const initial: ExecutionRunState = { ...run(), status: mode === 'saved-work' ? 'cancelled' : 'succeeded',
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'new-native-round', machineId: 'machine-1', installationId: 'installation-1' },
       retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('paid-') ? 'ephemeral' : 'resumable',
+      ...(mode === 'saved-work' ? { reviewWorkPreparedCwd: fixture.rootPath } : {}),
       ...(mode === 'resumable' ? { resumeHandle: { kind: 'provider_session.v1',
         backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'claude' }), providerSessionId: 'original-conversation' } } : {}),
       launch: { cwd: fixture.rootPath, modelId: 'selected-model', connectedServicesSelection: null, reviewOutputSelection: null,
@@ -528,6 +529,7 @@ describe('canonical review Run comments', () => {
         ...buildReviewFindingsV2Payload({ runId: 'review-run', callId: 'review-call', backendId: 'claude',
           summary: 'Prior round found missing validation.', findings, generatedAtMs: 2 }), reviewOutcome: 'partial' } } }),
       intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'claude' }],
+        ...(mode === 'fresh' ? { reviewRetryFromRunId: 'older-review-run' } : {}),
         reviewRound, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution', comparisonId: first.comparison.id },
     };
     const paid = mode.startsWith('paid-');
@@ -587,6 +589,15 @@ describe('canonical review Run comments', () => {
       sessionConfigOptionOverrides: { overrides: { effort: { value: 'high' } } }, parentRunId: initial.runId,
       intentInput: { reviewRound: { reviewId: 'stable-review', roundOrdinal: 2 }, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution' } });
     expect(started[0]?.resumeHandle ?? null).toEqual(mode === 'resumable' ? initial.resumeHandle : null);
+    if (mode === 'saved-work') {
+      expect(started[0]?.intentInput).toMatchObject({ reviewRetryFromRunId: initial.runId });
+      expect(started[0]?.requesterWorkAttributionV1).toEqual(initial.requesterWorkAttributionV1);
+      const state = projectExecutionRunPublicState(initial);
+      expect(state.reviewSavedWorkAvailable).toBe(true);
+      expect(JSON.stringify(state)).not.toContain(fixture.rootPath);
+    } else {
+      expect(started[0]?.intentInput).not.toHaveProperty('reviewRetryFromRunId');
+    }
     const prompt = ReviewProfile.buildPrompt({ ...initial, intentInput: started[0]?.intentInput });
     expect(prompt).toContain('"reviewId":"stable-review"');
     expect(prompt).toContain('"roundOrdinal":1');

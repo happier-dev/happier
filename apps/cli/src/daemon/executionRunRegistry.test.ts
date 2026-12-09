@@ -88,16 +88,16 @@ describe('executionRunRegistry', () => {
       intentInput: { scope: 'repository', reviewRound: { reviewId: 'review', roundOrdinal: 1 }, reviewReviewerId: 'reviewer-slot' },
       requesterWorkAttributionV1: requester,
     } as const;
-    const original = await executionRunRegistry.openFiniteReviewWork(previous, happyHomeDir);
+    const original = await executionRunRegistry.openFiniteReviewWork(previous, happyHomeDir,
+      () => executionRunRegistry.retainExecutionRunState({ ...previous, reviewWorkPreparedCwd: happyHomeDir }, undefined, requester));
     writeFileSync(join(original.directory, 'progress.json'), 'saved progress');
     await original.markPrepared();
-    await executionRunRegistry.retainExecutionRunState(previous, undefined, requester);
 
     const next = {
       ...previous, runId: 'retry-review',
       intentInput: { ...previous.intentInput, reviewRound: { reviewId: 'review', roundOrdinal: 2 }, reviewRetryFromRunId: previous.runId },
     };
-    const retry = await executionRunRegistry.openFiniteReviewWork(next, happyHomeDir);
+    const retry = await executionRunRegistry.openFiniteReviewWork(next, happyHomeDir, async () => {});
     expect(retry.phase).toBe('continue');
     expect(readFileSync(join(retry.directory, 'progress.json'), 'utf8')).toBe('saved progress');
     writeFileSync(join(retry.directory, 'progress.json'), 'new progress');
@@ -105,9 +105,14 @@ describe('executionRunRegistry', () => {
 
     const crossAccount = await executionRunRegistry.openFiniteReviewWork({
       ...next, runId: 'cross-account-review', requesterWorkAttributionV1: { ...requester, accountId: 'other' },
-    }, happyHomeDir);
+    }, happyHomeDir, async () => {});
     expect(crossAccount.phase).toBe('prepare');
     expect(existsSync(join(crossAccount.directory, 'progress.json'))).toBe(false);
+
+    await expect(executionRunRegistry.openFiniteReviewWork({ ...next, runId: 'refused-retry',
+      intentInput: { ...next.intentInput, reviewRoundSettlement: 'execution' },
+      requesterWorkAttributionV1: { ...requester, accountId: 'other' },
+    }, happyHomeDir, async () => {})).rejects.toMatchObject({ code: 'review_work_unavailable' });
 
     await executionRunRegistry.deleteRetainedExecutionRunHistory(previous.runId);
     expect(existsSync(original.directory)).toBe(false);

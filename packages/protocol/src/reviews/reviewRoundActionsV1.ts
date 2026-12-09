@@ -63,15 +63,19 @@ export const ReviewSettleRoundInputV1Schema = lazyZodSchema(() => z.strictObject
 export type ReviewSettleRoundInputV1 = z.infer<typeof ReviewSettleRoundInputV1Schema>;
 
 export type ReviewRunContinuityV1 =
-  | Readonly<{ ok: true; continuity: 'continues' | 'fresh' }>
+  | Readonly<{ ok: true; continuity: 'continues'; savedWork?: true }>
+  | Readonly<{ ok: true; continuity: 'fresh'; savedWork?: never }>
   | Readonly<{ ok: false; errorCode: 'review_follow_up_ended' | 'review_follow_up_not_resumable'
     | 'review_follow_up_resume_unavailable'; error: string }>;
 
 /** Continuity from exact host facts; ordinary active-run admission remains with the Run owner. */
 export function resolveReviewRunContinuityV1(
-  run: Pick<ExecutionRunPublicState, 'status' | 'retentionPolicy' | 'lifecycle'>,
+  run: Pick<ExecutionRunPublicState, 'status' | 'retentionPolicy' | 'lifecycle' | 'reviewSavedWorkAvailable'>,
   input: Readonly<{ kind: 'new_round'; fresh?: boolean } | { kind: 'follow_up' }>,
 ): ReviewRunContinuityV1 {
+  if (input.kind === 'new_round' && !input.fresh && run.reviewSavedWorkAvailable) {
+    return { ok: true, continuity: 'continues', savedWork: true };
+  }
   const continueRetained = input.kind === 'follow_up'
     || (!input.fresh && run.retentionPolicy === 'resumable');
   if (!continueRetained) return { ok: true, continuity: 'fresh' };

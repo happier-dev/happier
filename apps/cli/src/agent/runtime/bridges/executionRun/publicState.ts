@@ -5,6 +5,7 @@ import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunState } from './executionRunTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+import { readRetryableSavedReviewWorkCwd } from './reviewSavedWork';
 
 export type ExecutionRunPublicStateUpdateOptions =
   | Readonly<{ alreadyRetained: true }>
@@ -59,6 +60,7 @@ export function projectExecutionRunPublicState(
     permissionMode: run.permissionMode, retentionPolicy: run.retentionPolicy, runClass: run.runClass, ioMode: run.ioMode,
     approvalProfileId: run.approvalProfileId ?? null,
     status: run.status, lifecycle: resolveExecutionRunLifecycle(run, controller).projection,
+    ...(readRetryableSavedReviewWorkCwd(run) ? { reviewSavedWorkAvailable: true } : {}),
     ...(run.inputTurns ? { inputTurns: run.inputTurns } : {}),
     ...(typeof turnInFlight === 'boolean' ? { turnInFlight } : {}),
     ...(controller?.kind === 'backend' && controller.backend.interaction ? { interaction: controller.backend.interaction } : {}),

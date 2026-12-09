@@ -1751,7 +1751,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         : {}),
       start: opts.start && run?.intent === 'review' && run.runClass === 'bounded'
         && run.retentionPolicy === 'resumable' && run.requesterWorkAttributionV1
-        ? { ...opts.start, openReviewWork: () => openFiniteReviewWork(run, cwd) }
+        ? { ...opts.start, openReviewWork: () => openFiniteReviewWork(run, cwd, async () => {
+          const current = this.runs.get(run.runId);
+          if (!current) throw new Error('Review Run disappeared before retaining its checkpoint.');
+          const checkpoint = { ...current, reviewWorkPreparedCwd: cwd };
+          this.runs.set(run.runId, checkpoint);
+          await this.enqueueMarkerWrite(run.runId, () => retainExecutionRunState(checkpoint));
+        }) }
         : opts.start ?? null,
       happyHomeDir: this.happyHomeDir,
       ...(opts.engineRegistry ? { engineRegistry: opts.engineRegistry } : {}),

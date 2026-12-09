@@ -15,6 +15,7 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import {
@@ -156,7 +157,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     const continuity = resolveReviewRunContinuityV1(current, newRound?.success
       ? { kind: 'new_round', ...newRound.data } : { kind: 'follow_up' });
     if (!continuity.ok) return continuity;
-    const continueRetained = continuity.continuity === 'continues';
+    const continueRetained = continuity.continuity === 'continues' && !continuity.savedWork;
     const retainedStartContext = {
       ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
       // A later round consumes its parent's start admission.
@@ -187,9 +188,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
       const { reviewInput, ...prepared } = preparedReview;
-      const roundInput = paidSelection
+      const { reviewRetryFromRunId: _previousRetry, ...roundInput } = paidSelection
         ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, newRound.data.costConsent)
-        : run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
+        : readRecord(run.intentInput);
       const { start: retainedStart, ...selection } = resolveExecutionRunResumeBackendOptions({ run });
       const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
       const previousRoundContext = {
@@ -201,7 +202,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
           instructions: run.instructions,
           intentInput: { ...roundInput,
-            ...prepared, previousRoundContext, reviewRoundSettlement: 'execution' },
+            ...prepared, previousRoundContext, reviewRoundSettlement: 'execution',
+            ...(continuity.savedWork ? { reviewRetryFromRunId: run.runId } : {}) },
           ...(run.runtimeSettings?.accountSettings ? { accountSettings: run.runtimeSettings.accountSettings } : {}),
           ...(run.display ? { display: run.display } : {}),
           permissionMode: args.effectiveCallerPermissionMode ?? run.permissionMode,

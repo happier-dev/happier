@@ -296,6 +296,8 @@ export type ExecutionRunState = Readonly<{
     secretReferenceOverlay?: SecretReferenceOverlayV1;
   }>;
   status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timeout';
+  /** Private checkpoint binding recorded by the finite Review Run owner after preparation. */
+  reviewWorkPreparedCwd?: string;
   /** Original terminal fact, retained independently of optional parent-report ACK. */
   terminalOccurrenceId?: string;
   startedAtMs: number;

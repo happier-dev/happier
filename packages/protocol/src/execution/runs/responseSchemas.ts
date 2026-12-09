@@ -288,6 +288,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     interaction: z.ZodMiniOptional<typeof ExecutionRunInteractionV1Schema>;
     attention: z.ZodMiniOptional<typeof ExecutionRunPermissionAttentionSchema>;
     lifecycle: z.ZodMiniOptional<typeof ExecutionRunLifecycleV1Schema>;
+    reviewSavedWorkAvailable: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     availableActionIds: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniString<string>>>;
     resumeHandle: z.ZodMiniOptional<typeof ExecutionRunResumeHandleSchema>;
     transcript: z.ZodMiniOptional<typeof ExecutionRunTranscriptSchema>;
@@ -333,6 +334,8 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   /** Canonical host lifecycle; clients must not infer recovery from status or resumeHandle. */
   lifecycle: z.optional(ExecutionRunLifecycleV1Schema),
+  /** A settled finite reviewer has prepared work that may be retried in a new round. */
+  reviewSavedWorkAvailable: z.optional(z.literal(true)),
   availableActionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   resumeHandle: z.optional(ExecutionRunResumeHandleSchema),
   transcript: z.optional(ExecutionRunTranscriptSchema),

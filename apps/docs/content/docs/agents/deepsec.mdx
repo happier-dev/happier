@@ -92,11 +92,12 @@ invalid export fails visibly; only an explicit valid empty result establishes
 zero findings. Standard investigation does not produce the direct-review Markdown
 report.
 
-In unreleased 0.3 development source, use **Retry** on an interrupted repository
-audit in a Review workflow. On the same Machine, the selected reviewer can
-continue investigating its saved scan after you approve the new paid Run.
-Saved audit work stays in private Run storage and is removed when you delete
-that Run's history.
+In unreleased 0.3 development source, an interrupted standalone repository
+audit or Review workflow can retry investigation from the reviewer's saved scan.
+The retry runs on the same Machine after you approve the new paid Run. Saved
+audit work stays in private Run storage and is removed when you delete that
+Run's history. A standalone review can start fresh if its saved scan is
+unavailable.
 
 DeepSec 2.3.12 receives selected files as a line-separated list and trims each
 entry. Happier refuses filenames containing line breaks or leading or trailing

@@ -1511,6 +1511,9 @@ entitlement. This does not add general DeepSec Sessions or Session resume.
 Finite repository audit retries use the existing Review round and Run retention
 owners. The host gives the admitted reviewer a private copy of its saved scan
 work. DeepSec runs its native project processing and export in that directory.
+Standalone Review and Workflow retries both use that Run owner. A standalone
+retry whose saved work has been removed returns `review_work_unavailable` and
+the person can request a fresh Review round.
 
 The generic Anthropic-compatible catalog parser and Claude's static model catalog
 share the Protocol-owned model-name and effort-option projection at

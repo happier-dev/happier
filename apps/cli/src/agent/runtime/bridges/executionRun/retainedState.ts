@@ -59,6 +59,7 @@ const RetainedRunStateSchema = z.strictObject({
     secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
   })),
   status: ExecutionRunStatusSchema, startedAtMs: z.number().check(z.int(), z.nonnegative()), finishedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  reviewWorkPreparedCwd: z.optional(z.string().check(z.minLength(1))),
   terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
   error: z.optional(z.strictObject(ExecutionRunErrorSchema.shape)),
