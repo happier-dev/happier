@@ -214,12 +214,9 @@ export async function readAfterGrokHostTranscript(
 
     const delta = await withGrokHostChatSnapshot(root, session, summary, database, prior, snapshot =>
       readAfterOrderedChatRecords({ ...snapshot, request, position: prior.position, boundary: database.identity,
-        renewTail: prior.rootBlobId !== summary.rootBlobId }));
+        renewTail: prior.rootBlobId !== summary.rootBlobId, failOnUnsupportedRecord: true }));
     if (!delta) return { outcome: 'gap_or_cursor_expired' };
     if (!delta.ok) throw new GrokSourceError(delta.code);
-    if (delta.value.outcome === 'advanced' && delta.value.diagnostics?.length) {
-      return { outcome: 'read_failed', diagnostics: delta.value.diagnostics };
-    }
     return delta.value;
   } catch (error) {
     if (isMissingGrokStore(error)) return { outcome: 'source_unavailable' };

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +20,7 @@ it('browses and follows a unified Grok Build 2.0.15 session in the installed rea
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
   try {
     await mkdir(dir, { recursive: true });
-    const setState = async (fixture: typeof native.first | typeof native.second) => {
+    const setState = async (fixture: { meta: typeof native.first.meta; rootHex: string; messages: Record<string, string> }) => {
       const db = openSqliteDatabaseSync(database);
       try {
         db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
@@ -76,6 +77,52 @@ it('browses and follows a unified Grok Build 2.0.15 session in the installed rea
     await setState(native.first);
     await expect(reader.readAfterTranscript({ ...request, cursor: update.value.nextCursor }))
       .resolves.toMatchObject({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
+
+    const appendToFirst = async (record: unknown) => {
+      const message = JSON.stringify(record);
+      const messageHash = createHash('sha256').update(message).digest('hex');
+      const rootBlob = Buffer.concat([Buffer.from(native.first.rootHex, 'hex'), Buffer.from([10, 32]), Buffer.from(messageHash, 'hex')]);
+      await setState({
+        meta: { ...native.first.meta, latestRootBlobIdHex: createHash('sha256').update(rootBlob).digest('hex') },
+        rootHex: rootBlob.toString('hex'),
+        messages: { [messageHash]: message },
+      });
+    };
+    await appendToFirst({ role: 'assistant', content: [{ type: 'future-native-shape' }] });
+    const expectedFailure = { ok: true, value: { outcome: 'read_failed', diagnostics: [
+      { code: 'unsupported_native_record', severity: 'required', count: 1, positions: [] },
+    ] } };
+    await expect(reader.readAfterTranscript({ ...request, cursor })).resolves.toEqual(expectedFailure);
+    await expect(reader.readAfterTranscript({
+      ...request, cursor,
+      maxSerializedBytes: Math.max(Buffer.byteLength(JSON.stringify(expectedFailure)), Buffer.byteLength(cursor)),
+    })).resolves.toEqual(expectedFailure);
+
+    await appendToFirst({ role: 'system', content: 'Excluded system entry' });
+    const silentAdvance = await reader.readAfterTranscript({ ...request, cursor });
+    expect(silentAdvance).toMatchObject({ ok: true, value: {
+      outcome: 'advanced', items: [], hasMore: false, diagnostics: [
+        { code: 'non_transcript_record_skipped', severity: 'benign', count: 1, positions: [] },
+      ],
+    } });
+    if (!silentAdvance.ok || silentAdvance.value.outcome !== 'advanced') throw new Error('Expected silent advance');
+    expect(silentAdvance.value.nextCursor).not.toBe(cursor);
+    await expect(reader.readAfterTranscript({ ...request, cursor: silentAdvance.value.nextCursor }))
+      .resolves.toEqual({ ok: true, value: { outcome: 'already_current' } });
+
+    // Unknown protobuf field on the root changes its identity without adding a transcript record.
+    const renewedRoot = Buffer.concat([Buffer.from(native.first.rootHex, 'hex'), Buffer.from([16, 1])]);
+    await setState({
+      meta: { ...native.first.meta, latestRootBlobIdHex: createHash('sha256').update(renewedRoot).digest('hex') },
+      rootHex: renewedRoot.toString('hex'),
+      messages: {},
+    });
+    const renewal = await reader.readAfterTranscript({ ...request, cursor });
+    expect(renewal).toMatchObject({ ok: true, value: {
+      outcome: 'advanced', items: [], hasMore: false, diagnostics: [
+        { code: 'native_frontier_renewed', severity: 'benign', count: 1, positions: [] },
+      ],
+    } });
   } finally {
     await kit.dispose();
     vi.unstubAllEnvs();

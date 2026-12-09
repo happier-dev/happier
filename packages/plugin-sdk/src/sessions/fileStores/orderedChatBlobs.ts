@@ -140,6 +140,7 @@ type BuildOrderedChatRecordWindow<T> = (input: Readonly<{
   items: readonly AgentExternalSessionTranscriptItem[];
   cursor: () => string;
   hasMore: boolean;
+  recordsRead: number;
   diagnostics?: AgentExternalSessionsTranscriptPage['diagnostics'];
 }>) => T;
 
@@ -168,16 +169,31 @@ export function readAfterOrderedChatRecords(input: OrderedChatRecordWindow & Rea
   boundary: string;
   /** The source's native root changed without appending and must replace its prior cursor. */
   renewTail?: boolean;
+  /** The source cannot continue after a required unsupported-record diagnostic. */
+  failOnUnsupportedRecord?: boolean;
 }>): Promise<AgentExternalSessionsResult<AgentExternalSessionsReadAfterTranscriptResult>> {
   if (input.position === input.total && !input.renewTail) return Promise.resolve({ ok: true, value: { outcome: 'already_current' } });
-  return readOrderedChatRecordWindow(input, false, ({ items, cursor, hasMore, diagnostics }) => ({
-    outcome: 'advanced' as const,
-    items,
-    nextCursor: cursor(),
-    boundary: input.boundary,
-    hasMore,
-    ...(diagnostics ? { diagnostics } : {}),
-  }));
+  return readOrderedChatRecordWindow<AgentExternalSessionsReadAfterTranscriptResult>(input, false, ({
+    items, cursor, hasMore, recordsRead, diagnostics,
+  }) => {
+    if (diagnostics && input.failOnUnsupportedRecord && recordsRead > 0) {
+      return { outcome: 'read_failed', diagnostics };
+    }
+    const advanceDiagnostics = diagnostics ?? (items.length === 0 ? [{
+      code: recordsRead > 0 ? 'non_transcript_record_skipped' : 'native_frontier_renewed',
+      severity: 'benign' as const,
+      count: recordsRead || 1,
+      positions: [],
+    }] : undefined);
+    return {
+      outcome: 'advanced',
+      items,
+      nextCursor: cursor(),
+      boundary: input.boundary,
+      hasMore,
+      ...(advanceDiagnostics ? { diagnostics: advanceDiagnostics } : {}),
+    };
+  });
 }
 
 async function readOrderedChatRecordWindow<T>(
@@ -193,7 +209,7 @@ async function readOrderedChatRecordWindow<T>(
   const envelopeBytes = Buffer.byteLength(JSON.stringify({
     ok: true as const,
     value: build({ items: [], cursor: () => encode(older ? rangeStart : rangeEnd),
-      hasMore: true, diagnostics: orderedWindowDiagnostics(total) }),
+      hasMore: true, recordsRead: 0, diagnostics: orderedWindowDiagnostics(total) }),
   }), 'utf8');
 
   const selected: Array<ReturnType<typeof readMessage>> = [];
@@ -227,7 +243,7 @@ async function readOrderedChatRecordWindow<T>(
       const items = records.flatMap(record => record.items);
       const diagnostics = orderedWindowDiagnostics(records.filter(record => record.partial).length);
       return build({ items, cursor: () => encode(cursorPosition),
-        hasMore: older ? cursorPosition > 0 : cursorPosition < total, diagnostics });
+        hasMore: older ? cursorPosition > 0 : cursorPosition < total, recordsRead: count, diagnostics });
     },
   });
   return value ? { ok: true, value } : createAgentExternalSessionsProducerOverflowFailure(overflowMessage);
