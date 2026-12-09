@@ -298,7 +298,7 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   let reads = 0;
   const studio = await mountStudio({ subPath: REPO_PATH, async workAction(id, value) {
     if (id === DESIGN_ACTION_IDS.read) {
-      expect(value).toEqual({ ref: REPO, includeAssets: true });
+      expect(value).toEqual({ ref: REPO, includeAssets: 'scene' });
       reads++;
       return head;
     }
@@ -406,8 +406,8 @@ it('keeps an unavailable repo checkout on its exact route and offers retry', asy
   expect(studio.root.querySelector('#status')?.textContent).toContain('Open this Project on the Machine with this checkout');
   await act(async () => button(studio.root, 'Retry').click());
   expect(studio.executeAction.mock.calls.map(([id, input]) => [id, input])).toEqual([
-    [DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: true }],
-    [DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: true }],
+    [DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }],
+    [DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }],
   ]);
 });
 
@@ -415,7 +415,7 @@ it.each(['project', 'session'] as const)('opens the exact File Tree manifest in 
   const { workspaceId, machineId, path } = REPO;
   const studio = await mountStudio({ fileViewer: { owner, checkout: { workspaceId, machineId, path } }, async workAction(id, value) {
     expect(id).toBe(DESIGN_ACTION_IDS.read);
-    expect(value).toEqual({ ref: REPO, includeAssets: true });
+    expect(value).toEqual({ ref: REPO, includeAssets: 'scene' });
     return repoOpen(repoWork('File Tree work', 91), '9');
   } });
   expect(repoHeadline(studio.root).textContent).toBe('File Tree work');
