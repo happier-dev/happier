@@ -25,7 +25,7 @@ describe('insertForkDividersIntoTranscriptItems', () => {
       messagesById: fork.combinedMessagesById,
       pendingMessages: [],
     });
-    expect(items.map((item) => item.id)).toEqual(['msg:completed']);
+    expect(items).toMatchObject([{ kind: 'message', messageId: 'completed' }]);
     expect(insertForkDividersIntoTranscriptItems({ items, fork, sourceWindowComplete: true }).map((item) => item.kind))
       .toEqual(['fork-divider', 'message']);
   });

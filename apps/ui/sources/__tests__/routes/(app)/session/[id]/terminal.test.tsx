@@ -9,7 +9,7 @@ import { createSessionFixture, flushHookEffects, renderScreen } from '@/dev/test
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
-import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
+import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { getStyleValue, installSessionRouteCommonModuleMocks } from './sessionRouteTestHelpers';
 
@@ -57,6 +57,10 @@ installSessionRouteCommonModuleMocks({
     },
     safeAreaInsets: { top: 19, bottom: 29 },
 });
+
+await prepareSessionPaneRuntimeForTests();
+const { SessionBottomPanel } = await import('@/components/sessions/panes/bottom/SessionBottomPanel');
+const { default: SessionTerminalRouteScreen, TerminalScreenRoute } = await import('@/app/(app)/session/[id]/terminal');
 
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-1',
@@ -107,7 +111,6 @@ async function renderRouteScreen(preparePane?: () => void) {
     // changes its HTTP boundary. Publish that case's answer before mounting.
     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     await getServerFeaturesSnapshot({ serverId: runtime.serverId, force: true });
-    const { default: SessionTerminalRouteScreen } = await import('@/app/(app)/session/[id]/terminal');
     ({ useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope'));
     const body = () => <runtime.Wrapper>
         <SecondSessionPaneProbe />
@@ -136,8 +139,6 @@ describe('/session/[id]/terminal', () => {
         const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
         const { readSessionTerminalWorkspace } = await import('@/components/sessions/terminal/sessionTerminalWorkspace');
         const { initializeSessionTerminalWorkspaceForScope } = await import('@/components/sessions/terminal/sessionTerminalWorkspaceRuntime');
-        const { SessionBottomPanel } = await import('@/components/sessions/panes/bottom/SessionBottomPanel');
-        const { TerminalScreenRoute } = await import('@/app/(app)/session/[id]/terminal');
         const { resolveHref } = await import('expo-router/build/link/href');
         const paneId = '7bdea2d1-e575-4c2d-88a6-c22-terminal';
         const scope = runtime.accountScope!;
