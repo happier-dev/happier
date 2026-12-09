@@ -237,6 +237,16 @@ export function readManagedAcquisitionIdentity(value: unknown) {
         ? createStoredReadSchema(StoredManagedOpaquePresetComputeInputSchema).parse(computeInput)
         : computeInput, continuation, ...(acquisitionMode ? { acquisitionMode } : {}), ...(reuseIdle ? { reuseIdle } : {}) };
 }
+
+/** A pending pre-review one-off cannot resume enrollment under an inferred identity. */
+export function requireReviewedManagedOneOffEnrollment(row: Pick<StoredManagedMachine, 'admittedInput' | 'enrolledMachineId'>): void {
+    if (row.enrolledMachineId !== null) return;
+    const computeInput = readManagedAdmissionState(row.admittedInput).computeInput;
+    if (computeInput?.selection.kind === 'one-off' && !computeInput.enrollmentIdentity) {
+        throw new ManagedMachineError('enrollment_identity_review_required');
+    }
+}
+
 /** New admission binds the authenticated requester; only historical absence retains custody. */
 export function readManagedEnrollmentAccountId(row: Pick<StoredManagedMachine, 'admittedInput' | 'custodianAccountId'>): string {
     return readManagedAdmissionState(row.admittedInput).enrollmentAccountId ?? row.custodianAccountId;

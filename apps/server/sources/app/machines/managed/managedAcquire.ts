@@ -19,6 +19,7 @@ import {
     type ManagedDeclaration,
     createManagedMachineDeclaredSchema,
     readManagedAcquisitionIdentity,
+    requireReviewedManagedOneOffEnrollment,
     projectManagedAcquisitionComputeInput,
     readManagedEnrollmentAccountId,
     readManagedAdmissionState,
@@ -182,6 +183,7 @@ Promise<ManagedAcquireAdmissionResult> {
             if (!existing) return null;
             if (existing.custodianAccountId !== params.custodianAccountId
                 || readManagedEnrollmentAccountId(existing) !== params.requesterAccountId) throw new ManagedMachineError("request_conflict");
+            requireReviewedManagedOneOffEnrollment(existing);
             const acquisition = readManagedAcquisitionIdentity(existing.admittedInput);
             if (!sameManagedInput(acquisition, admittedInputIdentity(existing.presetRevision))) throw new ManagedMachineError("request_conflict");
             const retainedAdmission = readManagedAdmissionState(existing.admittedInput);

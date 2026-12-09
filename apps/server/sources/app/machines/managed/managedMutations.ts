@@ -40,6 +40,7 @@ import {
     readManagedMachineInTx,
     type StoredManagedMachine, type ManagedDeclarationBodies,
     readManagedAdmissionState, readManagedCurrentRequestId, readManagedEnrollmentAccountId, markManagedBootstrapInstalled,
+    requireReviewedManagedOneOffEnrollment,
     readManagedJsonEqualityOperand,
     inManagedMachinePublicationTx,
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
@@ -1147,6 +1148,7 @@ export async function requireManagedEnrollmentRowInTx(tx: Tx, retained: StoredMa
     if (!matchesManagedEnrollmentResource({ presetId: row.presetId, launch: row.launch, resource: stored.resource }, canonical.resource)) {
         throw new ManagedMachineError("resource_mismatch");
     }
+    requireReviewedManagedOneOffEnrollment(row);
     return row;
 }
 

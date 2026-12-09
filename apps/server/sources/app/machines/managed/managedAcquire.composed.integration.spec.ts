@@ -1402,6 +1402,12 @@ describe("managed acquisition durable authority", () => {
         const wrong = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/context',
             payload: { ...payload, requestId: 'unrelated-request' } });
         expect(wrong.json()).toMatchObject({ code: 'request_conflict' });
+        await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
+            computeInput: { selection: { kind: 'one-off', launch: row.launch } }, continuation: null,
+        } } });
+        const requiresReview = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/context', payload });
+        expect(requiresReview.statusCode, requiresReview.body).toBe(409);
+        expect(requiresReview.json()).toEqual({ code: 'enrollment_identity_review_required' });
         actor = foreign.id;
         const denied = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/context', payload });
         expect(denied.json()).toMatchObject({ code: 'permission_denied' });
@@ -1558,12 +1564,12 @@ describe("managed acquisition durable authority", () => {
         expect(await db.machine.findUnique({ where: { id: `${machineId}-other` } })).toBeNull();
     });
 
-    it('reads retained enrollment without a redundant identity review while strict acquire input remains required', async () => {
+    it('requires a new review for pending pre-identity acquisition without rewriting completed enrollment', async () => {
         const fixture = await createManagedComputeFixture('identity-missing');
         const { homeId, account, controller } = fixture;
         const resource = { contributionRef: fixture.input.selection.launch.provider, schemaVersion: 1,
             value: { id: 'identity-missing-native' } };
-        // This is a retained pre-identity acquisition, not a new-writer request.
+        // The writer before d22730f487e retained computeInput and continuation without enrollmentIdentity.
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
             admittedActionRequestId: 'identity-missing-request', admittedInput: {
@@ -1586,13 +1592,16 @@ describe("managed acquisition durable authority", () => {
         });
         registerManagedMachineRoutes(app);
         onTestFinished(() => app.close());
-        const retry = () => app.inject({ method: 'POST', url: '/v1/machines/managed/controller/enrollment-context',
+        const retry = () => app.inject({ method: 'POST', url: '/v1/machines/managed/controller/context',
+            payload: { homeId, managedId: row.id, expectedIntentRevision: 0, controller } });
+        const enrollment = () => app.inject({ method: 'POST', url: '/v1/machines/managed/controller/enrollment-context',
             payload: correlation });
-        const missing = await retry();
-        expect(missing.statusCode, missing.body).toBe(200);
-        expect(ManagedControllerMachineOutputV1Schema.parse(missing.json()).machine).toMatchObject({ id: row.id });
+        for (const refused of await Promise.all([retry(), enrollment()])) {
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ code: 'enrollment_identity_review_required' });
+        }
         await expect(admitManagedAcquire({ ...fixture.request, input: { ...fixture.request.input,
-            requestId: row.admittedActionRequestId } })).rejects.toMatchObject({ code: 'request_conflict' });
+            requestId: row.admittedActionRequestId } })).rejects.toMatchObject({ code: 'enrollment_identity_review_required' });
         const enrolled = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
             metadata: 'ciphertext', installationId: crypto.randomUUID() } });
         await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: enrolled.id,
@@ -1601,7 +1610,11 @@ describe("managed acquisition durable authority", () => {
             .toMatchObject({ id: row.id, enrolledMachineId: enrolled.id });
         const historical = await retry();
         expect(historical.statusCode, historical.body).toBe(200);
-        expect(ManagedControllerMachineOutputV1Schema.parse(historical.json()).machine)
+        expect(ManagedControllerContextOutputV1Schema.parse(historical.json()).machine)
+            .toMatchObject({ id: row.id, enrolledMachineId: enrolled.id });
+        const historicalEnrollment = await enrollment();
+        expect(historicalEnrollment.statusCode, historicalEnrollment.body).toBe(200);
+        expect(ManagedControllerMachineOutputV1Schema.parse(historicalEnrollment.json()).machine)
             .toMatchObject({ id: row.id, enrolledMachineId: enrolled.id });
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).admittedInput)
             .toEqual(row.admittedInput);
