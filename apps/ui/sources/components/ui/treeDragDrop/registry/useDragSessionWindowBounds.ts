@@ -51,7 +51,8 @@ function retainClock(runtime: EntityDragDropRuntime): () => void {
         clock.active = isActivePhase(runtime.getSnapshot().phase);
         clock.epoch += 1;
         syncClockWindowListeners(clock);
-        clock.unsubscribeRuntime = runtime.subscribe(() => {
+        const subscribe = runtime.subscribePhase ?? runtime.subscribe;
+        clock.unsubscribeRuntime = subscribe(() => {
             const nextActive = isActivePhase(runtime.getSnapshot().phase);
             if (nextActive === clock.active) return;
             clock.active = nextActive;
@@ -144,4 +145,38 @@ export function useDragSessionWindowBounds(
         () => ({ getBounds, measure, invalidate, onLayout }),
         [getBounds, invalidate, measure, onLayout],
     );
+}
+
+/**
+ * Shared drag-session epoch cache for callback-supplied bounds readers (e.g. ComposerEntityDropTarget).
+ * Reuses the exact same per-runtime scroll/resize/phase clock without attaching extra window listeners.
+ */
+export function useDragSessionCachedRead<T>(
+    runtime: EntityDragDropRuntime,
+    read: () => T,
+): Readonly<{ read: () => T; invalidate: () => void }> {
+    const readRef = React.useRef(read);
+    readRef.current = read;
+    const cached = React.useRef<{ epoch: number; value: T } | null>(null);
+
+    React.useEffect(() => retainClock(runtime), [runtime]);
+
+    const invalidate = React.useCallback(() => {
+        cached.current = null;
+    }, []);
+
+    const readCached = React.useCallback((): T => {
+        if (isActivePhase(runtime.getSnapshot().phase)) {
+            const clock = getOrCreateClock(runtime);
+            const current = cached.current;
+            if (current && current.epoch === clock.epoch) return current.value;
+            const value = readRef.current();
+            cached.current = { epoch: clock.epoch, value };
+            return value;
+        }
+        cached.current = null;
+        return readRef.current();
+    }, [runtime]);
+
+    return React.useMemo(() => ({ read: readCached, invalidate }), [invalidate, readCached]);
 }

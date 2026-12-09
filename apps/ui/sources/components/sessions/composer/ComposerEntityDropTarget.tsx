@@ -6,6 +6,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { EntityDragKindV1, EntityDragScopeV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { useEntityDragDropRuntime, useEntityDropTarget, useEntityDropTargetState, TreeDropOutline,
     type WindowBounds, type WindowPointer } from '@/components/ui/treeDragDrop';
+import { useDragSessionCachedRead } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { MultiTextInputHandle } from '@/components/ui/forms/MultiTextInput';
 import { readExternalFileDragPointer, subscribeExternalFileDragPointer } from '@/components/ui/treeDragDrop/externalFileDropAdapter';
 import { readMountedComposerPresentationSnapshot, readMountedComposerAttachmentComposition } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
@@ -143,7 +144,9 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
             }
             update();
         };
-        const stopSemantic = runtime.subscribe(syncPointerSubscription);
+        const stopSemantic = runtime.subscribeTarget
+            ? runtime.subscribeTarget(props.id, syncPointerSubscription)
+            : runtime.subscribe(syncPointerSubscription);
         const stopExternal = props.externalFilesActive ? subscribeExternalFileDragPointer(update) : null;
         syncPointerSubscription();
         return () => {
@@ -176,14 +179,25 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
         }
         return [...kinds];
     }, [contributions, dragSources, props.kinds]);
+    const cachedBounds = useDragSessionCachedRead(runtime, props.bounds);
+    const readClearBounds = React.useCallback(() => current.current.clearBounds?.() ?? null, []);
+    const cachedClearBounds = useDragSessionCachedRead(runtime, readClearBounds);
+    const preview = React.useMemo(() => ({
+        glyph: 'add' as const,
+        verb: t('entityDragDrop.composer.mentionHere'),
+        target: t('entityDragDrop.composer.target'),
+        consequence: t('entityDragDrop.composer.consequence'),
+    }), []);
     const isCurrent = () => {
         const current = getActiveServerAccountScope();
         return props.presented && current?.serverId === props.scope.serverId && current.accountId === props.scope.accountId;
     };
     useEntityDropTarget(runtime, {
-        id: props.id, scope: props.scope, acceptedKinds, getBounds: props.bounds,
-        ...(props.clearBounds ? { getClearBounds: props.clearBounds } : {}), isCurrent,
+        id: props.id, scope: props.scope, acceptedKinds, getBounds: cachedBounds.read,
+        ...(props.clearBounds ? { getClearBounds: cachedClearBounds.read } : {}), isCurrent,
         measureBounds: async pointer => {
+            cachedBounds.invalidate();
+            cachedClearBounds.invalidate();
             dropPosition.current = null;
             if (!pointer) return;
             const offset = await props.inputRef.current?.offsetAtPoint(pointer);
@@ -225,7 +239,7 @@ export const ComposerEntityDropTarget = React.memo(function ComposerEntityDropTa
                         path: resolveMachineAbsolutePath({ rootPath: workspace.rootPath, requestPath: file.path }) }) : null;
                 },
                 // Lab ST2: say what releasing does to the message: it travels with it, nothing sends yet.
-                preview: { glyph: 'add', verb: t('entityDragDrop.composer.mentionHere'), target: t('entityDragDrop.composer.target'), consequence: t('entityDragDrop.composer.consequence') },
+                preview,
                 reason: describeComposerEntityDropReason,
             });
         },

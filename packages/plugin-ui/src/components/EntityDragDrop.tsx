@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import type { EntityDropOutcomeV1, JsonValue } from '@happier-dev/plugin-sdk';
 import { Platform, View } from 'react-native';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
@@ -39,6 +39,9 @@ function gripGlyph(color: string, size: number): ReactNode {
 }
 
 const HostedDropParent = createContext<string | undefined>(undefined);
+const EMPTY_CHOOSER_SECTIONS: ReturnType<typeof resolveHappierDropChooserSections> = Object.freeze([]);
+const DROP_TARGET_BASE_STYLE = Object.freeze({ position: 'relative' as const });
+const DROP_OUTLINE_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0 });
 function HostedDragSource(props: DragSourceProps): ReactElement {
   const hostApi = usePluginHostApi();
   const element = useRef<HTMLDivElement>(null);
@@ -103,18 +106,18 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
     }
   };
   const selected = chosen?.admission;
-  const vocabulary = hostedDropVocabulary(translate);
-  const outcome = chosen ? describeHappierDropOutcome({ phase: 'carrying', admission: selected ?? null }, vocabulary)
+  const vocabulary = useMemo(() => chosen ? hostedDropVocabulary(translate) : null, [chosen, translate]);
+  const outcome = chosen && vocabulary ? describeHappierDropOutcome({ phase: 'carrying', admission: selected ?? null }, vocabulary)
     ?? { tone: 'refused' as const, title: vocabulary.refusedTitle } : null;
-  const announcement = describeHappierDropAnnouncement(outcome);
-  const hints = resolveHappierStagedMoveHints({ rtl: element.current?.ownerDocument.dir === 'rtl', labels: {
+  const announcement = outcome ? describeHappierDropAnnouncement(outcome) : null;
+  const hints = useMemo(() => outcome ? resolveHappierStagedMoveHints({ rtl: element.current?.ownerDocument.dir === 'rtl', labels: {
     choose: translate('entityDrag.choose', 'Choose'), drop: translate('entityDrag.drop', 'Drop'),
     cancel: translate('entityDrag.cancel', 'Cancel'), escapeKey: translate('entityDrag.escapeKey', 'esc'),
-  } });
-  const sections = resolveHappierDropChooserSections({ unavailableTitle: translate('entityDrag.unavailable', 'Unavailable'), options: destinations.map(destination => ({
+  } }) : null, [outcome, translate]);
+  const sections = useMemo(() => chooser ? resolveHappierDropChooserSections({ unavailableTitle: translate('entityDrag.unavailable', 'Unavailable'), options: destinations.map(destination => ({
     id: destinationKey(destination), label: destination.label ?? (destination.admission.status === 'allowed' ? destination.admission.effect.preview.target : destination.admission.reason.message), group: destination.group,
     ...(destination.admission.status === 'refused' ? { refusedReason: destination.admission.reason.message } : {}),
-  })) });
+  })) }) : EMPTY_CHOOSER_SECTIONS, [chooser, destinations, translate]);
   const handleKeyDown = (key: string, repeat: boolean): boolean => {
     if (pendingPickup.current !== null) {
       const intent = resolveHappierStagedMoveKey({ key, staged: true, repeat, rtl: element.current?.ownerDocument.dir === 'rtl' });
@@ -134,15 +137,19 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
     if (destination) { setChosen(destination); void mount.current.choose(destination); }
     return true;
   };
-  const rowOperation = {
-    id: 'entity.move', label: translate('entityDrag.move', 'Move item'), disabled: props.disabled === true,
-    onSelect: () => { if (!staged.current) void pickUp(); },
+  const rowOpHandlers = useRef({ pickUp, handleKeyDown, disabled: props.disabled === true });
+  rowOpHandlers.current = { pickUp, handleKeyDown, disabled: props.disabled === true };
+  const moveLabel = translate('entityDrag.move', 'Move item');
+  const disabled = props.disabled === true;
+  const rowOperation = useMemo(() => ({
+    id: 'entity.move', label: moveLabel, disabled,
+    onSelect: () => { if (!staged.current) void rowOpHandlers.current.pickUp(); },
     onKeyDown: (key: string, event: unknown) => {
-      if (props.disabled) return false;
+      if (rowOpHandlers.current.disabled) return false;
       const input = event as Readonly<{ repeat?: boolean }>;
-      return (staged.current || pendingPickup.current !== null) && handleKeyDown(key, input.repeat === true);
+      return (staged.current || pendingPickup.current !== null) && rowOpHandlers.current.handleKeyDown(key, input.repeat === true);
     },
-  };
+  }), [disabled, moveLabel]);
   return <HappierRowOperationContext.Provider value={rowOperation}><div ref={element} data-testid={props.testID} role="group" aria-label={translate('entityDrag.move', 'Move item')} tabIndex={props.disabled ? undefined : props.tabIndex ?? 0} onKeyDown={event => {
     if (event.target !== event.currentTarget || !handleKeyDown(event.key, event.repeat)) return;
     event.preventDefault(); event.stopPropagation();
@@ -159,7 +166,7 @@ function HostedDragSource(props: DragSourceProps): ReactElement {
       if (!binding || staged.current) return;
       void binding.destinations().then(result => { if (mount.current === binding && result.accepted) { setDestinations(result.destinations ?? []); setChooser(true); } });
     }} /> : null}
-    {outcome ? <HappierStagedMoveDock outcome={outcome} hints={hints} colors={{ surface: theme.colors.surface, border: theme.colors.border, divider: theme.colors.divider, text: theme.colors.text, textSecondary: theme.colors.secondaryText, accent: theme.colors.accent, allowedFill: theme.colors.control, refusedFill: theme.colors.controlDisabled, keycapFill: theme.colors.control, shadow: theme.colors.overlay }} host={HOSTED_PREVIEW_HOST} /> : null}
+    {outcome && hints ? <HappierStagedMoveDock outcome={outcome} hints={hints} colors={{ surface: theme.colors.surface, border: theme.colors.border, divider: theme.colors.divider, text: theme.colors.text, textSecondary: theme.colors.secondaryText, accent: theme.colors.accent, allowedFill: theme.colors.control, refusedFill: theme.colors.controlDisabled, keycapFill: theme.colors.control, shadow: theme.colors.overlay }} host={HOSTED_PREVIEW_HOST} /> : null}
     {chooser ? <HostedAnchoredMenu anchorRef={grip} onOpenChange={setChooser} accessibilityLabel={translate('entityDrag.choose', 'Choose destination')}
       items={sections.filter(section => section.title === undefined).flatMap(section => section.options.map(option => ({ id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled })))}
       groups={sections.filter(section => section.title !== undefined).map(section => ({ id: section.id, accessibilityLabel: section.title!, items: section.options.map(option => ({ id: option.id, label: option.label, subtitle: option.detail, disabled: option.disabled })) }))}
@@ -187,9 +194,13 @@ function HostedDropTarget(props: DropTargetProps): ReactElement {
     void mount.ready.catch(() => undefined);
     return () => { setFeedback(null); mount.dispose(); };
   }, [hostApi, mountId, parentId, props.targetId, inputKey, props.disabled]);
+  const setElementRef = useCallback((node: unknown) => {
+    element.current = node instanceof HTMLDivElement ? node : null;
+  }, []);
   const active = !props.disabled && feedback?.current && feedback.admission?.status === 'allowed' && (feedback.phase === 'carrying' || feedback.phase === 'pending');
-  return <HostedDropParent.Provider value={props.disabled ? parentId : mountId}><View ref={(node: unknown) => { element.current = node instanceof HTMLDivElement ? node : null; }} testID={props.testID} accessibilityState={{ busy: Boolean(active && feedback?.phase === 'pending') }} style={[{ position: 'relative' }, props.style]}>{props.children}
-    {active ? <HappierDropTargetOutline testID={props.testID ? `${props.testID}-outline` : undefined} colors={{ border: theme.colors.accent, background: theme.colors.control }} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} /> : null}
+  const outlineColors = useMemo(() => ({ border: theme.colors.accent, background: theme.colors.control }), [theme.colors.accent, theme.colors.control]);
+  return <HostedDropParent.Provider value={props.disabled ? parentId : mountId}><View ref={setElementRef} testID={props.testID} accessibilityState={{ busy: Boolean(active && feedback?.phase === 'pending') }} style={[DROP_TARGET_BASE_STYLE, props.style]}>{props.children}
+    {active ? <HappierDropTargetOutline testID={props.testID ? `${props.testID}-outline` : undefined} colors={outlineColors} style={DROP_OUTLINE_STYLE} /> : null}
   </View></HostedDropParent.Provider>;
 }
 

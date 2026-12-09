@@ -9,7 +9,7 @@ import { t } from '@/text';
 
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { useEntityDragDropSnapshot } from '@/components/ui/treeDragDrop';
+import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 
 const stylesheet = StyleSheet.create((theme) => ({
     slot: {
@@ -45,12 +45,29 @@ export const SessionCompanionDropSlot = React.memo(function SessionCompanionDrop
     testID: string;
 }>) {
     const { theme } = useUnistyles();
-    const snapshot = useEntityDragDropSnapshot();
-    const item = snapshot.item;
-    if (snapshot.phase !== 'carrying' || item?.kind !== 'session-board-item' || !props.scope || !props.address
-        || item.scope.serverId !== props.scope.serverId || item.scope.accountId !== props.scope.accountId
-        || item.address.serverId !== props.address.serverId || item.address.sessionId !== props.address.sessionId) return null;
-    const hovering = snapshot.targetId === props.targetId && snapshot.admission?.status === 'allowed';
+    const runtime = useEntityDragDropRuntime();
+    const scopeServerId = props.scope?.serverId;
+    const scopeAccountId = props.scope?.accountId;
+    const addressServerId = props.address?.serverId;
+    const addressSessionId = props.address?.sessionId;
+    const targetId = props.targetId;
+    const slotState = React.useSyncExternalStore<'hidden' | 'visible' | 'hovering'>(
+        runtime.subscribeSnapshot ?? runtime.subscribe,
+        () => {
+            const snapshot = runtime.getSnapshot();
+            const item = snapshot.item;
+            if (snapshot.phase !== 'carrying' || item?.kind !== 'session-board-item'
+                || !scopeServerId || !scopeAccountId || !addressServerId || !addressSessionId
+                || item.scope.serverId !== scopeServerId || item.scope.accountId !== scopeAccountId
+                || item.address.serverId !== addressServerId || item.address.sessionId !== addressSessionId) {
+                return 'hidden';
+            }
+            return snapshot.targetId === targetId && snapshot.admission?.status === 'allowed' ? 'hovering' : 'visible';
+        },
+        () => 'hidden',
+    );
+    if (slotState === 'hidden') return null;
+    const hovering = slotState === 'hovering';
     return (
         <View
             testID={props.testID}

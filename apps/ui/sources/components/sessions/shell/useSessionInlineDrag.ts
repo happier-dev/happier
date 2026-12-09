@@ -123,8 +123,8 @@ export function useSessionInlineDrag(params: UseSessionInlineDragParams): UseSes
     callbacksRef.current = params;
 
     const runtime = useEntityDragDropRuntime();
-    // Only the matching row wakes on semantic carry retirement. Pointer frames never subscribe here.
-    const isDragging = useSyncExternalStore(runtime.subscribe, () => {
+    // Only the matching row wakes on carry phase/source transitions. Hover target changes and idle mounts never wake rows.
+    const isDragging = useSyncExternalStore(runtime.subscribePhase ?? runtime.subscribe, () => {
         const snapshot = runtime.getSnapshot();
         const returning = snapshot.phase === 'settled' && snapshot.outcome?.status === 'refused' && runtime.getPointer() !== null;
         if (snapshot.phase !== 'carrying' && snapshot.phase !== 'pending' && !returning) return false;

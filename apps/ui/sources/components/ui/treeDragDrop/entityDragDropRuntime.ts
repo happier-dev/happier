@@ -23,8 +23,17 @@ export function createEntityDragDropRuntime(options: Readonly<{
     const sources = new Map<string, EntityDragSource>();
     const targets = new Map<string, EntityDropTarget>();
     const listeners = new Set<() => void>();
+    const snapshotListeners = new Set<() => void>();
+    const phaseListeners = new Set<() => void>();
+    const destinationListeners = new Set<() => void>();
+    const destinationListenersByKind = new Map<string, Set<() => void>>();
+    const sourceListeners = new Map<string, Set<() => void>>();
+    const targetListeners = new Map<string, Set<() => void>>();
     const pointerListeners = new Set<() => void>();
     let listenersSnapshot: (() => void)[] | null = null;
+    let snapshotListenersSnapshot: (() => void)[] | null = null;
+    let phaseListenersSnapshot: (() => void)[] | null = null;
+    let destinationListenersSnapshot: (() => void)[] | null = null;
     let pointerListenersSnapshot: (() => void)[] | null = null;
     let snapshot = IDLE;
     let pointer: WindowPointer | null = null;
@@ -64,10 +73,63 @@ export function createEntityDragDropRuntime(options: Readonly<{
 
     const reason = (code: string) => ({ code, message: options.describeReason?.(code) ?? code });
     const refused = (code: string): EntityDropAdmissionV1 => ({ status: 'refused', reason: reason(code) });
+    const notifyKeyed = (map: Map<string, Set<() => void>>, key: string) => {
+        const set = map.get(key);
+        if (!set || set.size === 0) return;
+        if (set.size === 1) {
+            for (const fn of set) fn();
+            return;
+        }
+        const list = Array.from(set);
+        for (let i = 0; i < list.length; i++) list[i]!();
+    };
+    const subscribeKeyed = (map: Map<string, Set<() => void>>, key: string, listener: () => void) => {
+        let set = map.get(key);
+        if (!set) {
+            set = new Set();
+            map.set(key, set);
+        }
+        set.add(listener);
+        return () => {
+            const current = map.get(key);
+            if (!current) return;
+            current.delete(listener);
+            if (current.size === 0) map.delete(key);
+        };
+    };
     const notify = () => {
         if (listeners.size === 0) return;
         const snapshotList = listenersSnapshot ?? (listenersSnapshot = Array.from(listeners));
         for (let i = 0; i < snapshotList.length; i++) snapshotList[i]!();
+    };
+    const notifySnapshotListeners = () => {
+        if (snapshotListeners.size === 0) return;
+        const list = snapshotListenersSnapshot ?? (snapshotListenersSnapshot = Array.from(snapshotListeners));
+        for (let i = 0; i < list.length; i++) list[i]!();
+    };
+    const notifyPhaseListeners = () => {
+        if (phaseListeners.size === 0) return;
+        const list = phaseListenersSnapshot ?? (phaseListenersSnapshot = Array.from(phaseListeners));
+        for (let i = 0; i < list.length; i++) list[i]!();
+    };
+    const notifyDestinationListeners = (kinds?: readonly string[]) => {
+        if (destinationListeners.size > 0) {
+            const list = destinationListenersSnapshot ?? (destinationListenersSnapshot = Array.from(destinationListeners));
+            for (let i = 0; i < list.length; i++) list[i]!();
+        }
+        if (destinationListenersByKind.size === 0) return;
+        if (kinds === undefined) {
+            for (const key of Array.from(destinationListenersByKind.keys())) {
+                notifyKeyed(destinationListenersByKind, key);
+            }
+            return;
+        }
+        for (let i = 0; i < kinds.length; i++) {
+            notifyKeyed(destinationListenersByKind, kinds[i]!);
+        }
+    };
+    const readTargetKinds = (target: EntityDropTarget): readonly string[] | undefined => {
+        try { return target.acceptedKinds; } catch { return undefined; }
     };
     const setPointer = (next: WindowPointer | null) => {
         if (pointer?.x === next?.x && pointer?.y === next?.y) return;
@@ -83,7 +145,17 @@ export function createEntityDragDropRuntime(options: Readonly<{
             && snapshot.destinationKey === next.destinationKey
             && sameStrictJsonValue(snapshot.admission, next.admission)
             && snapshot.outcome === next.outcome) return false;
+        const previous = snapshot;
         snapshot = next;
+        notifySnapshotListeners();
+        if (previous.phase !== next.phase || previous.sourceId !== next.sourceId
+            || previous.item !== next.item || previous.outcome !== next.outcome) {
+            notifyPhaseListeners();
+        }
+        if (previous.sourceId !== null) notifyKeyed(sourceListeners, previous.sourceId);
+        if (next.sourceId !== null && next.sourceId !== previous.sourceId) notifyKeyed(sourceListeners, next.sourceId);
+        if (previous.targetId !== null) notifyKeyed(targetListeners, previous.targetId);
+        if (next.targetId !== null && next.targetId !== previous.targetId) notifyKeyed(targetListeners, next.targetId);
         notify();
         return true;
     };
@@ -164,7 +236,11 @@ export function createEntityDragDropRuntime(options: Readonly<{
         let selectedArea = Infinity;
         let selectedCapturesKind = false;
         for (const target of targets.values()) {
-            if (!targetCurrent(target) || !target.acceptedKinds.includes(itemKind)) continue;
+            let eligible = false;
+            try {
+                eligible = target.acceptedKinds.includes(itemKind) && target.isCurrent?.() !== false;
+            } catch { eligible = false; }
+            if (!eligible) continue;
             // A target whose geometry cannot be read is not under the pointer; it cannot wedge the carry.
             let inside = false;
             let bounds: WindowBounds | null = null;
@@ -176,7 +252,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
                     && target.containsPointer?.(pointer, bounds) !== false;
             } catch { inside = false; }
             if (!inside || !bounds) continue;
-            const targetDepth = depth(target);
+            const targetDepth = target.parentId === undefined ? 0 : depth(target);
             const area = bounds.width * bounds.height;
             const capturesKind = target.captureKinds?.includes(itemKind) === true;
             // A refused inner target still owns the event. Never fall through to a permissive parent.
@@ -194,7 +270,10 @@ export function createEntityDragDropRuntime(options: Readonly<{
     };
     const refresh = (notifyDestinations = false) => {
         const active = carry;
-        if (!active || active.dispatched) return;
+        if (!active || active.dispatched) {
+            if (notifyDestinations) notifyDestinationListeners();
+            return;
+        }
         if (!sourceCurrent(active)) { cancel('source-retired'); return; }
         const hit = active.input === 'pointer' ? hitTarget(active) : null;
         const target = active.input === 'pointer' ? hit?.target ?? null : active.selected;
@@ -207,10 +286,14 @@ export function createEntityDragDropRuntime(options: Readonly<{
                 pointer: active.input === 'pointer' ? pointer : null, destination: active.destination,
                 input: active.input }, admission) : target.id
             : null;
-        if (!publish({ phase: 'carrying', item: active.item, sourceId: active.source.id,
-            targetId: target?.id ?? null, destinationKey, admission, outcome: null }) && notifyDestinations) {
-            // A chooser has no selected target yet; current destination admission can still change.
-            notify();
+        const published = publish({ phase: 'carrying', item: active.item, sourceId: active.source.id,
+            targetId: target?.id ?? null, destinationKey, admission, outcome: null });
+        if (notifyDestinations) {
+            notifyDestinationListeners();
+            if (!published) {
+                // A chooser has no selected target yet; current destination admission can still change.
+                notify();
+            }
         }
     };
     const retireTargetFeedback = () => {
@@ -348,13 +431,17 @@ export function createEntityDragDropRuntime(options: Readonly<{
     };
     return {
         registerSource: source => {
+            const snapshotBefore = snapshot;
             if (snapshot.sourceId === source.id) retireFeedback();
             sources.set(source.id, source);
+            if (snapshot === snapshotBefore) notifyKeyed(sourceListeners, source.id);
             notify();
             return () => {
                 if (sources.get(source.id) !== source) return;
                 sources.delete(source.id);
+                const beforeRetire = snapshot;
                 if (snapshot.sourceId === source.id && !isRefusedPointerFeedback()) retireFeedback();
+                if (snapshot === beforeRetire) notifyKeyed(sourceListeners, source.id);
                 notify();
             };
         },
@@ -369,15 +456,22 @@ export function createEntityDragDropRuntime(options: Readonly<{
         getSourceBounds: sourceId => sourceFeedback?.sourceId === sourceId ? sourceFeedback.bounds : null,
         getTargetClearBounds: targetId => targets.get(targetId)?.getClearBounds?.() ?? null,
         registerTarget: target => {
+            const snapshotBefore = snapshot;
             const wasSelected = snapshot.targetId === target.id;
             targets.set(target.id, target);
             if (wasSelected) retireTargetFeedback();
             else refresh();
+            if (snapshot === snapshotBefore) notifyKeyed(targetListeners, target.id);
+            notifyDestinationListeners(readTargetKinds(target));
             notify();
             return () => {
                 if (targets.get(target.id) !== target) return;
+                const retiredKinds = readTargetKinds(target);
                 targets.delete(target.id);
+                const beforeRetire = snapshot;
                 if (snapshot.targetId === target.id) retireTargetFeedback();
+                if (snapshot === beforeRetire) notifyKeyed(targetListeners, target.id);
+                notifyDestinationListeners(retiredKinds);
                 notify();
             };
         },
@@ -416,6 +510,24 @@ export function createEntityDragDropRuntime(options: Readonly<{
             listeners.add(listener);
             listenersSnapshot = null;
             return () => { if (listeners.delete(listener)) listenersSnapshot = null; };
+        },
+        subscribeSource: (sourceId, listener) => subscribeKeyed(sourceListeners, sourceId, listener),
+        subscribeTarget: (targetId, listener) => subscribeKeyed(targetListeners, targetId, listener),
+        subscribePhase: listener => {
+            phaseListeners.add(listener);
+            phaseListenersSnapshot = null;
+            return () => { if (phaseListeners.delete(listener)) phaseListenersSnapshot = null; };
+        },
+        subscribeSnapshot: listener => {
+            snapshotListeners.add(listener);
+            snapshotListenersSnapshot = null;
+            return () => { if (snapshotListeners.delete(listener)) snapshotListenersSnapshot = null; };
+        },
+        subscribeDestinations: (listener, kind) => {
+            if (kind !== undefined) return subscribeKeyed(destinationListenersByKind, kind, listener);
+            destinationListeners.add(listener);
+            destinationListenersSnapshot = null;
+            return () => { if (destinationListeners.delete(listener)) destinationListenersSnapshot = null; };
         },
         getPointer: () => pointer,
         subscribePointer: listener => {

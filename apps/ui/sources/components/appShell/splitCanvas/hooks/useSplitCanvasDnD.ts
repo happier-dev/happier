@@ -172,7 +172,7 @@ export function useSplitCanvasDnD(input: Readonly<{
         const runtime = binding?.runtime;
         if (!runtime) return;
         let phase = runtime.getSnapshot().phase;
-        return runtime.subscribe(() => {
+        return (runtime.subscribePhase ?? runtime.subscribe)(() => {
             const next = runtime.getSnapshot().phase;
             const began = next === 'carrying' && phase !== next;
             phase = next;

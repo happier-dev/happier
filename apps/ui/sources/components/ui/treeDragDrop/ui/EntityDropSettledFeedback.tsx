@@ -34,6 +34,7 @@ type SettledNotice = Readonly<{
 type SettledNoticeStore = Readonly<{
     get: () => SettledNotice | null;
     subscribe: (listener: () => void) => () => void;
+    subscribeSource: (sourceId: string, listener: () => void) => () => void;
     dismiss: () => void;
 }>;
 
@@ -42,7 +43,8 @@ const DISMISS_EVENTS = ['pointerdown', 'keydown'] as const;
 
 function createSettledNoticeStore(runtime: EntityDragDropRuntime): SettledNoticeStore {
     let notice: SettledNotice | null = null;
-    const listeners = new Set<() => void>();
+    const wildcardListeners = new Set<() => void>();
+    const listenersBySourceId = new Map<string, Set<() => void>>();
     // The carried item's name, read while its source is still registered.
     let carried: Readonly<{ sourceId: string; title: string | null }> | null = null;
     let windowTarget: EventTarget | null = null;
@@ -57,13 +59,26 @@ function createSettledNoticeStore(runtime: EntityDragDropRuntime): SettledNotice
             windowTarget = null;
         }
     };
+    const notifySource = (sourceId: string) => {
+        const setForSource = listenersBySourceId.get(sourceId);
+        if (!setForSource || setForSource.size === 0) return;
+        if (setForSource.size === 1) {
+            for (const listener of setForSource) listener();
+            return;
+        }
+        for (const listener of [...setForSource]) listener();
+    };
     const set = (next: SettledNotice | null) => {
         if (notice === next) return;
+        const previous = notice;
         notice = next;
         listen(next !== null);
-        for (const listener of [...listeners]) listener();
+        if (previous) notifySource(previous.sourceId);
+        if (next && next.sourceId !== previous?.sourceId) notifySource(next.sourceId);
+        for (const listener of [...wildcardListeners]) listener();
     };
-    runtime.subscribe(() => {
+    const subscribeRuntime = runtime.subscribeSnapshot ?? runtime.subscribe;
+    subscribeRuntime(() => {
         const snapshot = runtime.getSnapshot();
         if ((snapshot.phase === 'carrying' || snapshot.phase === 'pending') && snapshot.sourceId) {
             if (snapshot.phase === 'carrying' && notice) set(null);
@@ -77,7 +92,25 @@ function createSettledNoticeStore(runtime: EntityDragDropRuntime): SettledNotice
             ?? (carried?.sourceId === snapshot.sourceId ? carried.title : null);
         set({ sourceId: snapshot.sourceId, item: snapshot.item, itemTitle: title, verdict });
     });
-    return { get: () => notice, subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, dismiss: () => set(null) };
+    return {
+        get: () => notice,
+        subscribe: listener => { wildcardListeners.add(listener); return () => { wildcardListeners.delete(listener); }; },
+        subscribeSource: (sourceId, listener) => {
+            let setForSource = listenersBySourceId.get(sourceId);
+            if (!setForSource) {
+                setForSource = new Set();
+                listenersBySourceId.set(sourceId, setForSource);
+            }
+            setForSource.add(listener);
+            return () => {
+                const current = listenersBySourceId.get(sourceId);
+                if (!current) return;
+                current.delete(listener);
+                if (current.size === 0) listenersBySourceId.delete(sourceId);
+            };
+        },
+        dismiss: () => set(null),
+    };
 }
 
 /** An applied move: the row it moved flashes once where it landed (lab ST6), with no words. */
@@ -106,8 +139,15 @@ function useSettledNotice(runtime: EntityDragDropRuntime, match: EntityDropSettl
     const store = settledNotices(runtime);
     const matchRef = React.useRef(match);
     matchRef.current = match;
+    const exactSourceId = match.item === undefined ? match.sourceId : undefined;
+    const subscribe = React.useCallback(
+        (listener: () => void) => exactSourceId !== undefined
+            ? store.subscribeSource(exactSourceId, listener)
+            : store.subscribe(listener),
+        [exactSourceId, store],
+    );
     // Leaf-only subscription: a row wakes only when its own notice appears or clears.
-    return React.useSyncExternalStore(store.subscribe, () => {
+    return React.useSyncExternalStore(subscribe, () => {
         const notice = store.get();
         if (!notice) return null;
         const current = matchRef.current;

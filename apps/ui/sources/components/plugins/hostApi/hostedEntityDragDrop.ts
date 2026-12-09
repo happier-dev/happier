@@ -19,7 +19,7 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
     isCurrent: () => boolean;
     readSessionItem: () => EntityDragItemV1 | null;
 }>): Readonly<{ handlers: PluginSurfaceHostApiHandlers; dispose: () => void }> {
-    const mounts = new Map<string, Readonly<{ id: string; dispose: () => void; source?: PluginEntityDragSourceMount; target?: PluginEntityDropTargetMount; layout?: { bounds: WindowBounds; viewport: { width: number; height: number } } }>>();
+    const mounts = new Map<string, Readonly<{ id: string; dispose: () => void; source?: PluginEntityDragSourceMount; sourceKind?: import('@happier-dev/protocol/plugins/ui').EntityDragKindV1; target?: PluginEntityDropTargetMount; layout?: { bounds: WindowBounds; viewport: { width: number; height: number } } }>>();
     let frameBounds: WindowBounds | null = null;
     let readFrameBounds: (() => Promise<WindowBounds | null>) | undefined;
     let carry: EntityDragCarry | null = null;
@@ -66,7 +66,16 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                     lastPublished = nextState;
                     options.entityDragDropSubscription?.publish(nextState);
                 };
-                const unsubscribe = input.binding.runtime.subscribe(publish);
+                const runtime = input.binding.runtime;
+                const unsubscribe = mounted?.target && runtime.subscribeTarget
+                    ? runtime.subscribeTarget(owner.id, publish)
+                    : mounted?.source && runtime.subscribeSource && runtime.subscribeDestinations
+                        ? (() => {
+                            const stopSource = runtime.subscribeSource!(owner.id, publish);
+                            const stopDestinations = runtime.subscribeDestinations!(publish, mounted.sourceKind);
+                            return () => { stopSource(); stopDestinations(); };
+                        })()
+                        : runtime.subscribe(publish);
                 options.entityDragDropSubscription.retain(unsubscribe);
                 publish();
                 return {};
@@ -132,7 +141,8 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                     mounts.delete(command.mountId);
                     const source = input.binding.mountSource(command);
                     if (!source) return { accepted: false };
-                    mounts.set(command.mountId, { id: source.id, dispose: () => { source.dispose(); releaseDemand?.(); }, source });
+                    const sourceKind = `plugin:${request.surface.pluginId}/${command.sourceId}` as import('@happier-dev/protocol/plugins/ui').EntityDragKindV1;
+                    mounts.set(command.mountId, { id: source.id, dispose: () => { source.dispose(); releaseDemand?.(); }, source, sourceKind });
                     demandMounted = true;
                     return { accepted: true };
                 }

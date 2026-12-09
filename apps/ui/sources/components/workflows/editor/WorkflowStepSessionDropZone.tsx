@@ -72,10 +72,13 @@ export const WorkflowStepSessionDropZone = React.memo(function WorkflowStepSessi
     </View>;
 });
 
+const NOOP_SUBSCRIBE = () => () => {};
+
 /** Whether a carry is in progress in this realm; one boolean per zone, so pointer frames never re-render rows. */
 function useSessionCarryActive(enabled: boolean): boolean {
     const runtime = useEntityDragDropRuntime();
-    return React.useSyncExternalStore(runtime.subscribe, () => {
+    const subscribe = enabled ? (runtime.subscribePhase ?? runtime.subscribe) : NOOP_SUBSCRIBE;
+    return React.useSyncExternalStore(subscribe, () => {
         if (!enabled) return false;
         const phase = runtime.getSnapshot().phase;
         return phase === 'carrying' || phase === 'pending';

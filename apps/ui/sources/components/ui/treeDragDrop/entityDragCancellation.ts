@@ -16,12 +16,11 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
         if (carrying && !stopPointer) {
             stopPointer = runtime.subscribePointer(observePointerCarry);
         } else if (!carrying && stopPointer) {
-            stopPointer?.();
-        stopPointer = null;
+            stopPointer();
             stopPointer = null;
         }
     };
-    const stopCarry = runtime.subscribe(observePointerCarry);
+    const stopCarry = (runtime.subscribePhase ?? runtime.subscribe)(observePointerCarry);
     observePointerCarry();
     // A refused release returns the carried card to its source; the next press ends that return even if
     // its animation never reports completion (a stalled frame loop must not pin the card).
@@ -73,7 +72,7 @@ export function installEntityDragCancellation(runtime: EntityDragDropRuntime, ev
         events.addEventListener('keydown', dispatch, true);
         releaseEscape = () => { events.removeEventListener('keydown', dispatch, true); unregister(); };
     };
-    const stopEscape = runtime.subscribe(syncEscape);
+    const stopEscape = (runtime.subscribePhase ?? runtime.subscribe)(syncEscape);
     syncEscape();
     const leave = (event: Event) => {
         if ('relatedTarget' in event && event.relatedTarget == null) {

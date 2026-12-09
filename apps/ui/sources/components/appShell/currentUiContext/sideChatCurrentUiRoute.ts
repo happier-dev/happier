@@ -10,7 +10,13 @@ export function readSideChatRendererId(): string | null {
 }
 
 export function subscribeSideChatRendererId(listener: () => void): () => void {
-    return apiSocket.onStatusChange(listener);
+    let lastId = readSideChatRendererId();
+    return apiSocket.onStatusChange(() => {
+        const nextId = readSideChatRendererId();
+        if (nextId === lastId) return;
+        lastId = nextId;
+        listener();
+    });
 }
 
 export function captureSideChatCurrentUiRoute(recordPin?: SideChatCurrentUiRouteV1['recordPin']): SideChatCurrentUiRouteV1 {

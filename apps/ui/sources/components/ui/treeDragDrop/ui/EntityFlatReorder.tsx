@@ -243,13 +243,21 @@ export function EntityFlatReorderList(props: Readonly<{
         // space (padding, a row after the list, a header), which is no drop place, until the carry ends, leaves the
         // viewport, or lands on another list's place or one this list refuses.
         let engaged = false;
+        let stopPointer: (() => void) | null = null;
         const update = () => {
             const snapshot = runtime.getSnapshot();
-            isCarrying.value = snapshot.phase === 'carrying';
+            const carrying = snapshot.phase === 'carrying';
+            isCarrying.value = carrying;
             const inList = snapshot.targetId !== null && rowTargetIdsRef.current.has(snapshot.targetId);
-            if (snapshot.phase !== 'carrying') engaged = false;
+            if (!carrying) engaged = false;
             else if (inList) engaged = snapshot.admission?.status === 'allowed';
             else if (snapshot.targetId !== null) engaged = false;
+            if (engaged && !stopPointer) {
+                stopPointer = runtime.subscribePointer(update);
+            } else if (!engaged && stopPointer) {
+                stopPointer();
+                stopPointer = null;
+            }
             const pointer = runtime.getPointer();
             const viewport = viewportBounds.current;
             const inTrailingSpace = engaged && !inList && pointer !== null && viewport !== null
@@ -261,17 +269,37 @@ export function EntityFlatReorderList(props: Readonly<{
             else if (inTrailingSpace) pointerY.value = pointer.y;
         };
         update();
-        const semantic = runtime.subscribe(update);
-        const frames = runtime.subscribePointer(update);
-        return () => { semantic(); frames(); isActive.value = false; isCarrying.value = false; pointerY.value = null; };
+        const semantic = (runtime.subscribeSnapshot ?? runtime.subscribe)(update);
+        return () => {
+            semantic();
+            stopPointer?.();
+            stopPointer = null;
+            isActive.value = false;
+            isCarrying.value = false;
+            pointerY.value = null;
+        };
     }, [runtime, id, isActive, isCarrying, pointerY]);
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-        const refreshOnScroll = () => { if (runtime.getSnapshot().phase === 'carrying') void measure(); };
-        const refreshOnResize = () => { void measure(); };
-        window.addEventListener('scroll', refreshOnScroll, true);
-        window.addEventListener('resize', refreshOnResize);
-        return () => { window.removeEventListener('scroll', refreshOnScroll, true); window.removeEventListener('resize', refreshOnResize); };
+        let detachWindow: (() => void) | null = null;
+        const refreshDuringCarry = () => { if (runtime.getSnapshot().phase === 'carrying') void measure(); };
+        const syncWindow = () => {
+            const carrying = runtime.getSnapshot().phase === 'carrying';
+            if (carrying && !detachWindow) {
+                window.addEventListener('scroll', refreshDuringCarry, true);
+                window.addEventListener('resize', refreshDuringCarry);
+                detachWindow = () => {
+                    window.removeEventListener('scroll', refreshDuringCarry, true);
+                    window.removeEventListener('resize', refreshDuringCarry);
+                };
+            } else if (!carrying && detachWindow) {
+                detachWindow();
+                detachWindow = null;
+            }
+        };
+        syncWindow();
+        const unsubscribe = (runtime.subscribePhase ?? runtime.subscribe)(syncWindow);
+        return () => { unsubscribe(); detachWindow?.(); detachWindow = null; };
     }, [measure, runtime]);
     const pointerInteraction = useHoverCapablePrimaryPointer();
     const [admittedMoves] = React.useState(() => new WeakMap<EntityDropEffectV1, LandedMove>());
@@ -280,7 +308,7 @@ export function EntityFlatReorderList(props: Readonly<{
     // That projection can arrive before or after the drag runtime settles.
     const orderKey = props.binding.items.map(item => item.id).join('\u0000');
     const [landed, setLanded] = React.useState<LandedMove | null>(null);
-    React.useEffect(() => runtime.subscribe(() => {
+    React.useEffect(() => (runtime.subscribeSnapshot ?? runtime.subscribe)(() => {
         const snapshot = runtime.getSnapshot();
         if (snapshot.phase === 'pending' && snapshot.admission?.status === 'allowed') {
             const effect = snapshot.admission.effect;
@@ -542,15 +570,26 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
         }
         return true;
     };
-    const destinations = useEntityDragDestinations(runtime, sourceId, chooserOpen && reorderable).filter(destination => context.binding.items.some(item => rowTargetId(context, item.id) === destination.targetId));
-    const sections = resolveHappierDropChooserSections({ options: destinations.map((destination, index) => ({
-        id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'),
-        refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
-    })), unavailableTitle: t('entityDragDrop.chooser.unavailable') });
+    const rawDestinations = useEntityDragDestinations(runtime, sourceId, chooserOpen && reorderable);
+    const destinations = React.useMemo(
+        () => chooserOpen && reorderable
+            ? rawDestinations.filter(destination => context.binding.items.some(item => rowTargetId(context, item.id) === destination.targetId))
+            : [],
+        [chooserOpen, context, rawDestinations, reorderable],
+    );
+    const sections = React.useMemo(
+        () => chooserOpen && reorderable
+            ? resolveHappierDropChooserSections({ options: destinations.map((destination, index) => ({
+                id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'),
+                refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
+            })), unavailableTitle: t('entityDragDrop.chooser.unavailable') })
+            : [],
+        [chooserOpen, destinations, reorderable],
+    );
     const handle = (testID?: string) => <EntityDragGripChooser open={chooserOpen} onOpenChange={setChooserOpen} sections={sections}
         onSelect={key => { const destination = destinations[Number(key)]; if (destination) void runtime.perform(sourceId, destination.targetId, destination.destination, 'chooser'); }}
         trigger={({ toggle }) => <GestureDetector gesture={handleGesture}><EntityDragGripTrigger testID={testID}
-            accessibilityLabel={t('entityDragDrop.organize.grip', { item: context.binding.items.find(item => item.id === id)?.title ?? '' })}
+            accessibilityLabel={t('entityDragDrop.organize.grip', { item: context.itemsById.get(id)?.title ?? '' })}
             accessibilityHint={t('entityDragDrop.keyboard.hintsA11y')}
             onPress={() => {
                 // A release can also reach the press boundary. The drag owner's
@@ -602,7 +641,13 @@ const HORIZONTAL_LIST_STYLE = { flexShrink: 1, minWidth: 0, justifyContent: 'cen
 const PENDING_SOURCE_OPACITY = 1 - (1 - HAPPIER_CARRIED_SOURCE_OPACITY) / 2;
 
 function FlatRowIndicator(props: Readonly<{ runtime: EntityDragDropRuntime; targetId: string; admittedMoves: FlatContext['admittedMoves']; axis: EntityFlatAxis }>) {
-    const edge = React.useSyncExternalStore(props.runtime.subscribe, () => {
+    const subscribe = React.useCallback(
+        (listener: () => void) => props.runtime.subscribeTarget
+            ? props.runtime.subscribeTarget(props.targetId, listener)
+            : props.runtime.subscribe(listener),
+        [props.runtime, props.targetId],
+    );
+    const edge = React.useSyncExternalStore(subscribe, () => {
         const snapshot = props.runtime.getSnapshot();
         // The insertion line belongs to the carry; once released the row itself shows where it landed.
         if (snapshot.phase !== 'carrying') return null;

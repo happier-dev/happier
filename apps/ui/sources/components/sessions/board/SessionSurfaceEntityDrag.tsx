@@ -12,7 +12,8 @@ import { EntityDropSettledFeedback, type EntityDropSettledMatch } from '@/compon
 import { describeEntityDropOutcome } from '@/components/ui/treeDragDrop/ui/entityDropOutcome';
 import { createEntityDragGestureAdapter, useEntityDragDomBinding, useEntityDropDomBinding, useEntityDragDropRuntime, useEntityDragSourceState, useEntityDropTargetState, TreeDropIndicatorLine, TreeDropOutline, type EntityDragCarry, type EntityDropDestination, type EntityDropTarget, type WindowBounds } from '@/components/ui/treeDragDrop';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
-import { measureWindowBounds, readWindowBounds, toTreeDropMeasurableRef } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
+import { measureWindowBounds, toTreeDropMeasurableRef } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { TreeDropMeasurableRef } from '@/components/ui/treeDragDrop/registry/treeDropRegistryTypes';
 import { t } from '@/text';
 import { CurrentSessionPresentationActionInputV1Schema, type SessionCompanionPresentationItemRefV1 } from '@happier-dev/protocol/sessions';
@@ -79,10 +80,17 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
                 && !(typeof window !== 'undefined' && window.getSelection()?.toString());
         },
     });
-    const dropDom = useEntityDropDomBinding(binding?.target ? runtime : undefined);
-    const ref = React.useCallback((value: View | ScrollView | null) => { node.current = value; dragDom(value); dropDom(value); }, [dragDom, dropDom]);
-    const bounds = React.useCallback(() => readWindowBounds(sessionSurfaceMeasurable(node.current))
-        ?? latest.current?.getNativeBounds?.() ?? nativeBounds.current, []);
+    const hostBounds = useDragSessionWindowBounds(runtime, node);
+    const dropOptions = React.useMemo(() => ({ beforeRelease: hostBounds.invalidate }), [hostBounds.invalidate]);
+    const dropDom = useEntityDropDomBinding(binding?.target ? runtime : undefined, dropOptions);
+    const ref = React.useCallback((value: View | ScrollView | null) => {
+        node.current = value;
+        hostBounds.invalidate();
+        dragDom(value);
+        dropDom(value);
+    }, [dragDom, dropDom, hostBounds]);
+    const bounds = React.useCallback(() => hostBounds.getBounds()
+        ?? latest.current?.getNativeBounds?.() ?? nativeBounds.current, [hostBounds]);
     const aimBounds = React.useCallback(() => {
         const drawn = bounds();
         const minimum = latest.current?.aimMinHeightPx;
@@ -139,10 +147,11 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
         .onFinalize(() => adapter.current?.finalize()), [runtime, sourceId, domCarry]);
     React.useEffect(() => () => adapter.current?.cancel(), []);
     const refresh = React.useCallback(() => {
+        hostBounds.invalidate();
         const active = runtime.getSnapshot().phase !== 'idle';
         if (!hasSyncSurfaceBounds(node.current)) measure();
         if (active) runtime.refresh();
-    }, [measure, runtime]);
+    }, [hostBounds, measure, runtime]);
     const onLayout = React.useCallback((_event?: LayoutChangeEvent) => refresh(), [refresh]);
     const keyboardDestination = React.useCallback((intent: 'previous' | 'next' | 'in' | 'out', selected: EntityDropDestination | null) => {
         return resolveSessionSurfaceKeyboardRoute({ intent, selected, destinations: runtime.getDestinations(sourceId), sourceTargetId: targetId,
@@ -170,12 +179,28 @@ export function useSessionSurfaceCarriedStyle(drag: SessionSurfaceEntityDrag): t
 
 /** Called once at each scroll/rail owner, not once for every card. */
 export function useSessionSurfaceGeometryRefresh(refresh: () => void) {
+    const runtime = useEntityDragDropRuntime();
     React.useEffect(() => {
         if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-        window.addEventListener('scroll', refresh, { capture: true, passive: true });
-        window.addEventListener('resize', refresh);
-        return () => { window.removeEventListener('scroll', refresh, { capture: true }); window.removeEventListener('resize', refresh); };
-    }, [refresh]);
+        let detach: (() => void) | null = null;
+        const sync = () => {
+            const active = runtime.getSnapshot().phase !== 'idle';
+            if (active && !detach) {
+                window.addEventListener('scroll', refresh, { capture: true, passive: true });
+                window.addEventListener('resize', refresh);
+                detach = () => {
+                    window.removeEventListener('scroll', refresh, { capture: true });
+                    window.removeEventListener('resize', refresh);
+                };
+            } else if (!active && detach) {
+                detach();
+                detach = null;
+            }
+        };
+        sync();
+        const unsubscribe = (runtime.subscribePhase ?? runtime.subscribe)(sync);
+        return () => { unsubscribe(); detach?.(); detach = null; };
+    }, [refresh, runtime]);
 }
 
 /**
@@ -257,7 +282,7 @@ export function SessionSurfaceEntityFeedback(props: Readonly<{ kind: SurfaceFeed
     const runtime = useEntityDragDropRuntime();
     const latest = React.useRef(props); latest.current = props;
     // Leaf-only semantic subscription: only wakes when THIS surface has an active keyboard-staged move.
-    const stagedSnapshot = React.useSyncExternalStore(runtime.subscribe, () => {
+    const stagedSnapshot = React.useSyncExternalStore(runtime.subscribeSnapshot ?? runtime.subscribe, () => {
         const current = runtime.getSnapshot();
         if (current.phase !== 'carrying' && current.phase !== 'pending') return null;
         if (runtime.getPointer() !== null) return null;
@@ -314,7 +339,7 @@ export function SessionSurfaceEntityContainerFeedback(props: Readonly<{
 }>) {
     const { drag } = props;
     const enters = React.useRef(props.enters); enters.current = props.enters;
-    const state = React.useSyncExternalStore<'into' | 'top' | 'bottom' | 'none'>(drag.runtime.subscribe, () => {
+    const state = React.useSyncExternalStore<'into' | 'top' | 'bottom' | 'none'>(drag.runtime.subscribeSnapshot ?? drag.runtime.subscribe, () => {
         const snapshot = drag.runtime.getSnapshot();
         if (snapshot.phase !== 'carrying' || snapshot.admission?.status !== 'allowed') return 'none';
         const effect = snapshot.admission.effect;

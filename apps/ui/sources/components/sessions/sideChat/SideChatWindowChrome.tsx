@@ -173,8 +173,37 @@ function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean):
       ...(serverKeys.length > 0 ? { sessionListRowsByServerId: serverKeys } : {}),
     };
   }, [serverId, sessionId]);
+  const memoRef = React.useRef<{
+    sessionId: string;
+    serverId: string;
+    includeTitle: boolean;
+    direct: StorageState['sessions'][string] | undefined;
+    listed: unknown;
+    facts: SideChatHeaderFacts;
+  } | null>(null);
   const select = React.useCallback(
-    (state: StorageState) => selectSideChatHeaderFacts(state, sessionId, serverId, includeTitle),
+    (state: StorageState) => {
+      if (!sessionId) return EMPTY_HEADER_FACTS;
+      const direct = state.sessions[sessionId];
+      const listed = findSessionListLookupSession(
+        state,
+        serverId ? { serverId, sessionId } : sessionId,
+      )?.session;
+      const prev = memoRef.current;
+      if (
+        prev &&
+        prev.sessionId === sessionId &&
+        prev.serverId === serverId &&
+        prev.includeTitle === includeTitle &&
+        prev.direct === direct &&
+        prev.listed === listed
+      ) {
+        return prev.facts;
+      }
+      const facts = selectSideChatHeaderFacts(state, sessionId, serverId, includeTitle);
+      memoRef.current = { sessionId, serverId, includeTitle, direct, listed, facts };
+      return facts;
+    },
     [includeTitle, serverId, sessionId],
   );
   return useStorage(select, scope, equalSideChatHeaderFacts);

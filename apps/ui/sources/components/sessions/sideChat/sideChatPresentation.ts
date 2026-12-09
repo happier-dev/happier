@@ -54,14 +54,73 @@ export function createSideChatPresentation(
     let nextStagger = 0;
     let nextZOrder = 1;
     const listeners = new Set<() => void>();
+    const layoutListeners = new Set<() => void>();
+    const recordListeners = new Set<() => void>();
+    const windowListeners = new Map<string, Set<() => void>>();
 
-    function notify() {
-        for (const listener of listeners) listener();
+    function notifySet(set: Set<() => void>) {
+        if (set.size === 0) return;
+        for (const listener of set) listener();
     }
 
-    function update(next: readonly SideChat[]) {
+    function notifyWindow(sessionId: string) {
+        const set = windowListeners.get(sessionId);
+        if (!set || set.size === 0) return;
+        for (const listener of set) listener();
+    }
+
+    function notify() {
+        notifySet(listeners);
+    }
+
+    function findEntry(list: readonly SideChat[], sessionId: string): SideChat | undefined {
+        for (let i = 0; i < list.length; i += 1) {
+            if (list[i]!.address.sessionId === sessionId) return list[i];
+        }
+        return undefined;
+    }
+
+    function dockedStackIndex(list: readonly SideChat[], sessionId: string): number {
+        let count = 0;
+        for (let i = 0; i < list.length; i += 1) {
+            const entry = list[i]!;
+            if (entry.address.sessionId === sessionId) return entry.placement === 'docked' ? count : -1;
+            if (entry.placement === 'docked') count += 1;
+        }
+        return -1;
+    }
+
+    function notifyChangedWindows(prev: readonly SideChat[], next: readonly SideChat[]) {
+        if (windowListeners.size === 0) return;
+        const prevFrontId = prev.length > 0 ? prev[prev.length - 1]!.address.sessionId : null;
+        const nextFrontId = next.length > 0 ? next[next.length - 1]!.address.sessionId : null;
+        for (const id of windowListeners.keys()) {
+            const before = findEntry(prev, id);
+            const after = findEntry(next, id);
+            const focusChanged = (prevFrontId === id) !== (nextFrontId === id);
+            if (before !== after || focusChanged || dockedStackIndex(prev, id) !== dockedStackIndex(next, id)) {
+                notifyWindow(id);
+            }
+        }
+    }
+
+    function update(
+        next: readonly SideChat[],
+        scope: 'layout' | 'focus' | 'collapse' | 'geometry' = 'layout',
+        directWindowId?: string,
+        secondWindowId?: string,
+    ) {
         if (chats === next) return;
+        const previous = chats;
         chats = next;
+        if (scope === 'layout' || scope === 'collapse') notifySet(layoutListeners);
+        if (scope === 'layout' || scope === 'focus') notifySet(recordListeners);
+        if (directWindowId !== undefined) {
+            notifyWindow(directWindowId);
+            if (secondWindowId !== undefined && secondWindowId !== directWindowId) notifyWindow(secondWindowId);
+        } else {
+            notifyChangedWindows(previous, next);
+        }
         notify();
     }
 
@@ -85,6 +144,31 @@ export function createSideChatPresentation(
         subscribe: (listener: () => void) => {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
+        },
+        /** Wakes only when open/close/placement/collapse/desktop layout changes (never on focus/geometry/dockWidth). */
+        subscribeLayout: (listener: () => void) => {
+            layoutListeners.add(listener);
+            return () => { layoutListeners.delete(listener); };
+        },
+        /** Wakes only when this specific window's slice, focus bit, collapsed stack index, or dockWidth changes. */
+        subscribeWindow: (sessionId: string, listener: () => void) => {
+            let set = windowListeners.get(sessionId);
+            if (!set) {
+                set = new Set();
+                windowListeners.set(sessionId, set);
+            }
+            set.add(listener);
+            return () => {
+                const current = windowListeners.get(sessionId);
+                if (!current) return;
+                current.delete(listener);
+                if (current.size === 0) windowListeners.delete(sessionId);
+            };
+        },
+        /** Wakes only when chat membership, record pinning, or recency order changes (never on geometry/dockWidth/collapse). */
+        subscribeRecords: (listener: () => void) => {
+            recordListeners.add(listener);
+            return () => { recordListeners.delete(listener); };
         },
         setDesktop(next: boolean) {
             if (desktop === next) return;
@@ -141,12 +225,24 @@ export function createSideChatPresentation(
         focus(sessionId: string) {
             const existing = chats.find(entry => entry.address.sessionId === sessionId);
             if (existing && existing !== chats.at(-1)) {
-                update([...chats.filter(entry => entry !== existing), { ...existing, zOrder: nextZOrder++ }]);
+                const prevFrontId = chats[chats.length - 1]?.address.sessionId;
+                const docked = existing.placement === 'docked';
+                update(
+                    [...chats.filter(entry => entry !== existing), { ...existing, zOrder: nextZOrder++ }],
+                    'focus',
+                    docked ? undefined : sessionId,
+                    docked ? undefined : prevFrontId,
+                );
             }
         },
         collapse(sessionId: string) {
-            if (!chats.some(entry => entry.address.sessionId === sessionId && !entry.collapsed)) return;
-            update(chats.map(entry => entry.address.sessionId === sessionId ? { ...entry, collapsed: true } : entry));
+            const existing = chats.find(entry => entry.address.sessionId === sessionId && !entry.collapsed);
+            if (!existing) return;
+            update(
+                chats.map(entry => entry.address.sessionId === sessionId ? { ...entry, collapsed: true } : entry),
+                'collapse',
+                existing.placement === 'docked' ? undefined : sessionId,
+            );
         },
         close(sessionId: string) {
             if (!chats.some(entry => entry.address.sessionId === sessionId)) return;
@@ -168,11 +264,21 @@ export function createSideChatPresentation(
                 && candidate.width === rect.width && candidate.height === rect.height;
             if (sameRect(existing.rect) && sameRect(stored)) return;
             remember({ ...device, rects: { ...device.rects, [sessionId]: rect } });
-            update(chats.map(entry => entry.address.sessionId === sessionId ? { ...entry, rect } : entry));
+            update(
+                chats.map(entry => entry.address.sessionId === sessionId ? { ...entry, rect } : entry),
+                'geometry',
+                sessionId,
+            );
         },
         commitDockWidth(dockWidth: number) {
             if (dockWidth === device.dockWidth) return;
             remember({ ...device, dockWidth });
+            for (let i = 0; i < chats.length; i += 1) {
+                const entry = chats[i]!;
+                if (entry.placement === 'docked' && !entry.collapsed) {
+                    notifyWindow(entry.address.sessionId);
+                }
+            }
             notify();
         },
     };

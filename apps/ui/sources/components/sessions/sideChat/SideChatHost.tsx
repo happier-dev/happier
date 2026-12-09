@@ -85,7 +85,11 @@ function useSideChatHostLayout(presentation: SideChatPresentation | null, deskto
         cache.current = next;
         return next;
     }, [desktop, presentation]);
-    return React.useSyncExternalStore(presentation?.subscribe ?? noChanges, getSnapshot, () => EMPTY_HOST_LAYOUT);
+    return React.useSyncExternalStore(
+        presentation?.subscribeLayout ?? presentation?.subscribe ?? noChanges,
+        getSnapshot,
+        () => EMPTY_HOST_LAYOUT,
+    );
 }
 
 type SideChatWindowSlice = Readonly<{
@@ -128,7 +132,13 @@ function useSideChatWindowSlice(
         cache.current = next;
         return next;
     }, [docked, presentation, sessionId]);
-    return React.useSyncExternalStore(presentation.subscribe, getSnapshot, () => null);
+    const subscribe = React.useCallback(
+        (listener: () => void) => presentation.subscribeWindow
+            ? presentation.subscribeWindow(sessionId, listener)
+            : presentation.subscribe(listener),
+        [presentation, sessionId],
+    );
+    return React.useSyncExternalStore(subscribe, getSnapshot, () => null);
 }
 const CHAT_MIN_WIDTH = PAGE_LIST_METRICS.dialogWidthPx.default;
 const SHEET_MEDIUM = 0.56;
@@ -335,8 +345,6 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     // OF-5: one expanded transient overlay on a phone. While the switcher's sheet is up, the chat or draft sheet
     // steps aside, still mounted, and comes back at the same detent when it closes.
     const phoneSwitcherOpen = !desktop && activeSwitcher !== null;
-    const insets = useChromeSafeAreaInsets();
-    const { theme } = useUnistyles();
     const showWindows = !activeDraft || desktop;
     const showExpandedDock = !activeDraft;
     const isWindowPresented = useEventCallback((chat: SideChat) =>
@@ -365,17 +373,16 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                     it, keeps its own header controls on top (W5 Chromium hit-tested the docked Close to the launcher). */}
                 <View style={styles.page} testID="side-chat-page">
                     <SideChatDockedContext.Provider value={sideChatDocked}>
-                        <SideChatLauncherReserveContext.Provider value={presentation && lifetime && !desktop ? HAPPIER_ICON_BUTTON_SIZE + theme.space.s2 : 0}>
+                        <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && !desktop)}>
                             {children}
-                        </SideChatLauncherReserveContext.Provider>
+                        </SideChatLauncherReserveBoundary>
                     </SideChatDockedContext.Provider>
-                    {presentation && lifetime ? <View ref={launcher}
-                        style={[styles.launcher, { top: insets.top + theme.space.s8, right: insets.right + theme.space.s8 }]}>
-                        <IconButton iconName="sparkle" accessibilityLabel={t('sideChat.openSwitcher')}
-                            onPress={pressLauncher}
-                            controlRef={registerLauncherControl} expanded={activeSwitcher !== null} hasPopup="dialog"
-                            shortcutCommandId="sideChat.switcher.open" testID="side-chat-launcher" />
-                    </View> : null}
+                    {presentation && lifetime ? <SideChatLauncherButton
+                        launcherRef={launcher}
+                        onPress={pressLauncher}
+                        controlRef={registerLauncherControl}
+                        expanded={activeSwitcher !== null}
+                    /> : null}
                 </View>
                 {presentation && layout.expandedDockSessionId && showExpandedDock ? <SideChatDockedWindow
                     key={layout.expandedDockSessionId}
@@ -407,6 +414,37 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         </View>
     </SideChatContext.Provider>;
 }
+
+/** Isolated leaves so safe-area inset or theme updates never re-render `SideChatHost` or re-run host layout selectors. */
+const SideChatLauncherReserveBoundary = React.memo(function SideChatLauncherReserveBoundary(props: React.PropsWithChildren<{
+    reserveActive: boolean;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const reservePx = props.reserveActive ? HAPPIER_ICON_BUTTON_SIZE + theme.space.s2 : 0;
+    return <SideChatLauncherReserveContext.Provider value={reservePx}>
+        {props.children}
+    </SideChatLauncherReserveContext.Provider>;
+});
+
+const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props: Readonly<{
+    launcherRef: React.RefObject<View | null>;
+    onPress: (event: Parameters<typeof readPressFocusReturnTarget>[0]) => void;
+    controlRef: (target: FocusReturnTarget) => void;
+    expanded: boolean;
+}>): React.ReactElement {
+    const insets = useChromeSafeAreaInsets();
+    const { theme } = useUnistyles();
+    const launcherStyle = React.useMemo(
+        () => [styles.launcher, { top: insets.top + theme.space.s8, right: insets.right + theme.space.s8 }],
+        [insets.right, insets.top, theme.space.s8],
+    );
+    return <View ref={props.launcherRef} style={launcherStyle}>
+        <IconButton iconName="sparkle" accessibilityLabel={t('sideChat.openSwitcher')}
+            onPress={props.onPress}
+            controlRef={props.controlRef} expanded={props.expanded} hasPopup="dialog"
+            shortcutCommandId="sideChat.switcher.open" testID="side-chat-launcher" />
+    </View>;
+});
 
 const SideChatDockedWindow = React.memo(function SideChatDockedWindow(props: Readonly<{
     sessionId: string;

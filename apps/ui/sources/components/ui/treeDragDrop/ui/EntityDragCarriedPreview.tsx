@@ -81,8 +81,9 @@ function CarriedCardPosition(props: EntityDragCarriedPreviewProps): React.ReactE
     const { runtime } = props;
     // Narrow semantic subscriptions: hovering across rows within the same target never re-renders the
     // positioning shell or resets its Reanimated values (only MemoCarriedCardContent updates).
-    const targetId = React.useSyncExternalStore(runtime.subscribe, () => runtime.getSnapshot().targetId, () => null);
-    const returningSnapshot = React.useSyncExternalStore(runtime.subscribe, () => {
+    const subscribeSnapshot = runtime.subscribeSnapshot ?? runtime.subscribe;
+    const targetId = React.useSyncExternalStore(subscribeSnapshot, () => runtime.getSnapshot().targetId, () => null);
+    const returningSnapshot = React.useSyncExternalStore(subscribeSnapshot, () => {
         const current = runtime.getSnapshot();
         return current.phase === 'settled' && current.outcome?.status === 'refused' ? current : null;
     }, () => null);

@@ -108,6 +108,16 @@ export type EntityDragDropRuntime = Readonly<{
     perform: (sourceId: string, targetId: string, destination?: PluginUiJsonValueV1, input?: 'chooser' | 'action') => Promise<EntityDropOutcomeV1 | null>;
     getSnapshot: () => EntityDragDropSnapshot;
     subscribe: (listener: () => void) => () => void;
+    /** Scoped subscription: wakes only when `sourceId` enters/leaves/changes snapshot or registers/unregisters. */
+    subscribeSource?: (sourceId: string, listener: () => void) => () => void;
+    /** Scoped subscription: wakes only when `targetId` enters/leaves/changes snapshot or registers/unregisters. */
+    subscribeTarget?: (targetId: string, listener: () => void) => () => void;
+    /** Scoped subscription: wakes only when snapshot phase/source/item/outcome changes (never hover target changes or idle registrations). */
+    subscribePhase?: (listener: () => void) => () => void;
+    /** Scoped subscription: wakes only on semantic snapshot changes (never idle source/target registrations). */
+    subscribeSnapshot?: (listener: () => void) => () => void;
+    /** Scoped subscription: wakes only when target registrations (optionally matching `kind`) or explicit destination refresh change available destinations. */
+    subscribeDestinations?: (listener: () => void, kind?: EntityDragKindV1) => () => void;
     getPointer: () => WindowPointer | null;
     subscribePointer: (listener: () => void) => () => void;
 }>;

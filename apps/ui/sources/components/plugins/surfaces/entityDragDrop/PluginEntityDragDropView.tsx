@@ -12,13 +12,12 @@ import { useEntityDragSourceState, useEntityDropTargetState } from '@/components
 import { useEntityDragChooser } from '@/components/ui/treeDragDrop/useEntityDragChooser';
 import { useSessionListMoveSheet } from '@/components/sessions/shell/move-sheet/useSessionListMoveSheet';
 import { isSecondaryEntityRowControl, useEntityDragDomBinding, useEntityDropDomBinding } from '@/components/ui/treeDragDrop/useEntityDragDomBinding';
-import { measureWindowBounds, readWindowBounds, toTreeDropMeasurableRef } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
+import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import { EntityDragGripTrigger, EntityStagedMoveDock, useEntityStagedMoveHints } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
 import { EntityDropSettledFeedback } from '@/components/ui/treeDragDrop/ui/EntityDropSettledFeedback';
 import { useEntityDropOutcome } from '@/components/ui/treeDragDrop/ui/entityDropOutcome';
 import { TreeDropOutline } from '@/components/ui/treeDragDrop/ui/TreeDropOutline';
 import type { EntityDragCarry, EntityDropDestination } from '@/components/ui/treeDragDrop/entityDragDropTypes';
-import type { WindowBounds } from '@/components/ui/treeDragDrop/treeDragDropTypes';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { t } from '@/text';
 
@@ -26,11 +25,13 @@ import type { PluginEntityDragDropBinding } from './pluginEntityDragDropBinding'
 
 const ParentTarget = React.createContext<string | undefined>(undefined);
 const EMPTY_CHOOSER_SECTIONS: ReturnType<typeof resolveHappierDropChooserSections> = Object.freeze([]);
-
-function hasSyncTargetBounds(node: unknown): boolean {
-    const ref = toTreeDropMeasurableRef(node);
-    return typeof ref?.getBoundingClientRectFn === 'function';
-}
+const NOOP_SUBSCRIBE = () => () => {};
+const CARRIED_OPACITY_STYLE = Object.freeze({ opacity: HAPPIER_CARRIED_SOURCE_OPACITY });
+const RESTING_OPACITY_STYLE = Object.freeze({ opacity: 1 });
+const GRIP_ROW_STYLE = Object.freeze({ flexDirection: 'row' as const, alignItems: 'center' as const });
+const GRIP_BODY_STYLE = Object.freeze({ flex: 1, minWidth: 0 });
+const OUTLINE_OVERLAY_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, bottom: 0, left: 0, right: 0 });
+const OUTLINE_FLEX_STYLE = Object.freeze({ flex: 1 });
 
 function canStartRowCarry(event: DragEvent, host: HTMLElement): boolean {
     return !isSecondaryEntityRowControl(event, host) && !window.getSelection()?.toString();
@@ -83,14 +84,15 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
     onDropOutcome.current = props.onDropOutcome;
     const hasDropOutcome = props.onDropOutcome !== undefined;
     React.useEffect(() => {
-        if (!hasDropOutcome) return;
+        if (!hasDropOutcome || !sourceId) return;
         let settled = false;
-        return runtime.subscribe(() => {
+        const onUpdate = () => {
             const snapshot = runtime.getSnapshot();
             if (snapshot.sourceId === sourceId && snapshot.phase === 'settled' && snapshot.outcome) {
                 if (!settled) { settled = true; onDropOutcome.current?.(snapshot.outcome); }
             } else settled = false;
-        });
+        };
+        return runtime.subscribe(onUpdate);
     }, [runtime, sourceId, hasDropOutcome]);
     const attachDrag = useEntityDragDomBinding({ runtime, sourceId, enabled: enabled && pointerInteraction,
         canStart: canStartRowCarry, describe: () => runtime.describeSource(sourceId)?.title ?? '' });
@@ -187,9 +189,9 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
     const settledMatch = React.useMemo(() => ({ sourceId }), [sourceId]);
     return <EntityDropSettledFeedback runtime={runtime} match={settledMatch} {...(props.testID ? { testID: props.testID } : {})}>
         <HappierRowOperationContext.Provider value={rowOperation}><View ref={attachDrag} testID={props.testID}
-            style={{ opacity: state.active ? HAPPIER_CARRIED_SOURCE_OPACITY : 1 }}
+            style={state.active ? CARRIED_OPACITY_STYLE : RESTING_OPACITY_STYLE}
             {...(Platform.OS === 'web' ? { onKeyDown, tabIndex: enabled ? props.tabIndex ?? 0 : undefined, role: 'group' as const, accessibilityLabel: label } : {})}>
-            <View style={grip ? { flexDirection: 'row', alignItems: 'center' } : undefined}>{grip}<View style={grip ? { flex: 1, minWidth: 0 } : undefined}>{props.children}</View></View>
+            <View style={grip ? GRIP_ROW_STYLE : undefined}>{grip}<View style={grip ? GRIP_BODY_STYLE : undefined}>{props.children}</View></View>
             <PluginSourceStagedFeedback binding={binding} sourceId={sourceId} testID={props.testID} />
         </View></HappierRowOperationContext.Provider>
     </EntityDropSettledFeedback>;
@@ -197,7 +199,12 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
 
 function PluginSourceStagedFeedback(props: Readonly<{ binding: PluginEntityDragDropBinding; sourceId: string; testID?: string }>) {
     const runtime = props.binding.runtime;
-    const snapshot = React.useSyncExternalStore(runtime.subscribe, () => {
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!props.sourceId) return NOOP_SUBSCRIBE();
+        return runtime.subscribeSource ? runtime.subscribeSource(props.sourceId, listener) : runtime.subscribe(listener);
+    }, [props.sourceId, runtime]);
+    const snapshot = React.useSyncExternalStore(subscribe, () => {
+        if (!props.sourceId) return null;
         const current = runtime.getSnapshot();
         return current.sourceId === props.sourceId && runtime.getPointer() === null ? current : null;
     }, () => null);
@@ -216,7 +223,6 @@ export function PluginEntityDropTargetView(props: DropTargetProps & Readonly<{ b
     const parentId = React.useContext(ParentTarget);
     const mountId = React.useId();
     const node = React.useRef<unknown>(null);
-    const measured = React.useRef<WindowBounds | null>(null);
     const mounted = React.useRef<ReturnType<PluginEntityDragDropBinding['mountTarget']> | null>(null);
     const revision = usePluginUiClientExecutableRegistrationRevision();
     const input = React.useRef(props.input);
@@ -224,10 +230,9 @@ export function PluginEntityDropTargetView(props: DropTargetProps & Readonly<{ b
     const { binding } = props;
     React.useEffect(() => props.disabled ? undefined : binding.demandTarget(props.targetId), [binding, props.targetId, props.disabled]);
     const inputKey = JSON.stringify(props.input ?? null);
-    const getBounds = React.useCallback(() => readWindowBounds(toTreeDropMeasurableRef(node.current)) ?? measured.current, []);
-    const refreshBounds = React.useCallback(async () => {
-        measured.current = await measureWindowBounds(toTreeDropMeasurableRef(node.current));
-    }, []);
+    const hostBounds = useDragSessionWindowBounds(binding.runtime, node);
+    const getBounds = hostBounds.getBounds;
+    const refreshBounds = hostBounds.measure;
     const prepared = React.useMemo(() => props.disabled ? null : binding.prepareTarget({
         mountId, targetId: props.targetId, input: input.current, getBounds, refreshBounds, parentId,
     }), [binding, mountId, props.targetId, inputKey, props.disabled, parentId, getBounds, refreshBounds, revision]);
@@ -243,18 +248,20 @@ export function PluginEntityDropTargetView(props: DropTargetProps & Readonly<{ b
         mounted.current?.dispose();
         mounted.current = latest.current?.register() ?? null;
     }, [binding, mountId, props.targetId, props.disabled, revision, parentId, getBounds, refreshBounds]);
-    const attachDrop = useEntityDropDomBinding(props.disabled ? undefined : binding.runtime);
-    const attach = React.useCallback((value: unknown) => { node.current = value; attachDrop(value); }, [attachDrop]);
+    const dropOptions = React.useMemo(() => ({ beforeRelease: hostBounds.invalidate }), [hostBounds.invalidate]);
+    const attachDrop = useEntityDropDomBinding(props.disabled ? undefined : binding.runtime, dropOptions);
+    const attach = React.useCallback((value: unknown) => {
+        node.current = value;
+        hostBounds.invalidate();
+        attachDrop(value);
+    }, [attachDrop, hostBounds]);
     const snapshot = useEntityDropTargetState(binding.runtime, targetId);
+    const outlineVisual = React.useMemo(() => ({ kind: 'outline' as const, targetId }), [targetId]);
     return <ParentTarget.Provider value={targetId || parentId}><View ref={attach} testID={props.testID} style={props.style}
-        onLayout={() => {
-            if (binding.runtime.getSnapshot().phase === 'idle' && hasSyncTargetBounds(node.current)) return;
-            if (hasSyncTargetBounds(node.current)) { binding.refresh(); return; }
-            void refreshBounds().then(() => { if (binding.runtime.getSnapshot().phase !== 'idle') binding.refresh(); });
-        }}>
+        onLayout={hostBounds.onLayout}>
         {props.children}
-        {snapshot?.admission?.status === 'allowed' && (snapshot.phase === 'carrying' || snapshot.phase === 'pending') ? <View pointerEvents="none" style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}>
-            <TreeDropOutline visual={{ kind: 'outline', targetId }} style={{ flex: 1 }} />
+        {snapshot?.admission?.status === 'allowed' && (snapshot.phase === 'carrying' || snapshot.phase === 'pending') ? <View pointerEvents="none" style={OUTLINE_OVERLAY_STYLE}>
+            <TreeDropOutline visual={outlineVisual} style={OUTLINE_FLEX_STYLE} />
         </View> : null}
     </View></ParentTarget.Provider>;
 }

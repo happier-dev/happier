@@ -55,7 +55,7 @@ export function useEntityDragFeel(runtime: EntityDragDropRuntime): void {
                 unsubscribePointer = null;
             }
         };
-        const unsubscribe = runtime.subscribe(() => {
+        const unsubscribe = (runtime.subscribeSnapshot ?? runtime.subscribe)(() => {
             onChange();
             syncPointerSubscription(runtime.getSnapshot().phase);
         });

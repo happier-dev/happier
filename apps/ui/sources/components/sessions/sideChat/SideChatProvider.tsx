@@ -44,5 +44,9 @@ export function useSideChatRecordSession(sideChat: SideChatControls | null, reco
         }
         return null;
     }, [presentation, kind, id]);
-    return React.useSyncExternalStore(active ? presentation!.subscribe : subscribeNoChats, read, readNoRecordSession);
+    return React.useSyncExternalStore(
+        active ? (presentation!.subscribeRecords ?? presentation!.subscribe) : subscribeNoChats,
+        read,
+        readNoRecordSession,
+    );
 }

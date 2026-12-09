@@ -16,7 +16,16 @@ export function usePaneDropStripCue(runtime: EntityDragDropRuntime | null | unde
 }>): PaneDropStripCue {
     const latest = React.useRef(input);
     latest.current = input;
-    const subscribe = React.useCallback((listener: () => void) => runtime?.subscribe(listener) ?? (() => {}), [runtime]);
+    const targetIdsKey = input.targetIds.join('\u0000');
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!runtime) return () => {};
+        const ids = latest.current.targetIds;
+        if (runtime.subscribeTarget && ids.length > 0) {
+            const unsubs = ids.map(id => runtime.subscribeTarget!(id, listener));
+            return () => { for (const unsub of unsubs) unsub(); };
+        }
+        return (runtime.subscribeSnapshot ?? runtime.subscribe)(listener);
+    }, [runtime, targetIdsKey]);
     const read = React.useCallback(() => {
         if (!runtime) return '';
         const cue = resolvePaneDropStripCue(runtime.getSnapshot(), latest.current);
