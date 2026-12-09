@@ -79,15 +79,16 @@ export function projectBoardMembership(board: WorkBoardV1, sources: BoardMembers
     settled: boolean;
     undetermined: BoardUndeterminedMembership;
 }> {
-    const pickedKeys = new Set(board.source.picked.map(buildWorkBoardItemKeyV1));
+    const pickedKeyList = board.source.picked.map(buildWorkBoardItemKeyV1);
+    const pickedKeys = new Set(pickedKeyList);
     const chosenSections = new Set(board.source.sections ?? []);
     const byKey = new Map<string, BoardMember>();
     let complete = sources.taskItemsComplete !== false;
     let settled = sources.taskItemsSettled !== false;
     const available = (ref: BoardItemRefV1) => sources.isHomeMounted(ref.qualifiedId.serverId)
         && sources.isSourceAvailable?.(ref) !== false;
-    const add = (ref: BoardItemRefV1, sourced: boolean) => {
-        const key = buildWorkBoardItemKeyV1(ref);
+    const add = (ref: BoardItemRefV1, sourced: boolean, precomputedKey?: string) => {
+        const key = precomputedKey ?? buildWorkBoardItemKeyV1(ref);
         if (byKey.has(key)) return;
         byKey.set(key, {
             key,
@@ -113,10 +114,13 @@ export function projectBoardMembership(board: WorkBoardV1, sources: BoardMembers
         if (!sources.filtered || sources.filterComplete === false) complete = false;
         sources.filtered?.forEach((ref) => add(ref, true));
     }
-    board.source.picked.forEach((ref) => add(ref, false));
+    for (let i = 0; i < board.source.picked.length; i += 1) {
+        add(board.source.picked[i]!, false, pickedKeyList[i]);
+    }
     // A placed card whose Home or source is unavailable cannot be answered by its section or filter here; its
     // qualified position key still names it, so it stays on the board as unavailable rather than vanishing.
     for (const key of Object.keys(board.positionsByItemRef)) {
+        if (byKey.has(key)) continue;
         const ref = readWorkBoardItemKeyV1(key);
         if (ref && !available(ref)) add(ref, true);
     }
@@ -188,9 +192,22 @@ export function resolveBoardPruneMembership(
         ? [...membership.members.filter((member) => member.sourced).map((member) => member.key), ...(membership.representedSessionKeys ?? [])]
         : [...new Set([...membership.members.map((member) => member.key), ...positionKeys])];
     const unavailableServerIds = new Set<string>();
-    for (const key of [...positionKeys, ...board.source.picked.map(buildWorkBoardItemKeyV1)]) {
-        const serverId = readWorkBoardItemKeyV1(key)?.qualifiedId.serverId;
-        if (serverId && !isHomeMounted(serverId)) unavailableServerIds.add(serverId);
+    const checkedServerIds = new Set<string>();
+    const memberServerIdByKey = new Map<string, string>();
+    for (const member of membership.members) {
+        memberServerIdByKey.set(member.key, member.ref.qualifiedId.serverId);
+    }
+    const checkServerId = (serverId: string | undefined) => {
+        if (!serverId || checkedServerIds.has(serverId)) return;
+        checkedServerIds.add(serverId);
+        if (!isHomeMounted(serverId)) unavailableServerIds.add(serverId);
+    };
+    for (const key of positionKeys) {
+        const serverId = memberServerIdByKey.get(key) ?? readWorkBoardItemKeyV1(key)?.qualifiedId.serverId;
+        checkServerId(serverId);
+    }
+    for (const ref of board.source.picked) {
+        checkServerId(ref.qualifiedId.serverId.trim());
     }
     return { liveItemKeys, unavailableServerIds: [...unavailableServerIds] };
 }

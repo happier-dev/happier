@@ -145,12 +145,25 @@ function normalizeWorkspaceScopeKey(serverId: string, scopeKey: string): string 
     return buildSessionWorkspaceOrderScopeKey(trimmed || serverId);
 }
 
-function appendOrderedValue(map: Record<string, string[]>, scopeKey: string, itemKey: string): void {
-    const bucket = map[scopeKey] ?? [];
-    if (!bucket.includes(itemKey)) {
-        bucket.push(itemKey);
+function appendOrderedValue(
+    map: Record<string, string[]>,
+    seenByScope: Map<string, Set<string>>,
+    scopeKey: string,
+    itemKey: string,
+): void {
+    let seen = seenByScope.get(scopeKey);
+    if (!seen) {
+        seen = new Set<string>();
+        seenByScope.set(scopeKey, seen);
     }
-    map[scopeKey] = bucket;
+    if (seen.has(itemKey)) return;
+    seen.add(itemKey);
+    let bucket = Object.prototype.hasOwnProperty.call(map, scopeKey) ? map[scopeKey] : undefined;
+    if (!bucket) {
+        bucket = [];
+        map[scopeKey] = bucket;
+    }
+    bucket.push(itemKey);
 }
 
 function buildSortKey(index: number): string {
@@ -258,7 +271,7 @@ export function buildSessionOrganizationReorderRequestFromGroupOrder(params: Rea
             ? resolveLegacyServerScopedOrderItem(serverId, params.serverIdAliases, trimmed)
             : resolveCanonicalOrderItem(params.orderItemAddressByItemKey?.[trimmed], allowedServerIds);
         if (!resolved) continue;
-        const dedupeKey = JSON.stringify([resolved.itemKind, resolved.itemKey]);
+        const dedupeKey = `${resolved.itemKind}\u0000${resolved.itemKey}`;
         if (seen.has(dedupeKey)) continue;
         seen.add(dedupeKey);
         entries.push({
@@ -357,7 +370,12 @@ export function partitionSessionWorkspaceOrderByServerId(params: Readonly<{
             .filter(Boolean);
         if (keys.length === 0) continue;
         const scopes = byServerId[serverId] ?? (byServerId[serverId] = {});
-        scopes[scopeKey] = [...(scopes[scopeKey] ?? []), ...keys];
+        const bucket = Object.prototype.hasOwnProperty.call(scopes, scopeKey) ? scopes[scopeKey] : undefined;
+        if (bucket) {
+            for (let i = 0; i < keys.length; i += 1) bucket.push(keys[i]!);
+        } else {
+            scopes[scopeKey] = keys;
+        }
     }
     return byServerId;
 }
@@ -501,11 +519,21 @@ export function buildSessionOrganizationListViewState(params: Readonly<{
     }
 
     const orderItemAddressByItemKey: Record<string, SessionOrganizationOrderItemAddress> = {};
+    const sessionItemKeyByRawId = new Map<string, string>();
     const mintSessionItemKey = (sessionIdRaw: string): string => {
-        const itemKey = buildServerSessionKey(serverId, sessionIdRaw);
+        const cached = sessionItemKeyByRawId.get(sessionIdRaw);
+        if (cached !== undefined) return cached;
         const sessionId = String(sessionIdRaw ?? '').trim();
-        if (sessionId) {
-            orderItemAddressByItemKey[itemKey] = { itemKind: 'session', serverId, sessionId };
+        let itemKey = sessionItemKeyByRawId.get(sessionId);
+        if (itemKey === undefined) {
+            itemKey = buildServerSessionKey(serverId, sessionId);
+            sessionItemKeyByRawId.set(sessionId, itemKey);
+            if (sessionId) {
+                orderItemAddressByItemKey[itemKey] = { itemKind: 'session', serverId, sessionId };
+            }
+        }
+        if (sessionIdRaw !== sessionId) {
+            sessionItemKeyByRawId.set(sessionIdRaw, itemKey);
         }
         return itemKey;
     };
@@ -517,45 +545,53 @@ export function buildSessionOrganizationListViewState(params: Readonly<{
         return itemKey;
     };
 
-    projection.orderedPinSessionIds.forEach(mintSessionItemKey);
+    for (let i = 0; i < projection.orderedPinSessionIds.length; i += 1) {
+        mintSessionItemKey(projection.orderedPinSessionIds[i]!);
+    }
     const pinnedSessionKeysV1 = projection.pinnedSessionIds.map((sessionId) => mintSessionItemKey(sessionId));
     const tagLabelsById = buildSessionOrganizationTagLabelById(projection.tagsById);
     const lockedUnreadable = {
         status: 'locked',
         reason: 'content_unreadable',
     } as const;
-    const sessionTagIdsBySessionKey = Object.fromEntries(Object.entries(projection.tagAssignmentsBySessionId)
-        .map(([sessionId, tagIds]) => [mintSessionItemKey(sessionId), tagIds]));
-    const sessionTagDisplayStatesBySessionKey = Object.fromEntries(
-        Object.entries(projection.tagAssignmentsBySessionId).map(([sessionId, tagIds]) => [
-            mintSessionItemKey(sessionId),
-            tagIds.filter(tagId => !readSessionOrganizationSpaceMembership(projection.tagsById[tagId])).map((tagId) => {
-                const tag = projection.tagsById[tagId];
-                const label = tagLabelsById[tagId];
-                return {
-                    tagId,
-                    display: label
-                        ? { status: 'available' as const, value: label }
-                        : tag?.displayState.status === 'locked'
-                            ? tag.displayState
-                            : lockedUnreadable,
-                };
-            }),
-        ]),
-    );
+    const sessionTagIdsBySessionKey: Record<string, readonly string[]> = {};
+    const sessionTagDisplayStatesBySessionKey: Record<string, readonly SessionOrganizationListTag[]> = {};
+    const tagAssignments = projection.tagAssignmentsBySessionId;
+    for (const sessionId in tagAssignments) {
+        if (!Object.prototype.hasOwnProperty.call(tagAssignments, sessionId)) continue;
+        const tagIds = tagAssignments[sessionId]!;
+        const sessionKey = mintSessionItemKey(sessionId);
+        sessionTagIdsBySessionKey[sessionKey] = tagIds;
+        const displayTags: SessionOrganizationListTag[] = [];
+        for (let i = 0; i < tagIds.length; i += 1) {
+            const tagId = tagIds[i]!;
+            const tag = projection.tagsById[tagId];
+            if (readSessionOrganizationSpaceMembership(tag)) continue;
+            const label = tagLabelsById[tagId];
+            displayTags.push({
+                tagId,
+                display: label
+                    ? { status: 'available' as const, value: label }
+                    : tag?.displayState.status === 'locked'
+                        ? tag.displayState
+                        : lockedUnreadable,
+            });
+        }
+        sessionTagDisplayStatesBySessionKey[sessionKey] = displayTags;
+    }
     const sessionTagsV1 = sessionTagDisplayStatesBySessionKey;
-    const attentionStandingOverridesBySessionKey = Object.fromEntries(
-        Object.entries(projection.attentionStandingsBySessionId).map(([sessionId, standing]) => [
-            mintSessionItemKey(sessionId),
-            standing,
-        ]),
-    );
-    const sessionFolderAssignmentsBySessionKey = Object.fromEntries(
-        Object.entries(projection.folderAssignmentsBySessionId).map(([sessionId, folderId]) => [
-            mintSessionItemKey(sessionId),
-            folderId,
-        ]),
-    );
+    const attentionStandingOverridesBySessionKey: Record<string, SessionAttentionStanding> = {};
+    const attentionStandings = projection.attentionStandingsBySessionId;
+    for (const sessionId in attentionStandings) {
+        if (!Object.prototype.hasOwnProperty.call(attentionStandings, sessionId)) continue;
+        attentionStandingOverridesBySessionKey[mintSessionItemKey(sessionId)] = attentionStandings[sessionId]!;
+    }
+    const sessionFolderAssignmentsBySessionKey: Record<string, string | null> = {};
+    const folderAssignments = projection.folderAssignmentsBySessionId;
+    for (const sessionId in folderAssignments) {
+        if (!Object.prototype.hasOwnProperty.call(folderAssignments, sessionId)) continue;
+        sessionFolderAssignmentsBySessionKey[mintSessionItemKey(sessionId)] = folderAssignments[sessionId]!;
+    }
 
     const sections = projectSessionOrganizationSections(serverId, projection);
     const sectionsById = new Map(sections.map(section => [section.address.sectionId, section]));
@@ -592,16 +628,25 @@ export function buildSessionOrganizationListViewState(params: Readonly<{
 
     const sessionListGroupOrderV1: Record<string, string[]> = {};
     const sessionWorkspaceOrderV1: Record<string, string[]> = {};
+    const seenGroupOrderByScope = new Map<string, Set<string>>();
+    const seenWorkspaceOrderByScope = new Map<string, Set<string>>();
+    const workspaceScopeKeyByRaw = new Map<string, string>();
     const workspaceLabelsV1: Record<string, HumanDisplayState> = {};
     const workspaceColorsV1: Record<string, SessionAppearanceColor> = {};
     const labelDisplayStatesByKey: Record<string, HumanDisplayState> = {};
     for (const entries of Object.values(projection.orderEntriesByScopeKey)) {
         const orderedEntries = [...entries].sort((a, b) => compareBySortKey(a, b) || a.itemKey.localeCompare(b.itemKey));
-        for (const entry of orderedEntries) {
+        for (let i = 0; i < orderedEntries.length; i += 1) {
+            const entry = orderedEntries[i]!;
             if (entry.scopeKind === 'workspace') {
                 const itemKey = normalizeWorkspaceItemKey(entry.itemKey);
                 if (!itemKey) continue;
-                appendOrderedValue(sessionWorkspaceOrderV1, normalizeWorkspaceScopeKey(serverId, entry.scopeKey), itemKey);
+                let normalizedScopeKey = workspaceScopeKeyByRaw.get(entry.scopeKey);
+                if (normalizedScopeKey === undefined) {
+                    normalizedScopeKey = normalizeWorkspaceScopeKey(serverId, entry.scopeKey);
+                    workspaceScopeKeyByRaw.set(entry.scopeKey, normalizedScopeKey);
+                }
+                appendOrderedValue(sessionWorkspaceOrderV1, seenWorkspaceOrderByScope, normalizedScopeKey, itemKey);
                 continue;
             }
             if (entry.itemKind === 'folder') continue;
@@ -610,7 +655,7 @@ export function buildSessionOrganizationListViewState(params: Readonly<{
                 ? mintSessionItemKey(entry.itemKey)
                 : entry.itemKey.trim();
             if (scopeKey && itemKey) {
-                appendOrderedValue(sessionListGroupOrderV1, scopeKey, itemKey);
+                appendOrderedValue(sessionListGroupOrderV1, seenGroupOrderByScope, scopeKey, itemKey);
             }
         }
     }
@@ -673,9 +718,16 @@ export function buildSessionOrganizationListViewStateForServers(params: Readonly
     ): Record<string, readonly T[]> => {
         const result: Record<string, T[]> = {};
         for (const record of records) {
-            for (const [key, values] of Object.entries(record)) {
+            for (const key in record) {
+                if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+                const values = record[key];
                 if (!values) continue;
-                result[key] = [...(result[key] ?? []), ...values];
+                const bucket = Object.prototype.hasOwnProperty.call(result, key) ? result[key] : undefined;
+                if (bucket) {
+                    for (let i = 0; i < values.length; i += 1) bucket.push(values[i]!);
+                } else {
+                    result[key] = values.slice();
+                }
             }
         }
         return result;

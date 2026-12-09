@@ -1200,15 +1200,26 @@ export function buildUsageLeaderTrend(
 export function buildUsageLeaderTrends(
     timeline: readonly UsageAnalyticsTimelineBucket[],
 ): Record<string, (number | null)[]> {
-    const keys = new Set<string>();
-    for (const bucket of timeline) {
-        for (const leader of bucket.leaders) {
-            keys.add(leader.key);
+    const bucketCount = timeline.length;
+    const byKey = new Map<string, { series: (number | null)[]; lastBucket: number }>();
+    for (let bucketIndex = 0; bucketIndex < bucketCount; bucketIndex += 1) {
+        const leaders = timeline[bucketIndex]!.leaders;
+        for (let leaderIndex = 0; leaderIndex < leaders.length; leaderIndex += 1) {
+            const leader = leaders[leaderIndex]!;
+            let entry = byKey.get(leader.key);
+            if (!entry) {
+                entry = { series: new Array<number | null>(bucketCount).fill(null), lastBucket: -1 };
+                byKey.set(leader.key, entry);
+            }
+            if (entry.lastBucket !== bucketIndex) {
+                entry.lastBucket = bucketIndex;
+                entry.series[bucketIndex] = leader.totalTokens;
+            }
         }
     }
     const trends: Record<string, (number | null)[]> = {};
-    for (const key of keys) {
-        trends[key] = buildUsageLeaderTrend(timeline, key);
+    for (const [key, entry] of byKey) {
+        trends[key] = entry.series;
     }
     return trends;
 }
@@ -1255,18 +1266,29 @@ export function buildUsageAgentTimeline(
 export function buildUsageAgentTrends(
     engineTimeline: readonly UsageAnalyticsTimelineBucket[],
 ): Record<string, (number | null)[]> {
-    const agentIds = new Set<string>();
-    for (const bucket of engineTimeline) {
-        for (const leader of bucket.leaders) {
-            agentIds.add(agentIdFromEngineKey(leader.key));
+    const bucketCount = engineTimeline.length;
+    const byAgent = new Map<string, (number | null)[]>();
+    const agentIdByEngineKey = new Map<string, string>();
+    for (let bucketIndex = 0; bucketIndex < bucketCount; bucketIndex += 1) {
+        const leaders = engineTimeline[bucketIndex]!.leaders;
+        for (let leaderIndex = 0; leaderIndex < leaders.length; leaderIndex += 1) {
+            const leader = leaders[leaderIndex]!;
+            let agentId = agentIdByEngineKey.get(leader.key);
+            if (agentId === undefined) {
+                agentId = agentIdFromEngineKey(leader.key);
+                agentIdByEngineKey.set(leader.key, agentId);
+            }
+            let series = byAgent.get(agentId);
+            if (!series) {
+                series = new Array<number | null>(bucketCount).fill(null);
+                byAgent.set(agentId, series);
+            }
+            series[bucketIndex] = addUsageMeasurements(series[bucketIndex]!, leader.totalTokens);
         }
     }
     const trends: Record<string, (number | null)[]> = {};
-    for (const agentId of agentIds) {
-        trends[agentId] = engineTimeline.map((bucket) =>
-            bucket.leaders.filter(leader => agentIdFromEngineKey(leader.key) === agentId)
-                .reduce<number | null>((sum, leader) => addUsageMeasurements(sum, leader.totalTokens), null),
-        );
+    for (const [agentId, series] of byAgent) {
+        trends[agentId] = series;
     }
     return trends;
 }

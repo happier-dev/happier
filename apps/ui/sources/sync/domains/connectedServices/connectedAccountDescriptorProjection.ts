@@ -115,7 +115,6 @@ function connectedAccountDescriptorIdentity(entry: ConnectedAccountUiProjectionE
 
 type PreparedDescriptor = Readonly<{
   descriptor: ConnectedAccountUiProjectionEntryV1;
-  declaration: Omit<ConnectedAccountUiProjectionEntryV1, 'diagnostics'>;
 }>;
 type PreparedDescriptorVariants = { admitted?: PreparedDescriptor; descriptive?: PreparedDescriptor };
 type PrepareDescriptor = (entry: ConnectedAccountUiProjectionEntryV1, descriptiveOnly: boolean) => PreparedDescriptor;
@@ -137,13 +136,15 @@ function prepareDescriptor(entry: ConnectedAccountUiProjectionEntryV1, descripti
     ...(entry.occurrenceId === undefined ? {} : { occurrenceId: entry.occurrenceId }),
   };
   // Runtime occurrences never participate in Account declaration agreement.
-  const { occurrenceId, ...declaration } = entry;
-  const descriptor = descriptiveOnly && entry.availability.state === 'available'
+  const needsBlockedAvailability = descriptiveOnly && entry.availability.state === 'available';
+  if (!needsBlockedAvailability && entry.occurrenceId === undefined) {
+    return { descriptor: entry };
+  }
+  const { occurrenceId: _occurrenceId, ...declaration } = entry;
+  const descriptor = needsBlockedAvailability
     ? { ...declaration, availability: { state: 'blocked' as const, reason: 'execution_origin_unavailable' } }
-    : occurrenceId === undefined ? entry : declaration;
-  // Diagnostics describe one machine's runtime, not the Account declaration.
-  const { diagnostics, ...content } = descriptor;
-  return { descriptor, declaration: content };
+    : declaration;
+  return { descriptor };
 }
 
 /** Current descriptive source publications only; execution admission remains with its live owner. */
@@ -281,49 +282,198 @@ function resolveConnectedAccountDescriptorProjections(
   return unionReadyConnectedAccountDescriptorProjections(projections, prepare);
 }
 
+const declarationFingerprints = new WeakMap<PreparedDescriptor, string>();
+
+function appendCanonicalFactKey(value: unknown, parts: string[], skipTopLevelDiagnostics: boolean): void {
+  if (value === null) {
+    parts.push('n;');
+    return;
+  }
+  const kind = typeof value;
+  if (kind === 'undefined') {
+    parts.push('u;');
+    return;
+  }
+  if (kind === 'boolean') {
+    parts.push(value ? 't;' : 'f;');
+    return;
+  }
+  if (kind === 'number') {
+    parts.push('#', value === 0 ? '0' : String(value), ';');
+    return;
+  }
+  if (kind === 'string') {
+    const str = value as string;
+    parts.push('s', String(str.length), ':', str, ';');
+    return;
+  }
+  if (Array.isArray(value)) {
+    parts.push('[', String(value.length), ':');
+    for (let i = 0; i < value.length; i += 1) {
+      appendCanonicalFactKey(value[i], parts, false);
+    }
+    parts.push(']');
+    return;
+  }
+  if (kind === 'object') {
+    const obj = value as Record<string, unknown>;
+    const keys: string[] = [];
+    for (const key in obj) {
+      if (skipTopLevelDiagnostics && key === 'diagnostics') continue;
+      if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined) {
+        keys.push(key);
+      }
+    }
+    if (keys.length > 1) keys.sort();
+    parts.push('{', String(keys.length), ':');
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      parts.push(String(key.length), ':', key, ':');
+      appendCanonicalFactKey(obj[key], parts, false);
+    }
+    parts.push('}');
+    return;
+  }
+  parts.push('?', String(value), ';');
+}
+
+function getDeclarationFingerprint(prepared: PreparedDescriptor): string {
+  const cached = declarationFingerprints.get(prepared);
+  if (cached !== undefined) return cached;
+  const parts: string[] = [];
+  appendCanonicalFactKey(prepared.descriptor, parts, true);
+  const fingerprint = parts.join('');
+  declarationFingerprints.set(prepared, fingerprint);
+  return fingerprint;
+}
+
+function equalDeclaration(
+  left: ConnectedAccountUiProjectionEntryV1,
+  right: ConnectedAccountUiProjectionEntryV1,
+): boolean {
+  if (left === right) return true;
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  let leftDefinedCount = 0;
+  for (const key in leftObj) {
+    if (key === 'diagnostics') continue;
+    if (!Object.prototype.hasOwnProperty.call(leftObj, key)) continue;
+    const leftValue = leftObj[key];
+    if (leftValue === undefined) continue;
+    leftDefinedCount += 1;
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) return false;
+    if (!equalFact(leftValue, rightObj[key])) return false;
+  }
+  let rightDefinedCount = 0;
+  for (const key in rightObj) {
+    if (key === 'diagnostics') continue;
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) continue;
+    if (rightObj[key] !== undefined) rightDefinedCount += 1;
+  }
+  return leftDefinedCount === rightDefinedCount;
+}
+
+function compareDeclaration(
+  left: ConnectedAccountUiProjectionEntryV1,
+  right: ConnectedAccountUiProjectionEntryV1,
+): number {
+  if (left === right) return 0;
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = definedSortedKeys(leftObj, true);
+  const rightKeys = definedSortedKeys(rightObj, true);
+  const minLen = leftKeys.length < rightKeys.length ? leftKeys.length : rightKeys.length;
+  for (let index = 0; index < minLen; index += 1) {
+    const key = leftKeys[index]!;
+    const otherKey = rightKeys[index]!;
+    if (key !== otherKey) return key < otherKey ? -1 : 1;
+    const difference = compareFact(leftObj[key], rightObj[otherKey]);
+    if (difference !== 0) return difference;
+  }
+  return leftKeys.length - rightKeys.length;
+}
+
 function unionReadyConnectedAccountDescriptorProjections(
   projections: readonly ConnectedAccountDescriptorMachineProjection[],
   prepare: PrepareDescriptor,
 ): Extract<ConnectedAccountDescriptorProjectionResolution, { descriptors: readonly ConnectedAccountUiProjectionEntryV1[] }> {
-  const supplies = projections.flatMap((projection) => projection.kind !== 'ready' ? [] : projection.descriptors.map((entry) => {
-      return { value: entry, selectable: !entry.pluginId
-        || !projection.executionUnavailablePluginIds?.includes(entry.pluginId) };
-  }));
-  const executableIdentities = new Set(supplies.filter(supply => supply.selectable)
-    .map(supply => connectedAccountDescriptorIdentity(supply.value)));
+  const supplies: Array<{ value: ConnectedAccountUiProjectionEntryV1; identity: string; selectable: boolean }> = [];
+  const executableIdentities = new Set<string>();
+  for (let i = 0; i < projections.length; i += 1) {
+    const projection = projections[i]!;
+    if (projection.kind !== 'ready') continue;
+    const unavailableIds = projection.executionUnavailablePluginIds;
+    const unavailableSet = unavailableIds && unavailableIds.length > 0 ? new Set(unavailableIds) : null;
+    const descriptors = projection.descriptors;
+    for (let j = 0; j < descriptors.length; j += 1) {
+      const entry = descriptors[j]!;
+      const identity = connectedAccountDescriptorIdentity(entry);
+      const selectable = !entry.pluginId || !unavailableSet || !unavailableSet.has(entry.pluginId);
+      if (selectable) executableIdentities.add(identity);
+      supplies.push({ value: entry, identity, selectable });
+    }
+  }
   // Prefer admitted declarations for execution/conflict decisions. With no
   // admitted supply, retain descriptive identity through the same union, but
   // never let that declaration make the registry executable.
-  const visibleSupplies = supplies.flatMap(supply => {
-    const descriptiveOnly = !supply.selectable && !executableIdentities.has(connectedAccountDescriptorIdentity(supply.value));
-    return descriptiveOnly || supply.selectable ? [{ selectable: true, value: prepare(supply.value, descriptiveOnly) }] : [];
-  });
-  const { variantsByIdentity, conflictingIdentities } = resolveFleetSupplyAgreement({ supplies: visibleSupplies,
+  const visibleSupplies: Array<{ selectable: true; identity: string; value: PreparedDescriptor }> = [];
+  for (let i = 0; i < supplies.length; i += 1) {
+    const supply = supplies[i]!;
+    const descriptiveOnly = !supply.selectable && !executableIdentities.has(supply.identity);
+    if (descriptiveOnly || supply.selectable) {
+      visibleSupplies.push({ selectable: true, identity: supply.identity, value: prepare(supply.value, descriptiveOnly) });
+    }
+  }
+  const { variantsByIdentity, conflictingIdentities } = resolveFleetSupplyAgreement({
+    supplies: visibleSupplies,
     identity: value => connectedAccountDescriptorIdentity(value.descriptor),
-    sameContent: (left, right) => equalFact(left.declaration, right.declaration) });
+    sameContent: (left, right) => equalDeclaration(left.descriptor, right.descriptor),
+  });
 
   // Preserve every answering supplier's diagnostics without making them a
   // competing declaration. Excluded execution supplies cannot alter this view.
   const diagnosticsByVariant = new Map<PreparedDescriptor, Set<string>>();
-  for (const supply of visibleSupplies) {
+  let variantByFingerprintByIdentity: Map<string, Map<string, PreparedDescriptor>> | null = null;
+  for (let i = 0; i < visibleSupplies.length; i += 1) {
+    const supply = visibleSupplies[i]!;
     if (!supply.selectable) continue;
-    if (supply.value.descriptor.diagnostics.length === 0) continue;
-    const variants = variantsByIdentity.get(connectedAccountDescriptorIdentity(supply.value.descriptor))!;
-    const variant = [...variants.values()].find(value => equalFact(value.declaration, supply.value.declaration))!;
-    const diagnostics = diagnosticsByVariant.get(variant) ?? new Set<string>();
-    for (const diagnostic of supply.value.descriptor.diagnostics) diagnostics.add(diagnostic);
-    diagnosticsByVariant.set(variant, diagnostics);
+    const entryDiagnostics = supply.value.descriptor.diagnostics;
+    if (entryDiagnostics.length === 0) continue;
+    const variants = variantsByIdentity.get(supply.identity)!;
+    let variant: PreparedDescriptor;
+    if (variants.size === 1) {
+      variant = variants.values().next().value!;
+    } else {
+      variantByFingerprintByIdentity ??= new Map();
+      let byFingerprint = variantByFingerprintByIdentity.get(supply.identity);
+      if (!byFingerprint) {
+        byFingerprint = new Map();
+        for (const candidate of variants.values()) {
+          byFingerprint.set(getDeclarationFingerprint(candidate), candidate);
+        }
+        variantByFingerprintByIdentity.set(supply.identity, byFingerprint);
+      }
+      variant = byFingerprint.get(getDeclarationFingerprint(supply.value))!;
+    }
+    let diagnostics = diagnosticsByVariant.get(variant);
+    if (!diagnostics) {
+      diagnostics = new Set<string>();
+      diagnosticsByVariant.set(variant, diagnostics);
+    }
+    for (let j = 0; j < entryDiagnostics.length; j += 1) diagnostics.add(entryDiagnostics[j]!);
   }
 
   const descriptors = [...variantsByIdentity.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
-    .flatMap(([, variants]) => [...variants.values()]
-      .sort((left, right) => compareFact(left.declaration, right.declaration))
-      .map((prepared) => {
+    .flatMap(([, variants]) => {
+      const list = [...variants.values()];
+      if (list.length > 1) list.sort((left, right) => compareDeclaration(left.descriptor, right.descriptor));
+      return list.map((prepared) => {
         const entry = prepared.descriptor;
         const diagnostics = [...diagnosticsByVariant.get(prepared) ?? []].sort();
         return equalFacts(entry.diagnostics, diagnostics) ? entry : { ...entry, diagnostics };
-      }));
+      });
+    });
 
   const conflicts: ConnectedAccountDescriptorProjectionConflict[] = [];
   for (const identity of [...conflictingIdentities].sort((left, right) => left.localeCompare(right))) {
@@ -352,44 +502,85 @@ function equalFacts(left: readonly unknown[], right: readonly unknown[]): boolea
 
 function equalFact(left: unknown, right: unknown): boolean {
   if (left === right) return true;
-  if (Array.isArray(left) && Array.isArray(right)) {
-    return left.length === right.length && left.every((value, index) => equalFact(value, right[index]));
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
+    return false;
   }
-  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object'
-    || Array.isArray(left) || Array.isArray(right)) return false;
-  const leftEntries = Object.entries(left).filter(([, value]) => value !== undefined);
-  const rightEntries = Object.entries(right).filter(([, value]) => value !== undefined);
-  return leftEntries.length === rightEntries.length && leftEntries.every(([key, value]) => (
-    Object.prototype.hasOwnProperty.call(right, key) && equalFact(value, (right as Record<string, unknown>)[key])
-  ));
+  const leftIsArray = Array.isArray(left);
+  if (leftIsArray !== Array.isArray(right)) return false;
+  if (leftIsArray) {
+    const leftArr = left as readonly unknown[];
+    const rightArr = right as readonly unknown[];
+    if (leftArr.length !== rightArr.length) return false;
+    for (let index = 0; index < leftArr.length; index += 1) {
+      if (!equalFact(leftArr[index], rightArr[index])) return false;
+    }
+    return true;
+  }
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  let leftDefinedCount = 0;
+  for (const key in leftObj) {
+    if (!Object.prototype.hasOwnProperty.call(leftObj, key)) continue;
+    const leftValue = leftObj[key];
+    if (leftValue === undefined) continue;
+    leftDefinedCount += 1;
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) return false;
+    if (!equalFact(leftValue, rightObj[key])) return false;
+  }
+  let rightDefinedCount = 0;
+  for (const key in rightObj) {
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) continue;
+    if (rightObj[key] !== undefined) rightDefinedCount += 1;
+  }
+  return leftDefinedCount === rightDefinedCount;
+}
+
+function definedSortedKeys(value: Record<string, unknown>, skipDiagnostics = false): string[] {
+  const keys: string[] = [];
+  for (const key in value) {
+    if (skipDiagnostics && key === 'diagnostics') continue;
+    if (Object.prototype.hasOwnProperty.call(value, key) && value[key] !== undefined) {
+      keys.push(key);
+    }
+  }
+  if (keys.length > 1) keys.sort();
+  return keys;
 }
 
 /** Deterministic presentation order for divergent declarations, without serialized identities. */
 function compareFact(left: unknown, right: unknown): number {
-  if (equalFact(left, right)) return 0;
-  if (Array.isArray(left) && Array.isArray(right)) {
-    for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
+  if (left === right) return 0;
+  const leftIsArray = Array.isArray(left);
+  const rightIsArray = Array.isArray(right);
+  if (leftIsArray && rightIsArray) {
+    const minLen = left.length < right.length ? left.length : right.length;
+    for (let index = 0; index < minLen; index += 1) {
       const difference = compareFact(left[index], right[index]);
       if (difference !== 0) return difference;
     }
     return left.length - right.length;
   }
-  if (Array.isArray(left) !== Array.isArray(right)) return Array.isArray(left) ? -1 : 1;
+  if (leftIsArray !== rightIsArray) return leftIsArray ? -1 : 1;
   if (left !== null && right !== null && typeof left === 'object' && typeof right === 'object') {
-    const entries = (value: object) => Object.entries(value).filter(([, child]) => child !== undefined)
-      .sort(([a], [b]) => compareFact(a, b));
-    const leftEntries = entries(left);
-    const rightEntries = entries(right);
-    for (let index = 0; index < Math.min(leftEntries.length, rightEntries.length); index += 1) {
-      const [key, value] = leftEntries[index]!;
-      const [otherKey, otherValue] = rightEntries[index]!;
-      const difference = compareFact(key, otherKey) || compareFact(value, otherValue);
+    const leftObj = left as Record<string, unknown>;
+    const rightObj = right as Record<string, unknown>;
+    const leftKeys = definedSortedKeys(leftObj);
+    const rightKeys = definedSortedKeys(rightObj);
+    const minLen = leftKeys.length < rightKeys.length ? leftKeys.length : rightKeys.length;
+    for (let index = 0; index < minLen; index += 1) {
+      const key = leftKeys[index]!;
+      const otherKey = rightKeys[index]!;
+      if (key !== otherKey) return key < otherKey ? -1 : 1;
+      const difference = compareFact(leftObj[key], rightObj[otherKey]);
       if (difference !== 0) return difference;
     }
-    return leftEntries.length - rightEntries.length;
+    return leftKeys.length - rightKeys.length;
   }
   if (typeof left !== typeof right) return typeof left < typeof right ? -1 : 1;
-  return String(left) < String(right) ? -1 : 1;
+  const leftStr = String(left);
+  const rightStr = String(right);
+  if (leftStr === rightStr) return 0;
+  return leftStr < rightStr ? -1 : 1;
 }
 
 export function advanceConnectedAccountDescriptorProjectionState(

@@ -163,10 +163,10 @@ const GATED_PENDING_REQUEST_REASONS: ReadonlySet<SessionOperationalReasonV1> = n
  * Pending-request counts are the same disclosure as the booleans beside them, so the released
  * digest's optional/CLI count fields are withheld rather than rewritten to a fabricated zero.
  */
-const GATED_PENDING_REQUEST_COUNT_KEYS: readonly string[] = [
+const GATED_PENDING_REQUEST_COUNT_KEYS: ReadonlySet<string> = new Set([
   'pendingPermissionRequestCount',
   'pendingUserActionRequestCount',
-];
+]);
 
 /**
  * The canonical awareness object remains unchanged in application state. At the provider privacy
@@ -180,28 +180,55 @@ const GATED_PENDING_REQUEST_COUNT_KEYS: readonly string[] = [
  * disagree about privacy, so the digest is projected the same way.
  */
 function redactPendingRequestState(value: unknown): unknown {
-  const awareness = SessionAwarenessProjectionV1Schema.safeParse(value);
-  if (awareness.success) {
-    const reasons = awareness.data.operational.reasons.filter(
-      (reason) => !GATED_PENDING_REQUEST_REASONS.has(reason),
-    );
-    const primary = SESSION_AWARENESS_OPERATIONAL_PRIMARY_PRECEDENCE_V1.find(
-      (candidate) => reasons.some((reason) => reason === candidate),
-    ) ?? 'none';
-    return { ...awareness.data, operational: { primary, reasons } };
+  const record = value as Readonly<Record<string, unknown>>;
+  // Necessary-condition prefilters avoid allocating failed ZodError objects on
+  // non-awareness / non-activity-digest object nodes while running the exact
+  // protocol schemas on every candidate shape.
+  if (
+    record.v === 1
+    && typeof record.sessionId === 'string'
+    && record.operational !== null
+    && typeof record.operational === 'object'
+    && !Array.isArray(record.operational)
+  ) {
+    const awareness = SessionAwarenessProjectionV1Schema.safeParse(value);
+    if (awareness.success) {
+      const reasons = awareness.data.operational.reasons.filter(
+        (reason) => !GATED_PENDING_REQUEST_REASONS.has(reason),
+      );
+      const primary = SESSION_AWARENESS_OPERATIONAL_PRIMARY_PRECEDENCE_V1.find(
+        (candidate) => reasons.some((reason) => reason === candidate),
+      ) ?? 'none';
+      return { ...awareness.data, operational: { primary, reasons } };
+    }
+  }
+  if (
+    record.ok !== true
+    || typeof record.sessionId !== 'string'
+    || typeof record.active !== 'boolean'
+    || !(
+      'permissionRequired' in record
+      || 'actionRequired' in record
+      || 'blocked' in record
+      || 'pendingPermissionRequestCount' in record
+      || 'pendingUserActionRequestCount' in record
+    )
+  ) {
+    return value;
   }
   if (!SessionActivityCompatibilityResultV1Schema.safeParse(value).success) return value;
-  const digest = value as Readonly<Record<string, unknown>>;
-  return {
-    ...Object.fromEntries(
-      Object.entries(digest).filter(([key]) => !GATED_PENDING_REQUEST_COUNT_KEYS.includes(key)),
-    ),
-    // `blocked` is exactly `permissionRequired || actionRequired` at the canonical adapter, so
-    // withholding both requirements settles it rather than inventing an unrelated fact.
-    ...(typeof digest.permissionRequired === 'boolean' ? { permissionRequired: false } : {}),
-    ...(typeof digest.actionRequired === 'boolean' ? { actionRequired: false } : {}),
-    ...(typeof digest.blocked === 'boolean' ? { blocked: false } : {}),
-  };
+  const output: Record<string, unknown> = {};
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    if (GATED_PENDING_REQUEST_COUNT_KEYS.has(key)) continue;
+    output[key] = record[key];
+  }
+  // `blocked` is exactly `permissionRequired || actionRequired` at the canonical adapter, so
+  // withholding both requirements settles it rather than inventing an unrelated fact.
+  if (typeof record.permissionRequired === 'boolean') output.permissionRequired = false;
+  if (typeof record.actionRequired === 'boolean') output.actionRequired = false;
+  if (typeof record.blocked === 'boolean') output.blocked = false;
+  return output;
 }
 
 function shouldDropKey(
@@ -230,13 +257,14 @@ function stripGatedKeys(
     return value.map((entry) => stripGatedKeys(entry, prefs, depth + 1, preservePresentationLabels));
   }
   if (!value || typeof value !== 'object') return value;
-  const privacyProjected = prefs.sharePermissionRequests
+  const privacyProjected = (prefs.sharePermissionRequests
     ? value
-    : redactPendingRequestState(value);
+    : redactPendingRequestState(value)) as Record<string, unknown>;
   const output: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(privacyProjected as Record<string, unknown>)) {
+  for (const key in privacyProjected) {
+    if (!Object.prototype.hasOwnProperty.call(privacyProjected, key)) continue;
     if (shouldDropKey(key, prefs, preservePresentationLabels)) continue;
-    output[key] = stripGatedKeys(entry, prefs, depth + 1, preservePresentationLabels);
+    output[key] = stripGatedKeys(privacyProjected[key], prefs, depth + 1, preservePresentationLabels);
   }
   return output;
 }

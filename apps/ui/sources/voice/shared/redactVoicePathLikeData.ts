@@ -53,10 +53,17 @@ function looksLikeRelativePathLike(value: string): boolean {
 }
 
 function replaceAbsolutePathPatterns(value: string): string {
-    return ABSOLUTE_PATH_PATTERNS.reduce((current, pattern) => current.replace(pattern, REDACTED_PATH_TOKEN), value);
+    let current = value;
+    if (current.includes('/Users/')) current = current.replace(ABSOLUTE_PATH_PATTERNS[0], REDACTED_PATH_TOKEN);
+    if (current.includes('/home/')) current = current.replace(ABSOLUTE_PATH_PATTERNS[1], REDACTED_PATH_TOKEN);
+    if (current.includes('/tmp/')) current = current.replace(ABSOLUTE_PATH_PATTERNS[2], REDACTED_PATH_TOKEN);
+    if (current.includes(':')) current = current.replace(ABSOLUTE_PATH_PATTERNS[3], REDACTED_PATH_TOKEN);
+    if (current.includes('\\\\')) current = current.replace(ABSOLUTE_PATH_PATTERNS[4], REDACTED_PATH_TOKEN);
+    return current;
 }
 
 function redactPathLikeTokens(value: string, preserveCatalogRelativePaths = false): string {
+    if (!value.includes('/') && !value.includes('\\')) return value;
     return value.replace(CANDIDATE_PATH_TOKEN_PATTERN, (candidate) => {
         const trimmed = stripWrappingPunctuation(candidate);
         if (!trimmed) return candidate;
@@ -77,6 +84,7 @@ function isPathBearingFieldKey(key: string | null): boolean {
 }
 
 export function redactVoicePathLikeString(value: string): string {
+    if (!value.includes('/') && !value.includes('\\')) return value;
     return redactPathLikeTokens(replaceAbsolutePathPatterns(value));
 }
 
@@ -103,6 +111,7 @@ export function redactVoicePathLikeData(input: unknown, options?: Readonly<{
             }
             // Catalog values can contain qualified IDs with slashes.
             // Absolute paths still pass through the standard redactor.
+            if (!value.includes('/') && !value.includes('\\')) return value;
             return catalogValue
                 ? redactPathLikeTokens(replaceAbsolutePathPatterns(value), true)
                 : redactVoicePathLikeString(value);
@@ -116,10 +125,12 @@ export function redactVoicePathLikeData(input: unknown, options?: Readonly<{
             return value.map(entry => walk(entry, depth + 1, parentKey, false, catalogValue || declarations));
         }
 
+        const record = value as Record<string, unknown>;
         const output: Record<string, unknown> = {};
-        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-            output[key] = walk(entry, depth + 1, key,
-                parentKey === 'schemaSections' || parentKey === 'schemaSection', catalogValue);
+        const isSchemaSectionParent = parentKey === 'schemaSections' || parentKey === 'schemaSection';
+        for (const key in record) {
+            if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+            output[key] = walk(record[key], depth + 1, key, isSchemaSectionParent, catalogValue);
         }
         return output;
     };

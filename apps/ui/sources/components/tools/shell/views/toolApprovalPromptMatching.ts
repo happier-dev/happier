@@ -10,15 +10,65 @@ import type { DeclinedApprovalDisposition } from '@/components/tools/shell/prese
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
 import { isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
+function canonicalizeForJson(value: unknown, seen?: Set<object>): unknown {
+    if (!value || typeof value !== 'object') return value;
+    if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+        return value;
+    }
+    if (seen?.has(value)) return value;
+    if (Array.isArray(value)) {
+        let changed = false;
+        const nextSeen = seen ?? new Set<object>();
+        nextSeen.add(value);
+        let result: unknown[] | null = null;
+        for (let i = 0; i < value.length; i += 1) {
+            const item = value[i];
+            const canonical = canonicalizeForJson(item, nextSeen);
+            if (!changed && canonical !== item) {
+                changed = true;
+                result = value.slice(0, i);
+            }
+            if (result) result.push(canonical);
+        }
+        nextSeen.delete(value);
+        return result ?? value;
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record);
+    let needsSort = false;
+    for (let i = 1; i < keys.length; i += 1) {
+        if (keys[i - 1]! > keys[i]!) {
+            needsSort = true;
+            break;
+        }
+    }
+    const orderedKeys = needsSort ? keys.sort() : keys;
+    const nextSeen = seen ?? new Set<object>();
+    nextSeen.add(value);
+    let changed = needsSort;
+    let sorted: Record<string, unknown> | null = changed ? {} : null;
+    for (let i = 0; i < orderedKeys.length; i += 1) {
+        const key = orderedKeys[i]!;
+        const child = record[key];
+        const canonical = canonicalizeForJson(child, nextSeen);
+        if (!changed && canonical !== child) {
+            changed = true;
+            sorted = {};
+            for (let j = 0; j < i; j += 1) {
+                const prevKey = orderedKeys[j]!;
+                sorted[prevKey] = record[prevKey];
+            }
+        }
+        if (sorted) sorted[key] = canonical;
+    }
+    nextSeen.delete(value);
+    return sorted ?? value;
+}
+
 function stableSerialize(value: unknown): string | null {
     if (typeof value === 'undefined') return null;
     try {
-        return JSON.stringify(value, (_key, nested) => {
-            if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return nested;
-            const sorted: Record<string, unknown> = {};
-            for (const key of Object.keys(nested).sort()) sorted[key] = (nested as Record<string, unknown>)[key];
-            return sorted;
-        });
+        return JSON.stringify(canonicalizeForJson(value));
     } catch {
         return null;
     }
@@ -30,9 +80,100 @@ function stableSerialize(value: unknown): string | null {
 // Baseline: 1,000 rows × 12 fallback requests serialized 24,000 inputs on each render.
 const approvalInputs = new WeakMap<OpenApprovalArtifactForSession['approval'], string | null>();
 type InputContext = Readonly<{ actionId: string; sessionId: string; machineId?: string; wrapped: boolean }>;
-type InputContexts = Map<string, InputContext>;
+type FallbackContextEntry = {
+    context: InputContext;
+    wrappedActionIds: Set<string>;
+    allowAnyWrapped: boolean;
+    directExpectedKeys: Set<string>;
+    allowAnyDirect: boolean;
+};
+type InputContexts = Map<string, FallbackContextEntry>;
 const structuredToolInputs = new WeakMap<object, Map<string, string | null>>();
 const primitiveToolInputs = new WeakMap<ToolCall, Readonly<{ input: unknown; values: Map<string, string | null> }>>();
+const normalizedToolCalls = new WeakMap<ToolCall, Readonly<{
+    name: string;
+    input: unknown;
+    result: unknown;
+    description: string | null | undefined;
+    normalized: ToolCall;
+}>>();
+
+function normalizeToolCallCached(tool: ToolCall): ToolCall {
+    const cached = normalizedToolCalls.get(tool);
+    if (
+        cached
+        && cached.name === tool.name
+        && cached.input === tool.input
+        && cached.result === tool.result
+        && cached.description === tool.description
+    ) {
+        return cached.normalized;
+    }
+    const normalized = normalizeToolCallForRendering(tool);
+    normalizedToolCalls.set(tool, {
+        name: tool.name,
+        input: tool.input,
+        result: tool.result,
+        description: tool.description,
+        normalized,
+    });
+    return normalized;
+}
+
+function recordFallbackExpectedShape(entry: FallbackContextEntry, boundExpected: unknown): void {
+    if (entry.context.wrapped) {
+        if (
+            isRecord(boundExpected)
+            && typeof boundExpected.actionId === 'string'
+            && typeof (boundExpected as { toJSON?: unknown }).toJSON !== 'function'
+        ) {
+            entry.wrappedActionIds.add(boundExpected.actionId);
+        } else {
+            entry.allowAnyWrapped = true;
+        }
+        return;
+    }
+    if (isRecord(boundExpected) && typeof (boundExpected as { toJSON?: unknown }).toJSON !== 'function') {
+        for (const key in boundExpected) {
+            if (Object.prototype.hasOwnProperty.call(boundExpected, key) && boundExpected[key] !== undefined) {
+                entry.directExpectedKeys.add(key);
+            }
+        }
+    } else {
+        entry.allowAnyDirect = true;
+    }
+}
+
+function canPayloadMatchFallbackEntry(payload: unknown, entry: FallbackContextEntry): boolean {
+    if (entry.context.wrapped) {
+        if (entry.allowAnyWrapped) return true;
+        if (!isRecord(payload)) return false;
+        if (typeof (payload as { toJSON?: unknown }).toJSON === 'function') return true;
+        return typeof payload.actionId === 'string' && entry.wrappedActionIds.has(payload.actionId);
+    }
+    if (entry.allowAnyDirect) return true;
+    if (!isRecord(payload)) return false;
+    if (typeof (payload as { toJSON?: unknown }).toJSON === 'function') return true;
+    for (const key in payload) {
+        if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
+        if (payload[key] === undefined) continue;
+        if (!entry.directExpectedKeys.has(key)) return false;
+    }
+    return true;
+}
+
+function canRawToolSkipFallbackNormalization(tool: ToolCall, contexts: InputContexts): boolean {
+    if (!isRecord(tool.input)) return false;
+    if (typeof (tool.input as { toJSON?: unknown }).toJSON === 'function') return false;
+    // ACP items normalization can reshape input payloads; normalize when present.
+    if (Object.prototype.hasOwnProperty.call(tool.input, 'items')) return false;
+    const rawActionId = typeof tool.input.actionId === 'string' ? tool.input.actionId : null;
+    for (const entry of contexts.values()) {
+        if (!entry.context.wrapped || entry.allowAnyWrapped) return false;
+        if (rawActionId !== null && entry.wrappedActionIds.has(rawActionId)) return false;
+    }
+    return true;
+}
 
 function approvalInputContext(request: OpenApprovalArtifactForSession): InputContext {
     const { approval } = request;
@@ -62,18 +203,24 @@ function contextualInput(value: unknown, context: InputContext): unknown {
     return bindContextualActionToolInput({ actionId: context.actionId, input: value, context: binding });
 }
 
-function approvalInput(request: OpenApprovalArtifactForSession): string | null {
+function approvalExpectedBoundInput(request: OpenApprovalArtifactForSession, context: InputContext): unknown {
     const approval = request.approval;
-    if (approvalInputs.has(approval)) return approvalInputs.get(approval)!;
     const origin = approval.origin;
     const expected = origin?.toolInput ?? (origin?.toolName === 'action_execute'
         ? { actionId: approval.actionId, input: approval.actionArgs } : approval.actionArgs);
-    const value = stableSerialize(contextualInput(expected, approvalInputContext(request)));
+    return contextualInput(expected, context);
+}
+
+function approvalInput(request: OpenApprovalArtifactForSession, boundExpected?: unknown): string | null {
+    const approval = request.approval;
+    if (approvalInputs.has(approval)) return approvalInputs.get(approval)!;
+    const bound = boundExpected !== undefined ? boundExpected : approvalExpectedBoundInput(request, approvalInputContext(request));
+    const value = stableSerialize(bound);
     approvalInputs.set(approval, value);
     return value;
 }
 
-function toolInput(tool: ToolCall, context: InputContext): string | null {
+function toolInput(tool: ToolCall, context: InputContext, precomputedPayload?: unknown): string | null {
     // Rendering normalization can project a new ToolCall for an output/name change while keeping
     // the same input. Key structured inputs directly, so the projection neither recomputes nor
     // retains a previous input after the reducer replaces it.
@@ -90,7 +237,8 @@ function toolInput(tool: ToolCall, context: InputContext): string | null {
     }
     const key = inputContextKey(context);
     if (values.has(key)) return values.get(key)!;
-    const value = stableSerialize(contextualInput(readHappierActionToolPayload(tool.input), context));
+    const payload = precomputedPayload !== undefined ? precomputedPayload : readHappierActionToolPayload(tool.input);
+    const value = stableSerialize(contextualInput(payload, context));
     values.set(key, value);
     return value;
 }
@@ -124,10 +272,25 @@ function prepareToolApprovalRequests(requests: Requests, prior?: ApprovalIndex):
     const uncorrelatedByArtifactId = new Map<string, OpenApprovalArtifactForSession>();
     const fallbackNames = new Map<string, InputContexts>();
     const fallbackSessions = new Map<string, InputContexts>();
-    const addContext = (index: Map<string, InputContexts>, key: string, context: InputContext) => {
-        const contexts = index.get(key) ?? new Map<string, InputContext>();
-        contexts.set(inputContextKey(context), context);
-        index.set(key, contexts);
+    const addContext = (index: Map<string, InputContexts>, key: string, context: InputContext, boundExpected: unknown) => {
+        let contexts = index.get(key);
+        if (!contexts) {
+            contexts = new Map<string, FallbackContextEntry>();
+            index.set(key, contexts);
+        }
+        const ctxKey = inputContextKey(context);
+        let entry = contexts.get(ctxKey);
+        if (!entry) {
+            entry = {
+                context,
+                wrappedActionIds: new Set<string>(),
+                allowAnyWrapped: false,
+                directExpectedKeys: new Set<string>(),
+                allowAnyDirect: false,
+            };
+            contexts.set(ctxKey, entry);
+        }
+        recordFallbackExpectedShape(entry, boundExpected);
     };
     const add = (key: string, request: OpenApprovalArtifactForSession) => {
         const bucket = buckets.get(key);
@@ -151,12 +314,13 @@ function prepareToolApprovalRequests(requests: Requests, prior?: ApprovalIndex):
             }
         }
         if (origin.messageId || origin.parentMessageId || origin.toolCallId || !origin.toolName) continue;
-        const input = approvalInput(request);
+        const context = approvalInputContext(request);
+        const boundExpected = approvalExpectedBoundInput(request, context);
+        const input = approvalInput(request, boundExpected);
         if (input === null) continue;
         const nameKey = matchKey(origin.sessionId, 'n', origin.toolName);
-        const context = approvalInputContext(request);
-        addContext(fallbackNames, nameKey, context);
-        addContext(fallbackSessions, origin.sessionId, context);
+        addContext(fallbackNames, nameKey, context, boundExpected);
+        addContext(fallbackSessions, origin.sessionId, context, boundExpected);
         add(`${nameKey}${keyPart(input)}`, request);
         add(matchKey(origin.sessionId, 'i', input), request);
     }
@@ -252,13 +416,30 @@ export function selectMatchingToolApprovalRequests(params: ToolApprovalMatch & R
         if (params.normalizedToolName !== 'Script') keys.push(matchKey(params.sessionId, 'child', params.messageId));
     }
     if (typeof params.tool.id === 'string') keys.push(matchKey(params.sessionId, 't', params.tool.id));
-    const names = new Set([params.tool.name, params.normalizedToolName,
-        ...(params.tool.name.startsWith('mcp__happier__') ? [params.tool.name.slice('mcp__happier__'.length)] : [])]);
-    const nameKeys = [...names].map(name => matchKey(params.sessionId!, 'n', name)).filter(key => index.fallbackNames.has(key));
-    for (const key of nameKeys) {
-        for (const context of index.fallbackNames.get(key)!.values()) {
-            const input = toolInput(params.tool, context);
-            if (input !== null) keys.push(`${key}${keyPart(input)}`);
+    const nameKeys: string[] = [];
+    if (index.fallbackNames.size > 0) {
+        const primaryKey = matchKey(params.sessionId, 'n', params.tool.name);
+        if (index.fallbackNames.has(primaryKey)) nameKeys.push(primaryKey);
+        if (params.normalizedToolName !== params.tool.name) {
+            const normKey = matchKey(params.sessionId, 'n', params.normalizedToolName);
+            if (index.fallbackNames.has(normKey)) nameKeys.push(normKey);
+        }
+        if (params.tool.name.startsWith('mcp__happier__')) {
+            const stripped = params.tool.name.slice('mcp__happier__'.length);
+            if (stripped !== params.normalizedToolName) {
+                const strippedKey = matchKey(params.sessionId, 'n', stripped);
+                if (index.fallbackNames.has(strippedKey)) nameKeys.push(strippedKey);
+            }
+        }
+    }
+    if (nameKeys.length > 0) {
+        const payload = readHappierActionToolPayload(params.tool.input);
+        for (const key of nameKeys) {
+            for (const entry of index.fallbackNames.get(key)!.values()) {
+                if (!canPayloadMatchFallbackEntry(payload, entry)) continue;
+                const input = toolInput(params.tool, entry.context, payload);
+                if (input !== null) keys.push(`${key}${keyPart(input)}`);
+            }
         }
     }
     const buckets = keys.flatMap(key => { const bucket = index.buckets.get(key); return bucket ? [bucket] : []; });
@@ -285,29 +466,46 @@ export function selectToolApprovalRequestsForMessages(params: Readonly<{
 }>): Requests {
     if (!params.requests?.length) return noRequests;
     const index = prepareToolApprovalRequests(params.requests);
+    const sessionFallbacks = index.fallbackSessions.get(params.sessionId);
     const selected = new Set<OpenApprovalArtifactForSession>();
+    const addBucket = (key: string) => {
+        const bucket = index.buckets.get(key);
+        if (!bucket) return;
+        for (let i = 0; i < bucket.length; i += 1) selected.add(bucket[i]!);
+    };
     const visit = (message: Message) => {
         if (message.kind !== 'tool-call') return;
-        const tool = normalizeToolCallForRendering(message.tool);
         // Tool chrome receives the canonical displayed route, which can differ from the reducer id.
         const displayedId = params.messageId ?? message.id;
-        for (const messageId of new Set([message.id, displayedId])) {
-            for (const request of selectMatchingToolApprovalRequests({ requests: params.requests, sessionId: params.sessionId,
-                messageId, tool, normalizedToolName: tool.name })) selected.add(request);
+        addBucket(matchKey(params.sessionId, 'm', message.id));
+        addBucket(matchKey(params.sessionId, 'child', message.id));
+        if (displayedId !== message.id) {
+            addBucket(matchKey(params.sessionId, 'm', displayedId));
+            addBucket(matchKey(params.sessionId, 'child', displayedId));
         }
-        if (tool.name === 'Script') {
-            for (const id of new Set([message.id, displayedId, tool.id])) {
-                if (!id) continue;
-                for (const request of index.buckets.get(matchKey(params.sessionId, 'child', id)) ?? []) selected.add(request);
+        const rawToolId = typeof message.tool.id === 'string' ? message.tool.id : undefined;
+        if (rawToolId) {
+            addBucket(matchKey(params.sessionId, 't', rawToolId));
+            if (rawToolId !== message.id && rawToolId !== displayedId) {
+                const toolIdChildKey = matchKey(params.sessionId, 'child', rawToolId);
+                if (index.buckets.has(toolIdChildKey)) {
+                    const isScript = message.tool.name === 'Script' || normalizeToolCallCached(message.tool).name === 'Script';
+                    if (isScript) addBucket(toolIdChildKey);
+                }
             }
         }
         // Header inference may name an old tool differently. This parent projection narrows by the
         // reviewed input only; the leaf still enforces its exact raw/normalized name through the matcher.
-        for (const context of index.fallbackSessions.get(params.sessionId)?.values() ?? []) {
-            const input = toolInput(tool, context);
-            if (input !== null) for (const request of index.buckets.get(matchKey(params.sessionId, 'i', input)) ?? []) selected.add(request);
+        if (sessionFallbacks && !canRawToolSkipFallbackNormalization(message.tool, sessionFallbacks)) {
+            const tool = normalizeToolCallCached(message.tool);
+            const payload = readHappierActionToolPayload(tool.input);
+            for (const entry of sessionFallbacks.values()) {
+                if (!canPayloadMatchFallbackEntry(payload, entry)) continue;
+                const input = toolInput(tool, entry.context, payload);
+                if (input !== null) addBucket(matchKey(params.sessionId, 'i', input));
+            }
         }
-        for (const child of message.children) visit(child);
+        for (let i = 0; i < message.children.length; i += 1) visit(message.children[i]!);
     };
     for (const message of params.messages) visit(message);
     if (!selected.size) return noRequests;
