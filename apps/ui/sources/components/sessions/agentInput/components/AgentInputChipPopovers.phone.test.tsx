@@ -22,10 +22,8 @@ installPopoverCommonModuleMocks({
 });
 
 // Safe-area measurements come from the device SDK.
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 47, right: 0, bottom: 34, left: 0 }),
-  initialWindowMetrics: null,
-}));
+vi.mock('react-native-safe-area-context', async () =>
+  (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock({ top: 47, right: 0, bottom: 34, left: 0 }));
 
 const { View } = await import('react-native');
 const { Text } = await import('@/components/ui/text/Text');
