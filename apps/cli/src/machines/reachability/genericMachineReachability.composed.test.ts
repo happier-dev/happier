@@ -397,52 +397,38 @@ describe('reviewed role Require', () => {
     }
   });
 
-  it.each(['foreign Account', 'missing snapshot'] as const)(
-    'refuses reviewed Configure replay with %s instead of borrowing daemon policy', async fault => {
-      try {
-        const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
-          serverId: 'generic-home', machineId,
-          change: { kind: 'privateNetwork', intent: 'join', selection: selected },
-        }));
-        const get = vi.mocked(axios.get).getMockImplementation();
-        if (!get) throw new Error('The Home transport fixture is unavailable');
-        let refusedReads = 0;
-        let foreignSettingsReads = 0;
-        const configured = await executeReviewedReachabilityConfigure(fixture, api, review, {
-          beforeDecision() {
-            // Only the reopened original requester is faulted: the deciding
-            // invocation loads before the durable execution claim. All domain
-            // admission and replay logic below the HTTP boundary stays real.
-            vi.mocked(axios.get).mockImplementation(async (url, config) => {
-              const path = new URL(String(url)).pathname;
-              if (fixture.home.approvalRequests().some(request => request.status === 'executing')) {
-                if (fault === 'foreign Account' && path === '/v1/account/profile') {
-                  refusedReads++;
-                  return { status: 200, data: { id: 'another-account' } };
-                }
-                if (path === '/v2/account/settings') {
-                  if (fault === 'foreign Account') foreignSettingsReads++;
-                  else {
-                    refusedReads++;
-                    return { status: 503, data: { error: 'settings_unavailable' } };
-                  }
-                }
-              }
-              return get(url, config);
-            });
-          },
-        });
-        expect(refusedReads).toBeGreaterThan(0);
-        expect(configured.result).toMatchObject({ ok: false });
-        expect(foreignSettingsReads).toBe(0);
-        expect(fixture.hostNative.networkMutations()).toBe(0);
-        expect(fixture.elevation.launches).toHaveLength(0);
-        expect(await fixture.home.readConnectorGrantCount()).toBe(0);
-      } finally {
-        try { await api?.dispose(); }
-        finally { vi.unstubAllEnvs(); }
-      }
-    });
+  it('refuses reviewed Configure when Home rejects the original requester scope', async () => {
+    try {
+      const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
+        serverId: 'generic-home', machineId,
+        change: { kind: 'privateNetwork', intent: 'join', selection: selected },
+      }));
+      const verifyConfigure = bindExternalActionExecutionAuthorizationVerifyHttpPathV1('machines.reachability.configure');
+      let refusedVerifications = 0;
+      const configured = await executeReviewedReachabilityConfigure(fixture, api, review, {
+        beforeDecision() {
+          const post = vi.mocked(axios.post).getMockImplementation();
+          if (!post) throw new Error('The Home transport fixture is unavailable');
+          vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+            if (new URL(String(url)).pathname === verifyConfigure
+              && fixture.home.approvalRequests().some(request => request.status === 'approved')) {
+              refusedVerifications++;
+              return { status: 403, data: { error: 'credential_scope_denied' } };
+            }
+            return post(url, body, config);
+          });
+        },
+      });
+      expect(refusedVerifications).toBe(1);
+      expect(configured.result).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false });
+      expect(fixture.hostNative.networkMutations()).toBe(0);
+      expect(fixture.elevation.launches).toHaveLength(0);
+      expect(await fixture.home.readConnectorGrantCount()).toBe(0);
+    } finally {
+      try { await api?.dispose(); }
+      finally { vi.unstubAllEnvs(); }
+    }
+  });
 });
 
 describe('reviewed native leave', () => {
