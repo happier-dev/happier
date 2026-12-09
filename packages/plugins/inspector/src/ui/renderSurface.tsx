@@ -233,6 +233,43 @@ export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderS
   // page placement the surface reads its own location from `subPath` and moves
   // between locations through `openSurface`, so the user's back/forward walks
   // this surface's own navigation.
+  const inventoryJson = React.useMemo(() => JSON.stringify(plugins ?? [], null, 2), [plugins]);
+  const lastReloadJson = React.useMemo(
+    () => (lastReload ? JSON.stringify(lastReload, null, 2) : ''),
+    [lastReload],
+  );
+  const diagnosticsTextByPluginId = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const plugin of plugins ?? NO_PLUGINS) {
+      const diagnostics = readPluginDiagnostics(plugin.diagnostics);
+      if (diagnostics.length > 0) {
+        map.set(
+          plugin.pluginId,
+          diagnostics.flatMap((diagnostic) => diagnostic.message ?? diagnostic.code ?? []).join(' · '),
+        );
+      }
+    }
+    return map;
+  }, [plugins]);
+  const collectionAnatomy = React.useMemo(() => ({
+    glyph: () => null,
+    title: inspectorPluginLabel,
+    byline: inspectorPluginByline,
+    reason: (plugin: InspectorPluginSummary) => {
+      const diagnosticText = diagnosticsTextByPluginId.get(plugin.pluginId);
+      return diagnosticText === undefined ? null : (
+        <Text
+          testID={`inspector-diagnostics-${plugin.pluginId}`}
+          value={diagnosticText}
+          tone="danger"
+        />
+      );
+    },
+    accessibilityLabel: inspectorPluginLabel,
+    testID: (plugin: InspectorPluginSummary) => `inspector-plugin-${plugin.pluginId}`,
+    columnTitles: { title: text('plugins.inspector.surface.inventory', 'Installed plugins') },
+  }), [diagnosticsTextByPluginId, text]);
+
   const onPage = surface.mount.kind === 'destination'
     && surface.mount.container === 'appPage';
   const canOpenSurface = Boolean(hostApi) && hostApi.version().methods.includes('openSurface');
@@ -627,7 +664,7 @@ export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderS
               />
             ) : null}
             <CodeBlock
-              code={JSON.stringify(lastReload, null, 2)}
+              code={lastReloadJson}
               language="json"
               copyLabel={text('plugins.inspector.surface.copyReload', 'Copy reload details')}
               testID="inspector-last-reload-json"
@@ -700,7 +737,7 @@ export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderS
               title={text('plugins.inspector.surface.readWithAction', 'Read via Action.Execute')}
             />
             <Action.Copy
-              value={JSON.stringify(plugins ?? [], null, 2)}
+              value={inventoryJson}
               title="Copy plugin inventory"
               titleKey="plugins.inspector.surface.copyInventory"
             />
@@ -759,24 +796,7 @@ export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderS
       preferredListRatio={1}
       accessibilityLabel={text('plugins.inspector.surface.inventory', 'Installed plugins')}
       loading={plugins === null && (loading || !error || readiness.pending)}
-      anatomy={{
-        glyph: () => null,
-        title: inspectorPluginLabel,
-        byline: inspectorPluginByline,
-        reason: (plugin) => {
-          const diagnostics = readPluginDiagnostics(plugin.diagnostics);
-          return diagnostics.length === 0 ? null : (
-            <Text
-              testID={`inspector-diagnostics-${plugin.pluginId}`}
-              value={diagnostics.flatMap((diagnostic) => diagnostic.message ?? diagnostic.code ?? []).join(' · ')}
-              tone="danger"
-            />
-          );
-        },
-        accessibilityLabel: inspectorPluginLabel,
-        testID: (plugin) => `inspector-plugin-${plugin.pluginId}`,
-        columnTitles: { title: text('plugins.inspector.surface.inventory', 'Installed plugins') },
-      }}
+      anatomy={collectionAnatomy}
       useRowActions={useInspectorRowActions}
       {...(plugins && plugins.length > 0 ? { search: {
         testID: 'inspector-plugin-search',

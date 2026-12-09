@@ -75,24 +75,50 @@ async function viewerId(context: LinearSourceContext, account: ConnectedAccountR
   return id;
 }
 
+const LINEAR_INSTANCE_LIST_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex = index + 1;
+      results[index] = await worker(items[index]!);
+    }
+  }));
+  return results;
+}
+
 export async function listLinearInstances(input: unknown, context: LinearSourceContext): Promise<TriageListInstancesResultV1> {
   TriageListInstancesInputV1Schema.parse(input);
   const listing = await readTriageSourceAccountListingV1({ connectedAccounts: context.services.connectedAccounts, purpose: LINEAR_PURPOSE, signal: context.signal });
   if (listing.kind === 'unbound') return { kind: 'complete', candidates: [], failures: [] };
   if (listing.kind === 'failed') return { kind: 'failed', failure: failureFrom(listing.error, context.signal) };
-  const candidates = [];
-  const failures = [];
-  for (const listed of listing.listing.accounts) {
+  const settled = await mapWithConcurrency(listing.listing.accounts, LINEAR_INSTANCE_LIST_CONCURRENCY, async (listed) => {
     const binding = { purpose: LINEAR_PURPOSE, account: listed.account };
     try {
       const data = await requestLinearGraphql({ context, account: listed.account, operationName: 'LinearWorkspace',
         query: 'query LinearWorkspace { viewer { organization { id name } } }' });
       const workspace = record(record(data.viewer).organization);
       if (typeof workspace.id !== 'string' || !workspace.id || typeof workspace.name !== 'string') throw linearFailure('responseInvalid');
-      candidates.push({ v: 1 as const, binding, localInstanceKey: 'linear', keyStability: 'stable' as const,
+      return { ok: true as const, candidate: { v: 1 as const, binding, localInstanceKey: 'linear', keyStability: 'stable' as const,
         configuration: { v: 1 as const, token: JSON.stringify({ v: 1, teams: { kind: 'all' }, involvement: 'mine' }) },
-        locator: { v: 1 as const, displayLabel: projectTriageDisplayTextV1(workspace.name).value || workspace.id } });
-    } catch (error) { failures.push({ binding, failure: failureFrom(error, context.signal) }); }
+        locator: { v: 1 as const, displayLabel: projectTriageDisplayTextV1(workspace.name).value || workspace.id } } };
+    } catch (error) { return { ok: false as const, failure: { binding, failure: failureFrom(error, context.signal) } }; }
+  });
+  const candidates = [];
+  const failures = [];
+  for (const item of settled) {
+    if (item.ok) candidates.push(item.candidate);
+    else failures.push(item.failure);
   }
   return TriageListInstancesResultV1Schema.parse({
     kind: listing.listing.status === 'truncated' ? 'incomplete' : 'complete', candidates, failures,
@@ -239,10 +265,12 @@ export async function getLinearEntry(input: unknown, context: LinearSourceContex
   try {
     const read = await readLinearIssue(parsed, context, true);
     const observation = projectLinearIssue(read.issue, read.viewer);
-    const children = await collectLinearDetail(parsed, 'children', context).catch(() => undefined);
-    const blockedBy = await collectLinearDetail(parsed, 'blockedBy', context).catch(() => undefined);
-    const states = await collectLinearDetail(parsed, 'transitions', context).catch(() => undefined);
-    const labels = await collectLinearDetail(parsed, 'labels', context).catch(() => undefined);
+    const [children, blockedBy, states, labels] = await Promise.all([
+      collectLinearDetail(parsed, 'children', context).catch(() => undefined),
+      collectLinearDetail(parsed, 'blockedBy', context).catch(() => undefined),
+      collectLinearDetail(parsed, 'transitions', context).catch(() => undefined),
+      collectLinearDetail(parsed, 'labels', context).catch(() => undefined),
+    ]);
     const taskFields = {
       title: read.issue.title,
       ...(read.issue.description === undefined ? {} : { body: read.issue.description ?? '' }),

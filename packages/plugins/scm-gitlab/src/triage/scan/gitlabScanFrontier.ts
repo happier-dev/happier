@@ -185,6 +185,28 @@ function pageReasons(
   return reasons;
 }
 
+const GITLAB_SCAN_LANE_FETCH_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex = index + 1;
+      results[index] = await worker(items[index]!);
+    }
+  }));
+  return results;
+}
+
 export async function runGitlabScan(input: GitlabScanInput): Promise<GitlabScanResult> {
   const { frontier } = input;
   const requestedSort = frontier.lanes[0]?.request.sort;
@@ -197,84 +219,208 @@ export async function runGitlabScan(input: GitlabScanInput): Promise<GitlabScanR
   let undecodableCount = 0;
   let budgetExhausted = false;
   const fetched = new Set<GitlabLaneFrontier>();
+  const headOffsets = new Map<GitlabLaneFrontier, number>();
+  const headCache = new Map<GitlabLaneFrontier, Readonly<{
+    offset: number;
+    raw: unknown;
+    decoded: ReturnType<typeof decodeGitlabPage>;
+  }>>();
 
-  for (;;) {
-    if (input.signal.aborted) {
-      return { kind: 'failed', failure: { class: 'transient', code: 'cancelled' } };
+  const pendingLength = (lane: GitlabLaneFrontier): number => lane.pending.length - (headOffsets.get(lane) ?? 0);
+  const hasOpenLane = (): boolean => frontier.lanes.some((lane) => !lane.ended || pendingLength(lane) > 0);
+  const compactPending = (): void => {
+    for (const [lane, offset] of headOffsets) {
+      if (offset > 0) {
+        lane.pending.splice(0, offset);
+        headCache.delete(lane);
+      }
     }
-
-    if (!hasOpenGitlabLane(frontier)) break;
-
-    // The budget is checked BEFORE a lane is selected, because selecting one advances
-    // the rotation: stopping after the selection would silently skip that lane on the
-    // next call. A whole native page either fits the remaining budget or this page
-    // ends; nothing is fetched and thrown away to find out.
-    if (sort === undefined ? consumedItemCount + frontier.nativePageSize > frontier.scanLimit : consumedItemCount >= frontier.scanLimit) {
-      budgetExhausted = true;
-      break;
+    headOffsets.clear();
+  };
+  const decodeHead = (lane: GitlabLaneFrontier) => {
+    const offset = headOffsets.get(lane) ?? 0;
+    const raw = lane.pending[offset];
+    const cached = headCache.get(lane);
+    if (cached !== undefined && cached.offset === offset && cached.raw === raw) {
+      return cached.decoded;
     }
-
-    const decodeHead = (lane: GitlabLaneFrontier) => decodeGitlabPage({
-      kindId: lane.request.kindId, origin: input.invocation.origin, body: [lane.pending[0]],
+    const decoded = decodeGitlabPage({
+      kindId: lane.request.kindId, origin: input.invocation.origin, body: [raw],
       laneInvolvement: lane.request.involvement,
       ...(lane.request.nativeRowFact ? { laneRowFact: lane.request.nativeRowFact } : {}),
     });
-    if (sort !== undefined) {
-      const emptyLanes = frontier.lanes.filter((candidate) => !candidate.ended && candidate.pending.length === 0);
-      if (emptyLanes.length === 0) {
-        const candidates = frontier.lanes.filter((candidate) => candidate.pending.length > 0);
-        const compare = (a: GitlabLaneFrontier, b: GitlabLaneFrontier): number => {
-          const left = decodeHead(a)?.entries[0]; const right = decodeHead(b)?.entries[0];
-          if (left === undefined || right === undefined) return left === undefined ? -1 : 1;
-          const leftValue = sort.field === 'created' ? left.snapshot.sourceCreatedAtMs : left.snapshot.sourceUpdatedAtMs;
-          const rightValue = sort.field === 'created' ? right.snapshot.sourceCreatedAtMs : right.snapshot.sourceUpdatedAtMs;
-          const difference = (leftValue ?? 0) - (rightValue ?? 0);
-          return difference === 0 ? `${left.identity.collisionScope}:${left.identity.kindId}:${left.identity.entryId}`.localeCompare(`${right.identity.collisionScope}:${right.identity.kindId}:${right.identity.entryId}`)
-            : sort.direction === 'asc' ? difference : -difference;
-        };
-        let head = candidates[0];
-        for (const candidate of candidates.slice(1)) if (head !== undefined && compare(candidate, head) < 0) head = candidate;
-        if (head === undefined) break;
-        const decoded = decodeHead(head);
-        head.pending.shift();
-        consumedItemCount += 1;
-        if (decoded === null || decoded.undecodableCount > 0) {
-          undecodableCount += 1;
-          frontier.walkHealth.add('undecodable-items');
-        } else entries.push(...decoded.entries);
-        continue;
+    headCache.set(lane, { offset, raw, decoded });
+    return decoded;
+  };
+
+  try {
+    for (;;) {
+      if (input.signal.aborted) {
+        return { kind: 'failed', failure: { class: 'transient', code: 'cancelled' } };
       }
-      if (emptyLanes.some((candidate) => fetched.has(candidate))) {
+
+      if (!hasOpenLane()) break;
+
+      // The budget is checked BEFORE a lane is selected, because selecting one advances
+      // the rotation: stopping after the selection would silently skip that lane on the
+      // next call. A whole native page either fits the remaining budget or this page
+      // ends; nothing is fetched and thrown away to find out.
+      if (sort === undefined ? consumedItemCount + frontier.nativePageSize > frontier.scanLimit : consumedItemCount >= frontier.scanLimit) {
         budgetExhausted = true;
         break;
       }
-      for (const candidate of emptyLanes) fetched.add(candidate);
-      const results = await Promise.all(emptyLanes.map((candidate) => requestGitlabJson({
-        invocation: input.invocation,
-        url: candidate.nextUrl,
-        fetcher: input.fetcher,
-        signal: input.signal,
-        nowMs: input.nowMs,
-      })));
-      for (let index = 0; index < emptyLanes.length; index += 1) {
-        const candidate = emptyLanes[index]!;
+
+      if (sort !== undefined) {
+        const emptyLanes = frontier.lanes.filter((candidate) => !candidate.ended && pendingLength(candidate) === 0);
+        if (emptyLanes.length === 0) {
+          let head: GitlabLaneFrontier | undefined;
+          const compare = (a: GitlabLaneFrontier, b: GitlabLaneFrontier): number => {
+            const left = decodeHead(a)?.entries[0]; const right = decodeHead(b)?.entries[0];
+            if (left === undefined || right === undefined) return left === undefined ? -1 : 1;
+            const leftValue = sort.field === 'created' ? left.snapshot.sourceCreatedAtMs : left.snapshot.sourceUpdatedAtMs;
+            const rightValue = sort.field === 'created' ? right.snapshot.sourceCreatedAtMs : right.snapshot.sourceUpdatedAtMs;
+            const difference = (leftValue ?? 0) - (rightValue ?? 0);
+            return difference === 0 ? `${left.identity.collisionScope}:${left.identity.kindId}:${left.identity.entryId}`.localeCompare(`${right.identity.collisionScope}:${right.identity.kindId}:${right.identity.entryId}`)
+              : sort.direction === 'asc' ? difference : -difference;
+          };
+          for (const candidate of frontier.lanes) {
+            if (pendingLength(candidate) === 0) continue;
+            if (head === undefined || compare(candidate, head) < 0) head = candidate;
+          }
+          if (head === undefined) break;
+          const decoded = decodeHead(head);
+          const nextOffset = (headOffsets.get(head) ?? 0) + 1;
+          headOffsets.set(head, nextOffset);
+          headCache.delete(head);
+          consumedItemCount += 1;
+          if (decoded === null || decoded.undecodableCount > 0) {
+            undecodableCount += 1;
+            frontier.walkHealth.add('undecodable-items');
+          } else entries.push(...decoded.entries);
+          continue;
+        }
+        if (emptyLanes.some((candidate) => fetched.has(candidate))) {
+          budgetExhausted = true;
+          break;
+        }
+        compactPending();
+        for (const candidate of emptyLanes) fetched.add(candidate);
+        const results = await mapWithConcurrency(
+          emptyLanes,
+          GITLAB_SCAN_LANE_FETCH_CONCURRENCY,
+          (candidate) => requestGitlabJson({
+            invocation: input.invocation,
+            url: candidate.nextUrl,
+            fetcher: input.fetcher,
+            signal: input.signal,
+            nowMs: input.nowMs,
+          }),
+        );
+        for (let index = 0; index < emptyLanes.length; index += 1) {
+          const candidate = emptyLanes[index]!;
+          const result = results[index]!;
+          if (result.kind === 'failed') {
+            return { kind: 'failed', failure: result.failure };
+          }
+          const rawItemCount = result.response.rawItemCount;
+          if (rawItemCount !== null && rawItemCount > frontier.nativePageSize) {
+            return {
+              kind: 'failed',
+              failure: { class: 'unsupportedContract', code: 'provider-overdelivery' },
+            };
+          }
+          const decoded = decodeGitlabPage({
+            kindId: candidate.request.kindId,
+            origin: input.invocation.origin,
+            body: result.response.body,
+            laneInvolvement: candidate.request.involvement,
+            ...(candidate.request.nativeRowFact ? { laneRowFact: candidate.request.nativeRowFact } : {}),
+          });
+          if (!decoded) {
+            return {
+              kind: 'failed',
+              failure: { class: 'unsupportedContract', code: 'unexpected-page-shape' },
+            };
+          }
+          if (Array.isArray(result.response.body)) {
+            candidate.pending.push(...result.response.body);
+          }
+          const selection = selectGitlabNextPageUrl(
+            result.response.headers,
+            input.invocation.origin.normalized,
+          );
+          const advanced = selection.kind === 'next' && isGitlabPageWithinResource(
+            selection.url,
+            buildGitlabScanLaneUrl(input.invocation.origin, candidate.request, frontier.nativePageSize),
+            true,
+          )
+            ? advanceCursorCycleWalkV1(
+              { cursor: candidate.nextUrl, probe: candidate.cycleProbe },
+              selection.url,
+            )
+            : null;
+          if (selection.kind === 'next' && advanced?.kind === 'advanced') {
+            candidate.nextUrl = advanced.walk.cursor;
+            candidate.cycleProbe = advanced.walk.probe;
+          } else {
+            candidate.ended = true;
+            if (selection.kind === 'refused' || selection.kind === 'malformed' || selection.kind === 'next') {
+              frontier.walkHealth.add('lane-unresolved');
+            }
+          }
+        }
+        continue;
+      }
+
+      const maxBatch = Math.floor((frontier.scanLimit - consumedItemCount) / frontier.nativePageSize);
+      const batch = selectNextLaneBatch(frontier, maxBatch);
+      if (batch.length === 0) break;
+      for (const lane of batch) fetched.add(lane);
+
+      const results = await mapWithConcurrency(
+        batch,
+        GITLAB_SCAN_LANE_FETCH_CONCURRENCY,
+        (lane) => requestGitlabJson({
+          invocation: input.invocation,
+          url: lane.nextUrl,
+          fetcher: input.fetcher,
+          signal: input.signal,
+          nowMs: input.nowMs,
+        }),
+      );
+      if (input.signal.aborted) {
+        return { kind: 'failed', failure: { class: 'transient', code: 'cancelled' } };
+      }
+
+      for (let index = 0; index < batch.length; index += 1) {
+        const lane = batch[index]!;
         const result = results[index]!;
         if (result.kind === 'failed') {
+          // A rate limit or deadline settles as the ordinary failed result. It never
+          // retains continuation custody and never waits through a provider reset.
           return { kind: 'failed', failure: result.failure };
         }
+
+        // GitLab accepted the fixed `per_page` geometry. More raw rows than that —
+        // or more than this call's remaining public budget — is provider
+        // overdelivery, not data this source may push into the aggregate envelope.
+        // Reject before decoding/mapping or advancing the frontier, so the failure
+        // is atomic at this source boundary rather than at the host envelope.
         const rawItemCount = result.response.rawItemCount;
-        if (rawItemCount !== null && rawItemCount > frontier.nativePageSize) {
+        if (rawItemCount !== null && (rawItemCount > frontier.nativePageSize
+          || consumedItemCount + rawItemCount > frontier.scanLimit)) {
           return {
             kind: 'failed',
             failure: { class: 'unsupportedContract', code: 'provider-overdelivery' },
           };
         }
+
         const decoded = decodeGitlabPage({
-          kindId: candidate.request.kindId,
+          kindId: lane.request.kindId,
           origin: input.invocation.origin,
           body: result.response.body,
-          laneInvolvement: candidate.request.involvement,
-          ...(candidate.request.nativeRowFact ? { laneRowFact: candidate.request.nativeRowFact } : {}),
+          laneInvolvement: lane.request.involvement,
+          ...(lane.request.nativeRowFact ? { laneRowFact: lane.request.nativeRowFact } : {}),
         });
         if (!decoded) {
           return {
@@ -282,119 +428,40 @@ export async function runGitlabScan(input: GitlabScanInput): Promise<GitlabScanR
             failure: { class: 'unsupportedContract', code: 'unexpected-page-shape' },
           };
         }
-        if (Array.isArray(result.response.body)) {
-          candidate.pending.push(...result.response.body);
-        }
+
+        entries.push(...decoded.entries);
+        undecodableCount += decoded.undecodableCount;
+        if (decoded.undecodableCount > 0) frontier.walkHealth.add('undecodable-items');
+        consumedItemCount += decoded.rawItemCount;
+
         const selection = selectGitlabNextPageUrl(
           result.response.headers,
           input.invocation.origin.normalized,
         );
-        const advanced = selection.kind === 'next' && isGitlabPageWithinResource(
-          selection.url,
-          buildGitlabScanLaneUrl(input.invocation.origin, candidate.request, frontier.nativePageSize),
-          true,
-        )
+        const advanced = selection.kind === 'next' && isGitlabPageWithinResource(selection.url, lane.nextUrl, false)
           ? advanceCursorCycleWalkV1(
-            { cursor: candidate.nextUrl, probe: candidate.cycleProbe },
+            { cursor: lane.nextUrl, probe: lane.cycleProbe },
             selection.url,
           )
           : null;
         if (selection.kind === 'next' && advanced?.kind === 'advanced') {
-          candidate.nextUrl = advanced.walk.cursor;
-          candidate.cycleProbe = advanced.walk.probe;
+          lane.nextUrl = advanced.walk.cursor;
+          lane.cycleProbe = advanced.walk.probe;
         } else {
-          candidate.ended = true;
+          lane.ended = true;
+          // GitLab named a next page this invocation may not follow — a cross-origin or
+          // otherwise inadmissible `Link`. The lane stops either way, but it stopped
+          // UNFINISHED, and a lane that stopped unfinished is not a lane that ran out.
+          // Without this the walk settles `complete`/`walkFinished` and tells the reader
+          // their inbox is whole over a lane that was cut off.
           if (selection.kind === 'refused' || selection.kind === 'malformed' || selection.kind === 'next') {
             frontier.walkHealth.add('lane-unresolved');
           }
         }
       }
-      continue;
     }
-
-    const maxBatch = Math.floor((frontier.scanLimit - consumedItemCount) / frontier.nativePageSize);
-    const batch = selectNextLaneBatch(frontier, maxBatch);
-    if (batch.length === 0) break;
-    for (const lane of batch) fetched.add(lane);
-
-    const results = await Promise.all(batch.map((lane) => requestGitlabJson({
-      invocation: input.invocation,
-      url: lane.nextUrl,
-      fetcher: input.fetcher,
-      signal: input.signal,
-      nowMs: input.nowMs,
-    })));
-    if (input.signal.aborted) {
-      return { kind: 'failed', failure: { class: 'transient', code: 'cancelled' } };
-    }
-
-    for (let index = 0; index < batch.length; index += 1) {
-      const lane = batch[index]!;
-      const result = results[index]!;
-      if (result.kind === 'failed') {
-        // A rate limit or deadline settles as the ordinary failed result. It never
-        // retains continuation custody and never waits through a provider reset.
-        return { kind: 'failed', failure: result.failure };
-      }
-
-      // GitLab accepted the fixed `per_page` geometry. More raw rows than that —
-      // or more than this call's remaining public budget — is provider
-      // overdelivery, not data this source may push into the aggregate envelope.
-      // Reject before decoding/mapping or advancing the frontier, so the failure
-      // is atomic at this source boundary rather than at the host envelope.
-      const rawItemCount = result.response.rawItemCount;
-      if (rawItemCount !== null && (rawItemCount > frontier.nativePageSize
-        || consumedItemCount + rawItemCount > frontier.scanLimit)) {
-        return {
-          kind: 'failed',
-          failure: { class: 'unsupportedContract', code: 'provider-overdelivery' },
-        };
-      }
-
-      const decoded = decodeGitlabPage({
-        kindId: lane.request.kindId,
-        origin: input.invocation.origin,
-        body: result.response.body,
-        laneInvolvement: lane.request.involvement,
-        ...(lane.request.nativeRowFact ? { laneRowFact: lane.request.nativeRowFact } : {}),
-      });
-      if (!decoded) {
-        return {
-          kind: 'failed',
-          failure: { class: 'unsupportedContract', code: 'unexpected-page-shape' },
-        };
-      }
-
-      entries.push(...decoded.entries);
-      undecodableCount += decoded.undecodableCount;
-      if (decoded.undecodableCount > 0) frontier.walkHealth.add('undecodable-items');
-      consumedItemCount += decoded.rawItemCount;
-
-      const selection = selectGitlabNextPageUrl(
-        result.response.headers,
-        input.invocation.origin.normalized,
-      );
-      const advanced = selection.kind === 'next' && isGitlabPageWithinResource(selection.url, lane.nextUrl, false)
-        ? advanceCursorCycleWalkV1(
-          { cursor: lane.nextUrl, probe: lane.cycleProbe },
-          selection.url,
-        )
-        : null;
-      if (selection.kind === 'next' && advanced?.kind === 'advanced') {
-        lane.nextUrl = advanced.walk.cursor;
-        lane.cycleProbe = advanced.walk.probe;
-      } else {
-        lane.ended = true;
-        // GitLab named a next page this invocation may not follow — a cross-origin or
-        // otherwise inadmissible `Link`. The lane stops either way, but it stopped
-        // UNFINISHED, and a lane that stopped unfinished is not a lane that ran out.
-        // Without this the walk settles `complete`/`walkFinished` and tells the reader
-        // their inbox is whole over a lane that was cut off.
-        if (selection.kind === 'refused' || selection.kind === 'malformed' || selection.kind === 'next') {
-          frontier.walkHealth.add('lane-unresolved');
-        }
-      }
-    }
+  } finally {
+    compactPending();
   }
 
   return {

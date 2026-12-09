@@ -74,6 +74,28 @@ export async function readGitRetentionKind(path: string, repositoryPath: string,
     return repository && await inspectGitOrphanWorktree(path, repository.commonDirPath, backReferenceBasePath) !== null ? 'orphan' : null;
 }
 
+const RETENTION_INSPECT_CONCURRENCY = 6;
+
+async function mapBounded<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = nextIndex;
+            if (index >= items.length) return;
+            nextIndex = index + 1;
+            results[index] = await worker(items[index]!);
+        }
+    }));
+    return results;
+}
+
 /** Failure to read any loss fact leaves the main checkout unreviewable. No network/fetch is performed. */
 export async function readGitRetentionFacts(path: string, repositoryPath: string): Promise<Retention | undefined> {
     const repository = await inspectGitCheckoutIdentity({ cwd: repositoryPath });
@@ -97,25 +119,51 @@ export async function readGitRetentionFacts(path: string, repositoryPath: string
     const defaultRemoteRef = remoteHeads.success
         ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: null })
         : null;
-    const losses: NonNullable<Retention['losses']> = { unpushedBranches: [], stashes: [], changes: [], dependentWorktrees: [] };
-    for (const line of branches.stdout.split('\n').filter(Boolean)) {
-        const [ref, oid, upstream] = line.split('\0');
+    const knownRefs = new Set<string>();
+    for (const line of refs.stdout.split('\n')) {
+        if (!line) continue;
+        const separator = line.indexOf('\0');
+        if (separator > 0) knownRefs.add(line.slice(0, separator));
+    }
+    const parsedBranches: { ref: string; oid: string; upstream: string }[] = [];
+    for (const line of branches.stdout.split('\n')) {
+        if (!line) continue;
+        const [ref, oid, upstream = ''] = line.split('\0');
         if (!ref || !oid) return undefined;
-        const upstreamExists = upstream ? await command(path, ['rev-parse', '--verify', upstream]) : null;
-        const ahead = await command(path, upstreamExists?.success
+        parsedBranches.push({ ref, oid, upstream });
+    }
+    const losses: NonNullable<Retention['losses']> = { unpushedBranches: [], stashes: [], changes: [], dependentWorktrees: [] };
+    const aheadResults = await mapBounded(parsedBranches, RETENTION_INSPECT_CONCURRENCY, ({ oid, upstream }) => {
+        const upstreamExists = upstream.length > 0 && knownRefs.has(upstream);
+        return command(path, upstreamExists
             ? ['rev-list', '--count', `${upstream}..${oid}`] : ['rev-list', '--count', oid, '--not', '--remotes']);
+    });
+    const unpushedCandidates: { name: string; oid: string; ahead: number }[] = [];
+    for (let index = 0; index < parsedBranches.length; index += 1) {
+        const ahead = aheadResults[index]!;
         if (!ahead.success || !/^\d+$/u.test(ahead.stdout.trim())) return undefined;
         const count = Number(ahead.stdout.trim());
         if (count) {
-            if (defaultRemoteRef) {
-                const patchIdResult = await detectPatchIdMergedInBase({
-                    cwd: path,
-                    baseRef: defaultRemoteRef,
-                    headRef: oid,
-                });
-                if (patchIdResult.mergedByPatchId) continue;
-            }
-            losses.unpushedBranches.push({ name: ref.slice('refs/heads/'.length), ahead: count });
+            const branch = parsedBranches[index]!;
+            unpushedCandidates.push({ name: branch.ref.slice('refs/heads/'.length), oid: branch.oid, ahead: count });
+        }
+    }
+    if (defaultRemoteRef && unpushedCandidates.length > 0) {
+        const patchIdResults = await mapBounded(unpushedCandidates, RETENTION_INSPECT_CONCURRENCY, (candidate) => (
+            detectPatchIdMergedInBase({
+                cwd: path,
+                baseRef: defaultRemoteRef,
+                headRef: candidate.oid,
+            })
+        ));
+        for (let index = 0; index < unpushedCandidates.length; index += 1) {
+            if (patchIdResults[index]!.mergedByPatchId) continue;
+            const candidate = unpushedCandidates[index]!;
+            losses.unpushedBranches.push({ name: candidate.name, ahead: candidate.ahead });
+        }
+    } else {
+        for (const candidate of unpushedCandidates) {
+            losses.unpushedBranches.push({ name: candidate.name, ahead: candidate.ahead });
         }
     }
     for (const line of stashes.stdout.split('\n').filter(Boolean)) {
@@ -123,17 +171,30 @@ export async function readGitRetentionFacts(path: string, repositoryPath: string
         if (!name || !oid) return undefined;
         losses.stashes.push({ name, oid });
     }
-    const statuses: string[] = [];
-    for (const worktree of parseGitWorktreeListPorcelain({ worktreesOutput: listed.stdout, currentWorktreePath: null })) {
+    const files = readRepositoryFileSystem();
+    const worktrees = parseGitWorktreeListPorcelain({ worktreesOutput: listed.stdout, currentWorktreePath: null });
+    for (const worktree of worktrees) {
         if (!canonicalAbsolutePathsEqual(worktree.path, path)) losses.dependentWorktrees.push(worktree.path);
+    }
+    const worktreeChecks = await mapBounded(worktrees, RETENTION_INSPECT_CONCURRENCY, async (worktree) => {
         // Missing/prunable dependents still appear in confirmation; they have no readable working files.
-        const files = readRepositoryFileSystem();
         try { await files.lstat(files.commandPaths?.fromCommandPath(worktree.path) ?? worktree.path); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; return undefined; }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' as const };
+            return { kind: 'failed' as const };
+        }
         const status = await command(worktree.path, ['status', '--porcelain', '-z', '--untracked-files=all']);
-        if (!status.success) return undefined;
-        statuses.push(worktree.path, status.stdout);
-        for (const change of parseGitStatusPorcelainShortZ(status.stdout)) {
+        if (!status.success) return { kind: 'failed' as const };
+        return { kind: 'ready' as const, stdout: status.stdout };
+    });
+    const statuses: string[] = [];
+    for (let index = 0; index < worktrees.length; index += 1) {
+        const check = worktreeChecks[index]!;
+        if (check.kind === 'failed') return undefined;
+        if (check.kind === 'missing') continue;
+        const worktree = worktrees[index]!;
+        statuses.push(worktree.path, check.stdout);
+        for (const change of parseGitStatusPorcelainShortZ(check.stdout)) {
             losses.changes.push({ path: change.path, untracked: change.isUntracked, worktreePath: worktree.path });
         }
     }

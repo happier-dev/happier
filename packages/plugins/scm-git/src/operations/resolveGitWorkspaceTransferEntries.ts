@@ -132,23 +132,49 @@ async function listExtraIgnoredPaths(sourcePath: string, patterns: readonly stri
     });
 }
 
+const TRANSFER_LSTAT_CONCURRENCY = 32;
+const transferPathCollator = new Intl.Collator();
+
 export async function resolveGitWorkspaceTransferSelection(input: ScmWorkspaceIntegrationWorkspaceTransferInput): Promise<Readonly<{
     entries: readonly ScmWorkspaceIntegrationWorkspaceTransferEntry[];
     excludedPaths: readonly string[];
 }>> {
     const sourcePath = input.context.cwd;
-    const relativePaths = new Set(await listGitManagedPaths(sourcePath));
-    const ignoredPaths = await listSelectedIgnoredPaths(sourcePath, ['.']);
-    const excludedPaths = new Set<string>();
     const exclusionCandidates = input.workspaceTransfer.exclusionCandidates ?? [];
-    const ignoredCandidates = new Set(input.workspaceTransfer.includeAllIgnored !== true
-        && exclusionCandidates.length > 0
-        ? await runGitNullSeparatedPathList({
-            cwd: sourcePath,
-            args: ['-C', sourcePath, 'check-ignore', '-z', '--stdin'],
-            stdin: `${exclusionCandidates.join('\0')}\0`,
-            allowNoMatches: true,
-        }) : []);
+    const extraIgnorePatterns = input.workspaceTransfer.extraIgnorePatterns ?? [];
+    const explicitIncludes = input.workspaceTransfer.includeIgnoredMode === 'include_selected'
+        ? [...input.workspaceTransfer.ignoredIncludeGlobs]
+        : null;
+    if (explicitIncludes !== null) {
+        validatePolicyPatterns(explicitIncludes);
+    }
+
+    const [
+        managedPaths,
+        ignoredPaths,
+        ignoredCandidatePaths,
+        extraIgnoredPaths,
+        selectedManagedPaths,
+        selectedIgnoredPaths,
+    ] = await Promise.all([
+        listGitManagedPaths(sourcePath),
+        listSelectedIgnoredPaths(sourcePath, ['.']),
+        input.workspaceTransfer.includeAllIgnored !== true && exclusionCandidates.length > 0
+            ? runGitNullSeparatedPathList({
+                cwd: sourcePath,
+                args: ['-C', sourcePath, 'check-ignore', '-z', '--stdin'],
+                stdin: `${exclusionCandidates.join('\0')}\0`,
+                allowNoMatches: true,
+            })
+            : Promise.resolve([] as string[]),
+        listExtraIgnoredPaths(sourcePath, extraIgnorePatterns),
+        explicitIncludes !== null ? listSelectedManagedPaths(sourcePath, explicitIncludes) : Promise.resolve([] as string[]),
+        explicitIncludes !== null ? listSelectedIgnoredPaths(sourcePath, explicitIncludes) : Promise.resolve([] as string[]),
+    ]);
+
+    const relativePaths = new Set(managedPaths);
+    const excludedPaths = new Set<string>();
+    const ignoredCandidates = new Set(ignoredCandidatePaths);
     for (const relativePath of ignoredCandidates) excludedPaths.add(relativePath);
 
     if (input.workspaceTransfer.includeAllIgnored === true) {
@@ -159,24 +185,19 @@ export async function resolveGitWorkspaceTransferSelection(input: ScmWorkspaceIn
         for (const relativePath of ignoredPaths) excludedPaths.add(relativePath);
     }
 
-    for (const relativePath of await listExtraIgnoredPaths(
-        sourcePath,
-        input.workspaceTransfer.extraIgnorePatterns ?? [],
-    )) {
+    for (const relativePath of extraIgnoredPaths) {
         relativePaths.delete(relativePath);
         excludedPaths.add(relativePath);
     }
 
     // Explicit re-includes have final precedence, matching the continuous
     // Git-worktree policy compiled by the Mutagen owner.
-    if (input.workspaceTransfer.includeIgnoredMode === 'include_selected') {
-        const explicitIncludes = [...input.workspaceTransfer.ignoredIncludeGlobs];
-        validatePolicyPatterns(explicitIncludes);
-        for (const relativePath of await listSelectedManagedPaths(sourcePath, explicitIncludes)) {
+    if (explicitIncludes !== null) {
+        for (const relativePath of selectedManagedPaths) {
             relativePaths.add(relativePath);
             excludedPaths.delete(relativePath);
         }
-        for (const relativePath of await listSelectedIgnoredPaths(sourcePath, explicitIncludes)) {
+        for (const relativePath of selectedIgnoredPaths) {
             relativePaths.add(relativePath);
             excludedPaths.delete(relativePath);
         }
@@ -184,26 +205,44 @@ export async function resolveGitWorkspaceTransferSelection(input: ScmWorkspaceIn
 
     // Checkout administration is machine-local state, not workspace content.
     // Portable checkout bootstrap belongs to the SCM materialization owner.
-    const entries = [
-        ...[...relativePaths]
-            .sort((left, right) => left.localeCompare(right))
-            .map((relativePath) => createScmWorkspaceIntegrationWorkspaceTransferEntry({
-                relativePath,
-                sourcePath: join(sourcePath, relativePath),
-            })),
-    ];
+    const entries = [...relativePaths]
+        .sort(transferPathCollator.compare)
+        .map((relativePath) => createScmWorkspaceIntegrationWorkspaceTransferEntry({
+            relativePath,
+            sourcePath: join(sourcePath, relativePath),
+        }));
+
+    const sortedExcluded = [...excludedPaths].sort(transferPathCollator.compare);
+    const keepFlags = new Array<boolean>(sortedExcluded.length);
+    const { lstat } = readRepositoryFileSystem();
+    let nextIndex = 0;
+    let firstError: unknown = null;
+    const workerCount = Math.min(TRANSFER_LSTAT_CONCURRENCY, sortedExcluded.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            if (firstError !== null) return;
+            const index = nextIndex;
+            if (index >= sortedExcluded.length) return;
+            nextIndex = index + 1;
+            const relativePath = sortedExcluded[index]!;
+            try {
+                const stats = await lstat(join(sourcePath, relativePath)).catch((error: unknown) => {
+                    if (typeof error === 'object' && error !== null && 'code' in error
+                        && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+                    throw error;
+                });
+                keepFlags[index] = Boolean((stats && !stats.isDirectory()) || (!stats && ignoredCandidates.has(relativePath)));
+            } catch (error) {
+                if (firstError === null) firstError = error;
+                return;
+            }
+        }
+    }));
+    if (firstError !== null) throw firstError;
 
     const excludedFiles: string[] = [];
-    const { lstat } = readRepositoryFileSystem();
-    for (const relativePath of [...excludedPaths].sort((left, right) => left.localeCompare(right))) {
-        const stats = await lstat(join(sourcePath, relativePath)).catch((error: unknown) => {
-            if (typeof error === 'object' && error !== null && 'code' in error
-                && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
-            throw error;
-        });
-        if ((stats && !stats.isDirectory()) || (!stats && ignoredCandidates.has(relativePath))) {
-            excludedFiles.push(relativePath);
-        }
+    for (let index = 0; index < sortedExcluded.length; index += 1) {
+        if (keepFlags[index]) excludedFiles.push(sortedExcluded[index]!);
     }
     return { entries, excludedPaths: excludedFiles };
 }

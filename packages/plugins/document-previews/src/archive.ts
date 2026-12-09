@@ -21,6 +21,10 @@ export function createDecodedBudget() {
 type DecodedBudget = ReturnType<typeof createDecodedBudget>;
 type Decoded = Readonly<{ bytes: Uint8Array; truncated: boolean }>;
 
+const utf8Decoder = new TextDecoder();
+const INFLATE_INPUT_CHUNK_SIZE = 2048;
+const INFLATE_YIELD_INTERVAL_MS = 12;
+
 export class DocumentArchive {
     readonly entries: readonly ArchiveEntry[];
     private readonly byName = new Map<string, ArchiveEntry>();
@@ -39,7 +43,6 @@ export class DocumentArchive {
         }
         let offset = this.directory;
         const entries: ArchiveEntry[] = [];
-        const decoder = new TextDecoder();
         for (let index = 0; index < count; index += 1) {
             if (offset + 46 > directoryEnd || this.view.getUint32(offset, true) !== 0x02014b50) {
                 throw new UnsupportedDocument();
@@ -49,7 +52,7 @@ export class DocumentArchive {
             const next = nameEnd + this.view.getUint16(offset + 30, true) + this.view.getUint16(offset + 32, true);
             if (next > directoryEnd) throw new UnsupportedDocument();
 
-            const name = decoder.decode(bytes.subarray(nameStart, nameEnd));
+            const name = utf8Decoder.decode(bytes.subarray(nameStart, nameEnd));
             const unixKind = this.view.getUint16(offset + 40, true) & 0xf000;
             const entry: ArchiveEntry = {
                 name,
@@ -99,37 +102,61 @@ export class DocumentArchive {
         }
         if (entry.compression !== 8 || compressed.length === 0) throw new UnsupportedDocument();
 
-        const parts: Uint8Array[] = [];
+        const maxAllowed = budget.remaining;
+        const state: { output: Uint8Array | null } = { output: null };
         let size = 0;
         let truncated = false;
         const inflate = new Inflate(part => {
             const count = Math.min(part.length, budget.remaining);
-            if (count > 0) parts.push(count === part.length ? part : part.slice(0, count));
-            truncated = count < part.length;
-            size += count;
-            budget.remaining -= count;
+            if (count < part.length) truncated = true;
+            if (count > 0) {
+                const slice = count === part.length ? part : part.subarray(0, count);
+                if (state.output === null) {
+                    const initialCap = Math.min(
+                        maxAllowed,
+                        Math.max(count, Math.min(entry.size > 0 ? entry.size : 0, 65_536), 4096),
+                    );
+                    state.output = new Uint8Array(initialCap);
+                    state.output.set(slice, 0);
+                } else {
+                    const needed = size + count;
+                    if (needed > state.output.length) {
+                        const nextCap = Math.min(maxAllowed, Math.max(needed, state.output.length * 2));
+                        const grown = new Uint8Array(nextCap);
+                        grown.set(state.output.subarray(0, size), 0);
+                        state.output = grown;
+                    }
+                    state.output.set(slice, size);
+                }
+                size += count;
+                budget.remaining -= count;
+            }
         });
         // A DEFLATE length/distance token contributes at most 258 bytes. Feeding small input
         // pieces bounds transient inflater output even when a header lies about decoded size.
-        const inputChunkSize = 1024;
-        for (let at = 0; at < compressed.length && !truncated; at += inputChunkSize) {
+        let lastYieldAt = Date.now();
+        let chunksSinceClockCheck = 0;
+        for (let at = 0; at < compressed.length && !truncated; at += INFLATE_INPUT_CHUNK_SIZE) {
             signal?.throwIfAborted();
-            const next = Math.min(at + inputChunkSize, compressed.length);
+            const next = Math.min(at + INFLATE_INPUT_CHUNK_SIZE, compressed.length);
             inflate.push(compressed.subarray(at, next), next === compressed.length);
-            // Yield between batches so the viewer can process Cancel, close or a new selection.
-            if (next < compressed.length && !truncated && next % (16 * inputChunkSize) === 0) {
-                await new Promise<void>(resolve => setTimeout(resolve, 0));
+            chunksSinceClockCheck += 1;
+            // Yield on a time slice so Cancel, close or a new selection stays responsive without
+            // paying hundreds of timer hops on multi-megabyte compressed members.
+            if (next < compressed.length && !truncated && chunksSinceClockCheck >= 16) {
+                chunksSinceClockCheck = 0;
+                const now = Date.now();
+                if (now - lastYieldAt >= INFLATE_YIELD_INTERVAL_MS) {
+                    await new Promise<void>(resolve => setTimeout(resolve, 0));
+                    lastYieldAt = Date.now();
+                }
             }
         }
         if (!truncated && size !== entry.size) throw new UnsupportedDocument();
-        if (parts.length === 1) return { bytes: parts[0], truncated };
-        const output = new Uint8Array(size);
-        let writeOffset = 0;
-        for (const part of parts) {
-            output.set(part, writeOffset);
-            writeOffset += part.length;
-        }
-        return { bytes: output, truncated };
+        const bytes = state.output === null
+            ? new Uint8Array(0)
+            : size === state.output.length ? state.output : state.output.subarray(0, size);
+        return { bytes, truncated };
     }
 
     async text(name: string, budget: DecodedBudget, signal?: AbortSignal): Promise<string> {
@@ -137,6 +164,6 @@ export class DocumentArchive {
         if (!entry || entry.kind !== 'file') throw new UnsupportedDocument();
         const result = await this.read(entry, budget, signal);
         if (result.truncated) throw new UnsupportedDocument();
-        return new TextDecoder().decode(result.bytes);
+        return utf8Decoder.decode(result.bytes);
     }
 }

@@ -16,14 +16,39 @@ const style = `<meta name="viewport" content="width=device-width, initial-scale=
 main{max-width:70rem;margin:auto}img{max-width:100%;height:auto}table{border-collapse:collapse;min-width:100%}
 th,td{border:1px solid GrayText;padding:.2rem .55rem;text-align:start;vertical-align:top}p{white-space:pre-wrap}</style>`;
 
+function utf8ByteLength(value: string): number {
+    let bytes = 0;
+    const len = value.length;
+    for (let i = 0; i < len; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code < 0x80) {
+            bytes += 1;
+        } else if (code < 0x800) {
+            bytes += 2;
+        } else if (code >= 0xd800 && code <= 0xdbff) {
+            if (i + 1 < len) {
+                const next = value.charCodeAt(i + 1);
+                if (next >= 0xdc00 && next <= 0xdfff) {
+                    bytes += 4;
+                    i += 1;
+                    continue;
+                }
+            }
+            bytes += 3;
+        } else {
+            bytes += 3;
+        }
+    }
+    return bytes;
+}
+
 function officeDocument(chunks: Iterable<string>, assets?: ArtifactHtmlBundleV1['files']): PreviewPage {
     // XLSX cells can repeat one shared string many times after inflation. Bound that HTML
     // before joining or encoding it, using the same ceiling as the selected document bytes.
     const budget = createDecodedBudget();
-    const encoder = new TextEncoder();
     const body: string[] = [];
     for (const chunk of chunks) {
-        budget.remaining -= encoder.encode(chunk).length;
+        budget.remaining -= utf8ByteLength(chunk);
         if (budget.remaining < 0) return { kind: 'unsupported', truncated: true };
         body.push(chunk);
     }
@@ -123,10 +148,24 @@ function* wordBlocks(node: XmlElement, images: ReadonlyMap<string, string>): Gen
 }
 
 function column(cell: XmlElement, fallback: number): number {
-    const label = attribute(cell, 'r')?.match(/^([A-Z]+)\d+$/u)?.[1];
-    if (!label || label.length > 3) return fallback;
+    const ref = attribute(cell, 'r');
+    if (!ref) return fallback;
+    let i = 0;
     let value = 0;
-    for (const character of label) value = value * 26 + character.charCodeAt(0) - 64;
+    while (i < ref.length) {
+        const code = ref.charCodeAt(i);
+        if (code >= 65 && code <= 90) {
+            value = value * 26 + (code - 64);
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if (i === 0 || i > 3 || i === ref.length) return fallback;
+    for (let j = i; j < ref.length; j += 1) {
+        const code = ref.charCodeAt(j);
+        if (code < 48 || code > 57) return fallback;
+    }
     return value;
 }
 
@@ -195,6 +234,7 @@ export async function previewOffice(
         }
     }
     const byId = new Map(parts.map(part => [part.id, part.path]));
+    let cachedSharedStrings: Readonly<{ strings: readonly string[]; decodedBytes: number }> | undefined;
     return {
         parts,
         async select(id, selectedSignal) {
@@ -212,10 +252,20 @@ export async function previewOffice(
                     return officeDocument(chunks, resources.assets);
                 }
                 const sharedPath = 'xl/sharedStrings.xml';
-                const shared = archive.find(sharedPath)
-                    ? elements(await xml(archive, sharedPath, budget, selectedSignal), 'si')
-                        .map(item => [...descendants(item, 't')].map(textContent).join(''))
-                    : [];
+                let shared: readonly string[] = [];
+                if (archive.find(sharedPath)) {
+                    if (cachedSharedStrings !== undefined) {
+                        budget.remaining -= cachedSharedStrings.decodedBytes;
+                        if (budget.remaining < 0) throw new UnsupportedDocument();
+                        shared = cachedSharedStrings.strings;
+                    } else {
+                        const before = budget.remaining;
+                        const parsed = elements(await xml(archive, sharedPath, budget, selectedSignal), 'si')
+                            .map(item => [...descendants(item, 't')].map(textContent).join(''));
+                        cachedSharedStrings = { strings: parsed, decodedBytes: before - budget.remaining };
+                        shared = parsed;
+                    }
+                }
                 return officeDocument(sheetTable(current, shared));
             } catch {
                 return { kind: 'unsupported' };

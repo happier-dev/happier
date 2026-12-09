@@ -151,6 +151,7 @@ export async function scanJiraSource(raw: unknown, context: JiraSourceContext): 
         const { client, configuration } = await openJiraInstance(input.instance, context);
         let limit: number;
         let nextPageToken: string | undefined;
+        let continuationViewerId: string | undefined;
         let duePhase: JiraDuePhase | undefined = sort.field === 'due' ? 'dated' : undefined;
         if (input.page.kind === 'initial') limit = input.page.limit;
         else {
@@ -159,6 +160,11 @@ export async function scanJiraSource(raw: unknown, context: JiraSourceContext): 
                 || cursor.sortField !== sort.field || cursor.sortDirection !== sort.direction
                 || cursor.completedSinceMs !== completedSinceMs
                 || !Number.isSafeInteger(cursor.limit) || Number(cursor.limit) < 1) throw invalidJira('jira/continuationInvalid');
+            if (cursor.viewerId !== undefined) {
+                const parsedViewerId = string(cursor.viewerId);
+                if (parsedViewerId === undefined) throw invalidJira('jira/continuationInvalid');
+                continuationViewerId = parsedViewerId;
+            }
             if (sort.field === 'due') {
                 if (cursor.duePhase !== 'dated' && cursor.duePhase !== 'missing') throw invalidJira('jira/continuationInvalid');
                 duePhase = cursor.duePhase;
@@ -167,9 +173,12 @@ export async function scanJiraSource(raw: unknown, context: JiraSourceContext): 
             if (nextPageToken === undefined && !(duePhase === 'missing' && cursor.nextPageToken === undefined)) throw invalidJira('jira/continuationInvalid');
             limit = Number(cursor.limit);
         }
-        const viewer = await jiraViewer(client);
-        const page = object(await client.request('/rest/api/3/search/jql', 'POST', { jql: jql(configuration, order, completedSinceMs, duePhase), fields: SCAN_FIELDS,
-            maxResults: limit, ...(nextPageToken === undefined ? {} : { nextPageToken }) }));
+        const [viewer, rawPage] = await Promise.all([
+            continuationViewerId !== undefined ? Promise.resolve(continuationViewerId) : jiraViewer(client),
+            client.request('/rest/api/3/search/jql', 'POST', { jql: jql(configuration, order, completedSinceMs, duePhase), fields: SCAN_FIELDS,
+                maxResults: limit, ...(nextPageToken === undefined ? {} : { nextPageToken }) }),
+        ]);
+        const page = object(rawPage);
         if (!Array.isArray(page.issues) || typeof page.isLast !== 'boolean' || page.issues.length > limit) throw invalidJira();
         const observations: Extract<TriageScanResultV1, { kind: 'complete' }>['observations'][number][] = [];
         let omitted = 0;
@@ -189,6 +198,7 @@ export async function scanJiraSource(raw: unknown, context: JiraSourceContext): 
         } else if (next === undefined || next === nextPageToken) throw invalidJira('jira/searchPageInvalid');
         const continuation = TriageScanContinuationV1Schema.parse({ v: 1, token: JSON.stringify({ v: 1,
             instance: input.instance.localInstanceKey, configuration: input.instance.configuration.token, limit, nextPageToken: next, sortField: sort.field, sortDirection: sort.direction,
+            viewerId: viewer,
             ...(duePhase === undefined ? {} : { duePhase }),
             ...(completedSinceMs === undefined ? {} : { completedSinceMs }) }) });
         return { kind: 'page', observations, evidence: omitted > 0 ? evidence : { kind: 'partial', reason: 'jira/providerContinuation' }, continuation };
@@ -205,8 +215,11 @@ export async function getJiraEntry(raw: unknown, context: JiraSourceContext): Pr
     const input = TriageGetInputV1Schema.parse(raw);
     try {
         const { client, configuration } = await openJiraInstance(input.instance, context, input.localRef);
-        const issue = await readExactJiraIssue(client, configuration, input.localRef.entryId);
-        const observation = projectJiraIssue(issue, client.origin, await jiraViewer(client));
+        const [issue, viewer] = await Promise.all([
+            readExactJiraIssue(client, configuration, input.localRef.entryId),
+            jiraViewer(client),
+        ]);
+        const observation = projectJiraIssue(issue, client.origin, viewer);
         return { ...observation, taskFields: jiraTaskFields(issue, client.origin),
             snapshot: { ...observation.snapshot, taskCapabilities: await readJiraTaskCapabilities(client, issue) } };
     } catch (error) { return { kind: 'unresolved', localRef: input.localRef, failure: jiraFailure(error) }; }

@@ -140,46 +140,8 @@ function evidenceChunks(projection: SentryEventProjectionV1): readonly EvidenceC
   return chunks;
 }
 
-function selectedEvidenceContext(
-  projection: SentryEventProjectionV1,
-  selected: readonly EvidenceChunk[],
-  all: readonly EvidenceChunk[],
-): string {
-  const lines = [sentryEvidenceCandidateLabel(projection.eventId)];
-  const occurredAt = timestampText(projection.dateCreatedMs);
-  if (occurredAt !== null) lines.push(`Occurred: ${occurredAt}`);
-  lines.push(...selected.map((chunk) => chunk.text));
-  // The same summary the mounted confirmation was built from, so what the reader
-  // approved and what the model is told about it cannot drift apart.
-  const disclosure = summarizeSentryEvidenceDisclosure(projection);
-  lines.push(
-    `Evidence disclosure: ${String(disclosure.providerScrubbed)} provider-scrubbed field(s), `
-      + `${String(disclosure.pluginWithheld)} plugin-withheld field(s), `
-      + `${String(disclosure.sensitivePaths)} sensitive projected path(s).`,
-  );
-  const counted = (count: number, noun: string): string => (
-    `${String(count)} ${noun}${count === 1 ? '' : 's'}`
-  );
-  const selectedSet = new Set(selected);
-  const notAdmitted = (kind: EvidenceChunkKind): number => all.filter(
-    (chunk) => chunk.kind === kind && !selectedSet.has(chunk),
-  ).length;
-  const userFields = disclosure.userFields;
-  const omissions = [
-    projection.omitted.frames + notAdmitted('frame') === 0
-      ? null : counted(projection.omitted.frames + notAdmitted('frame'), 'frame'),
-    projection.omitted.tags + notAdmitted('tag') === 0
-      ? null : counted(projection.omitted.tags + notAdmitted('tag'), 'tag'),
-    projection.omitted.sections + notAdmitted('section') === 0
-      ? null : counted(projection.omitted.sections + notAdmitted('section'), 'section'),
-    projection.omitted.breadcrumbs + notAdmitted('breadcrumb') === 0
-      ? null : counted(projection.omitted.breadcrumbs + notAdmitted('breadcrumb'), 'breadcrumb'),
-    notAdmitted('field') === 0 ? null : counted(notAdmitted('field'), 'field'),
-    userFields === 0 ? null : counted(userFields, 'event user field'),
-    projection.projectionTruncated ? 'additional upstream-projected content' : null,
-  ].filter((value): value is string => value !== null);
-  if (omissions.length > 0) lines.push(`Agent evidence omitted: ${omissions.join(', ')}.`);
-  return lines.join('\n');
+function countedOmission(count: number, noun: string): string {
+  return `${String(count)} ${noun}${count === 1 ? '' : 's'}`;
 }
 
 /**
@@ -194,14 +156,60 @@ function selectedEvidenceResolution(
   projection: SentryEventProjectionV1,
 ): ComposerReferenceResolutionV1 {
   const all = evidenceChunks(projection);
+  const total = all.length;
+  const headerLines = [sentryEvidenceCandidateLabel(projection.eventId)];
+  const occurredAt = timestampText(projection.dateCreatedMs);
+  if (occurredAt !== null) headerLines.push(`Occurred: ${occurredAt}`);
+
+  // The same summary the mounted confirmation was built from, so what the reader
+  // approved and what the model is told about it cannot drift apart.
+  const disclosure = summarizeSentryEvidenceDisclosure(projection);
+  const disclosureLine = `Evidence disclosure: ${String(disclosure.providerScrubbed)} provider-scrubbed field(s), `
+    + `${String(disclosure.pluginWithheld)} plugin-withheld field(s), `
+    + `${String(disclosure.sensitivePaths)} sensitive projected path(s).`;
+
+  const chunkTexts = new Array<string>(total);
+  const suffixFrame = new Int32Array(total + 1);
+  const suffixTag = new Int32Array(total + 1);
+  const suffixSection = new Int32Array(total + 1);
+  const suffixBreadcrumb = new Int32Array(total + 1);
+  const suffixField = new Int32Array(total + 1);
+  for (let i = total - 1; i >= 0; i -= 1) {
+    const chunk = all[i]!;
+    chunkTexts[i] = chunk.text;
+    suffixFrame[i] = suffixFrame[i + 1]! + (chunk.kind === 'frame' ? 1 : 0);
+    suffixTag[i] = suffixTag[i + 1]! + (chunk.kind === 'tag' ? 1 : 0);
+    suffixSection[i] = suffixSection[i + 1]! + (chunk.kind === 'section' ? 1 : 0);
+    suffixBreadcrumb[i] = suffixBreadcrumb[i + 1]! + (chunk.kind === 'breadcrumb' ? 1 : 0);
+    suffixField[i] = suffixField[i + 1]! + (chunk.kind === 'field' ? 1 : 0);
+  }
+  const userFields = disclosure.userFields;
+
   const fitted = fitComposerReferenceResolutionPrefixV1({
     identity: { id: candidateId, label },
-    itemCount: all.length,
-    contextForPrefix: (includedCount) => selectedEvidenceContext(
-      projection,
-      all.slice(0, includedCount),
-      all,
-    ),
+    itemCount: total,
+    contextForPrefix: (includedCount) => {
+      const lines: string[] = [...headerLines];
+      for (let i = 0; i < includedCount; i += 1) {
+        lines.push(chunkTexts[i]!);
+      }
+      lines.push(disclosureLine);
+      const omissions: string[] = [];
+      const omittedFrames = projection.omitted.frames + suffixFrame[includedCount]!;
+      if (omittedFrames > 0) omissions.push(countedOmission(omittedFrames, 'frame'));
+      const omittedTags = projection.omitted.tags + suffixTag[includedCount]!;
+      if (omittedTags > 0) omissions.push(countedOmission(omittedTags, 'tag'));
+      const omittedSections = projection.omitted.sections + suffixSection[includedCount]!;
+      if (omittedSections > 0) omissions.push(countedOmission(omittedSections, 'section'));
+      const omittedBreadcrumbs = projection.omitted.breadcrumbs + suffixBreadcrumb[includedCount]!;
+      if (omittedBreadcrumbs > 0) omissions.push(countedOmission(omittedBreadcrumbs, 'breadcrumb'));
+      const omittedFields = suffixField[includedCount]!;
+      if (omittedFields > 0) omissions.push(countedOmission(omittedFields, 'field'));
+      if (userFields > 0) omissions.push(countedOmission(userFields, 'event user field'));
+      if (projection.projectionTruncated) omissions.push('additional upstream-projected content');
+      if (omissions.length > 0) lines.push(`Agent evidence omitted: ${omissions.join(', ')}.`);
+      return lines.join('\n');
+    },
   });
   if (fitted === null) throw unavailableEvidence('evidence-contract-exceeded');
   return fitted;
