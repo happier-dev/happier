@@ -156,7 +156,7 @@ function boundary(initial: ManagedMachineFullV1 = machine) {
             projectEnrollmentCorrelation: projectManagedEnrollmentCorrelationV1,
             correlation: row => ({ homeId: row.homeId, managedId: row.id, expectedIntentRevision: row.intentRevision,
                 controller: row.controller, requestId: 'request' }),
-            row: async (path, body) => {
+            row: async (path, body, _signal?: AbortSignal | null) => {
                 events.push(path);
                 if (path === 'report') {
                     const report = ManagedControllerReportV1Schema.parse(body);
@@ -795,7 +795,7 @@ describe('portable managed reconciliation', () => {
             admit: async () => { admissions++; return machine; }, onAccepted: () => {},
             run: (row: ManagedMachineFullV1) => reconcileManagedMachine({ ...run.input, machine: row }),
         };
-        await expect(executeManagedMachineAcquire(acquire)).rejects.toMatchObject({ code: 'provider_unavailable' });
+        await expect(executeManagedMachineAcquire(acquire)).rejects.toMatchObject({ code: 'guest_payload_missing' });
         expect(admissions).toBe(0);
         expect(run.roles).toEqual([]);
         expect(run.events).toEqual([]);
