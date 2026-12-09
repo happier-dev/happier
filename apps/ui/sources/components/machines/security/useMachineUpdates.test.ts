@@ -5,7 +5,7 @@ import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { useMachineUpdates } from './useMachineUpdates';
 import { useMachineSecurityObservation } from './useMachineSecurityObservation';
@@ -69,7 +69,7 @@ it('uses the shared Security result for Updates and rereads only settled evidenc
     updates: { status: 'unavailable', reason: 'needs_admin_to_check' } };
   machineRpc.mockResolvedValue(projection);
   const hook = await renderHook(() => useMachineSecurityObservation({ machineId: machine.id, serverId, enabled: true, reachable: true }));
-  await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(projection));
+  await waitForHomeGovernance(() => expect(hook.getCurrent().projection).toEqual(projection));
   expect(hook.getCurrent().updates).toMatchObject({ status: 'unavailable', pendingAll: null, rebootNeeded: null, stale: true });
   expect(machineRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: machine.id, method: RPC_METHODS.MACHINES_SECURITY_INSPECT }));
   expect(machineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ observation: 'settled' }) }));
@@ -80,7 +80,7 @@ it('uses the shared Security result for Updates and rereads only settled evidenc
     ...machine.daemonState!, setup: { ...machine.daemonState!.setup!, updates: { ...updates, backend: 'apt' as const } },
   } };
   await act(async () => storage.getState().applyMachines([published], false, { sourceServerId: serverId }));
-  await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(after));
+  await waitForHomeGovernance(() => expect(hook.getCurrent().projection).toEqual(after));
   expect(hook.getCurrent().updates).toMatchObject({ status: 'satisfied', pendingAll: 0, rebootNeeded: false, stale: false });
   expect(machineRpc).toHaveBeenCalledTimes(2);
   expect(machineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ observation: 'settled' }) }));
@@ -102,14 +102,14 @@ it('Check again replaces a still-pending settled opening read', async () => {
   let settleFirst!: (result: unknown) => void;
   machineRpc.mockImplementationOnce(() => new Promise(resolve => { settleFirst = resolve; })).mockResolvedValue(fresh);
   const hook = await renderHook(() => useMachineSecurityObservation({ machineId: machine.id, serverId, enabled: true, reachable: true }));
-  await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledTimes(1));
+  await waitForHomeGovernance(() => expect(machineRpc).toHaveBeenCalledTimes(1));
   expect(machineRpc.mock.calls[0]?.[0].payload).toMatchObject({ observation: 'settled' });
 
   try {
     await act(async () => { void hook.getCurrent().refresh(); });
     expect(machineRpc).toHaveBeenCalledTimes(2);
     expect(machineRpc.mock.calls[1]?.[0].payload).not.toHaveProperty('observation');
-    await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(fresh));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().projection).toEqual(fresh));
   } finally {
     await act(async () => { settleFirst({ ...fresh, grade: { kind: 'graded', band: 'F' } }); });
   }
@@ -131,6 +131,6 @@ it('holds Security RPC demand until its retained layout is presented', async () 
   expect(machineRpc).not.toHaveBeenCalled();
   visible = true;
   await hook.rerender();
-  await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(projection));
+  await waitForHomeGovernance(() => expect(hook.getCurrent().projection).toEqual(projection));
   expect(machineRpc).toHaveBeenCalledTimes(1);
 });

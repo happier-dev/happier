@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { useMachineSecurityObservation } from './useMachineSecurityObservation';
@@ -83,7 +83,7 @@ describe('UI-1 Security Tab performance contracts', () => {
       }),
     );
 
-    await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(projection));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().projection).toEqual(projection));
     expect(machineRpc).toHaveBeenCalledTimes(1);
 
     // Daemon pushes the exact updates observation that the initial inspect just returned.
@@ -136,7 +136,7 @@ describe('UI-1 Security Tab performance contracts', () => {
     await act(async () => {
       storage.getState().applyMachines([externalChange], false, { sourceServerId: serverId });
     });
-    await vi.waitFor(() => expect(hook.getCurrent().projection).toEqual(nextProjection));
+    await waitForHomeGovernance(() => expect(hook.getCurrent().projection).toEqual(nextProjection));
     expect(machineRpc).toHaveBeenCalledTimes(2);
     expect(machineRpc).toHaveBeenLastCalledWith(
       expect.objectContaining({
