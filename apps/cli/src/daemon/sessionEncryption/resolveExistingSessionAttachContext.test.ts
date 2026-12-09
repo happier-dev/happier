@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import {
@@ -10,7 +10,7 @@ import {
   type SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { encryptStoredSessionPayload, resolveSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 
 vi.mock('@/session/transport/http/sessionsHttp', () => ({
@@ -21,19 +21,9 @@ vi.mock('@/api/session/external/linking/qualifiedLinkIdentityRegistry', () => ({
   resolveCurrentExternalSessionAgentIdentity: vi.fn(async () => null),
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness: vi.fn(async () => ({
-    mode: 'plain',
-    version: 1,
-    signingKeyFingerprint: null,
-    contentKeyFingerprint: null,
-    updatedAt: 1,
-  })),
-}));
-
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { resolveCurrentExternalSessionAgentIdentity } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import axios from '@/api/client/credentialAxios';
 
 import type { Credentials } from '@/persistence';
 import { resolveExistingSessionAttachContext } from './resolveExistingSessionAttachContext';
@@ -54,8 +44,23 @@ function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
 
 describe('resolveExistingSessionAttachContext', () => {
   const originalClientEncryptionRequirement = configuration.clientEncryptionRequirement;
+  let accountMode: 'e2ee' | 'plain';
+  beforeEach(() => {
+    accountMode = 'e2ee';
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      expect(url).toMatch(/\/v1\/account\/encryption\/currentness$/u);
+      const data = accountMode === 'plain' ? createAccountEncryptionCurrentnessFixture() : createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee',
+        signingKeyFingerprint: 'signing-fingerprint',
+        contentKeyFingerprint: 'content-fingerprint',
+        recipientEnvelopeReadiness: { status: 'available' },
+      });
+      return { status: 200, data };
+    });
+  });
   afterEach(() => {
     vi.clearAllMocks();
+    vi.restoreAllMocks();
     vi.mocked(resolveCurrentExternalSessionAgentIdentity).mockResolvedValue(null);
     Object.assign(configuration, { clientEncryptionRequirement: originalClientEncryptionRequirement });
   });
@@ -152,6 +157,7 @@ describe('resolveExistingSessionAttachContext', () => {
   });
 
   it('uses token-only credentials for a plaintext session attach without requiring account encryption material', async () => {
+    accountMode = 'plain';
     const ownerMetadata: SessionOwnerMetadataV1 = {
       v: 1,
       workspace: { path: '/tmp/plain-token-only' },
@@ -642,14 +648,6 @@ describe('resolveExistingSessionAttachContext', () => {
   });
 
   it('returns a v2 e2ee attach payload with an opened DEK and vendorResumeId for encrypted sessions', async () => {
-    vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValueOnce({
-      mode: 'e2ee',
-      version: 1,
-      signingKeyFingerprint: 'signing-fingerprint',
-      contentKeyFingerprint: 'content-fingerprint',
-      updatedAt: 1,
-      recipientEnvelopeReadiness: { status: 'available' },
-    });
     const seed = new Uint8Array(32).fill(11);
     const compatSecretKey = createHash('sha512').update(seed).digest().subarray(0, 32);
     const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(compatSecretKey).publicKey;

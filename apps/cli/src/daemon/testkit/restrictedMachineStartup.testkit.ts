@@ -8,6 +8,7 @@ import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { resolveExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 
@@ -30,6 +31,10 @@ async function createRestrictedMachineStartupClient() {
         throw new Error('Expected the installed CLI to pin the pairing binding');
       }
       await updateMachineRegistration(current => ({ ...current, accountId, machineId, confirmedByServer: true }));
+    },
+    attachSession(origin: string, token: string, sessionId: string) {
+      return runWithServerHttpBaseUrl(origin, () =>
+        resolveExistingSessionAttachContext({ token, sessionId, credentials: { token, encryption: null } }));
     },
     async connect(origin: string, token: string) {
       const api = await runWithServerHttpBaseUrl(origin, () => ApiClient.create({ token, encryption: null }));

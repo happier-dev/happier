@@ -1,8 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 
@@ -51,6 +52,43 @@ it('opens its own Restricted Machine during CLI startup, refuses a sibling and r
         expect(await response.json()).toEqual({ error: 'present_user_required' });
       }
       await startup.registerControl(opened.machine);
+
+      const sessionId = randomUUID();
+      const sessionKey = new Uint8Array(randomBytes(32));
+      const sessionEnvelope = await sealMachineInstallationDataKeyEnvelopeV1({
+        dataKey: sessionKey, binding, expected, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes,
+      });
+      if (!sessionEnvelope) throw new Error('Expected the Session installation envelope');
+      const sessionMetadata = { flavor: 'codex', path: '/tmp/placed-session', codexSessionId: 'native-continuation' };
+      const agentState = { controlledByUser: true };
+      const published = {
+        binding,
+        metadata: encodeBase64(await sealSessionDataKeyBundleV0(sessionMetadata, sessionKey)),
+        agentState: encodeBase64(await sealSessionDataKeyBundleV0(agentState, sessionKey)),
+      };
+      await home.publishPlacedSession({ ...published, sessionId, envelope: sessionEnvelope });
+      const keylessSessionId = randomUUID();
+      await home.publishPlacedSession({ ...published, sessionId: keylessSessionId, envelope: null });
+      const foreignSessionId = randomUUID();
+      await home.publishPlacedSession({
+        ...published, sessionId: foreignSessionId, envelope: sessionEnvelope, placementMachineId: siblingId,
+      });
+
+      await expect(cli.attachSession(home.origin, token, sessionId)).resolves.toMatchObject({
+        ok: true,
+        vendorResumeId: sessionMetadata.codexSessionId,
+        attachPayload: {
+          encryptionVariant: 'dataKey', encryptionKeyBase64: encodeBase64(sessionKey),
+          lastObservedMessageSeq: 42,
+          snapshot: { metadata: sessionMetadata, metadataVersion: 7, agentState, agentStateVersion: 3 },
+        },
+      });
+      await expect(cli.attachSession(home.origin, token, keylessSessionId)).resolves.toEqual({
+        ok: false, reason: 'restricted_machine_session_requires_trusted_fork',
+      });
+      await expect(cli.attachSession(home.origin, token, foreignSessionId)).resolves.toEqual({
+        ok: false, reason: 'credential_scope_denied',
+      });
     });
   });
 });

@@ -1,13 +1,9 @@
 import { z } from 'zod/mini';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
-import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 import axios from '@/api/client/credentialAxios';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
-import { readInstallationIdentityIfExists } from '@/daemon/identity/store';
-import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import type { StoredCredentials } from '@/persistence';
 
 import { MachineContentKeyUnavailableError } from './machineDataEncryptionKey';
@@ -25,31 +21,15 @@ export async function readRestrictedMachineStartup(params: Readonly<{
   signal?: AbortSignal;
 }>) {
   const { credentials, scope, machineId, signal } = params;
-  const accountId = readAccountIdFromToken(credentials.token);
-  if (!scope || scope.machineId !== machineId || !accountId || credentials.encryption !== null
+  if (!scope || scope.machineId !== machineId || credentials.encryption !== null
     || credentials.requesterSessionCredentialScope) throw new MachineContentKeyUnavailableError(machineId);
   signal?.throwIfAborted();
   const origin = resolveServerHttpBaseUrl();
-  const registration = await readMachineRegistration(params.serverId);
-  if (registration.confirmedByServer !== true || registration.machineId !== machineId || registration.accountId !== accountId) {
-    throw new MachineContentKeyUnavailableError(machineId);
-  }
-  const binding = registration.installationBindingByMachineId?.[machineId];
-  const accountMlDsa65Pk = registration.accountMlDsa65PkByMachineId?.[machineId];
-  const installation = await readInstallationIdentityIfExists();
-  if (!binding || !accountMlDsa65Pk || !installation || installation.installationId !== scope.installationId) {
-    throw new MachineContentKeyUnavailableError(machineId);
-  }
-  const verified = await verifyMachineInstallationBindingV1({
-    binding,
-    accountMlDsa65Pk,
-    expected: {
-      v: 1, homeId: scope.homeId, accountId, machineId, installationId: installation.installationId,
-      installationEd25519Pk: installation.publicKey,
-      installationXWingPk: await readInstallationXWingPublicKey(installation),
-    },
+  const recipient = await readConfirmedRestrictedMachineInstallation({
+    scope, token: credentials.token, serverId: params.serverId,
   });
-  if (!verified) throw new MachineContentKeyUnavailableError(machineId);
+  if (!recipient) throw new MachineContentKeyUnavailableError(machineId);
+  const { accountId, installation } = recipient;
   signal?.throwIfAborted();
 
   const row = await runWithServerHttpBaseUrl(origin, () => readPublishedMachineRow(machineId, credentials, { signal }));

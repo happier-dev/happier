@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { startSocket } from '@/app/api/socket';
@@ -21,6 +23,8 @@ async function startRestrictedMachineHome(homeId) {
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         featuresRoutes(app);
         machinesRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        registerSessionListingRoutes(app);
         const closeSocket = startSocket(app);
         async function closeApp() {
             try {
@@ -57,6 +61,23 @@ async function startRestrictedMachineHome(homeId) {
                         id: randomUUID(), accountId: binding.accountId, metadata: 'encrypted',
                     } });
                     return sibling.id;
+                },
+                async publishPlacedSession({ sessionId, binding, envelope, metadata, agentState, placementMachineId }) {
+                    const { accountId, machineId, installationId } = binding;
+                    await db.session.create({ data: {
+                        id: sessionId, accountId, tag: sessionId,
+                        encryptionMode: 'e2ee', metadataLayoutVersion: 0,
+                        metadata, metadataVersion: 7, agentState, agentStateVersion: 3, seq: 42,
+                        runtimeMachineTarget: {
+                            accountId, sessionId, homeId, machineId: placementMachineId ?? machineId, installationId,
+                        },
+                    } });
+                    if (envelope) {
+                        await db.accessKey.create({ data: {
+                            accountId, sessionId, machineId, data: 'test-account-grant',
+                            machineEnvelope: Uint8Array.from(envelope),
+                        } });
+                    }
                 },
                 async close() {
                     try { await closeApp(); } finally { await harness.close(); }

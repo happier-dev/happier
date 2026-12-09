@@ -235,12 +235,12 @@ function parseSessionByIdResponse(
   payload: unknown,
   expectedSessionId: string,
   accessProjectionVersion: 1 | undefined,
-): RawSessionRecord {
+): V2SessionByIdResponse {
   const current = accessProjectionVersion === 1 ? CurrentSessionByIdResponseSchema.safeParse(payload) : undefined;
-  const session = current?.success
-    ? current.data.session
-    : parseSessionDetailSchema(V2SessionByIdResponseSchema, payload, 'v2_session_detail').session;
-  if (session.id !== expectedSessionId) {
+  const result = current?.success
+    ? current.data
+    : parseSessionDetailSchema(V2SessionByIdResponseSchema, payload, 'v2_session_detail');
+  if (result.session.id !== expectedSessionId) {
     throw new SessionDetailInvalidResponseError('v2_session_detail', [{
       code: 'custom', path: ['session', 'id'], message: 'Session identity does not match request',
     }]);
@@ -252,7 +252,7 @@ function parseSessionByIdResponse(
       current.error.issues.map(issue => ({ ...issue, path: issue.path.slice(1) })),
     );
   }
-  return session;
+  return result;
 }
 
 /**
@@ -408,7 +408,7 @@ async function getSessionByIdResponse(params: Readonly<{
   }
 }
 
-export async function fetchSessionById(params: Readonly<{
+type SessionByIdRequest = Readonly<{
   token: string;
   authorizationHeaders?: Readonly<Record<string, string>>;
   resolveAuthorizationHeaders?: (request: Readonly<{
@@ -425,7 +425,9 @@ export async function fetchSessionById(params: Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** The Session runner's snapshot reads only shared Session state. */
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
-}>): Promise<RawSessionRecord | null> {
+}>;
+
+async function readSessionByIdPayload(params: SessionByIdRequest) {
   const accessProjectionVersion = resolveRequestedSessionDetailAccessProjectionVersion(params);
   const response = await getSessionByIdResponse({ ...params, accessProjectionVersion });
 
@@ -463,6 +465,25 @@ export async function fetchSessionById(params: Readonly<{
   }
 
   return parseSessionByIdResponse(response.data, params.sessionId, accessProjectionVersion);
+}
+
+export async function fetchSessionById(params: SessionByIdRequest): Promise<RawSessionRecord | null> {
+  const result = await readSessionByIdPayload(params);
+  return result?.session ?? null;
+}
+
+/** Read the exact Session and installation envelope under the installed Restricted bearer. */
+export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByIdRequest, 'token' | 'sessionId' | 'reason'>) {
+  const result = await readSessionByIdPayload(params);
+  if (!result) return null;
+  if (!result.accessKey || result.session.dataEncryptionKey !== null) {
+    throw new SessionDetailInvalidResponseError('v2_session_detail', [{
+      code: 'custom',
+      path: result.accessKey ? ['session', 'dataEncryptionKey'] : ['accessKey'],
+      message: 'Restricted Session detail must carry only the installation envelope',
+    }]);
+  }
+  return { session: result.session, machineEnvelope: result.accessKey.machineEnvelope };
 }
 
 export async function lookupSessionsByTags(params: Readonly<{

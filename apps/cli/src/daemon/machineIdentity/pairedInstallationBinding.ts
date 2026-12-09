@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import {
     MachineInstallationBindingV1Schema,
     computeMachineInstallationPairingAccountDigestV1,
@@ -13,7 +14,7 @@ import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machin
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
-import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readInstallationIdentityIfExists, readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
 import { readMachineRegistration, updateMachineRegistration, type MachineRegistration } from './machineRegistrationStore';
 
@@ -158,4 +159,34 @@ export async function readPairedInstallationBinding(params: Readonly<{
     const parsed = stored === undefined ? null : MachineInstallationBindingV1Schema.safeParse(stored);
     if (!parsed?.success || parsed.data.machineId !== params.machineId || parsed.data.accountId !== params.accountId) return undefined;
     return namesThisInstallation(parsed.data, params.installation, params.installationXWingPublicKey) ? parsed.data : undefined;
+}
+
+/** Read the verified local recipient of Restricted Machine content. */
+export async function readConfirmedRestrictedMachineInstallation(params: Readonly<{
+    scope: RestrictedMachineCredentialScopeV1;
+    token: string;
+    serverId?: string;
+}>): Promise<Readonly<{ accountId: string; installation: MachineInstallationIdentityV1 }> | null> {
+    const { scope } = params;
+    const accountId = readAccountIdFromToken(params.token);
+    if (!accountId) return null;
+    const registration = await readMachineRegistration(params.serverId);
+    if (registration.confirmedByServer !== true || registration.machineId !== scope.machineId || registration.accountId !== accountId) {
+        return null;
+    }
+    const binding = registration.installationBindingByMachineId?.[scope.machineId];
+    const accountMlDsa65Pk = registration.accountMlDsa65PkByMachineId?.[scope.machineId];
+    const installation = await readInstallationIdentityIfExists();
+    if (!binding || !accountMlDsa65Pk || !installation || installation.installationId !== scope.installationId) return null;
+    const verified = await verifyMachineInstallationBindingV1({
+        binding,
+        accountMlDsa65Pk,
+        expected: {
+            ...scope,
+            accountId,
+            installationEd25519Pk: installation.publicKey,
+            installationXWingPk: await readInstallationXWingPublicKey(installation),
+        },
+    });
+    return verified ? { accountId, installation } : null;
 }

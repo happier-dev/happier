@@ -4507,7 +4507,11 @@ persisted placement. It returns Session runtime detail with
 `accessKey.machineEnvelope` containing the Session key sealed to the installation,
 or null when no installation envelope exists. Another placement receives
 `403 credential_scope_denied`. The Account currentness read continues to return
-`403 present_user_required`.
+`403 present_user_required`. The CLI uses that typed refusal together with
+successful Session detail to open this installation's envelope. It shows
+“Continue on a trusted device” when the Session lacks an installation envelope.
+Cold attach also requires the stored continuation metadata. The installation
+envelope does not open layout-1 owner-private metadata.
 
 For a Run pinned by an armed Always-On Automation enrollment, the installation
 can sign a Workflow claim, resolve the accepted snapshot, and initialize that

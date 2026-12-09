@@ -59,6 +59,10 @@ export function mapExistingSessionAttachFailureToSpawnError(
           message: 'The Session detail needed for launch could not be read.',
         },
       };
+    case 'credential_scope_denied':
+      return projectSpawnValidationFailure('credential_scope_denied', 'This Session is outside this Restricted Machine’s current placement.');
+    case 'restricted_machine_session_requires_trusted_fork':
+      return projectSpawnValidationFailure('restricted_machine_session_requires_trusted_fork', 'Continue on a trusted device to fork this Session.');
     case 'missingCredentials':
       return {
         type: 'error',
