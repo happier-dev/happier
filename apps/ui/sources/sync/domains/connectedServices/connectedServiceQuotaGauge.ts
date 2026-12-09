@@ -6,6 +6,7 @@ import type {
 import type {
     SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { QualifiedConnectedAccountQuotaSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
@@ -267,8 +268,8 @@ function buildMeterRow(
 }
 
 /**
- * The snapshot fields the gauge actually reads: everything except the legacy
- * `serviceId`/`profileId` identity, which it only echoes back out.
+ * Both quota snapshot shapes share one gauge. Qualified refs and retained scalar
+ * service ids select the same declaration for model-family classification.
  *
  * Accepting that identity as OPTIONAL lets the qualified (V4) snapshot — declared
  * as `ConnectedServiceQuotaSnapshotV1.omit({ serviceId, profileId }).extend({ ref })`
@@ -276,7 +277,8 @@ function buildMeterRow(
  */
 export type ConnectedServiceQuotaGaugeSnapshotInput =
     Omit<ConnectedServiceQuotaSnapshotV1, 'serviceId' | 'profileId'>
-    & Partial<Pick<ConnectedServiceQuotaSnapshotV1, 'serviceId' | 'profileId'>>;
+    & Partial<Pick<ConnectedServiceQuotaSnapshotV1, 'serviceId' | 'profileId'>>
+    & Partial<Pick<QualifiedConnectedAccountQuotaSnapshotV4, 'ref'>>;
 
 export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     snapshot: ConnectedServiceQuotaGaugeSnapshotInput | null;
@@ -305,7 +307,7 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     const activeModelId = _params.activeModelId?.trim() || null;
     const activeModel = {
         modelId: activeModelId,
-        modelFamily: resolveConnectedServiceUsageModelFamily(selectedSnapshot.serviceId, activeModelId),
+        modelFamily: resolveConnectedServiceUsageModelFamily(selectedSnapshot.ref?.service ?? selectedSnapshot.serviceId, activeModelId),
     };
     const snapshot = _params.activeModelId === undefined ? selectedSnapshot : {
         ...selectedSnapshot,

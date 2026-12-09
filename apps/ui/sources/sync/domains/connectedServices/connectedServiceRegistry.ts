@@ -1,7 +1,7 @@
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ConnectedServiceIdSchema, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { ConnectedServiceIdSchema, readBuiltInLegacyConnectedAccountServiceKeyIngress, type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedAccountStatusConsent, PluginConnectedAccountAuthenticationModeV2, PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { ConnectedAccountUiProjectionEntryV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type {
@@ -624,15 +624,17 @@ export function getConnectedAccountAuthentication(
     ?? null;
 }
 
-/** The usage-window family a model belongs to for a legacy-keyed quota snapshot's service. */
+/** The usage-window family from the qualified service's declaration, including retained scalar aliases. */
 export function resolveConnectedServiceUsageModelFamily(
-  serviceId: string | null | undefined,
+  service: PluginContributionIdentityV1 | string | null | undefined,
   modelId: string | null | undefined,
 ): string | null {
-  const service = serviceId ? getLegacyConnectedServiceRegistryEntry(serviceId).service : null;
-  if (!service) return null;
+  const serviceKey = typeof service === 'string'
+    ? readBuiltInLegacyConnectedAccountServiceKeyIngress(service)
+    : service ? buildQualifiedPluginContributionKey(service) : null;
+  if (!serviceKey) return null;
   return resolveConnectedAccountUsageModelFamily(
-    BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[buildQualifiedPluginContributionKey(service)]?.descriptor.metadata,
+    BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[serviceKey]?.descriptor.metadata,
     modelId,
   );
 }

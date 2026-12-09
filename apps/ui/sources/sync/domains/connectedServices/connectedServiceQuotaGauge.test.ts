@@ -4,6 +4,7 @@ import type {
     ConnectedServiceQuotaRecoveryCreditsV1,
     ConnectedServiceQuotaSnapshotV1,
 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { QualifiedConnectedAccountQuotaSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import {
     type ConnectedServiceQuotaGaugeLabelFormatter,
@@ -284,11 +285,16 @@ describe('computeConnectedServiceQuotaGaugeViewModel', () => {
             .toEqual(['gemini-5h', '3p-5h']);
     });
 
-    it('shows only the shared windows of the active model family', () => {
-        const usage = { ...snapshot([
+    it.each(['legacy alias', 'qualified ref'] as const)('shows only the shared windows of the active model family for a %s', (identity) => {
+        const { serviceId: _serviceId, profileId: _profileId, ...quota } = snapshot([
             meter({ meterId: 'gemini-weekly', providerLimitId: 'gemini-weekly', modelFamilies: ['gemini'], utilizationPct: 10, label: 'Gemini Models · Weekly' }),
             meter({ meterId: '3p-weekly', providerLimitId: '3p-weekly', modelFamilies: ['3p'], utilizationPct: 70, label: 'Claude and GPT models · Weekly' }),
-        ]), serviceId: 'antigravity' as const };
+        ]);
+        const usage = identity === 'legacy alias'
+            ? { ...quota, serviceId: 'antigravity', profileId: 'work' }
+            : QualifiedConnectedAccountQuotaSnapshotV4Schema.parse({ ...quota,
+                ref: { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'work' },
+            });
         const params = { snapshot: usage, windowMode: 'most_constrained' as const, activeModelId: 'claude-opus-5-5', nowMs: 2000, formatter };
         const rowsFor = (activeModelId: string | null) => computeConnectedServiceQuotaGaugeViewModel({ ...params, activeModelId })
             ?.allMeterRows.map(row => row.meterId);
