@@ -9,11 +9,12 @@ import {
   type AccountScopedContentCryptoMaterial,
   type AccountScopedWritePolicy,
 } from './accountScopedCipher.js';
-import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from './accountScopedCipherEnvelope.js';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX, ACCOUNT_SCOPED_RAW_KV_KIND_BYTE, readAccountScopedCiphertextKindByte } from './accountScopedCipherEnvelope.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { parseSerializedJsonValue } from './serializedJsonValue.js';
 import { serializeSessionDataKeyValue, type SessionDataKeyOpenResult } from './sessionDataKeyBundleV0.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
+import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 
 /** Platform adapters implement AES-GCM V0; selection and legacy reads live here. */
 export type AccountKvDataKeyCipher = Readonly<{
@@ -45,6 +46,8 @@ export function createAccountKvCipher(params: Readonly<{
   material: AccountScopedContentCryptoMaterial | null;
   dataKeyCipher: (key: Uint8Array) => AccountKvDataKeyCipher;
   randomBytes?: (length: number) => Uint8Array;
+  /** Read-only recovery material owned by this open; cleared before it returns. */
+  readPredecessorHistory?: () => Promise<RecoverySelectedResealHistory | null>;
 }> & AccountScopedWritePolicy): AccountKvCipher {
   // Plain Accounts do not even construct a key-bearing platform adapter.
   const material = params.mode === 'e2ee' ? params.material : null;
@@ -58,11 +61,39 @@ export function createAccountKvCipher(params: Readonly<{
     return aes ??= params.dataKeyCipher(resolveAccountContentSecretKey(material));
   }
   const readV2Key = () => v2Key ??= resolveAccountScopedCipherKeyV2(material!, 'raw_kv');
-  function openV2(ciphertext: string): Readonly<{ value: unknown }> {
+  async function openWithHistory(
+    open: (history: RecoverySelectedResealHistory) => Promise<Readonly<{ value: unknown }> | null> | Readonly<{ value: unknown }> | null,
+  ): Promise<Readonly<{ value: unknown }>> {
+    const history = await params.readPredecessorHistory?.();
+    if (history) {
+      try {
+        const opened = await open(history);
+        if (opened) return opened;
+      } finally {
+        history.legacyContentKey.fill(0);
+        history.legacySecretboxKey?.fill(0);
+        for (const root of history.predecessorContentRoots) root.fill(0);
+      }
+    }
+    throw new AccountKvCipherError('account_kv_content_unreadable');
+  }
+  async function openV2(ciphertext: string): Promise<Readonly<{ value: unknown }>> {
     if (!material) throw new AccountKvCipherError('account_stored_json_mode_mismatch');
     const opened = openAccountScopedJsonFrameV2('raw_kv', ciphertext, readV2Key);
-    if (!opened) throw new AccountKvCipherError('account_kv_content_unreadable');
-    return opened;
+    if (opened) return opened;
+    if (readAccountScopedCiphertextKindByte(ciphertext, 'canonical') !== ACCOUNT_SCOPED_RAW_KV_KIND_BYTE) {
+      throw new AccountKvCipherError('account_kv_content_unreadable');
+    }
+    return await openWithHistory(({ predecessorContentRoots }) => {
+      for (const contentRoot of predecessorContentRoots) {
+        const key = resolveAccountScopedCipherKeyV2({ type: 'contentRoot', contentRoot }, 'raw_kv');
+        try {
+          const previous = openAccountScopedJsonFrameV2('raw_kv', ciphertext, () => key);
+          if (previous) return previous;
+        } finally { key.fill(0); }
+      }
+      return null;
+    });
   }
   const switched = usesAccountScopedV2Writes(params);
   async function sealEncrypted(value: unknown): Promise<string> {
@@ -102,19 +133,30 @@ export function createAccountKvCipher(params: Readonly<{
       if (content?.t === 'plain') return { value: content.v };
       const ciphertext = content?.t === 'encrypted' ? content.c : encoded;
       if (ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) return openV2(ciphertext);
-      const opened = await readAes().open(ciphertext);
-      if (opened.status === 'authenticated') return { value: opened.value };
+      if (material && material.type !== 'contentRoot') {
+        const opened = await readAes().open(ciphertext);
+        if (opened.status === 'authenticated') return { value: opened.value };
+      }
       // A legacy nonce may start with zero too. Only authentication decides which
       // cipher opened it; a failed AES attempt never authorizes plaintext fallback.
-      if (material?.type === 'legacy') {
+      const openSecretbox = (secret: Uint8Array) => {
         try {
           const bundle = content?.t === 'encrypted' ? decodeBase64(content.c) : bytes;
           const plaintext = nacl.secretbox.open(bundle.subarray(nacl.secretbox.nonceLength),
-            bundle.subarray(0, nacl.secretbox.nonceLength), material.secret);
+            bundle.subarray(0, nacl.secretbox.nonceLength), secret);
           if (plaintext) return { value: parseSerializedJsonValue(new TextDecoder().decode(plaintext)) };
         } catch { /* Authentication or JSON failure preserves the stored row. */ }
+        return null;
+      };
+      if (material?.type === 'legacy') {
+        const opened = openSecretbox(material.secret);
+        if (opened) return opened;
       }
-      throw new AccountKvCipherError('account_kv_content_unreadable');
+      return await openWithHistory(async history => {
+        const opened = await params.dataKeyCipher(history.legacyContentKey).open(ciphertext);
+        if (opened.status === 'authenticated') return { value: opened.value };
+        return history.legacySecretboxKey ? openSecretbox(history.legacySecretboxKey) : null;
+      });
     },
   };
 }

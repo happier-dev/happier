@@ -4,6 +4,7 @@ import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/clien
 import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { createAccountKvJsonTransport } from './accountKvJsonTransport';
 import { Encryption } from '@/sync/encryption/encryption';
+import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -17,6 +18,7 @@ import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { createSocketAccountEncryptionObservation } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createOperationAccountCurrentnessSource } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
+import { TODO_INDEX_KEY } from '@/sync/domains/todos/todoStoredContent';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import {
     createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -230,6 +232,58 @@ describe('Account KV JSON transport', () => {
                 reason: 'encryption-material-unavailable',
             });
             expect(boundary.kv.read(key)?.version).toBe(0);
+        } finally {
+            encryption.retireAccountMaterial();
+            await boundary.close();
+        }
+    });
+
+    it('opens the preserved Task index after rotation and updates it with the current root', async () => {
+        const previousAccount = await encryptedAccount();
+        const previousSecret = new Uint8Array(32).fill(7);
+        const previousRoot = deriveAccountContentRootV2(previousSecret);
+        const previousCipher = createUiAccountKvCipher('e2ee', {
+            type: 'legacy', secret: previousSecret, contentRoot: previousRoot,
+        }, { accountScopedWriteV2At: 12 });
+        const previousIndex = { undoneOrder: ['task-a'], completedOrder: [] };
+        const nextIndex = { undoneOrder: ['task-a', 'task-b'], completedOrder: [] };
+        const beforeRotation = await previousCipher.seal(previousIndex);
+
+        const secret = new Uint8Array(32).fill(17);
+        const locator = new Uint8Array(32).fill(29);
+        const currentRoot = deriveAccountContentRootV2(secret);
+        const seed = deriveAccountXWingSeedV1(currentRoot);
+        const recipient = await createXWingDraft11Recipient(seed);
+        seed.fill(0);
+        recipient.secretKey.fill(0);
+        const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey);
+        const rotatedCredentials = {
+            token: credentials.token,
+            secret: encodeBase64(secret, 'base64url'),
+            recoveryLocator: encodeBase64(locator, 'base64url'),
+        };
+        const fact = { ...previousAccount.currentness, signingKeyFingerprint, rotatedContentKeyFingerprint, accountScopedWriteV2At: 12 };
+        const encryption = await createEncryptionFromAuthCredentials(rotatedCredentials, {
+            signingKeyFingerprint, contentKeyFingerprint: rotatedContentKeyFingerprint,
+            readHistory: {
+                readContent: async () => ({ legacyContentKey: new Uint8Array(32), predecessorContentRoots: [previousRoot.slice()] }),
+                readSelected: async () => ({ legacyContentKey: new Uint8Array(32), predecessorContentRoots: [previousRoot.slice()] }),
+            },
+        });
+        const boundary = await observedKvBoundary(rotatedCredentials, fact);
+        try {
+            await boundary.seed(TODO_INDEX_KEY, beforeRotation);
+            const transport = createAccountKvJsonTransport({ key: TODO_INDEX_KEY, credentials: rotatedCredentials,
+                request: boundary.request, encryption, shouldContinue: () => true });
+            await expect(transport.read()).resolves.toEqual({ value: previousIndex, version: 0 });
+            expect(boundary.kv.read(TODO_INDEX_KEY)?.value).toBe(beforeRotation);
+            await expect(transport.compareAndSet(nextIndex, 0)).resolves.toEqual({ success: true, version: 1 });
+            const afterRotation = boundary.kv.read(TODO_INDEX_KEY)?.value;
+            if (!afterRotation) throw new Error('Expected the committed Task index');
+            await expect(previousCipher.open(afterRotation)).rejects.toMatchObject({ code: 'account_kv_content_unreadable' });
+            const currentCipher = createUiAccountKvCipher('e2ee', { type: 'contentRoot', contentRoot: currentRoot });
+            await expect(currentCipher.open(afterRotation)).resolves.toEqual({ value: nextIndex });
         } finally {
             encryption.retireAccountMaterial();
             await boundary.close();

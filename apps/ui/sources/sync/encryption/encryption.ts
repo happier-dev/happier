@@ -1167,17 +1167,23 @@ export class Encryption {
         return this.isAccountMaterialCurrent() ? root : undefined;
     }
 
-    async readAdmittedAccountResealHistory(fingerprint: string, signal: AbortSignal) {
+    async readAdmittedAccountResealHistory(fingerprint: string, signal?: AbortSignal) {
         const readSelected = this.readRecoveryHistory?.readSelected;
-        if (!readSelected || signal.aborted) return null;
-        const root = await this.borrowAdmittedRotatedContentRoot(fingerprint);
-        if (!root || signal.aborted) return null;
-        const history = await readSelected(root, signal);
-        if (this.isAccountMaterialCurrent() && !signal.aborted) return history;
-        history?.legacyContentKey.fill(0);
-        history?.legacySecretboxKey?.fill(0);
-        for (const predecessor of history?.predecessorContentRoots ?? []) predecessor.fill(0);
-        return null;
+        if (!readSelected) return null;
+        const cancellation = mergeAbortSignals([signal, this.accountMaterialLifetime.signal]);
+        try {
+            if (cancellation.signal.aborted) return null;
+            const root = await this.borrowAdmittedRotatedContentRoot(fingerprint);
+            if (!root || cancellation.signal.aborted) return null;
+            const history = await readSelected(root, cancellation.signal);
+            if (this.isAccountMaterialCurrent() && !cancellation.signal.aborted) return history;
+            history?.legacyContentKey.fill(0);
+            history?.legacySecretboxKey?.fill(0);
+            for (const predecessor of history?.predecessorContentRoots ?? []) predecessor.fill(0);
+            return null;
+        } finally {
+            cancellation.dispose();
+        }
     }
 
     private deriveFromContentRoot<T>(

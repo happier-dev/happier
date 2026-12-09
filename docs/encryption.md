@@ -1368,6 +1368,11 @@ content root. The app and CLI admit rotated custody only when its content root
 matches the Home's current rotated Account fingerprint. Current-only custody can
 open and replace current KV rows using their observed versions.
 
+After a recovery rotation, the 0.3 development app first tries the current
+key. If it cannot authenticate a retained KV row, the app can retry with
+recovery history scoped to the admitted Account and Home. History is
+read-only. A later write uses fresh Home authority and current key material.
+
 Recovery-secret readers accept both released raw secretbox rows and data-key
 rows. Data-key-only readers accept data-key rows and fail closed on historical
 secretbox rows: the derived key cannot recover the recovery secret. Explicit

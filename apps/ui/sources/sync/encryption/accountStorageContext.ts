@@ -8,7 +8,9 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AccountScopedContentCryptoMaterial, AccountScopedCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
 
+import type { Encryption } from './encryption';
 import {
     AccountStorageCurrentnessUnavailableError,
     classifyAccountStorageReadFailure,
@@ -24,7 +26,7 @@ export {
 export type RawAccountStorageDecryption = Readonly<{
     decryptRaw: (value: string) => Promise<unknown>;
     borrowAdmittedRotatedContentRoot?: (fingerprint: string) => Promise<Uint8Array | undefined>;
-}>;
+}> & Partial<Pick<Encryption, 'readAdmittedAccountResealHistory'>>;
 export type RawAccountStorageEncryption = RawAccountStorageDecryption & Readonly<{
     encryptRaw: (value: unknown) => Promise<string>;
 }>;
@@ -32,7 +34,7 @@ export type AccountStorageContext = Readonly<{
     mode: 'plain' | 'e2ee';
     encryption: RawAccountStorageDecryption | null;
     rotatedAccountMaterial?: AccountScopedContentCryptoMaterial;
-}> & AccountScopedWritePolicy;
+}> & AccountScopedWritePolicy & Pick<Parameters<typeof createAccountKvCipher>[0], 'readPredecessorHistory'>;
 
 type AccountStorageReadOptions = Readonly<{
     encryption?: AccountStorageContext['encryption'];
@@ -113,7 +115,9 @@ export async function resolveAccountStorageContext(
             const predecessor = resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness: currentness,
                 serverId: cacheServerId })?.material;
             return { mode: 'e2ee', encryption, ...writePolicy,
-                rotatedAccountMaterial: predecessor ? { ...predecessor, contentRoot } : { type: 'contentRoot', contentRoot } };
+                rotatedAccountMaterial: predecessor ? { ...predecessor, contentRoot } : { type: 'contentRoot', contentRoot },
+                readPredecessorHistory: async () => await encryption.readAdmittedAccountResealHistory?.(rotatedFingerprint, options.signal) ?? null,
+            };
         }
         requireAccountStorageMaterial(credentials, currentness, cacheServerId ?? undefined);
         return { mode: 'e2ee', encryption, ...writePolicy };

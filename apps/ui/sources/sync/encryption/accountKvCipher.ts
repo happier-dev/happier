@@ -9,9 +9,9 @@ import { AES256Encryption } from './encryptor';
 export function createUiAccountKvCipher(
     mode: 'plain' | 'e2ee',
     material: AccountScopedContentCryptoMaterial | null,
-    writePolicy?: AccountScopedWritePolicy,
+    options?: AccountScopedWritePolicy & Pick<Parameters<typeof createAccountKvCipher>[0], 'readPredecessorHistory'>,
 ) {
-    return createAccountKvCipher({ mode, material, ...writePolicy, randomBytes: getRandomBytes, dataKeyCipher: key => {
+    return createAccountKvCipher({ mode, material, ...options, randomBytes: getRandomBytes, dataKeyCipher: key => {
         const aes = new AES256Encryption(key);
         return {
             seal: async value => encodeBase64(await aes.encryptBytes(new TextEncoder().encode(serializeSessionDataKeyValue(value))), 'base64'),
