@@ -33,7 +33,8 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
         ed25519SecretKey: Uint8Array;
     }>;
     pairedAccount: SessionRefreshPairedAccountV1;
-    accountRecipientProof: unknown;
+    /** Read over the paired installation's authenticated Home transport; revoked installations return null. */
+    readCurrentAccountRecipientProof(): Promise<unknown>;
     /** Provider boundary: returns replacement credential values, or null when the provider refuses. */
     refreshProvider(values: Readonly<Record<string, string>>): Promise<Readonly<Record<string, string>> | null>;
     /** Home boundary: the Session grant route's `refresh` operation. */
@@ -45,8 +46,9 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
     if (current?.kind !== 'connectedService') return null;
     const { sealedContent: _previous, ...subject } = input.grant;
     const signer = { subject, binding: input.installation.binding, installationEd25519SecretKey: input.installation.ed25519SecretKey };
+    const accountRecipientProof = await input.readCurrentAccountRecipientProof();
     const accountXWingPublicKey = await resolveMachineSessionRefreshRecipientV1({
-        ...signer, pairedAccount: input.pairedAccount, accountRecipientProof: input.accountRecipientProof,
+        ...signer, pairedAccount: input.pairedAccount, accountRecipientProof,
     });
     if (!accountXWingPublicKey) return null;
     const values = await input.refreshProvider(current.payload.values);

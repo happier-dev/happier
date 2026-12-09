@@ -4366,8 +4366,12 @@ A Restricted Machine uses the pin to verify the Account's X-Wing recipient proof
 refreshing a connected service. The write-back signs the Home, Account, Session grant
 subject, recipient fingerprint, and sealed payload with the installation's Ed25519 key.
 The Account importer verifies the signature through the Account-signed installation
-binding before opening the payload or writing the refreshed credential. Refresh import
-activation is pending.
+binding before opening the payload or writing the refreshed credential. The staged
+refresh owner requires a fresh proof read using the paired installation before it
+contacts the provider. The Home must refuse revoked installations. Restricted Machines
+must re-pair after recovery rotation. A Home colluding with a holder of the retired
+Account root can still present the old proof to a Machine that has not re-paired;
+the current Account importer refuses that generation. Refresh import activation is pending.
 
 Restricted terminal provisioning has a terminal-v3 `HPM4` frame with plaintext tag
 `3` and the 32-byte SHA-256 digest of the current Account PQ binding signing input.

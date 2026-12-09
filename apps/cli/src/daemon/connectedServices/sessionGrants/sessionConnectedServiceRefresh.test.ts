@@ -87,7 +87,7 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
 
         const refreshed = await refreshSessionConnectedServiceGrant({
             grant: row.grant, sessionId: 'session-a',
-            installation, pairedAccount, accountRecipientProof,
+            installation, pairedAccount, readCurrentAccountRecipientProof: async () => accountRecipientProof,
             refreshProvider: values => provider.refresh(values),
             writeBack: async ({ grant, accountRefreshEnvelope }) => { row = { grant, accountRefreshEnvelope }; },
         });
@@ -135,14 +135,16 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
             content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
                 payload: { v: 1, values: { access_token: 'access-1', refresh_token: 'refresh-1' } } } });
         let wrote = false;
-        const input = { grant, sessionId: 'session-a', installation, pairedAccount, accountRecipientProof,
+        const input = { grant, sessionId: 'session-a', installation, pairedAccount, readCurrentAccountRecipientProof: async () => accountRecipientProof,
             refreshProvider: provider.refresh, writeBack: async () => { wrote = true; } };
         expect(await refreshSessionConnectedServiceGrant({ ...input, sessionId: 'session-b' })).toBeNull();
         expect(await refreshSessionConnectedServiceGrant({ ...input,
             installation: { ...installation, ed25519SecretKey: deriveEd25519KeyPair(randomBytes(32)).secretKey } })).toBeNull();
         const substituted = await recipientKeys();
-        expect(await refreshSessionConnectedServiceGrant({ ...input, accountRecipientProof: { ...accountRecipientProof,
-            binding: { ...accountRecipientProof.binding, xWingDraft11Pk: encodeCanonicalBase64Url(substituted.publicKey) } } })).toBeNull();
+        expect(await refreshSessionConnectedServiceGrant({ ...input, readCurrentAccountRecipientProof: async () => ({ ...accountRecipientProof,
+            binding: { ...accountRecipientProof.binding, xWingDraft11Pk: encodeCanonicalBase64Url(substituted.publicKey) } }) })).toBeNull();
+        const revoked = { ...input, readCurrentAccountRecipientProof: async () => null };
+        expect(await refreshSessionConnectedServiceGrant(revoked)).toBeNull();
         expect(wrote).toBe(false);
         expect(provider.live.has('refresh-1')).toBe(true);
     });
