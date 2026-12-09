@@ -363,6 +363,37 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] } })).toBe(1);
     });
 
+    it("places an expired higher personal plan in the lower paid Team tier", async () => {
+        const now = new Date();
+        const table = resolveLimitTable({
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 30, plans: [LITE, PRO],
+                teams: { freeSeats: 0, limitsFromPlanId: "lite", seatPrices: [] },
+                supporter: null,
+            }),
+        });
+        if (!table.ok) throw new Error(table.error);
+        const account = await db.account.create({
+            data: { publicKey: randomUUID(), plan: "pro", planSource: "polar", planEndsAt: now },
+        });
+        const team = await db.team.create({ data: { name: randomUUID(), paidSeats: 1 } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member", status: "active" } });
+        const count = (tier: string) => db.account.count({ where: { id: account.id, ...accountTierWhere(tier, table, now) } });
+        const assertSelection = async (tier: string, teamId: string | null) => {
+            const entitlement = await inTx(tx => readAccountPlanEntitlementInTx(tx, account.id, table, now));
+            expect(entitlement?.resolved.plan?.id).toBe(tier);
+            expect(entitlement?.team?.id ?? null).toBe(teamId);
+            expect(await count("lite")).toBe(tier === "lite" ? 1 : 0);
+            expect(await count("pro")).toBe(tier === "pro" ? 1 : 0);
+        };
+        await assertSelection("lite", team.id);
+        await db.account.update({ where: { id: account.id }, data: { planEndsAt: null } });
+        await assertSelection("pro", null);
+        await db.account.update({ where: { id: account.id }, data: { planEndsAt: now } });
+        await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: account.id } }, data: { role: "guest" } });
+        await assertSelection("pro", null);
+    });
+
     it("pages grant owners and grace from one bounded entitlement SELECT", async () => {
         const now = new Date("2026-12-06T12:00:00.000Z");
         const prefix = `quota-page-${randomUUID()}`;

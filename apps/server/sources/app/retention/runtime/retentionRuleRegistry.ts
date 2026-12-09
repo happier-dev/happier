@@ -75,10 +75,15 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
     sessionSidechainMessages: (table?: LimitTable): RetentionRule => retainByAccountTier('sessionSidechainMessages', 'subagentRetentionDays', table, policy => {
         const domain = resolveEffectiveRetentionDomains(policy).sessionSidechainMessages;
         return domain.mode === 'delete_older_than' ? domain.days : null;
-    }, ({ days, key, sessionWhere }) => {
+    }, ({ days, key, sessionRetentionDays, sessionWhere }) => {
         let dryRunCursor: SidechainRetentionCursor | null | undefined;
         return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, maxCandidatesPerRulePerRun, shouldContinue, now }) => {
             const preview = dryRun || (table !== undefined && !isSessionRetentionEnforcing(policy, now));
+            const cloudEnforcing = !preview && table?.ok === true && table.cloudCatalog;
+            const notice = cloudEnforcing && sessionRetentionDays != null
+                ? resolveSessionRetentionNoticeIdentity(policy, sessionRetentionDays)
+                : null;
+            if (cloudEnforcing && !notice) return { id: 'sessionSidechainMessages', deleted: 0, hasMore: false };
             const cutoff = new Date(now.getTime() - days * 86_400_000);
             const result = await runSessionSidechainMessageRetentionRule({
                 cutoff,
@@ -88,6 +93,7 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
                 maxCandidatesPerRulePerRun,
                 shouldContinue,
                 sessionWhere,
+                ...(notice ? { notice: { identity: notice, now } } : {}),
                 ...(key === 'legacy' ? {} : { tierKey: key }),
                 ...(preview ? { startCursor: dryRunCursor ?? null, persistCursor: false } : null),
             });

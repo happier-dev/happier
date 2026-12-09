@@ -9,6 +9,7 @@ import { type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import { isCloudPlansCatalog } from "@/app/plans/plansConfig";
+import { endTeamPlanForMembersInTx } from "@/app/plans/accountPlanEntitlement";
 import {
     readHomeGovernanceAccountInTx,
     resolveHomeGovernanceAuthority,
@@ -22,6 +23,7 @@ import { AccountStatus } from "@/storage/enums.generated";
 
 import { revokeActiveTeamInvitationsForTeamInTx } from "./invitations/invitationLifecycle";
 import { admitTeamMemberInTx } from "./memberships/membershipService";
+import { SEATED_TEAM_ROLE_WHERE } from "./memberships/effectiveMembership";
 import { TEAM_PROJECTION_SELECT, projectTeamSummaryV1, type TeamRecord } from "./projections";
 import { readTeamSummaryCountsInTx } from "./teamSummaryCounts";
 import { publishTeamChangedInTx, readTeamCreationPublicationAudienceInTx } from "./teamChanges";
@@ -386,6 +388,13 @@ export async function archiveTeamInTx(tx: Tx, input: ArchiveTeamInput): Promise<
 
     const now = await readTransactionDatabaseTime(tx);
     return withTeamSessionAccessEffectsInTx(tx, { teamId: input.teamId }, async () => {
+        if (viewer.team.paidSeats > 0) {
+            const seated = await tx.teamMembership.findMany({
+                where: { teamId: input.teamId, status: "active", ...SEATED_TEAM_ROLE_WHERE },
+                select: { accountId: true },
+            });
+            await endTeamPlanForMembersInTx(tx, seated.map(member => member.accountId), input.teamId);
+        }
         await enqueueEndingTeamBillingInTx(tx, viewer.team, input.env ?? process.env);
         const archived = await tx.team.update({
             where: { id: input.teamId },

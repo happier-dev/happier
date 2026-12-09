@@ -15,6 +15,8 @@ import {
     updateTeamInTx,
 } from "./lifecycle";
 import { setTeamPolicyInTx } from "./policy";
+import { resolveLimitTable } from "@/app/plans/accountLimits";
+import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
 
 describe("Team lifecycle (SQLite integration)", () => {
     let harness: LightSqliteHarness;
@@ -269,6 +271,38 @@ describe("Team lifecycle (SQLite integration)", () => {
             if (!created.ok) throw new Error("fixture Team creation failed");
             return { owner, teamId: created.team.id };
         }
+
+        it("preserves paid Team grace for seated members when the Team is archived", async () => {
+            vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+            vi.stubEnv("POLAR_ACCESS_TOKEN", undefined);
+            try {
+                const { owner, teamId } = await ownedTeam();
+                const [personal, guest] = await Promise.all([account(), account()]);
+                await db.account.update({ where: { id: personal.id }, data: { plan: "lite", planSource: "manual" } });
+                await db.team.update({ where: { id: teamId }, data: { paidSeats: 2 } });
+                await db.teamMembership.createMany({ data: [
+                    { teamId, accountId: personal.id, role: "member", status: "active" },
+                    { teamId, accountId: guest.id, role: "guest", status: "active" },
+                ] });
+                const table = resolveLimitTable(process.env);
+                if (!table.ok || !table.teamPlan) throw new Error("paid Team fixture unavailable");
+                const read = (accountId: string) => inTx(tx => readAccountPlanEntitlementInTx(tx, accountId, table, new Date()));
+                expect((await read(owner.id))?.team?.id).toBe(teamId);
+                expect((await read(personal.id))?.team?.id).toBe(teamId);
+
+                const archived = await inTx(tx => archiveTeamInTx(tx, { actorAccountId: owner.id, teamId }));
+                expect(archived.ok).toBe(true);
+                expect(await read(owner.id)).toMatchObject({
+                    team: null,
+                    account: { plan: table.teamPlan.id, planSource: "team", planEndsAt: expect.any(Date), planRenews: false },
+                    resolved: { plan: { id: table.teamPlan.id }, graceEndsAt: expect.any(Date) },
+                });
+                expect(await read(personal.id)).toMatchObject({ team: null, account: { plan: "lite", planSource: "manual" } });
+                expect(await read(guest.id)).toMatchObject({ team: null, account: { plan: null } });
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        });
 
         it("publishes one metadata change and leaves equivalent repeated saves quiet", async () => {
             const { owner, teamId } = await ownedTeam();

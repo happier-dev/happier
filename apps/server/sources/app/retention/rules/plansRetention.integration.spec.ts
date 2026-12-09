@@ -78,6 +78,35 @@ describe('plan retention through the production sweep', () => {
         expect(await readExpiry(kept!.id)).toEqual({ toolOutputExpiredAfterDays: null });
     });
 
+    it('prunes Cloud Free sidechains only after each Account notice window', async () => {
+        const cloudEnv = { ...env, HAPPIER_PLANS__CONFIG: 'cloud' };
+        const policy = readRetentionPolicyFromEnv(cloudEnv);
+        const rows = [];
+        for (const noticeAge of [null, 29, 30]) {
+            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const session = await db.session.create({ data: {
+                accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+            } });
+            const message = await db.sessionMessage.create({ data: {
+                sessionId: session.id, seq: 1, sidechainId: 'notice-fixture', content, createdAt: daysAgo(10),
+            } });
+            if (noticeAge !== null) await recordDeliveredSessionRetentionNotice({
+                mode: 'remove_cloud_copy', startsAt: policy.startsAt!, noticeDays: 30, retentionDays: 60,
+            }, account.id, daysAgo(noticeAge));
+            rows.push(message.id);
+        }
+        const remaining = () => db.sessionMessage.findMany({ where: { id: { in: rows } }, select: { id: true } });
+        const sweep = (at: Date) => runRetentionSweep({ policy, env: cloudEnv, now: at });
+
+        await sweep(daysAgo(2));
+        expect(await remaining()).toHaveLength(3);
+        await sweep(now);
+        expect((await remaining()).map(row => row.id).sort()).toEqual(rows.slice(0, 2).sort());
+        await sweep(daysAgo(-1));
+        expect(await remaining()).toEqual([{ id: rows[0] }]);
+        await db.sessionMessage.delete({ where: { id: rows[0] } });
+    });
+
     it('keeps pinned main history, prunes its sidechain and expires each tier independently', async () => {
         const team = await db.team.create({ data: { name: randomUUID(), paidSeats: 2 } });
         const rows = [];

@@ -1161,26 +1161,35 @@ export function accountTierWhere(tier: string | null, table: ResolvedLimitTable,
         ...base,
         ...(paidMembership ? { teamMemberships: { none: paidMembership } } : {}),
     };
-    const livePersonalWhere = (planIds: string | readonly string[]): Prisma.AccountWhereInput => ({
-        plan: typeof planIds === 'string' ? planIds : { in: [...planIds] },
+    const activePersonal: Prisma.AccountWhereInput[] = [
+        { planEndsAt: null },
+        { planEndsAt: { gt: now } },
+    ];
+    const personal: Prisma.AccountWhereInput = {
+        plan: tier,
         OR: [
-            { planEndsAt: null },
-            { planEndsAt: { gt: now } },
+            ...activePersonal,
             { planEndsAt: { gt: graceCutoff }, OR: [{ planSource: null }, { planSource: { notIn: [...SANDBOX_PLAN_SOURCES] } }] },
         ],
-    });
-    const personal = livePersonalWhere(tier);
+    };
     if (!paidMembership) return personal;
+    const withoutPaidMembership: Prisma.AccountWhereInput = { teamMemberships: { none: paidMembership } };
     const tierRank = table.planOrder.indexOf(tier);
     if (tier === inheritedPlanId) {
-        const lowerPlans = table.planOrder.slice(0, inheritedRank);
-        const lowerOrBase: Prisma.AccountWhereInput = lowerPlans.length > 0
-            ? { OR: [base, livePersonalWhere(lowerPlans)] }
-            : base;
-        return { OR: [personal, { AND: [lowerOrBase, { teamMemberships: { some: paidMembership } }] }] };
+        return { OR: [personal, {
+            teamMemberships: { some: paidMembership },
+            OR: [
+                { plan: null },
+                { plan: { in: table.planOrder.slice(0, inheritedRank) } },
+                { plan: { in: table.planOrder.slice(inheritedRank) }, planEndsAt: { lte: now } },
+            ],
+        }] };
     }
     if (tierRank >= 0 && tierRank < inheritedRank) {
-        return { AND: [personal, { teamMemberships: { none: paidMembership } }] };
+        return { ...personal, ...withoutPaidMembership };
+    }
+    if (tierRank > inheritedRank) {
+        return { AND: [personal, { OR: [...activePersonal, withoutPaidMembership] }] };
     }
     return personal;
 }

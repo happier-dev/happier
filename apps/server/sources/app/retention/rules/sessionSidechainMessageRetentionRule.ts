@@ -6,6 +6,7 @@ import { createRecoverableExternalSessionHistoricalImportMessageWhere } from '@/
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { notifySessionTranscriptMutationAfterCommit } from '@/app/session/sessionTranscriptMutationObserver';
+import { readElapsedSessionRetentionNoticeAccounts, type SessionRetentionNoticeIdentity } from '@/app/retention/sessionRetentionNoticeDelivery';
 
 const SIDECHAIN_RETENTION_CURSOR_KEY = 'server.retention.session-sidechain-messages.cursor.v1';
 
@@ -100,13 +101,12 @@ async function findFirstSidechainAfter(cursor: SidechainRetentionCursor | null, 
     return { sessionId: firstSidechain.sessionId, sidechainId: firstSidechain.sidechainId };
 }
 
-async function readLatestSidechainCreatedAt(cursor: SidechainRetentionCursor): Promise<Date | null> {
-    const latest = await db.sessionMessage.findFirst({
+async function readLatestSidechainMessage(cursor: SidechainRetentionCursor, includeAccount = false) {
+    return db.sessionMessage.findFirst({
         where: cursor,
         orderBy: { seq: 'desc' },
-        select: { createdAt: true },
+        select: { createdAt: true, session: includeAccount ? { select: { accountId: true } } : false },
     });
-    return latest?.createdAt ?? null;
 }
 
 async function countDryRunRows(params: {
@@ -254,8 +254,8 @@ async function sidechainStillExpired(params: {
     cursor: SidechainRetentionCursor;
     cutoff: Date;
 }): Promise<boolean> {
-    const latestCreatedAt = await readLatestSidechainCreatedAt(params.cursor);
-    return latestCreatedAt !== null && latestCreatedAt < params.cutoff;
+    const latest = await readLatestSidechainMessage(params.cursor);
+    return latest !== null && latest.createdAt < params.cutoff;
 }
 
 export async function runSessionSidechainMessageRetentionRule(params: {
@@ -269,6 +269,7 @@ export async function runSessionSidechainMessageRetentionRule(params: {
     persistCursor?: boolean;
     sessionWhere?: Prisma.SessionWhereInput;
     tierKey?: string;
+    notice?: Readonly<{ identity: SessionRetentionNoticeIdentity; now: Date }>;
 }): Promise<{
     deleted: number;
     candidatesExamined: number;
@@ -287,6 +288,7 @@ export async function runSessionSidechainMessageRetentionRule(params: {
     let deleted = 0;
     let scanned = 0;
     let yielded = false;
+    let sessionNotice: { sessionId: string; elapsed: boolean } | undefined;
 
     let reachedEnd = false;
     while (scanned < maxCandidates && deleted < maxDeletes) {
@@ -303,10 +305,25 @@ export async function runSessionSidechainMessageRetentionRule(params: {
         scanCursor = candidate;
         scanned += 1;
 
-        const latestCreatedAt = await readLatestSidechainCreatedAt(candidate);
-        if (latestCreatedAt === null || latestCreatedAt >= params.cutoff) {
+        if (sessionNotice?.sessionId === candidate.sessionId && !sessionNotice.elapsed) {
             lastCompletedCursor = candidate;
             continue;
+        }
+
+        const checkNotice = params.notice !== undefined && sessionNotice?.sessionId !== candidate.sessionId;
+        const latest = await readLatestSidechainMessage(candidate, checkNotice);
+        if (latest === null || latest.createdAt >= params.cutoff) {
+            lastCompletedCursor = candidate;
+            continue;
+        }
+        if (checkNotice && params.notice) {
+            const { accountId } = latest.session;
+            const elapsed = await readElapsedSessionRetentionNoticeAccounts(params.notice.identity, [accountId], params.notice.now);
+            sessionNotice = { sessionId: candidate.sessionId, elapsed: elapsed.has(accountId) };
+            if (!sessionNotice.elapsed) {
+                lastCompletedCursor = candidate;
+                continue;
+            }
         }
 
         if (params.dryRun) {
