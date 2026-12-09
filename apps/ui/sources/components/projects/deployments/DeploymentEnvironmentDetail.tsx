@@ -344,6 +344,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const ownSourceRead = useProjectSource(props.sourceRead ? null : props.lifetime ?? null,
       detail?.environment.projectSourceId ?? null);
     const projectSource = props.sourceRead ?? ownSourceRead;
+    const sourceRepository = projectSource.source?.source.repository;
     // "Point at another service" offers this Environment's declared exports (L-C variables/refpick).
     const serviceExports = detail?.content?.ownServer?.serviceExports;
     const detailEnvironmentId = detail?.environment.id ?? null;
@@ -1808,8 +1809,10 @@ export const DeploymentEnvironmentDetail = React.memo(
                     targetLinkId: detail.environment.runtimeTargetLinkId,
                     project: { machineId: controllerMachineId, directory: '~' },
                     protection: detail.environment.protection,
-                    ...(projectSource.source?.source.repository?.provider.kind === 'github'
-                      ? { repository: projectSource.source.source.repository.repository.nameWithOwner } : {}),
+                    ...(sourceRepository?.provider.kind === 'github' || sourceRepository?.provider.kind === 'gitlab'
+                      ? { repository: sourceRepository.repository.nameWithOwner } : {}),
+                    ...(sourceRepository?.provider.kind === 'gitlab'
+                      ? { provider: { kind: 'gitlab', baseUrl: sourceRepository.provider.baseUrl } } : {}),
                   } : undefined} />
                 </View>
               ) : null}

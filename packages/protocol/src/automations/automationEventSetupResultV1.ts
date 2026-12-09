@@ -16,6 +16,9 @@ import { embedProtocolJsonSchema } from '../plugins/actions/protocolComposableSc
 /** Managed repository subscriptions are derived from the saved Event identity. */
 export const GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 = 'automation/repository-pushed-v1';
 export const GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 = 'automation/pull-request-lifecycle-v1';
+export const GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1 = Object.freeze({
+  pluginId: 'happier.scm.forge.gitlab', localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1,
+});
 
 export function readManagedGithubRepositoryEventV1(eventRef: Readonly<{ pluginId: string; localId: string }>): 'push' | 'pull_request' | null {
   if (eventRef.pluginId !== GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) return null;
@@ -27,7 +30,7 @@ export function readManagedGithubRepositoryEventV1(eventRef: Readonly<{ pluginId
 /** Repository push events admitted by the deploy Workflow, for both custody and execution. */
 export function isDeploymentRepositoryPushEventV1(eventRef: Readonly<{ pluginId: string; localId: string }>): boolean {
   return eventRef.localId === GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1
-    && (eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId || eventRef.pluginId === 'happier.scm.forge.gitlab');
+    && (eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId || eventRef.pluginId === GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1.pluginId);
 }
 
 /** A configured HTTPS ingress is a candidate. GitHub delivery establishes readiness. */

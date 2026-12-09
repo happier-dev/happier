@@ -212,6 +212,12 @@ export const GITLAB_PLUGIN = definePlugin({
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe',
       inputSchema: GitlabEventSetupInputSchema.jsonSchema,
       resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, GitlabEventSourceConfigSchema.jsonSchema),
+      inputHints: { fields: [
+        { path: 'credentialRef', title: 'GitLab account', widget: 'select', required: true,
+          requireExplicitSelection: true, connectedAccountOptions: true },
+        { path: 'baseUrl', title: 'GitLab URL', widget: 'url', required: true },
+        { path: 'repository', title: 'Repository', widget: 'text', required: true },
+      ] },
       hostAccess: [GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID, GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE],
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE }],
       run: setupGitlabRepositoryEvent,

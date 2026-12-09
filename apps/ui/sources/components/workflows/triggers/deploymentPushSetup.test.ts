@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -70,6 +71,37 @@ describe('Environment push setup', () => {
         allowedObservationTransports: ['checkpointedPull'],
       });
     });
+  it('uses the self-managed GitLab source and preserves its durable delivery on save', () => {
+    const sourceConfig = {
+      ...config, protection: 'nonProduction' as const, repository: 'group/nested/widgets',
+      provider: { kind: 'gitlab' as const, baseUrl: 'https://git.example.test/code' },
+    };
+    const seed = buildDeploymentPushEventSeed(sourceConfig);
+    expect(seed).toMatchObject({
+      eventRef: GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1,
+      setupInput: { baseUrl: 'https://git.example.test/code', repository: 'group/nested/widgets' },
+      requesterConnectedAccountService: GITLAB_CONNECTED_ACCOUNT_SERVICE,
+      allowedObservationTransports: ['durablePush'],
+    });
+
+    const sourceInstanceId = 'gitlab:source:123';
+    const gitlabTrigger = { ...trigger, eventRef: seed.eventRef, sourceInstanceId,
+      observationTransport: {
+        kind: 'durablePush' as const,
+        webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+        endpointMaterializationRef: {
+          machineId: config.project.machineId, materializationId: 'gitlab', pluginId: seed.eventRef.pluginId,
+        },
+        webhookRoutingSourceInstanceId: sourceInstanceId,
+        setup: { kind: 'accountEndpointV1' as const, credential: 'serverGenerated' as const },
+      } };
+    const request = WorkflowTriggerAddRequestV1Schema.parse(buildDeploymentPushRequest(sourceConfig, gitlabTrigger));
+    expect(request).toMatchObject({ deploymentEnvironment: config.environment,
+      trigger: { eventRef: seed.eventRef, observationTransport: gitlabTrigger.observationTransport } });
+    expect(request).not.toHaveProperty('managedGithubRepositoryId');
+    expect(request.inputs).not.toHaveProperty('sha');
+    expect(request.inputs).not.toHaveProperty('requestKey');
+  });
 });
 
 const managedPushSource = {

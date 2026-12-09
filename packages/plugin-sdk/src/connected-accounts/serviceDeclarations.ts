@@ -36,3 +36,4 @@ export const OPENAI_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happi
 export const OPENAI_SELECTED_API_KEY_ENV = 'HAPPIER_CONNECTED_OPENAI_API_KEY';
 
 export const GITHUB_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happier.scm.forge.github', localId: 'github-account' } as const);
+export const GITLAB_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happier.scm.forge.gitlab', localId: 'gitlab-account' } as const);

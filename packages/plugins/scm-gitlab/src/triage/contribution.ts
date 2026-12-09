@@ -18,6 +18,7 @@ import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
 
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { ActionConfirmationInputField, PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
+import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   TriageSourceDescriptorV1Schema,
   TriageSourcesContributionProtocolV1,
@@ -74,7 +75,7 @@ import {
 import type { GitlabKindId } from './types.js';
 
 /** The Connected Account descriptor this source authorizes against. */
-export const GITLAB_CONNECTED_ACCOUNT_ID = 'gitlab-account';
+export const GITLAB_CONNECTED_ACCOUNT_ID = GITLAB_CONNECTED_ACCOUNT_SERVICE.localId;
 /** The declared host-access purpose used to list and materialize that account. */
 export const GITLAB_CONNECTED_ACCOUNT_PURPOSE = 'gitlab-connected-account';
 /** Public GitLab.com stays public-only; configured self-hosted origins may be private. */
@@ -165,7 +166,7 @@ export const GITLAB_TRIAGE_DETAIL_RENDERER_ID = 'gitlab-detail';
 export const GITLAB_TRIAGE_DETAIL_ARTIFACT_ID = 'gitlab-detail-native';
 
 /** This plugin's own id, named once so the mounted surface and the manifest agree. */
-export const GITLAB_PLUGIN_ID = 'happier.scm.forge.gitlab';
+export const GITLAB_PLUGIN_ID = GITLAB_CONNECTED_ACCOUNT_SERVICE.pluginId;
 
 /**
  * The source-owned Settings page a person uses to put GitLab into PRs & Issues,

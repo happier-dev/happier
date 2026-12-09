@@ -59,7 +59,12 @@ describe('GitLab plugin manifest', () => {
       expect.objectContaining({ id: 'automation/pull-request-lifecycle-v1' }),
     ]));
     expect(PLUGIN_MANIFEST.contributes.actions.find(action => action.id === 'gitlab/setup-repository-event'))
-      .toMatchObject({ surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe' });
+      .toMatchObject({ surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe', inputHints: { fields: expect.arrayContaining([
+        expect.objectContaining({ path: 'credentialRef', widget: 'select', connectedAccountOptions: true,
+          required: true, requireExplicitSelection: true }),
+        expect.objectContaining({ path: 'baseUrl', required: true }),
+        expect.objectContaining({ path: 'repository', required: true }),
+      ]) } });
   });
   it.each([GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace, GITLAB_TRIAGE_ACTION_IDS.verifyReviewWorkspace])(
     'keeps workspace source %s observable until its typed result settles', id => {

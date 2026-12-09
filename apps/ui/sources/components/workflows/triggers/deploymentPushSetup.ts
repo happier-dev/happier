@@ -1,7 +1,9 @@
 import {
-  GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1, readGithubRepositoryIdFromEventSourceV1,
+  GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1,
+  readGithubRepositoryIdFromEventSourceV1,
 } from '@happier-dev/protocol/automations/event-setup-result';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
+import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AutomationDeploymentTriggerV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AutomationPluginEventDefinitionTrigger, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -16,16 +18,28 @@ export type DeploymentPushSetupConfig = Readonly<{
   targetLinkId: string;
   project: WorkflowProjectTargetV1;
   protection: DeploymentEnvironmentHeaderV1['protection'];
-  /** The Environment's own GitHub repository (owner/name), read from its Source; the setup starts with it filled in. */
+  /** Repository and GitLab instance inputs already known from the Environment's Source. */
   repository?: string;
+  provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }>;
 }>;
 
-/** The GitHub push source, seeded with the Environment's repository and named in deploy terms. */
+/** Use the existing Event setup for the Environment's forge. */
 export function buildDeploymentPushEventSeed(config: DeploymentPushSetupConfig): PluginEventAutomationSetupSeed {
+  const heading = { title: t('workflows.examples.deployOnPush.title'), description: t('projects.deployments.pushSetupDescription') };
+  const setupInput = config.repository ? { repository: config.repository } : {};
+  if (config.provider?.kind === 'gitlab') {
+    return {
+      eventRef: GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1,
+      setupInput: { ...setupInput, baseUrl: config.provider.baseUrl },
+      heading,
+      requesterConnectedAccountService: GITLAB_CONNECTED_ACCOUNT_SERVICE,
+      allowedObservationTransports: ['durablePush'],
+    };
+  }
   return {
     eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
-    setupInput: config.repository ? { repository: config.repository } : {},
-    heading: { title: t('workflows.examples.deployOnPush.title'), description: t('projects.deployments.pushSetupDescription') },
+    setupInput,
+    heading,
     requesterConnectedAccountService: GITHUB_CONNECTED_ACCOUNT_SERVICE,
     allowedObservationTransports: ['checkpointedPull'],
   };

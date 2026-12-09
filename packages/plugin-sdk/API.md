@@ -1766,6 +1766,7 @@
 | `./connected-accounts` | `GEMINI_API_KEY_ENV` | value | any |
 | `./connected-accounts` | `GEMINI_CONNECTED_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `GITHUB_CONNECTED_ACCOUNT_SERVICE` | value | any |
+| `./connected-accounts` | `GITLAB_CONNECTED_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `GROK_CONNECTED_ACCOUNT_SERVICE` | value | any |
 | `./connected-accounts` | `HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV` | value | daemon |
 | `./connected-accounts` | `HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV` | value | daemon |
