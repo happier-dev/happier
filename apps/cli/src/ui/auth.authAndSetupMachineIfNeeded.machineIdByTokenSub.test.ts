@@ -22,6 +22,7 @@ const homeBoundary = vi.hoisted(() => ({
   descriptor: null as import('@happier-dev/protocol').HomeConnectionDescriptorV1 | null,
   response: '',
   approvedToken: '',
+  renewedToken: '',
   requests: [] as Array<{ method: string; path: string; body: unknown }>,
   events: [] as string[],
   activeTunnel: Boolean(false),
@@ -90,6 +91,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     homeBoundary.descriptor = null;
     homeBoundary.response = '';
     homeBoundary.approvedToken = '';
+    homeBoundary.renewedToken = '';
     homeBoundary.requests = [];
     homeBoundary.events = [];
     homeBoundary.activeTunnel = false;
@@ -110,6 +112,8 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     });
     app.get('/v1/features', readFeatures);
     app.get('/v1/features/authenticated', readFeatures);
+    app.post('/v1/auth/refresh/bootstrap', async () => ({ token: homeBoundary.renewedToken,
+      refreshCredential: 'hpr1.interactive-pairing.first' }));
     app.post<{ Body: { id: string; metadata: string; daemonState?: string } }>('/v1/machines', async (request, reply) => {
       if (homeBoundary.descriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh')) {
         expect(homeBoundary.activeTunnel).toBe(true);
@@ -131,7 +135,9 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
       expect(url.origin).toBe(homeBoundary.origin);
-      const response = await app.inject({ method: 'GET', url: `${url.pathname}${url.search}`,
+      const response = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET',
+        url: `${url.pathname}${url.search}`,
+        ...(typeof init?.body === 'string' ? { payload: init.body } : {}),
         headers: Object.fromEntries(new Headers(init?.headers).entries()) });
       return new Response(response.payload, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
     }));
@@ -183,6 +189,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
       homeBoundary.descriptor = { v: 1, homeServerIdentityId: 'srv_paired_home', canonicalServerUrl: homeBoundary.origin,
         revision: 1, endpoints: [{ kind: 'https', url: homeBoundary.origin }] };
       homeBoundary.approvedToken = makeJwtWithSub(approvingAccount, 'new', signInId);
+      homeBoundary.renewedToken = makeJwtWithSub(approvingAccount, 'renewed', signInId);
       homeBoundary.registrationResult = registrationResult;
       const oldToken = makeJwtWithSub('paired-account', 'old', 'old-sign-in');
       const { writeCredentialsTokenOnly, readStoredCredentials } = await import('@/persistence');
@@ -230,7 +237,8 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
         })).toString('base64');
         expect(await completion).toBe(expectedSuccess ? true : commandExit);
         expect(await readMachineRegistration()).toEqual(registration);
-        expect((await readStoredCredentials())?.token).toBe(expectedSuccess ? homeBoundary.approvedToken : oldToken);
+        expect((await readStoredCredentials())?.token).toBe(expectedSuccess ? homeBoundary.renewedToken : oldToken);
+        if (expectedSuccess) expect(await readStoredCredentials()).toMatchObject({ refreshCredential: 'hpr1.interactive-pairing.first' });
         const posts = homeBoundary.requests.filter(request => request.path === '/v1/machines' && request.method === 'POST');
         if (approvingAccount !== 'paired-account' || !signInId) {
           expect(posts).toEqual([]);
@@ -240,8 +248,10 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
           expect(posts[0].body).not.toHaveProperty('rePairSignInId');
           expect(posts[0].body).not.toHaveProperty('replacesMachineId');
           const proof = MachineInstallationProofV1Schema.parse((posts[0].body as { installationProof?: unknown }).installationProof);
+          const installationXWingPublicKey = (posts[0].body as { installationXWingPublicKey?: string }).installationXWingPublicKey;
+          expect(installationXWingPublicKey).toEqual(expect.any(String));
           const payload = { version: 1 as const, machineId: registration.machineId, accountId: registration.accountId,
-            installationId: identity.installationId, rePairSignInId: signInId };
+            installationId: identity.installationId, installationXWingPublicKey, rePairSignInId: signInId };
           expect(verifyMachineInstallationProof({ publicKey: identity.publicKey, proof, payload })).toBe(true);
           expect(verifyMachineInstallationProof({ publicKey: identity.publicKey, proof,
             payload: { ...payload, rePairSignInId: 'other-sign-in' } })).toBe(false);

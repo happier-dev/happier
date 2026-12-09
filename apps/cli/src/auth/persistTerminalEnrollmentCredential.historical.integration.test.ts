@@ -14,7 +14,31 @@ const token = (n: string) => {
   const payload = Buffer.from(JSON.stringify({ sub: 'owner', n, tokenEpoch: 0, provenance })).toString('base64url');
   return `e30.${payload}.sig`;
 };
-afterEach(() => { env.restore(); vi.restoreAllMocks(); vi.resetModules(); });
+afterEach(() => { env.restore(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
+
+it('stores a refresh credential with a newly paired token-only Machine before enrollment completes', async () => {
+  await withTempDir('paired-refresh-custody-', async home => {
+    env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'https://managed-home.test', HAPPIER_API_TOKEN: undefined });
+    vi.resetModules();
+    const initial = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'paired-signin',
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.sig`;
+    const renewed = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'paired-signin', exp: Math.floor(Date.now() / 1000) + 86400,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+    })).toString('base64url')}.sig`;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname)
+        .toBe('/v1/auth/refresh/bootstrap');
+      expect(init?.headers).toMatchObject({ Authorization: `Bearer ${initial}` });
+      return Response.json({ token: renewed, refreshCredential: 'hpr1.paired-signin.first' });
+    }));
+    const { persistTerminalEnrollmentCredential } = await import('./persistTerminalEnrollmentCredential');
+    const { readStoredCredentials } = await import('@/persistence');
+    const result = await persistTerminalEnrollmentCredential({ token: initial, opened: { type: 'tokenOnly', authenticated: true } });
+    expect(result.credentials).toMatchObject({ token: renewed, refreshCredential: 'hpr1.paired-signin.first', encryption: null });
+    expect(await readStoredCredentials()).toMatchObject({ token: renewed, refreshCredential: 'hpr1.paired-signin.first' });
+  });
+});
 
 describe('managed enrollment historical custody', () => {
   it('durably restores a paired rotated Account with current C2 and the locator only', async () => {

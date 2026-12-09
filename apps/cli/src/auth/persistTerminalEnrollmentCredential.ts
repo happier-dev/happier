@@ -24,6 +24,7 @@ import {
 import type { OpenTerminalProvisioningResponseResult } from '@/auth/terminalProvisioningResponse';
 import { ensureMachineIdForCredentials } from '@/ui/auth';
 import { retryHomeOperation, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
+import { renewStoredCredentialsForServerId } from '@/auth/refreshStoredCredentials';
 
 type TerminalEnrollmentCredentialInput = Readonly<{
   token: string;
@@ -75,7 +76,8 @@ export async function prepareTerminalEnrollmentCredential(
     }
     const credentials = await readStoredCredentialCustodyForServerId(serverId);
     if (!credentials || credentials.token !== params.token) throw new Error('Stored credential changed during terminal enrollment');
-    return credentials;
+    return await renewStoredCredentialsForServerId(serverId,
+      params.runtimeOrigin ? { serverHttpBaseUrl: params.runtimeOrigin } : {}) ?? credentials;
   } };
 }
 

@@ -75,16 +75,16 @@ async function bootstrapRetainedTerminal(
   return await replaceStoredCredentialsForServerIdIfCurrent(serverId, current, { ...current, token });
 }
 
-export async function renewStoredCredentialsForActiveHome(input: Readonly<{
+export async function renewStoredCredentialsForServerId(serverId: string, input: Readonly<{
   request?: (path: string, init: RequestInit) => Promise<Response>;
+  serverHttpBaseUrl?: string;
 }> = {}): Promise<StoredCredentials | null> {
-  const serverId = configuration.activeServerId;
   const current = await readStoredCredentialsForServerId(serverId);
   if (!current) return null;
   if (readRestrictedMachineCredentialScope(current.token) !== undefined) return current;
   const refreshCredential = current.refreshCredential;
   if (refreshCredential && !tokenExpiresSoon(current.token)) return current;
-  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const request = input.request ?? ((path: string, init: RequestInit) =>
     fetchWithCredentialRedirectRefusal(`${serverHttpBaseUrl}${path}`, init,
       undefined, new Set(['authorization', PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])));
@@ -104,4 +104,10 @@ export async function renewStoredCredentialsForActiveHome(input: Readonly<{
   if (!parsed.success) return current;
   return await replaceStoredCredentialsForServerIdIfCurrent(serverId, current,
     { ...current, token: parsed.data.token, refreshCredential: parsed.data.refreshCredential });
+}
+
+export async function renewStoredCredentialsForActiveHome(input: Readonly<{
+  request?: (path: string, init: RequestInit) => Promise<Response>;
+}> = {}): Promise<StoredCredentials | null> {
+  return await renewStoredCredentialsForServerId(configuration.activeServerId, input);
 }

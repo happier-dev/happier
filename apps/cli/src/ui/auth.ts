@@ -13,8 +13,6 @@ import {
     readStoredCredentialCustodyForServerId,
     recordServerProfileTailscaleServe,
     type StoredCredentials,
-    writeCredentialsDataKey,
-    writeCredentialsTokenOnly,
 } from "@/persistence";
 import { generateWebAuthUrl } from "@/api/webAuth";
 import { sanitizeServerIdForFilesystem } from "@/server/serverId";
@@ -734,12 +732,10 @@ async function waitForAuthentication(
                             print('\n\nThe approving device did not provide the encryption material required by this Home.');
                             return null;
                         }
-                        const persist = async () => {
-                            await writeCredentialsTokenOnly({ token });
-                            const persisted = await readStoredCredentialCustodyForServerId(configuration.activeServerId);
-                            if (!persisted || persisted.token !== token) throw new Error('Stored credential changed during terminal enrollment');
-                            return persisted;
-                        };
+                        const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
+                        const { persist } = await prepareTerminalEnrollmentCredential({
+                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                        });
                         if (params.deferCredentialPersistence) {
                             const credentials = await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token });
                             return { credentials, persist, accountMlDsa65PublicKey };
@@ -770,13 +766,10 @@ async function waitForAuthentication(
                         return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
                             : { credentials: await persist(), accountMlDsa65PublicKey };
                     }
-                    const publicKey = tweetnacl.box.keyPair.fromSecretKey(opened.key).publicKey;
-                    const credentials: StoredCredentials = { token: persistedToken,
-                        encryption: { type: 'dataKey', publicKey, machineKey: opened.key, contentRoot: opened.contentRoot } };
-                    const persist = async () => {
-                        await writeCredentialsDataKey({ publicKey, machineKey: opened.key, contentRoot: opened.contentRoot, token: persistedToken });
-                        return credentials;
-                    };
+                    const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
+                    const { credentials, persist } = await prepareTerminalEnrollmentCredential({
+                        token: persistedToken, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                    });
                     return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
                         : { credentials: await persist(), accountMlDsa65PublicKey };
                 };
