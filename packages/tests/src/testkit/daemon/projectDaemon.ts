@@ -42,6 +42,7 @@ import { claimTestHomeOwner } from '../homeOwner';
 import { fetchSessionMetadataV2 } from '../sessionHandoffMetadata';
 import { replaceTestDaemonWithoutStoppingSessions, startTestDaemon, type StartedDaemon } from './daemon';
 import { resolveCliHomeStoragePaths } from '../../../../../apps/cli/src/configuration/homeStoragePaths';
+import { projectServerProfileObservation, readSavedProfileObservations } from '../../../../../apps/cli/src/server/serverProfileObservationsFile';
 import { readStoredMachineRegistration, resolveMachineRegistrationPath, resolveRegisteredMachineId } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { type CliTestLaunchSpec } from '../process/cliLaunchSpec';
 import { withWorkspaceSourceRuntime } from '../process/tsxImportHook';
@@ -497,27 +498,39 @@ export async function enrollProjectDaemonHome(params: Readonly<{
   return readEnrolledProjectDaemonHome({ homeDir, serverId: params.serverId, accountToken: account.auth.token });
 }
 
+export async function readProjectDaemonHomeProfile(homeDir: string, cliServerId?: string) {
+  const { settingsFile } = resolveCliHomeStoragePaths(homeDir);
+  const settings = JSON.parse(await readFile(settingsFile, 'utf8')) as Settings;
+  const activeServerId = settings?.activeServerId;
+  const profileId = cliServerId ?? activeServerId;
+  const savedProfile = typeof profileId === 'string' ? settings.servers?.[profileId] : undefined;
+  const profile = savedProfile && projectServerProfileObservation(
+    readSavedProfileObservations(settingsFile)?.[savedProfile.id], savedProfile,
+  );
+  return {
+    activeServerId,
+    profileId: savedProfile?.id,
+    descriptor: HomeConnectionDescriptorV1Schema.safeParse(profile?.homeConnectionDescriptor).data,
+    descriptorAuthority: profile?.homeConnectionDescriptorAuthority,
+  };
+}
+
 async function readEnrolledProjectDaemonHome(params: Readonly<{
   homeDir: string;
   serverId: string;
   accountToken: string;
 }>) {
   const { homeDir } = params;
-  // This is the settings file just committed by the canonical CLI login owner.
-  const settings = JSON.parse(await readFile(join(homeDir, 'settings.json'), 'utf8')) as Settings;
-  if (!settings || typeof settings !== 'object' || !('activeServerId' in settings)
-    || typeof settings.activeServerId !== 'string') {
+  const { activeServerId, descriptor, descriptorAuthority } = await readProjectDaemonHomeProfile(homeDir);
+  if (typeof activeServerId !== 'string') {
     throw new Error('Production terminal login did not persist Machine registration');
   }
-  const profile = settings.servers?.[settings.activeServerId];
-  const descriptor = HomeConnectionDescriptorV1Schema.safeParse(profile?.homeConnectionDescriptor);
-  if (profile?.homeConnectionDescriptorAuthority !== 'exact' || !descriptor.success
-    || descriptor.data.homeServerIdentityId !== params.serverId) {
-    throw new Error(`Production terminal login did not persist its authenticated Home descriptor in active profile ${settings.activeServerId}`);
+  if (descriptorAuthority !== 'exact' || descriptor?.homeServerIdentityId !== params.serverId) {
+    throw new Error(`Production terminal login did not persist its authenticated Home descriptor in active profile ${activeServerId}`);
   }
   const { serversDir } = resolveCliHomeStoragePaths(homeDir);
-  const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(serversDir, settings.activeServerId));
+  const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(serversDir, activeServerId));
   const machineId = registration && resolveRegisteredMachineId(registration, readAccountIdFromToken(params.accountToken));
   if (!machineId) throw new Error('Production terminal login omitted its Account Machine identity');
-  return { homeDir, serverId: settings.activeServerId, machineId };
+  return { homeDir, serverId: activeServerId, machineId };
 }

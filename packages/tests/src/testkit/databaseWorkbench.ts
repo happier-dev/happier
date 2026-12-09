@@ -6,7 +6,6 @@ import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machi
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import type { Settings } from '../../../../apps/cli/src/persistence';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1, databaseActionLocalIdV1, type DatabaseActionIdV1 } from '../../../database-protocol/src/actionIdsDatabaseV1';
 import { DatabaseTargetsConnectInputV1Schema } from '../../../database-protocol/src/databaseTargetActions';
@@ -189,13 +188,12 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
     if (!opened.ok) throw new Error(`DBW fixture Project Open failed (${opened.errorCode})`);
     const accepted = OpenProjectResultV1Schema.parse(opened.result);
     if (accepted.kind !== 'opened') {
-      // The canonical login owns this file. Project only identity facts, never credentials.
-      const settings = JSON.parse(await readFile(join(machine.homeDir, 'settings.json'), 'utf8')) as Settings;
-      const profile = settings.servers?.[machine.cliServerId];
+      const { readProjectDaemonHomeProfile } = await import('./daemon/projectDaemon');
+      const profile = await readProjectDaemonHomeProfile(machine.homeDir, machine.cliServerId);
       throw new Error(`DBW fixture Project Open did not open (${accepted.kind}: ${accepted.kind === 'refused' ? accepted.code : 'unexpected result'}); identity=${JSON.stringify({
-        homeId: fixture.serverId, cliServerId: machine.cliServerId, activeServerId: settings.activeServerId,
-        profileId: profile?.id, descriptorHomeId: profile?.homeConnectionDescriptor?.homeServerIdentityId,
-        descriptorAuthority: profile?.homeConnectionDescriptorAuthority,
+        homeId: fixture.serverId, cliServerId: machine.cliServerId, activeServerId: profile.activeServerId,
+        profileId: profile.profileId, descriptorHomeId: profile.descriptor?.homeServerIdentityId,
+        descriptorAuthority: profile.descriptorAuthority,
       })}`);
     }
     if (!accepted.facts?.projectKey) throw new Error('DBW fixture Project Open omitted its Project identity');
