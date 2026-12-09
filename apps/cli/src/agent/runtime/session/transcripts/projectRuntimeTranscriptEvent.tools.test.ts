@@ -205,7 +205,11 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
       fixture.runtimeMessageDeltaBridge.appendAssistantDelta({ streamKey: 'foreground', sidechainId: null, foregroundTurnId: 'foreground', deltaText: 'after' });
       await fixture.runtimeMessageDeltaBridge.flushAll({ reason: 'turn-end' });
       expect([...fixture.durableRows.values()].filter(row => row.type === 'message')).toEqual([{ type: 'message', message: 'Before after' }]);
-      expect(tracker.completeTurn({ sessionId: 'session-1', turnId: 'foreground', agentTurnId: 'native-foreground', sequence: 20, status: 'completed' })).toBeNull();
+      expect(tracker.hasToolActivity).toBe(false);
+      expect(tracker.completeTurn({ sessionId: 'session-1', turnId: 'foreground', agentTurnId: 'native-foreground', sequence: 20, status: 'completed' })).toMatchObject({
+        turnId: 'foreground',
+        files: [],
+      });
     },
   );
 
