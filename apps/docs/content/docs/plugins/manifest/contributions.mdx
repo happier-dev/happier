@@ -91,7 +91,7 @@ added declaration. See the maintained
 | `backgroundServices` | Daemon-occurrence background work | `backgroundServices[].runner` |
 | `machineRoles` | A Machine role this plugin adds, or (`partOf`) the built-in role its daemon work belongs to, with the background services that run only while that role is on (0.3 development source) | descriptor-only: `machineRoles.<id>` with `title`, `description`, optional `partOf`, `requires`, `backgroundServices`, `defaultActive` |
 | `secretSources` | Live external Saved Secret acquisition, metadata listing and vault storage (0.3 development source) | `secretSources.<id>.declaration` and `.runtime.acquire(input, context)`, with optional `.list` and `.store`; see [Secrets service](/plugins/services/secrets#external-secret-sources-03-development). |
-| `projectNativeAdapters` | Native project detection, commands, environments and existing-service lifecycle | `projectNativeAdapters.<id>.runtime`; declare the matching roles. Development `nativeServiceLifecycle` provides inspect, stop and [bounded log reads and watch callbacks](/plugins/guides/background-services#read-bounded-native-logs-in-development), plus optional [discovery, Start/Restart and accounting callbacks](/plugins/guides/background-services#control-an-existing-native-service-in-development). Their Machine consumers are still under integration. |
+| `projectNativeAdapters` | Native project detection, commands, environments and existing-service lifecycle | `projectNativeAdapters.<id>.runtime`; declare the matching roles. In 0.3 development, `nativeServiceLifecycle` supplies Machine Services with inspect, stop and optional [discovery, Start/Restart and accounting callbacks](/plugins/guides/background-services#control-an-existing-native-service-in-development), plus [bounded log reads and watch callbacks](/plugins/guides/background-services#read-bounded-native-logs-in-development). |
 | `scmHostingProviders` | Remote forge and hosting-service integration | `scmHostingProviders.<id>.runtime` |
 | `scmBackends` | Local repository and working-tree integration | `scmBackends.<id>.runtime` |
 | `settings` | Typed settings descriptors | `context.services.settings` in invoked handlers |
@@ -586,7 +586,6 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 export const { manifest, activate } = definePlugin({
   id: 'com.example.machine-setup',
   version: '0.1.0',
-  entrypoints: { daemon: './dist/index.js' },
   displayName: 'Machine setup author reference',
   machineRecipes: {
     fonts: {
@@ -641,6 +640,11 @@ export const { manifest, activate } = definePlugin({
   },
 });
 ```
+
+Adapt `machineSetupAuthoring` in the maintained
+[Machine setup author example](https://github.com/happier-dev/happier/blob/v0.3/packages/plugin-sdk/examples/public-authoring/index.ts).
+Review the resolved recipe revision and target support in the Plan result
+before applying the preset.
 
 Both families have no activation demand. The generated `activate` export follows
 the ordinary plugin ABI; there is no recipe registration, execution callback or
