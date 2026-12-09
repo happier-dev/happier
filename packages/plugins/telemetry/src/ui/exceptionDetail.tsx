@@ -13,8 +13,10 @@
  */
 
 import * as React from 'react';
+import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
+  Banner,
   Button,
   CodeBlock,
   CountedDisclosureItem,
@@ -26,24 +28,33 @@ import {
   List,
   LoadingState,
   Metadata,
+  PropertyList,
   Screen,
   Stack,
   Text,
   defineUiSurface,
+  useExecutePluginAction,
+  usePluginHostApi,
   usePluginTranslation,
   useSurfaceContext,
   useTabPanelActivity,
   type MetadataEntry,
+  type PropertyListItem,
 } from '@happier-dev/plugin-ui';
 import {
+  renderTriageAssigneeFace,
   TriageDetailInstance,
   TriageDetailPanel,
   TriageDetailSpread,
   TriageDetailStory,
   TriageSourceWrites,
   type TriageDetailTrendV1,
+  useTriageAssigneeDirectory,
+  useTriageAssigneeNames,
   useTriageDetailPanelOpener,
   type TriageDetailSpreadTileV1,
+  useTriagePostMutationCompletion,
+  useTriageSelfAssigneeLabel,
   type TriageSourceWriteSettlementV1,
   type TriageSourceWriteV1,
 } from '@happier-dev/triage-sources/ui';
@@ -53,13 +64,18 @@ import {
   formatTriageTimestampV1 as formatTimestamp,
   type TriageDetailSurfaceInputV1,
 } from '@happier-dev/triage-protocol/v1';
-import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import {
+  TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1,
+  TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
+} from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
 
 import {
   exceptionDetailDataSchema,
   exceptionIssueTransitionResultSchema,
   type ExceptionDetailDataV1,
+  type ExceptionIssueEditV1,
 } from '../exceptions/contracts.js';
 import { HAPPIER_PAGE_METRICS, formatHappierDuration } from '@happier-dev/plugin-ui/components';
 import { OccurrenceRequest, useOccurrenceTrace } from './occurrenceRequest.js';
@@ -78,6 +94,10 @@ const TRANSITION_ACTION = Object.freeze({
   localId: databaseActionLocalIdV1(
     TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1,
   ),
+});
+const REFRESH_ACTION = Object.freeze({
+  pluginId: TELEMETRY_PLUGIN_ID,
+  localId: databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1),
 });
 
 const PANEL_RETENTION = Object.freeze({
@@ -252,6 +272,7 @@ function OverviewPanel({
   controller,
   locale,
   nowMs,
+  metadataEditor,
 }: Readonly<{
   data: ExceptionDetailDataV1;
   shared: boolean;
@@ -259,6 +280,7 @@ function OverviewPanel({
   controller: ExceptionOccurrencesControllerV1 | null;
   locale: string;
   nowMs: number;
+  metadataEditor: ExceptionMetadataEditor | undefined;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
@@ -313,6 +335,7 @@ function OverviewPanel({
     <TriageDetailStory kind="error" changes={spread}>
       {sentence === null ? null : <Text variant="body" value={sentence} />}
       <Metadata entries={entries} />
+      <ExceptionIssueProperties data={data} editor={metadataEditor} />
       {shared ? <SharedNote /> : null}
     </TriageDetailStory>
   );
@@ -670,6 +693,89 @@ function StackTracePanel({
 
 /* ------------------------------------------------------------------ writes */
 
+type ExceptionMetadataEdit = Extract<ExceptionIssueEditV1, { action: 'assign' | 'link_tracker' }>;
+type ExceptionMetadataEditor = Readonly<{
+  busy: boolean;
+  commit(edit: ExceptionMetadataEdit): Promise<boolean>;
+}>;
+const UNASSIGNED: readonly string[] = Object.freeze([]);
+
+function ExceptionIssueProperties({ data, editor }: Readonly<{
+  data: ExceptionDetailDataV1;
+  editor: ExceptionMetadataEditor | undefined;
+}>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  const host = usePluginHostApi();
+  const { accountScope } = useSurfaceContext();
+  const directory = useTriageAssigneeDirectory({ happier: editor !== undefined, scope: accountScope });
+  const viewerName = useTriageSelfAssigneeLabel(accountScope?.accountId);
+  const names = useTriageAssigneeNames(viewerName, directory);
+  const assigneeIds = data.assigneeIds ?? UNASSIGNED;
+  const someone = text('plugins.telemetry.exceptions.assignees.unnamed', 'Someone');
+  const choices = React.useMemo(() => {
+    const listed = directory?.choices ?? [];
+    const listedIds = new Set(listed.map(person => person.id));
+    const assigned = assigneeIds.filter(id => !listedIds.has(id))
+      .map(id => ({ id, label: names?.get(id) ?? someone }));
+    return [...listed, ...assigned].map(person => ({ ...person, person: person.label }));
+  }, [assigneeIds, directory?.choices, names, someone]);
+  const shown = assigneeIds.map(id => names?.get(id) ?? someone);
+  const trackerLink = data.trackerLink;
+  const [linkFailure, setLinkFailure] = React.useState<{ message?: string; code?: string } | null>(null);
+  const items: PropertyListItem[] = [];
+  if (editor !== undefined || shown.length > 0) {
+    const label = text('plugins.telemetry.exceptions.assignees', 'Assignees');
+    items.push({
+      id: 'assignees', label,
+      value: shown.length === 0 ? null : shown.join(', '),
+      clearLabel: text('plugins.telemetry.exceptions.assignees.none', 'Nobody'),
+      icon: 'assigned',
+      ...(shown.length === 1 ? { valueLeading: renderTriageAssigneeFace(shown[0]!) } : {}),
+      ...(editor === undefined ? {} : { editor: {
+        kind: 'choices', searchable: true, value: assigneeIds, choices,
+        ...(directory === undefined ? {} : { directory: directory.state }),
+        onCommit: (next: readonly string[]) => editor.commit({ action: 'assign', assigneeIds: [...next] }),
+      } }),
+    });
+  }
+  if (editor !== undefined || trackerLink !== undefined) {
+    const value = trackerLink?.url ?? null;
+    items.push({
+      id: 'tracker-link', label: text('plugins.telemetry.exceptions.trackerLink', 'Tracker link'), value,
+      ...(editor === undefined ? {} : { editor: {
+        kind: 'text', value, onCommit: (next: string | null) => {
+          const url = next?.trim();
+          return editor.commit({ action: 'link_tracker', trackerLink: url ? { kind: 'issue', url } : null });
+        },
+      } }),
+    });
+  }
+  if (items.length === 0) return null;
+  return (
+    <Stack gap="small">
+      <PropertyList items={items} disabled={editor?.busy ?? false} />
+      {trackerLink === undefined ? null : (
+        <Button variant="plain" size="small"
+          title={text('plugins.telemetry.exceptions.trackerLink.open', 'Open linked tracker issue')}
+          onPress={async () => {
+            try {
+              await host.openResource(trackerLink);
+              setLinkFailure(null);
+            } catch (error) {
+              setLinkFailure(isPluginError(error) ? { message: error.message, code: error.code } : {});
+            }
+          }} />
+      )}
+      {linkFailure === null ? null : (
+        <ErrorState kind="unavailable" title="Could not open the tracker link"
+          titleKey="plugins.telemetry.exceptions.trackerLink.unavailable"
+          {...(linkFailure.message === undefined ? {} : { description: linkFailure.message })}
+          {...(linkFailure.code === undefined ? {} : { details: linkFailure.code })} />
+      )}
+    </Stack>
+  );
+}
+
 function readTransition(result: unknown): TriageSourceWriteSettlementV1 {
   const parsed = exceptionIssueTransitionResultSchema.safeParse(result);
   if (!parsed.success) return { kind: 'uncertain' };
@@ -683,13 +789,16 @@ function ExceptionWrites({
   issueId,
   serverId,
   header = false,
+  children,
 }: Readonly<{
   data: ExceptionDetailDataV1;
   issueId: string;
   serverId: string;
   /** Offer the lifecycle's next write (Resolve, Reopen, Stop ignoring) to the entry header (lab p7Issues/issue). */
   header?: boolean;
+  children?: (editor: ExceptionMetadataEditor) => React.ReactNode;
 }>): React.ReactElement {
+  const { execution, execute } = useExecutePluginAction(TRANSITION_ACTION);
   const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
     const write = (
       id: 'resolve' | 'reopen' | 'ignore' | 'unignore',
@@ -709,7 +818,6 @@ function ExceptionWrites({
       variant: 'secondary',
       appliedTitle: applied,
       appliedTitleKey: `plugins.telemetry.exceptions.write.${id}.applied`,
-      readResult: readTransition,
     });
     if (data.status === 'open')
       return [
@@ -720,11 +828,62 @@ function ExceptionWrites({
       return [write('reopen', 'Reopen', 'Reopened')];
     return [write('unignore', 'Stop ignoring', 'No longer ignored')];
   }, [data.environmentId, data.status, issueId, serverId]);
-  return <TriageSourceWrites writes={writes} sourceName="Happier"
-    {...(header ? { headerWrite: writes[0]!.id } : {})} />;
+  return <TriageSourceWrites writes={writes} sourceName="Happier" readResult={readTransition}
+    {...(header ? { headerWrite: writes[0]!.id } : {})}
+    {...(children === undefined ? {} : { children: ({ held, settle }) => children({
+      busy: held || execution.status === 'pending',
+      commit: async (edit) => !held && settle(edit.action, await execute({
+        serverId, environmentId: data.environmentId, issueId, ...edit,
+      }))?.kind === 'applied',
+    }) })} />;
 }
 
 /* -------------------------------------------------------------- detail body */
+
+function ExceptionGrantFailure({ data, issueId, serverId, signal }: Readonly<{
+  data: ExceptionDetailDataV1;
+  issueId: string;
+  serverId: string;
+  signal: AbortSignal;
+}>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  const complete = useTriagePostMutationCompletion();
+  const { execute: refresh } = useExecutePluginAction(REFRESH_ACTION);
+  const failure = data.teamGrantFailure;
+  if (!failure) return null;
+  const writes: readonly TriageSourceWriteV1[] = [{
+    id: 'grant-team-access',
+    action: PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1.setGrant,
+    input: {
+      collectionRef: failure.collectionRef,
+      rowId: issueId,
+      principal: { kind: 'team', teamId: failure.teamId },
+      accessLevel: 'view',
+      expectedRevision: failure.revision,
+    },
+    title: 'Retry Team grant',
+    titleKey: 'plugins.telemetry.exceptions.grant.retry',
+    variant: 'secondary',
+    readResult: () => ({ kind: 'applied' }),
+  }];
+  return (
+    <Stack gap="small">
+      <Banner
+        tone="warning"
+        title={text('plugins.telemetry.exceptions.grant.failed', 'Could not share this issue with its Team')}
+        description={failure.code}
+      />
+      <TriageSourceWrites writes={writes} sourceName="Happier" onSettled={(_id, result) => {
+        if (result.kind !== 'applied') return;
+        // The Collection Action owns admission and the grant. The existing
+        // demand refresh lets the collector acknowledge its settled result.
+        void refresh({ serverId, environmentId: data.environmentId, issueId }, { signal })
+          .then(result => result.status === 'success' ? complete() : undefined)
+          .catch(() => undefined);
+      }} />
+    </Stack>
+  );
+}
 
 function ExceptionDetailBody({
   input,
@@ -755,15 +914,6 @@ function ExceptionDetailBody({
   const shared = fingerprint === undefined;
 
   const panels: Readonly<Record<string, React.ReactNode>> = {
-    overview: (
-      <OverviewPanel
-        data={data}
-        shared={shared}
-        controller={address === null ? null : controller}
-        locale={locale}
-        nowMs={nowMs}
-      />
-    ),
     'stack-trace':
       address === null ? (
         <SharedOccurrences />
@@ -799,22 +949,27 @@ function ExceptionDetailBody({
   };
 
   const panel = input.panel ?? 'overview';
+  const renderPanel = (metadataEditor?: ExceptionMetadataEditor) => (
+    <TriageDetailPanel
+      scrollOwner={input.panelScrollOwner}
+      panel={panel}
+      retention={PANEL_RETENTION}
+      ariaLabel={text('plugins.telemetry.exceptions.tabsLabel', 'Exception detail sections')}
+      panels={{ ...panels, overview: <OverviewPanel data={data} shared={shared}
+        controller={address === null ? null : controller} locale={locale} nowMs={nowMs} metadataEditor={metadataEditor} /> }}
+    />
+  );
   return (
     <Screen safeArea>
+      {panel === 'overview' && serverId !== undefined && data.teamGrantFailure ? (
+        <ExceptionGrantFailure data={data} issueId={input.observation.entryRef.entryId} serverId={serverId} signal={signal} />
+      ) : null}
       {/* The header's own write: Resolve beside Investigate, one press. The actions panel keeps every write. */}
-      {panel === 'actions' || address === null ? null : (
-        <ExceptionWrites data={data} issueId={input.observation.entryRef.entryId} serverId={address.serverId} header />
+      {panel === 'actions' || address === null ? renderPanel() : (
+        <ExceptionWrites data={data} issueId={input.observation.entryRef.entryId} serverId={address.serverId} header>
+          {renderPanel}
+        </ExceptionWrites>
       )}
-      <TriageDetailPanel
-        scrollOwner={input.panelScrollOwner}
-        panel={panel}
-        retention={PANEL_RETENTION}
-        ariaLabel={text(
-          'plugins.telemetry.exceptions.tabsLabel',
-          'Exception detail sections',
-        )}
-        panels={panels}
-      />
     </Screen>
   );
 }

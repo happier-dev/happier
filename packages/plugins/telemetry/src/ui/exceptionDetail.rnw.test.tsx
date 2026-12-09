@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
-import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -66,10 +66,10 @@ const record = {
 };
 
 /** The launch input from the source's own exact read, so the surface admits what the source produces. */
-async function detailInput(shared: boolean, panel?: string) {
+async function detailInput(shared: boolean, panel?: string, trackerLink?: { kind: 'issue'; url: string }) {
   const row = {
     rowId: 'issue-1',
-    value: record,
+    value: { ...record, ...(trackerLink === undefined ? {} : { trackerLink }) },
     ...(shared ? { ownerAccountId: 'owner-1' } : {}),
   };
   const collection = {
@@ -149,6 +149,8 @@ async function mount(
   input: JsonValue,
   read: (input: Record<string, unknown>, localId: string) => Promise<JsonValue>,
   presentationHost?: PluginUiPresentationHost,
+  options?: Pick<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>, 'openResource'> &
+    Pick<NonNullable<Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0]>, 'peopleDirectory'>,
 ) {
   const calls: Call[] = [];
   const surfaceContext = createSurfaceContextFixture({
@@ -170,9 +172,12 @@ async function mount(
         </PluginUiHostPresentationScope>
       ),
       surfaceContext,
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({
+        ...(options?.peopleDirectory === undefined ? {} : { overlays: true, peopleDirectory: options.peopleDirectory }),
+      }),
       launchInput: input,
       handlers: {
+        ...(options?.openResource === undefined ? {} : { openResource: options.openResource }),
         executeAction: async ({ action, input: actionInput }) => {
           const localId = typeof action === 'string' ? action : action.localId;
           calls.push({ localId, input: actionInput as JsonValue });
@@ -294,6 +299,42 @@ describe('the Happier exception detail', () => {
       await expect(page.getByRole('group', { name: 'Events: ~312, Events' })).resolves.toBeDefined();
     });
     expect(calls).toEqual([]);
+  });
+
+  it('opens the retained tracker issue from the Team-shared overview without calling the collector', async () => {
+    const trackerLink = { kind: 'issue', url: 'https://github.com/acme/cart/issues/42' } as const;
+    const openResource = vi.fn();
+    const { page, calls } = await mount(
+      (await detailInput(true, 'overview', trackerLink)) as unknown as JsonValue,
+      okRead,
+      undefined,
+      { openResource },
+    );
+    await page.press(await page.getByRole('button', { name: 'Open linked tracker issue' }));
+    expect(openResource).toHaveBeenCalledWith(expect.objectContaining({ resource: trackerLink }));
+    expect(calls).toEqual([]);
+  });
+
+  it('uses the host people picker to edit an owned issue through its collector Action', async () => {
+    const transition = databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1);
+    const { page, calls } = await mount(
+      (await detailInput(false, 'overview')) as unknown as JsonValue,
+      async (input, localId) => localId === transition ? {
+        status: 'applied', issue: { issueId: record.id, revision: 2, status: 'open', count: record.count,
+          lastSeenAtMs: record.lastSeenAtMs, asOfMs: record.asOfMs },
+      } : okRead(input),
+      undefined,
+      { peopleDirectory: ({ enabled }) => ({ status: enabled ? 'ready' : 'idle', retry: () => undefined,
+        people: enabled ? [{ accountId: 'grace-account', name: 'Grace Hopper' }] : [] }) },
+    );
+    const assignees = await page.getByRole('button', { name: 'Assignees, Nobody' });
+    await act(async () => { await page.press(assignees); });
+    const person = await page.getByRole('menuitemcheckbox', { name: 'Grace Hopper' });
+    await act(async () => { await page.press(person); });
+    expect(calls.filter(({ localId }) => localId === transition)).toEqual([{
+      localId: transition, input: { serverId: 'home-1', environmentId: 'env-production', issueId: record.id,
+        action: 'assign', assigneeIds: ['grace-account'] },
+    }]);
   });
 
   it('reads this issue’s occurrences on the viewer’s Home only when the panel opens', async () => {

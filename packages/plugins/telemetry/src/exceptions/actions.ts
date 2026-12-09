@@ -153,11 +153,11 @@ export const exceptionActions = {
       resultSchema: exceptionIssueTransitionResultSchema,
       async run(input: ProtocolActionSchemaInput<typeof exceptionIssueTransitionInputSchema>, context: PluginInvocationContext): Promise<ProtocolSchemaOutput<typeof exceptionIssueTransitionResultSchema>> {
         const { environment: selected } = await admit(input, context);
+        const { serverId: _serverId, environmentId: _environmentId, issueId, ...edit } = input;
         const outcome = await writer().transition({
           environment: selected,
-          rowId: input.issueId,
-          action: input.action,
-          ...(input.version === undefined ? {} : { version: input.version }),
+          rowId: issueId,
+          ...edit,
         });
         return outcome.kind === 'absent'
           ? { status: 'absent' as const }

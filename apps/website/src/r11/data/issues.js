@@ -1244,6 +1244,7 @@ export default {
             ['Intake', 'OTLP exceptions from your apps, secrets redacted once before storage or grouping'],
             ['Watches', 'Sentry &amp; PostHog every 300 s by default, one Inbox item per source + issue'],
             ['Regressions', 'Native exceptions return as <code>Regressed</code> in a new release'],
+            ['Ownership', 'Assign native exceptions and link them to an existing tracker ticket'],
           ],
           code: {
             title: 'Error intake',

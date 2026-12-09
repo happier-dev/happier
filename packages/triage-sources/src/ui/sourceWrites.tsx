@@ -167,6 +167,7 @@ export function TriageSourceWrites({
   writes,
   sourceName,
   sourceUrl,
+  readResult: defaultReadResult,
   onSettled,
   children,
   renderControls = true,
@@ -177,6 +178,8 @@ export function TriageSourceWrites({
   sourceName: string;
   /** Where to check an uncertain outcome. */
   sourceUrl?: string;
+  /** Shared result contract for property edits and button writes in this group. */
+  readResult?: TriageSourceWriteResultReaderV1;
   onSettled?: (id: string, settlement: TriageSourceWriteSettlementV1) => void;
   /** Property controls share this group's settlement, notice and uncertain hold.
    * `settle` reconciles the aggregate once; children only refresh source-native facts.
@@ -200,15 +203,15 @@ export function TriageSourceWrites({
   const [last, setLast] = React.useState<Settled | null>(null);
   const [held, setHeld] = React.useState(false);
   const heldRef = React.useRef(false);
-  const latest = React.useRef({ writes, onSettled, completePostMutation });
+  const latest = React.useRef({ writes, defaultReadResult, onSettled, completePostMutation });
   React.useLayoutEffect(() => {
-    latest.current = { writes, onSettled, completePostMutation };
+    latest.current = { writes, defaultReadResult, onSettled, completePostMutation };
   });
 
   const settle = React.useCallback((id: string, execution: SourceWriteExecution) => {
     const settlement = projectTriageSourceWriteSettlementV1(
       execution,
-      latest.current.writes.find((write) => write.id === id)?.readResult,
+      latest.current.writes.find((write) => write.id === id)?.readResult ?? latest.current.defaultReadResult,
     );
     if (settlement === null) return null;
     if (settlement.kind === 'uncertain') {

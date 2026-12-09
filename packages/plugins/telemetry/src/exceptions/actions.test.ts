@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { TriageGetResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import * as database from '@happier-dev/database-protocol';
@@ -9,6 +10,7 @@ import { DATABASE_CAPTURE_PLUGIN } from '../manifest.js';
 import { localCaptureBackground } from '../background.js';
 import { captureMigrations } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
+import { activate as activateAccount } from './accountRuntime.js';
 import { startCollectorIssueProjection } from './collectorIssues.js';
 import { exceptionOccurrencesReadResultSchema } from './contracts.js';
 import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from './issueRecord.js';
@@ -145,7 +147,7 @@ describe('native exception Actions on the collector', () => {
     });
     const host = await createPluginTestkit({
       manifest: DATABASE_CAPTURE_PLUGIN.manifest,
-      module: DATABASE_CAPTURE_PLUGIN,
+      module: { ...DATABASE_CAPTURE_PLUGIN, activateAccount },
       services: { storage, deploymentDatabases },
     });
     let projection:
@@ -302,6 +304,40 @@ describe('native exception Actions on the collector', () => {
       expect(admissions).toBe(17);
 
       refuse = false;
+      const { sourceInstanceId, draft } = TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1.accountDataInstance!;
+      const instance = {
+        v: 1, instance: { source: TELEMETRY_EXCEPTION_SOURCE_V1, sourceInstanceId },
+        localInstanceKey: draft.localInstanceKey, configuration: draft.configuration, binding: draft.binding,
+      } as const;
+      const readIssue = async () => TriageGetResultV1Schema.parse(await host.invokeAction(
+        TELEMETRY_EXCEPTION_SOURCE_ACTION_IDS.get,
+        { v: 1, instance, localRef: exceptionLocalRefV1(row!.rowId) },
+        { surface: 'plugin', accountScope: { serverId: 'home', accountId: 'member-1' },
+          services: { storage: { account: { collection: () => account.collection } } as unknown as PluginServices['storage'] } },
+      ));
+      expect(await readIssue()).toMatchObject({ kind: 'present', detailData: { status: 'resolved' } });
+
+      const edit = (operation: Record<string, unknown>, environmentId = 'env') => host.invokeAction(
+        local(database.TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1),
+        { serverId: 'home', environmentId, issueId: row!.rowId, ...operation },
+      );
+      const trackerLink = { kind: 'issue', url: 'https://github.com/acme/cart/issues/42' };
+      await expect(edit({ action: 'assign', assigneeIds: ['member-1'] }, 'other')).resolves.toEqual({ status: 'absent' });
+      await expect(edit({ action: 'assign', assigneeIds: ['member-1'] })).resolves.toMatchObject({ status: 'applied' });
+      await expect(edit({ action: 'link_tracker', trackerLink })).resolves.toMatchObject({ status: 'applied' });
+      await expect(edit({ action: 'link_tracker', trackerLink })).resolves.toMatchObject({ status: 'unchanged' });
+      expect(await readIssue()).toMatchObject({
+        kind: 'present', viewer: { involvement: ['assignee'] },
+        detailData: { status: 'resolved', resolution: { version: 'build-2' }, assigneeIds: ['member-1'], trackerLink },
+      });
+      await expect(edit({ action: 'assign', assigneeIds: [] })).resolves.toMatchObject({ status: 'applied' });
+      await expect(edit({ action: 'link_tracker', trackerLink: null })).resolves.toMatchObject({ status: 'applied' });
+      const cleared = await readIssue();
+      expect(cleared).toMatchObject({ kind: 'present', viewer: { involvement: [] }, detailData: { status: 'resolved' } });
+      expect(cleared).not.toHaveProperty('detailData.assigneeIds');
+      expect(cleared).not.toHaveProperty('detailData.trackerLink');
+      expect(published.map((item) => item.phase)).toEqual(['open', 'resolved']);
+
       // Retention removes group rows and detail bodies in separate chunks.
       await fixture.db.execute('DELETE FROM captureExceptions WHERE worktree = ? AND id = ?', ['environment:env', 'exception:b']);
       expect.soft(await read({ occurrenceId: 'exception:b' })).toMatchObject({

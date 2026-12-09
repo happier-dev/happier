@@ -3,6 +3,7 @@ import type {
   PluginAccountCollectionForDefinition,
   PluginCollectionRow,
 } from '@happier-dev/plugin-sdk/collections';
+import type { ExceptionIssueEditV1 } from './contracts.js';
 import type { CaptureExceptionGroup, createCaptureStore } from '../store/capture.js';
 import {
   isQualifyingRecurrence,
@@ -14,7 +15,6 @@ import {
   TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
   type ExceptionIssuePhase,
   type ExceptionIssueRecord,
-  type ExceptionIssueTransitionAction,
 } from './issueRecord.js';
 
 export type ExceptionIssueCollection = PluginAccountCollectionForDefinition<
@@ -76,8 +76,8 @@ export function createExceptionIssueWriter(
     issues: ExceptionIssueCollection;
     store: Store;
     publicationBatch: ExceptionIssuePublicationBatch;
-    /** D34: arms the Environment's Team grant on each record this writer creates. */
-    share?: (row: ExceptionIssueRow) => Promise<boolean>;
+    /** D34: the Team owning the Environment's Project, from the collector assignment. */
+    teamOf?: (environmentId: string) => string | undefined;
     now?: () => number;
   }>,
 ) {
@@ -148,11 +148,25 @@ export function createExceptionIssueWriter(
     return { row: null, changed: false };
   }
 
+  /** Explicit demand can acknowledge the Collection owner's settled grant. */
+  async function reconcileGrant(row: ExceptionIssueRow, rows: IssueRows | undefined): Promise<ExceptionIssueRow> {
+    const failure = row.value.teamGrantFailure;
+    if (failure === undefined) return row;
+    const { grants } = await options.issues.sharing.listGrants(row.rowId);
+    if (!grants.some(({ principal }) => principal.kind === 'team' && principal.teamId === failure.teamId)) return row;
+    const cleared = await write(row.rowId, row, rows, (existing) => {
+      if (!existing?.value.teamGrantFailure) return null;
+      const { teamGrantFailure: _failure, ...value } = existing.value;
+      return value;
+    });
+    return cleared.row ?? row;
+  }
+
   async function observeGroups(
     environment: ExceptionIssueEnvironment,
     groups: readonly CaptureExceptionGroup[],
     refreshSummary: boolean,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const publish = options.publicationBatch();
     const projection = known.get(environment.environmentId);
     const rows = projection?.rows;
@@ -197,18 +211,25 @@ export function createExceptionIssueWriter(
               }),
         );
         if (!changed || !row) continue;
-        if (options.share) {
-          // A failed grant never withholds the owner's issue or its transition; the typed status reports it.
+        const teamId = options.teamOf?.(environment.environmentId);
+        let diagnosticWrite: ReturnType<typeof write> | undefined;
+        if (teamId !== undefined) {
           try {
-            // Arming a grant re-keys the row. Read its new revision on the next touch.
-            if (await options.share(row)) rows?.delete(id);
+            await options.issues.sharing.setGrant(id, {
+              principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: row.revision,
+            });
+            rows?.delete(id); // Granting may re-key the row.
           } catch (error) {
             if (signalAborted(error)) throw error;
-            shareFailure = failureCode(error);
-            rows?.delete(id);
+            const code = failureCode(error);
+            shareFailure ??= code;
+            diagnosticWrite = write(id, row, rows, (existing) => existing && {
+              ...existing.value,
+              teamGrantFailure: { code, teamId },
+            });
           }
         }
-        await publish({ phase: 'open', row, regressed: false });
+        await Promise.all([publish({ phase: 'open', row, regressed: false }), diagnosticWrite]);
         continue;
       }
       rows?.set(id, current);
@@ -240,8 +261,12 @@ export function createExceptionIssueWriter(
         return null;
       });
       if (row && changed && regressed) await publish({ phase: 'open', row, regressed: true });
+      if (row && refreshSummary) {
+        const settledRow = await reconcileGrant(row, rows);
+        shareFailure ??= settledRow.value.teamGrantFailure?.code;
+      }
     }
-    if (shareFailure) throw new PluginError({ code: 'telemetry_issue_share_unavailable', message: `Team sharing failed: ${shareFailure}` });
+    return shareFailure;
   }
 
   return {
@@ -266,20 +291,19 @@ export function createExceptionIssueWriter(
       const pending = new Set(fingerprints);
       const result = serial(async () => {
         batch.delete(environment.environmentId);
-        await observeGroups(environment, await options.store.exceptionGroups({
+        const code = await observeGroups(environment, await options.store.exceptionGroups({
           worktree: environment.partition, fingerprints: [...pending], limit: pending.size,
         }), false);
+        if (code !== undefined) throw new PluginError({ code });
       });
       batch.set(environment.environmentId, { fingerprints: pending, result });
       return result;
     },
-    /** A deliberate lifecycle edit; a resolution records the releases already seen. */
+    /** A deliberate issue edit; a resolution records the releases already seen. */
     transition(
-      input: Readonly<{
+      input: ExceptionIssueEditV1 & Readonly<{
         environment: ExceptionIssueEnvironment;
         rowId: string;
-        action: ExceptionIssueTransitionAction;
-        version?: string;
       }>,
     ): Promise<ExceptionIssueTransitionOutcome> {
       queued = new Map();
@@ -303,8 +327,8 @@ export function createExceptionIssueWriter(
           if (!existing) return null;
           const result = transitionExceptionIssue(
             existing.value,
-            input.action,
-            { now: now(), version: input.version, priorVersions },
+            input,
+            { now: now(), priorVersions },
           );
           phase = result?.phase;
           return result?.record ?? null;
@@ -344,7 +368,9 @@ export function createExceptionIssueWriter(
           return refreshed === existing.value ? null : refreshed;
         }, cached !== undefined);
         if (!row) throw absent();
-        return row;
+        const settledRow = await reconcileGrant(row, rows);
+        if (settledRow.value.teamGrantFailure) throw new PluginError({ code: settledRow.value.teamGrantFailure.code });
+        return settledRow;
       });
     },
     /** Recovery after Account storage was unavailable: replay retained groups idempotently. */
@@ -356,13 +382,16 @@ export function createExceptionIssueWriter(
       return serial(async () => {
         // Every retained group, newest first, one host-bounded page at a time.
         let after: Readonly<{ lastAt: number; fingerprint: string }> | undefined;
+        let failure: string | undefined;
         for (;;) {
           const page = await options.store.exceptionGroups({ worktree: environment.partition, limit: pageSize, ...(after ? { after } : {}) });
-          await observeGroups(environment, page, true);
+          const code = await observeGroups(environment, page, true);
+          failure ??= code;
           const last = page.at(-1);
-          if (!last || page.length < pageSize) return;
+          if (!last || page.length < pageSize) break;
           after = { lastAt: last.lastAt, fingerprint: last.fingerprint };
         }
+        if (failure !== undefined) throw new PluginError({ code: failure });
       });
     },
   };

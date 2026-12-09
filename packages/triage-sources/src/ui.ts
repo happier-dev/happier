@@ -100,3 +100,4 @@ export {
   type TriageSourceWriteResultReaderV1,
   type TriageSourceWriteV1,
 } from './ui/sourceWrites.js';
+export { renderTriageAssigneeFace, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel } from './ui/assignees.js';

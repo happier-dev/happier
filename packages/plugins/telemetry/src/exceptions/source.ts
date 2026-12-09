@@ -1,6 +1,12 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import {
+  PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+  PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1,
+  projectPluginAccountCollectionDeclaration,
+} from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
+import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import {
   projectTriageDisplayTextV1,
   TriageSourceDescriptorV1Schema,
@@ -22,7 +28,7 @@ export const TELEMETRY_EXCEPTION_SOURCE_V1 = { pluginId: 'happier.telemetry', lo
 export const TELEMETRY_EXCEPTION_ISSUE_WATCH_V1 = { publication: 'commit' } as const;
 export const TELEMETRY_EXCEPTION_KIND_ID_V1 = 'exception';
 const LABEL = 'Happier exceptions';
-type IssueReadContext = PluginAccountStorageConsumerContext & Readonly<{ signal: AbortSignal }>;
+type IssueReadContext = PluginAccountStorageConsumerContext & Pick<PluginAccountActionContext, 'accountScope'> & Readonly<{ signal: AbortSignal }>;
 
 /** The built-in, credentialless Account-data source (D30): one per Account, no connection row. */
 export const TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1 = {
@@ -134,6 +140,7 @@ function state(record: ExceptionIssueRecord) {
 /** Only Account issue metadata; occurrences and stacks are read on demand from the collector. */
 function observation(
   item: Item,
+  viewerAccountId: string | undefined,
 ): Extract<TriageGetResultV1, { kind: 'present' }> {
   const record = item.value;
   const title = projectTriageDisplayTextV1(record.title);
@@ -173,7 +180,10 @@ function observation(
       ],
       ...(title.truncated ? { projectionTruncated: true } : {}),
     },
-    viewer: { involvement: [], sourceAttention: { level: 'none' } },
+    viewer: {
+      involvement: viewerAccountId !== undefined && record.assigneeIds?.includes(viewerAccountId) ? ['assignee'] : [],
+      sourceAttention: { level: 'none' },
+    },
     sourceUpdatedAtMs: record.updatedAtMs,
   };
 }
@@ -182,7 +192,8 @@ function observation(
  * Source-owned presentation for the detail surface, on the exact read only: what its occurrence and stack reads
  * address (the Environment and fingerprint) and the lifecycle facts its overview states. Never retained.
  */
-function detailData(record: Item['value'], shared: boolean): ExceptionDetailDataV1 {
+function detailData(record: Item['value'], shared: boolean, revision: number): ExceptionDetailDataV1 {
+  const failure = shared ? undefined : record.teamGrantFailure;
   return {
     v: 1 as const,
     environmentId: record.environmentId,
@@ -199,13 +210,27 @@ function detailData(record: Item['value'], shared: boolean): ExceptionDetailData
     ...(record.type ? { type: record.type } : {}),
     ...(record.topFrame ? { topFrame: record.topFrame } : {}),
     ...(record.lastServiceVersion ? { lastServiceVersion: record.lastServiceVersion } : {}),
+    ...(record.assigneeIds === undefined ? {} : { assigneeIds: record.assigneeIds }),
+    ...(record.trackerLink === undefined ? {} : { trackerLink: record.trackerLink }),
     ...(record.resolution ? { resolution: record.resolution } : {}),
+    ...(failure === undefined ? {} : {
+      teamGrantFailure: { ...failure, revision, collectionRef: grantCollectionRef() },
+    }),
   };
 }
 
-function exactReadProjection(record: Item['value'], shared: boolean) {
+function grantCollectionRef() {
+  const declaration = TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1;
+  const { normalized: { pluginId, collectionId, schemaVersion, contractDigest } } = preparePluginAccountCollectionContractV1({
+    pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
+    contribution: projectPluginAccountCollectionDeclaration(declaration.id, declaration),
+  });
+  return { pluginId, collectionId, schemaVersion, contractDigest };
+}
+
+function exactReadProjection(record: Item['value'], shared: boolean, revision: number) {
   return {
-    detailData: detailData(record, shared),
+    detailData: detailData(record, shared, revision),
     ...(record.applicationOrigin === 'browser'
       ? { investigationDefaults: { permissionMode: 'default' as const } }
       : {}),
@@ -267,7 +292,7 @@ export async function scanTelemetryExceptions(
   const items: Item[] = [];
   const completed = (sharedUnavailable: boolean): TriageScanResultV1 => ({
     kind: 'complete',
-    observations: items.map(observation),
+    observations: items.map(item => observation(item, context.accountScope?.accountId)),
     evidence: sharedUnavailable
       ? { kind: 'partial', reason: 'sharedIssuesUnavailable' }
       : moving ? { kind: 'moving', reason: 'rowOrderChanged' } : { kind: 'walkFinished' },
@@ -307,7 +332,7 @@ export async function scanTelemetryExceptions(
   }
   return {
     kind: 'page',
-    observations: items.map(observation),
+    observations: items.map(item => observation(item, context.accountScope?.accountId)),
     evidence: { kind: 'partial', reason: 'pageLimit' },
     continuation: { v: 1, token: JSON.stringify({ ...next, changeCursor, ...(moving ? { moving: true } : {}) }) },
   };
@@ -334,15 +359,15 @@ export async function getTelemetryException(
       });
       return row === null
         ? { kind: 'absent', localRef: input.localRef }
-        : { ...observation({ rowId: row.rowId, value: row.value }), ...exactReadProjection(row.value, false) };
+        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), ...exactReadProjection(row.value, false, row.revision) };
     }
     const row = await issues.sharing.get(
       { ownerAccountId: owner, rowId: input.localRef.entryId },
       { signal: context.signal },
     );
     return {
-      ...observation({ rowId: row.rowId, value: row.value, ownerAccountId: row.ownerAccountId }),
-      ...exactReadProjection(row.value, true),
+      ...observation({ rowId: row.rowId, value: row.value, ownerAccountId: row.ownerAccountId }, context.accountScope?.accountId),
+      ...exactReadProjection(row.value, true, row.revision),
     };
   } catch (error) {
     if (context.signal.aborted) throw error;

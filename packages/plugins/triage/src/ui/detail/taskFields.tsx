@@ -3,12 +3,11 @@ import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiAc
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
-  Action, Avatar, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
+  Action, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
   ReplyQuote, ScrollArea, Stack, TaskStatusGlyph, Text, Toggle,
-  useAccountActorName, useMarkdownEditorModeControl, usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginUiFocusTarget, useSurfaceContext,
-  type ActionFormFieldHint, type PropertyChoice, type PropertyChoiceDirectory, type PropertyNameTones,
+  useMarkdownEditorModeControl, usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginUiFocusTarget, useSurfaceContext,
+  type ActionFormFieldHint, type PropertyNameTones,
 } from '@happier-dev/plugin-ui';
-import { useHostPeopleDirectory } from '@happier-dev/plugin-ui/hostApi';
 import { describeTriageSourceFailureV1, type TriageTaskCreationPlaceV1, type TriageTaskFieldChoicesV1, TriageTaskFieldsV1Schema, TriageTaskTransitionFieldValuesV1Schema, triageTaskStatusCategoryV1,
   type TriageConfiguredSourceInstanceV1, type TriageEntryLocatorV1, type TriageEntryRefV1, type TriageEntryStateV1, type TriageSourceInstanceIdV1, type TriageTaskFieldV1,
   type TriageTaskCapabilitiesV1, type TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
@@ -32,7 +31,7 @@ import { useTriagePluralCount } from '../pluralCount.js';
 import { TriageTaskDraftCrumbSlotContext } from './taskDraftCrumb.js';
 import { taskWriteMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
 import { TaskWriteFailureDetails, TaskWriteNotice } from './TaskWriteNotice.js';
-import { TriageStoryFactsProvider, type TriageStoryFactsV1 } from '@happier-dev/triage-sources/ui';
+import { renderTriageAssigneeFace, TriageStoryFactsProvider, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel, type TriageStoryFactsV1 } from '@happier-dev/triage-sources/ui';
 import { triageDetailKindHasTabsV1 } from './tabs.js';
 import { readTriageEntryGlyphV1 } from '../window/entryDisplay.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
@@ -48,80 +47,6 @@ export const TRIAGE_TASK_DRAFT_CREATE_TEST_ID_V1 = 'triage-task-draft-create';
 /** The draft fills its pane: its document scrolls and its Create stays pinned at the foot. */
 const TASK_DRAFT_FILL_STYLE = Object.freeze({ flex: 1, minHeight: 0 });
 export { useTriageTaskCommit } from './taskWrite.js';
-
-/** Reuse the Account display owner without a profile read; unrecognized source handles stay native. */
-function useTriageTaskAssigneeLabels(accountId: string | undefined) {
-  const name = useAccountActorName({ kind: 'self' });
-  return accountId === undefined ? undefined : new Map([[accountId, name]]);
-}
-
-const NO_PEOPLE_SCOPE = Object.freeze({ serverId: '', accountId: '' });
-type TriageTaskAssigneeDirectory = Readonly<{ choices: readonly PropertyChoice[]; state: PropertyChoiceDirectory }>;
-
-/**
- * Where a task's assignees are picked from when the source's own read carries no directory. A Happier task's people
- * are the host's (the share sheet's people owner), read only once the picker opens; any other source gets the
- * `otherwise` state it can truthfully offer. Assignees are never typed.
- */
-export function useTriageTaskAssigneeDirectory(input: Readonly<{
-  happier: boolean;
-  scope: Readonly<{ serverId: string; accountId: string }> | undefined;
-  otherwise?: PropertyChoiceDirectory;
-}>): TriageTaskAssigneeDirectory | undefined {
-  const text = usePluginTranslation();
-  const [demanded, setDemanded] = React.useState(false);
-  const host = useHostPeopleDirectory({ scope: input.scope ?? NO_PEOPLE_SCOPE, enabled: input.happier && demanded && input.scope !== undefined });
-  // The people become choices once per people list the host read, never per caller render: a draft re-renders on every
-  // title keystroke while its picker is closed (round-9 P2 #2).
-  const people = host?.people;
-  const choices = React.useMemo((): readonly PropertyChoice[] => people === undefined ? NO_PEOPLE_CHOICES
-    : people.map(person => ({ id: person.accountId, label: person.name, ...(person.handle === undefined ? {} : { subtitle: person.handle }) })),
-  [people]);
-  const hostMissing = host === null || input.scope === undefined;
-  const status = host?.status;
-  const retry = host?.retry;
-  const happierDirectory = React.useMemo((): TriageTaskAssigneeDirectory => hostMissing
-    ? { choices: NO_PEOPLE_CHOICES, state: { status: 'unavailable',
-      unavailableLabel: text('plugins.triage.tasks.assignees.noPeople', 'People can\u2019t be listed here') } }
-    : { choices, state: status === 'failed'
-      ? { status: 'unavailable', unavailableLabel: text('plugins.triage.tasks.assignees.peopleFailed', 'Your people couldn\u2019t be loaded'),
-        ...(retry === undefined ? {} : { retry }) }
-      : { status: status === 'ready' ? 'ready' : 'loading', onOpen: () => setDemanded(true) } },
-  [hostMissing, choices, status, retry, text]);
-  if (!input.happier) return input.otherwise === undefined ? undefined : { choices: NO_PEOPLE_CHOICES, state: input.otherwise };
-  return happierDirectory;
-}
-
-const NO_PEOPLE_CHOICES: readonly PropertyChoice[] = Object.freeze([]);
-
-/**
- * Every assignee name the pills can say: the person owner's names first, then the names the people directory read for
- * the rest, then (a task assigned to one person the others cannot name) the source's own name for that person. One Map
- * per unchanged set of those, never per render (round-9 P2 #2).
- */
-export function useTriageTaskAssigneeNames(
-  labels: ReadonlyMap<string, string | null> | undefined,
-  directory: TriageTaskAssigneeDirectory | undefined,
-  fallback?: Readonly<{ id: string; name: string | null }>,
-): ReadonlyMap<string, string | null> | undefined {
-  const directoryChoices = directory?.choices;
-  const fallbackId = fallback?.id;
-  const fallbackName = fallback?.name;
-  return React.useMemo(() => {
-    const merged = directoryChoices === undefined || directoryChoices.length === 0 ? labels : (() => {
-      const names = new Map<string, string | null>(directoryChoices.map(choice => [choice.id, choice.label]));
-      for (const [id, name] of labels ?? []) names.set(id, name);
-      return names;
-    })();
-    if (fallbackId === undefined || merged?.has(fallbackId) === true) return merged;
-    return new Map<string, string | null>([...(merged ?? []), [fallbackId, fallbackName ?? null]]);
-  }, [labels, directoryChoices, fallbackId, fallbackName]);
-}
-
-/** One assignee's mark, from Happier's person owner (never an image URL). */
-function renderTriageTaskAssigneeFace(name: string): React.ReactNode {
-  return <Avatar name={name} size="small" />;
-}
 
 /** List age and other sources' health do not decide whether this source can execute. */
 function useTriageTaskExecutionUnavailable(): boolean {
@@ -311,7 +236,7 @@ export function TriageCreateTaskFields(props: Readonly<{
 }>): React.ReactElement {
   const context = useSurfaceContext();
   const host = usePluginHostApi();
-  const assigneeLabels = useTriageTaskAssigneeLabels(context.accountScope?.accountId);
+  const assigneeLabels = useTriageSelfAssigneeLabel(context.accountScope?.accountId);
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
   const machineUnavailable = useTriageTaskExecutionUnavailable();
@@ -438,11 +363,11 @@ export function TriageCreateTaskFields(props: Readonly<{
     }
   }, [choosing, sourceEntries, placeReads.read, placeQuery, placeReads.pages]);
   // A source with a directory reads it for an existing entry; before the task exists there is none to read yet.
-  const assigneeDirectory = useTriageTaskAssigneeDirectory({ scope: context.accountScope,
+  const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
     happier: chosen !== undefined && sameTriageSourceIdentity(chosen.source.configured.instance.source, INTERNAL_TASK_SOURCE_V1),
     ...(chosen?.kind.taskCapabilities?.fieldChoices === true ? { otherwise: { status: 'unavailable' as const,
       unavailableLabel: text('plugins.triage.tasks.assignees.afterCreate', 'Assign people once the task is created') } } : {}) });
-  const assigneeNames = useTriageTaskAssigneeNames(assigneeLabels, assigneeDirectory);
+  const assigneeNames = useTriageAssigneeNames(assigneeLabels, assigneeDirectory);
   const candidates = React.useMemo(() => triageTaskRelationCandidatesV1(props.suggestionRows ?? []), [props.suggestionRows]);
   const allPlaces = choices.map(choice => ({ source: choice.source.configured.instance.source, sourceInstanceId: choice.source.sourceInstanceId,
     kindId: choice.kind.id }));
@@ -601,7 +526,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   const setDraftFields = (next: TriageTaskFieldsV1) => setDraft(previous => ({ ...previous, ...next }));
   const properties = projectTriageTaskPropertiesV1({ fields: draftFields, values: draftValues, candidates, assigneeLabels: assigneeNames,
     source: chosen.source.configured.instance.source,
-    assigneeFace: renderTriageTaskAssigneeFace, commit: setDraftFields, text, locale: context.locale,
+    assigneeFace: renderTriageAssigneeFace, commit: setDraftFields, text, locale: context.locale,
     ...(assigneeDirectory === undefined ? {} : { assigneeDirectory }) });
   if (initialStatus.property !== null) properties.unshift(initialStatus.property);
   // The value the place's own places set (a Linear team's project) is picked from them, by name.
@@ -889,7 +814,7 @@ export function TriageEditTaskScope(props: Readonly<{
   children(placement: TriageEditTaskPlacementV1): React.ReactElement;
 }>): React.ReactElement {
   const context = useSurfaceContext();
-  const assigneeLabels = useTriageTaskAssigneeLabels(context.accountScope?.accountId);
+  const assigneeLabels = useTriageSelfAssigneeLabel(context.accountScope?.accountId);
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
   const executionUnavailable = useTriageTaskExecutionUnavailable();
@@ -925,14 +850,14 @@ export function TriageEditTaskScope(props: Readonly<{
   );
   const labelTones = useTriageTaskLabelTones(snapshot?.labelColors, props.onApplied);
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
-  const assigneeDirectory = useTriageTaskAssigneeDirectory({ scope: context.accountScope,
+  const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
     happier: sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1),
     ...(capabilities?.fieldChoices === true && props.taskFieldChoices?.assigneeIds === undefined ? { otherwise: { status: 'unavailable' as const,
       unavailableLabel: text('plugins.triage.tasks.assignees.readFailed', 'The people list couldn\u2019t be read'),
       retry: () => { void props.onApplied().catch(() => undefined); } } } : {}) });
   // A task assigned to one person the other owners cannot name keeps the source's own name for them.
   const soleAssigneeId = values?.assigneeIds?.length === 1 ? values.assigneeIds[0] : undefined;
-  const propertyAssigneeLabels = useTriageTaskAssigneeNames(assigneeLabels, assigneeDirectory,
+  const propertyAssigneeLabels = useTriageAssigneeNames(assigneeLabels, assigneeDirectory,
     soleAssigneeId === undefined || snapshot?.assigneeLabel === undefined ? undefined : { id: soleAssigneeId, name: snapshot.assigneeLabel });
   const canEdit = isTask && fields.length > 0
     && resolveTriageSourceTaskOperationV1(context.targetedContributions, props.row.entryRef.source, 'edit') !== undefined;
@@ -954,7 +879,7 @@ export function TriageEditTaskScope(props: Readonly<{
     const known = kind === undefined || isTask || snapshot === undefined ? [] : [
       ...statePill,
       ...projectTriageTaskPropertiesV1({ fields: [], values: props.taskFields ?? {}, candidates, text, locale: context.locale,
-        assigneeFace: renderTriageTaskAssigneeFace,
+        assigneeFace: renderTriageAssigneeFace,
         ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
         // No field is editable here, so nothing commits.
         commit: () => undefined }),
@@ -1013,7 +938,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const propertyValues = values ?? {};
   const priorityFact = snapshot.facts.find((fact) => fact.id === 'priority');
   const properties = editing ? [] : projectTriageTaskPropertiesV1({
-    ...(priorityFact?.value.kind === 'text' ? { priorityLabel: priorityFact.value.value } : {}), fields: editable, values: propertyValues, self: props.row.entryRef, candidates, assigneeLabels: propertyAssigneeLabels, assigneeFace: renderTriageTaskAssigneeFace,
+    ...(priorityFact?.value.kind === 'text' ? { priorityLabel: priorityFact.value.value } : {}), fields: editable, values: propertyValues, self: props.row.entryRef, candidates, assigneeLabels: propertyAssigneeLabels, assigneeFace: renderTriageAssigneeFace,
     ...(props.taskFieldChoices === undefined ? {} : { fieldChoices: props.taskFieldChoices }),
     ...(assigneeDirectory === undefined ? {} : { assigneeDirectory }),
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),

@@ -15,12 +15,14 @@ import { TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 } from './bounds.js';
 import { TriageTaskVersionV1Schema } from './listSourceSchemas.js';
 export { TriageTaskVersionV1Schema } from './listSourceSchemas.js';
 
+export const TriageAssigneeIdsV1Schema = defineProtocolArray(TriageIdentifierV1ProtocolSchema);
+
 // These are write inputs, not bounded row-display projections. The containing
 // Action envelope and each provider's validation own document/field budgets.
 const taskFields = {
     title: defineProtocolString({ minLength: 1 }).optional(),
     body: defineProtocolString().optional(),
-    assigneeIds: defineProtocolArray(TriageIdentifierV1ProtocolSchema).optional(),
+    assigneeIds: TriageAssigneeIdsV1Schema.optional(),
     labelIds: defineProtocolArray(TriageIdentifierV1ProtocolSchema).optional(),
     // A scope may be a provider route (GitHub owner/repository is up to 140
     // bytes), not an entity id. Its provider and the Action envelope own size.

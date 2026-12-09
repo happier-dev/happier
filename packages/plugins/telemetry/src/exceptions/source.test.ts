@@ -1,6 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { openPluginCollectionPrivatePayloadV1, sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import {
+  isPluginCollectionSchemaWideningV1,
+  openPluginCollectionPrivatePayloadV1,
+  preparePluginAccountCollectionContractV1,
+  resolvePluginCollectionContractReadPlanV1,
+  sealPluginCollectionPrivatePayloadV1,
+} from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import {
@@ -18,6 +24,7 @@ import {
   TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1,
   TELEMETRY_EXCEPTION_SOURCE_V1,
 } from './source.js';
+import { PLUGIN_MANIFEST } from '../manifest.js';
 
 const instance = {
   v: 1 as const,
@@ -81,6 +88,26 @@ function context(sharing?: unknown, beforeOwnRead?: () => Promise<void>) {
 }
 
 describe('built-in Happier exceptions Triage source', () => {
+  it('can adopt the widened issue manifest while retaining existing version-1 rows', () => {
+    const pluginId = TELEMETRY_EXCEPTION_SOURCE_V1.pluginId;
+    const definition = TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1;
+    const declaration = PLUGIN_MANIFEST.contributes.accountCollections.find(candidate => candidate.id === definition.id);
+    if (!declaration) throw new Error('Expected the published issue Collection');
+    const { assigneeIds: _assignees, trackerLink: _tracker, teamGrantFailure: _grant, ...oldProperties } =
+      declaration.schema.properties ?? {};
+    const previous = preparePluginAccountCollectionContractV1({
+      pluginId,
+      contribution: { ...declaration, schema: { ...declaration.schema, properties: oldProperties } },
+    }).normalized;
+    const current = preparePluginAccountCollectionContractV1({ pluginId, contribution: declaration }).normalized;
+    expect(current.contractDigest).not.toBe(previous.contractDigest);
+    expect(isPluginCollectionSchemaWideningV1({ source: previous, target: current })).toBe(true);
+    expect(resolvePluginCollectionContractReadPlanV1({ currentWriter: current, requested: previous }))
+      .toEqual({ access: 'readOnly' });
+    const existing = record('existing', 'resolved', 10);
+    expect(definition.schema.parse(existing)).toEqual(existing);
+  });
+
   it('decrypts only the returned issue page as the scan crosses from own to shared rows', async () => {
     const inventory = 24;
     const pageSize = 5;

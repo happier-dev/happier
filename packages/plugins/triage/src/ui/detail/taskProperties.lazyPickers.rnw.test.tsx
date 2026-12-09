@@ -17,7 +17,7 @@ import { afterEach, expect, it } from 'vitest';
 
 import { testkitEntryRef } from '../../corpus/testkit/observations.test-support.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
-import { useTriageTaskAssigneeDirectory, useTriageTaskAssigneeNames } from './taskFields.js';
+import { useTriageAssigneeDirectory, useTriageAssigneeNames } from '@happier-dev/triage-sources/ui';
 import {
   projectTriageTaskBlockersV1,
   projectTriageTaskPropertiesV1,
@@ -216,8 +216,8 @@ it('lists no label directory, remaps no people and rebuilds no name Map across t
   let lastNames: unknown = Symbol('none');
   function HappierDraft() {
     const [title, setTitle] = React.useState('');
-    const directory = useTriageTaskAssigneeDirectory({ happier: true, scope });
-    const names = useTriageTaskAssigneeNames(undefined, directory);
+    const directory = useTriageAssigneeDirectory({ happier: true, scope });
+    const names = useTriageAssigneeNames(undefined, directory);
     if (names !== lastNames) { counts.nameMaps++; lastNames = names; }
     const items = projectTriageTaskPropertiesV1({ fields: ['assigneeIds', 'labelIds'], values: { assigneeIds: ['ada'], labelIds: ['docs'] },
       candidates: noCandidates, fieldChoices: { labelIds: labelDirectory as Array<{ id: string; label: string }> },

@@ -9,7 +9,10 @@ import {
   defineProtocolObject,
   defineProtocolString,
   defineProtocolUnion,
+  PluginUiResourceIntentV1Schema,
 } from '@happier-dev/plugin-sdk/protocol';
+import { PluginCollectionContractRefV1ProtocolSchema } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
+import { TriageAssigneeIdsV1Schema } from '@happier-dev/triage-protocol/v1';
 
 /** Proven ingress provenance; absence does not identify a browser. */
 export const exceptionApplicationOriginSchema = defineProtocolLiteral('browser');
@@ -17,6 +20,8 @@ export type ExceptionApplicationOrigin = ReturnType<typeof exceptionApplicationO
 
 const text = defineProtocolString({ minLength: 1 });
 const time = defineProtocolNumber({ integer: true, minimum: 0 });
+const teamGrantFailure = { code: text, teamId: text };
+export const exceptionTeamGrantFailureSchema = defineProtocolObject(teamGrantFailure, { policy: 'closed' });
 const environment = { serverId: text, environmentId: text };
 const maybe = (schema: ReturnType<typeof defineProtocolString>) =>
   defineProtocolUnion([schema, defineProtocolLiteral(null)]).optional();
@@ -104,16 +109,33 @@ const transitionAction = defineProtocolUnion([
   defineProtocolLiteral('ignore'),
   defineProtocolLiteral('unignore'),
 ]);
-export const exceptionIssueTransitionInputSchema = defineProtocolObject(
-  {
-    ...environment,
-    issueId: text,
+const issueAddress = { ...environment, issueId: text };
+export const exceptionIssueTransitionInputSchema = defineProtocolUnion([
+  defineProtocolObject({
+    ...issueAddress,
     action: transitionAction,
     /** The fixed release, when the person names one on Resolve. */
     version: text.optional(),
-  },
-  { policy: 'closed' },
-);
+  }, { policy: 'closed' }),
+  defineProtocolObject({
+    ...issueAddress,
+    action: defineProtocolLiteral('assign'),
+    assigneeIds: TriageAssigneeIdsV1Schema,
+  }, { policy: 'closed' }),
+  defineProtocolObject({
+    ...issueAddress,
+    action: defineProtocolLiteral('link_tracker'),
+    trackerLink: defineProtocolUnion([PluginUiResourceIntentV1Schema, defineProtocolLiteral(null)]),
+  }, { policy: 'closed' }),
+]);
+type ExceptionIssueTransitionInputV1 = ReturnType<typeof exceptionIssueTransitionInputSchema.parse>;
+export type ExceptionIssueEditV1<Input = ExceptionIssueTransitionInputV1> =
+  Input extends ExceptionIssueTransitionInputV1 ? Omit<Input, keyof typeof issueAddress> : never;
+
+export const exceptionIssueMetadataFields = {
+  assigneeIds: TriageAssigneeIdsV1Schema.optional(),
+  trackerLink: PluginUiResourceIntentV1Schema.optional(),
+} as const;
 const issueSummarySchema = defineProtocolObject(
   {
     issueId: text,
@@ -179,6 +201,11 @@ export const exceptionDetailDataSchema = defineProtocolObject(
     v: defineProtocolLiteral(1),
     environmentId: text,
     fingerprint: text.optional(),
+    teamGrantFailure: defineProtocolObject({
+      ...teamGrantFailure,
+      revision: time,
+      collectionRef: PluginCollectionContractRefV1ProtocolSchema,
+    }, { policy: 'closed' }).optional(),
     applicationOrigin: exceptionApplicationOriginSchema.optional(),
     status: issueStatus,
     regressed: defineProtocolLiteral(true).optional(),
@@ -190,6 +217,7 @@ export const exceptionDetailDataSchema = defineProtocolObject(
     type: defineProtocolString().optional(),
     topFrame: defineProtocolString().optional(),
     lastServiceVersion: defineProtocolString().optional(),
+    ...exceptionIssueMetadataFields,
     resolution: defineProtocolObject(
       {
         atMs: time,

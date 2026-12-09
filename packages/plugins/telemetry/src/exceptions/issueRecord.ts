@@ -8,7 +8,7 @@ import {
   defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import type { CaptureExceptionGroup } from '../store/capture.js';
-import { exceptionApplicationOriginSchema } from './contracts.js';
+import { exceptionApplicationOriginSchema, exceptionIssueMetadataFields, exceptionTeamGrantFailureSchema, type ExceptionIssueEditV1 } from './contracts.js';
 
 const millis = () => defineProtocolNumber({ integer: true, minimum: 0 });
 const status = defineProtocolUnion([
@@ -53,8 +53,10 @@ export const TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 = defineAccountCollection(
         firstSeenAtMs: millis(),
         lastSeenAtMs: millis(),
         asOfMs: millis(),
+        ...exceptionIssueMetadataFields,
         lastServiceVersion: defineProtocolString().optional(),
         resolution: resolutionSchema.optional(),
+        teamGrantFailure: exceptionTeamGrantFailureSchema.optional(),
         createdAtMs: millis(),
         updatedAtMs: millis(),
       },
@@ -77,11 +79,6 @@ export const TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 = defineAccountCollection(
 export type ExceptionIssueRecord = ReturnType<
   typeof TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1.schema.parse
 >;
-export type ExceptionIssueTransitionAction =
-  | 'resolve'
-  | 'reopen'
-  | 'ignore'
-  | 'unignore';
 /** Only these reach Automations/attention; count and last-seen changes never do. */
 export type ExceptionIssuePhase = 'open' | 'resolved';
 
@@ -183,15 +180,26 @@ export function regressExceptionIssue(
 
 export function transitionExceptionIssue(
   record: ExceptionIssueRecord,
-  action: ExceptionIssueTransitionAction,
+  edit: ExceptionIssueEditV1,
   input: Readonly<{
     now: number;
-    version?: string;
     priorVersions: readonly string[];
   }>,
 ): { record: ExceptionIssueRecord; phase?: ExceptionIssuePhase } | null {
+  if (edit.action === 'assign') {
+    const assigneeIds = [...new Set(edit.assigneeIds)];
+    const { assigneeIds: current, ...rest } = record;
+    if (assigneeIds.length === (current?.length ?? 0) && assigneeIds.every((id, index) => id === current?.[index])) return null;
+    return { record: { ...rest, updatedAtMs: input.now, ...(assigneeIds.length === 0 ? {} : { assigneeIds }) } };
+  }
+  if (edit.action === 'link_tracker') {
+    const { trackerLink: current, ...rest } = record;
+    const { trackerLink } = edit;
+    if (trackerLink?.kind === current?.kind && trackerLink?.url === current?.url) return null;
+    return { record: { ...rest, updatedAtMs: input.now, ...(trackerLink === null ? {} : { trackerLink }) } };
+  }
   const { resolution: _resolution, regressed: _regressed, ...rest } = record;
-  switch (action) {
+  switch (edit.action) {
     case 'resolve':
       if (record.status === 'resolved') return null;
       return {
@@ -202,9 +210,9 @@ export function transitionExceptionIssue(
           updatedAtMs: input.now,
           resolution: {
             atMs: input.now,
-            ...(input.version ? { version: input.version } : {}),
+            ...(edit.version ? { version: edit.version } : {}),
             priorVersions: [...new Set(input.priorVersions)].filter(
-              (version) => version !== input.version,
+              (version) => version !== edit.version,
             ),
           },
         },

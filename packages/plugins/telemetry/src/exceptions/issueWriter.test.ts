@@ -77,7 +77,7 @@ function failure(spanId: string, version: string, atMs: number) {
 }
 
 async function fixture(
-  share?: (row: { rowId: string; revision: number }) => Promise<boolean>,
+  grant?: ExceptionIssueCollection['sharing']['setGrant'],
   triage?: PluginInvocationContext,
   beforePut?: () => Promise<void>,
 ) {
@@ -94,6 +94,31 @@ async function fixture(
     definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
     pluginId: 'happier.telemetry',
   });
+  const teamId = 'team-checkout';
+  const granted = new Set<string>();
+  const sharing: ExceptionIssueCollection['sharing'] = {
+    ...account.collection.sharing,
+    async setGrant(id, request) {
+      if (!grant) throw new Error('No Team assigned by the fixture');
+      const result = await grant(id, request);
+      granted.add(id);
+      return result;
+    },
+    async listGrants(id) {
+      return {
+        ownerAccountId: 'owner-account',
+        access: 'owner',
+        grants: granted.has(id) ? [{
+          principal: { kind: 'team', teamId },
+          accessLevel: 'view',
+          createdByAccountId: 'owner-account',
+          createdAt: clock,
+          display: { name: null },
+        }] : [],
+      };
+    },
+    async revokeGrant(id) { return { changed: granted.delete(id) }; },
+  };
   let refuse: string | null = null;
   let issueReads = 0;
   let issueWrites = 0;
@@ -102,6 +127,7 @@ async function fixture(
   const issues = new Proxy(account.collection, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
+      if (key === 'sharing') return sharing;
       if (key === 'identityTag' && typeof value === 'function') {
         return (...args: Parameters<ExceptionIssueCollection['identityTag']>) => {
           identityReads++;
@@ -131,7 +157,7 @@ async function fixture(
   }) as unknown as ExceptionIssueCollection;
   const published: ExceptionIssueTransition[] = [];
   const publishToTriage = triage && createExceptionIssuePublisher(triage);
-  const writer = createExceptionIssueWriter({
+  const createWriter = () => createExceptionIssueWriter({
     issues,
     store: runtime.store,
     now: () => clock,
@@ -142,8 +168,9 @@ async function fixture(
         await publish?.(transition);
       };
     },
-    ...(share ? { share } : {}),
+    ...(grant ? { teamOf: () => teamId } : {}),
   });
+  const writer = createWriter();
   writer.reconcileEnvironments([environment.environmentId]);
   const assignments = createTelemetryAssignments();
   assignments.replace([
@@ -189,6 +216,22 @@ async function fixture(
         limit: 10,
       })
     ).rows;
+  const readIssue = async (id: string) => {
+    const result = TriageGetResultV1Schema.parse(await getTelemetryException({
+      v: 1,
+      instance: { v: 1, instance: { source: TELEMETRY_EXCEPTION_SOURCE_V1,
+        sourceInstanceId: '0b0e57a0-3c7e-4c7a-9f39-6a4f1f0a1b2c' },
+        binding: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.binding,
+        localInstanceKey: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.localInstanceKey,
+        configuration: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.configuration },
+      localRef: exceptionLocalRefV1(id),
+    }, {
+      signal: new AbortController().signal,
+      services: { storage: { account: { collection: () => account.collection } } },
+    } as unknown as PluginInvocationContext));
+    if (result.kind !== 'present') throw new Error('Expected retained native issue');
+    return { ...result, detailData: exceptionDetailDataSchema.parse(result.detailData) };
+  };
   return {
     runtime,
     writer,
@@ -200,6 +243,9 @@ async function fixture(
     capturePublications,
     identityReads: () => identityReads,
     rows,
+    readIssue,
+    createWriter,
+    sharing,
     account,
     issueReads: () => issueReads,
     issueQueries,
@@ -354,19 +400,7 @@ describe('native exception issue writer on the collector', () => {
       expect(await f.writer.refresh({ environment, rowId: browser!.rowId }))
         .toMatchObject({ value: { count: 3, applicationOrigin: 'browser' } });
       expect(f.published).toHaveLength(1); // A provenance update is not a new issue transition.
-      const context = {
-        signal: new AbortController().signal,
-        services: { storage: { account: { collection: () => f.account.collection } } },
-      } as unknown as PluginInvocationContext;
-      const got = TriageGetResultV1Schema.parse(await getTelemetryException({
-        v: 1,
-        instance: { v: 1, instance: { source: TELEMETRY_EXCEPTION_SOURCE_V1,
-          sourceInstanceId: '0b0e57a0-3c7e-4c7a-9f39-6a4f1f0a1b2c' },
-          binding: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.binding,
-          localInstanceKey: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.localInstanceKey,
-          configuration: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1.configuration },
-        localRef: exceptionLocalRefV1(browser!.rowId),
-      }, context));
+      const got = await f.readIssue(browser!.rowId);
       expect(got).toMatchObject({ kind: 'present', detailData: { applicationOrigin: 'browser' }, investigationDefaults: { permissionMode: 'default' } });
       if (got.kind !== 'present') throw new Error('Expected retained native issue');
       expect(exceptionDetailDataSchema.parse(got.detailData)).toMatchObject({ applicationOrigin: 'browser' });
@@ -490,7 +524,7 @@ describe('native exception issue writer on the collector', () => {
   });
 
   it('uses the new issue revision on the next occurrence when no Team grant was armed', async () => {
-    const f = await fixture(async () => false);
+    const f = await fixture();
     try {
       await f.post(failure('00000000000000d1', 'build-1', clock));
       const reads = f.issueReads();
@@ -503,10 +537,10 @@ describe('native exception issue writer on the collector', () => {
   it('arms the Team grant once per created issue, and a refused grant keeps the issue and its transition while reporting the typed state', async () => {
     const shared: string[] = [];
     let refuse = false;
-    const f = await fixture(async (row) => {
+    const f = await fixture(async (rowId) => {
       if (refuse) throw new PluginError({ code: 'collection_invalid_recipient_envelope', message: 'refused' });
-      shared.push(row.rowId);
-      return true;
+      shared.push(rowId);
+      return { changed: true };
     });
     try {
       await f.post(failure('00000000000000c1', 'build-1', clock));
@@ -517,9 +551,55 @@ describe('native exception issue writer on the collector', () => {
       const other = failure('00000000000000c3', 'build-1', clock);
       other.resourceSpans[0]!.resource.attributes[0]!.value = text('billing');
       await f.post(other);
-      expect(await f.rows()).toHaveLength(2);
+      const rows = await f.rows();
+      expect(rows).toHaveLength(2);
+      const rejected = rows.find(row => row.value.serviceName === 'billing')!;
+      const older = rows.find(row => row.rowId !== rejected.rowId)!;
       expect(f.published.map((item) => item.phase)).toEqual(['open', 'open']);
-      expect(f.writer.status()).toEqual({ state: 'unavailable', code: 'telemetry_issue_share_unavailable' });
+      expect((await f.readIssue(older.rowId)).detailData).not.toHaveProperty('teamGrantFailure');
+      expect((await f.readIssue(rejected.rowId)).detailData).toMatchObject({
+        teamGrantFailure: { code: 'collection_invalid_recipient_envelope', teamId: 'team-checkout' },
+      });
+      expect(f.writer.status()).toEqual({ state: 'unavailable', code: 'collection_invalid_recipient_envelope' });
+      refuse = false;
+      const restarted = f.createWriter();
+      await expect(restarted.replay(environment, 10)).rejects.toMatchObject({
+        code: 'collection_invalid_recipient_envelope',
+      });
+      expect(shared).toHaveLength(1);
+      expect(f.published.map((item) => item.phase)).toEqual(['open', 'open']);
+      expect(restarted.status()).toEqual({ state: 'unavailable', code: 'collection_invalid_recipient_envelope' });
+
+      const principal = { kind: 'team', teamId: 'team-checkout' } as const;
+      await f.sharing.setGrant(rejected.rowId, {
+        principal, accessLevel: 'view', expectedRevision: rejected.revision,
+      });
+      await restarted.refresh({ environment, rowId: rejected.rowId });
+      expect((await f.readIssue(rejected.rowId)).detailData).not.toHaveProperty('teamGrantFailure');
+
+      await f.sharing.revokeGrant(rejected.rowId, { principal });
+      await restarted.replay(environment, 10);
+      expect((await f.readIssue(rejected.rowId)).detailData).not.toHaveProperty('teamGrantFailure');
+      expect(shared).toHaveLength(2);
+      expect(restarted.status()).toEqual({ state: 'ready' });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('publishes the committed open when the grant diagnostic cannot be stored', async () => {
+    let writingDiagnostic = false;
+    const f = await fixture(async () => {
+      writingDiagnostic = true;
+      throw new PluginError({ code: 'collection_invalid_recipient_envelope' });
+    }, undefined, async () => {
+      if (writingDiagnostic) throw new PluginError({ code: 'collection_unavailable' });
+    });
+    try {
+      await f.post(failure('00000000000000d3', 'build-1', clock));
+      expect(await f.rows()).toMatchObject([{ value: { status: 'open' } }]);
+      expect(f.published.map(item => item.phase)).toEqual(['open']);
+      expect(f.writer.status()).toEqual({ state: 'unavailable', code: 'collection_unavailable' });
     } finally {
       await f.close();
     }

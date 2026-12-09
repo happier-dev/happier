@@ -1515,6 +1515,10 @@ On an E2EE Account its logical fields are private Collection content. Only
 `environmentId` (already server-known) and the row id are server-readable. The
 row id is the Collection's Account-mode identity tag over Environment and
 fingerprint, so app error text never becomes plaintext metadata.
+If the initial Team grant is refused, its typed code and target Team are
+private fields on the issue row. The issue owner can retry with the Collection
+Grant Action. Explicit collector refresh acknowledges a settled grant and clears
+the diagnostic. Deliberate revocation follows the Collection's existing path.
 
 Exactly one writer exists: the collector daemon's telemetry plugin, under its
 signed-in Account. Exporter identity never selects the Account or supplies keys. A Plain Account

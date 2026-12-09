@@ -53,7 +53,7 @@ export {
 } from './observations.js';
 export type { TriageEntryStateV1, TriageEntryRelationsV1, TriageTaskFieldV1, TriageTaskCapabilitiesV1, TriageTaskTransitionRequiredFieldV1 } from './observations.js';
 export {
-    TriageTaskFieldChoicesV1Schema, TriageTaskFieldsV1Schema, TriageTaskCreateFieldsV1Schema,
+    TriageAssigneeIdsV1Schema, TriageTaskFieldChoicesV1Schema, TriageTaskFieldsV1Schema, TriageTaskCreateFieldsV1Schema,
     TriageTaskCreateInputV1Schema, TriageTaskEditInputV1Schema, TriageTaskTransitionInputV1Schema,
     TriageTaskCreateConnectedAccountInputV1Schema, TriageTaskEditConnectedAccountInputV1Schema,
     TriageTaskTransitionConnectedAccountInputV1Schema, TriageTaskWriteResultV1Schema, TriageTaskWriteInvocationFailureV1Schema,

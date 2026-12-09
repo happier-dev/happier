@@ -657,10 +657,12 @@ Collection. The collector daemon's telemetry plugin is their only writer. It
 creates a record for a new group and regresses a resolved record when a release
 that wasn't seen before the resolution recurs. An occurrence later than the
 resolution with an unknown release can also reopen the issue. It applies Resolve, Reopen
-and Ignore, which arrive as Environment-admitted telemetry Actions. When an
-ingest batch advances a group's latest occurrence, the writer updates the
-Account issue's occurrence summary. Only lifecycle transitions publish
-Triage observations.
+and Ignore, plus assignee and tracker-link edits, through the same Environment-admitted
+telemetry Action and Account record. Viewers see assignments and the retained
+tracker link on the exact read. The collector pushes live count and last-seen
+changes to open Telemetry views. It writes the Account summary on a lifecycle
+transition or an explicit refresh when the summary has changed. Only lifecycle
+transitions publish Triage observations.
 
 After each committed lifecycle write, the writer admits one `issue-transition`
 observation and calls the same `publishTriageIssueTransitionV1` that the vendor
