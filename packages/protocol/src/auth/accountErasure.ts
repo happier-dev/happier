@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { HomeAccountDeleteResultV1Schema } from '../home/governance/accounts.js';
 import { HomeGovernanceErrorV1Schema } from '../home/governance/errors.js';
 import { ManagedResourceDispositionV1Schema } from '../machines/managed/managedDependencyV1.js';
-import { AccountErasureStoreCancellationV1Schema } from './accountErasureReview.js';
+import { AccountErasureStoreCancellationV1Schema } from './accountErasureReviewBindingV1.js';
 
 export const ACCOUNT_ERASURE_CONFIRMATION_V1 = 'DELETE' as const;
 export const AccountErasureRequestV1Schema = z.strictObject({

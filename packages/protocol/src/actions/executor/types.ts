@@ -167,7 +167,7 @@ import type {
   PUBLIC_ACTION_INPUT_SCHEMAS,
   SessionTranscriptGetResult,
 } from '../actionSpecs.js';
-import type { AccountErasureReviewV1 } from '../../auth/accountErasureReview.js';
+import type { AccountErasureReviewV1 } from '../../auth/accountErasureReviewBindingV1.js';
 import type { HomeDomainActionIdV1 } from '../homeDomainActionFamily.js';
 import type { AdmittedActionInputById } from '../actionSpecs.js';
 import type { WorkspaceActionId } from '../workspaceActionFamily.js';

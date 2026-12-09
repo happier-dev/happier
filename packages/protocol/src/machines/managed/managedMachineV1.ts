@@ -10,6 +10,8 @@ import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema, type ConnectedAccountActionFormSelectionV1 } from '../../connect/connectedAccountPurposeBindings.js';
+import { ManagedControllerV1Schema, managedResourceLifecycleFieldsV1 } from './managedResourceDependencyV1.js';
+export { ManagedControllerV1Schema } from './managedResourceDependencyV1.js';
 import { createManagedConfigurationFactsV1Schema } from './managedConfigurationV1.js';
 import { ManagedGuestPlatformV1Schema, ManagedResourceV1Schema, ManagedNativeOperationReferenceV1Schema, ManagedOpaquePresetObservationV1Schema, ManagedRecoveryHintV1Schema, ProviderObservationV1Schema, SharedSavedSecretRefV1Schema, SupportedNativeIntentSchema } from './providerFactsV1.js';
 import { DevcontainerChildProjectionV1Schema, deriveManagedDevcontainerChildProjectionV1, managedDevcontainerChildProjectionsEqualV1 } from './devcontainerV1.js';
@@ -78,7 +80,6 @@ export const ManagedCreationScopeRetentionV1Schema = lazyDefinition(() => z.stri
   endedAt: z.optional(z.number().check(z.gte(0))),
 }));
 export type ManagedCreationScopeRetentionV1 = z.infer<typeof ManagedCreationScopeRetentionV1Schema>;
-export const ManagedControllerV1Schema = lazyDefinition(() => z.strictObject({ machineId: id(), installationId: id() }));
 /** Public carrier for one admitted preset/resource, never ordinary Machine access. */
 export const ManagedControllerAccessV1Schema = lazyDefinition(() => z.strictObject({
   installationPublicKey: MachineInstallationPublicKeySchema,
@@ -142,7 +143,7 @@ export const RetainedManagedLaunchSnapshotV1Schema = lazyDefinition(() => create
  */
 export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, Native extends z.core.$ZodType, Operation extends z.core.$ZodType = typeof PluginJsonValueV2Schema>(launch: Launch, native: Native, nativeOperation?: Operation) {
   return {
-    id: id(), homeId: id(), custodianAccountId: id(),
+    ...managedResourceLifecycleFieldsV1(),
     enrollmentAccountId: z.optional(id()),
     /** Home-issued original enrollment pin; Update uses its own recovery admission. */
     guestCli: z.optional(GuestCliIdentityV1Schema),
@@ -154,13 +155,12 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
     preset: z.optional(z.strictObject({ id: id(), revision: z.int().check(z.gte(0)),
       configurationRevision: z.optional(z.int().check(z.gte(0))), setupRevision: z.optional(z.int().check(z.gte(0))),
       contentEncryptionMode: AccountEncryptionModeSchema })),
-    launch: createRetainedManagedLaunchSnapshotV1Schema(launch), controller: z.optional(ManagedControllerV1Schema),
+    launch: createRetainedManagedLaunchSnapshotV1Schema(launch),
     controllerAccess: z.optional(ManagedControllerAccessV1Schema),
     enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
     guestActivityRole: z.optional(MachineAccessRoleV1Schema),
     reviewedFacts: z.optional(createManagedConfigurationFactsV1Schema(launch)),
     machineSetup: z.optional(ManagedMachineSetupV1Schema),
-    allocation: z.enum(['unsubmitted', 'may-exist', 'bound', 'confirmed-absent']),
     creationState: z.enum(['active', 'canceled']),
     nativeOperationRef: z.optional(z.strictObject({ ...ManagedNativeOperationReferenceV1Schema.shape, value: nativeOperation ?? PluginJsonValueV2Schema })),
     recovery: z.optional(ManagedRecoveryHintV1Schema),
@@ -171,11 +171,10 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
     devcontainerChild: z.optional(DevcontainerChildProjectionV1Schema),
     enrolledMachineId: z.optional(id()), desired: SupportedNativeIntentSchema,
     desiredWhen: z.enum(['now', 'after-idle']), desiredAfterMs: z.optional(z.number().check(z.gt(0))),
-    intentRevision: z.int().check(z.gte(0)), archivedAt: z.optional(z.number().check(z.gte(0))),
+    archivedAt: z.optional(z.number().check(z.gte(0))),
     submittedNativeEffect: z.optional(SubmittedNativeEffectV1Schema),
     retention: RetentionV1Schema, wakeOnAcceptedMessage: z.boolean(),
     creationScopeRetention: z.optional(ManagedCreationScopeRetentionV1Schema), observation: z.optional(ProviderObservationV1Schema),
-    cleanup: z.optional(z.strictObject({ disposition: z.enum(['pending', 'unavailable']), reason: id() })),
   };
 }
 export function createManagedMachineV1Schema<Launch extends z.core.$ZodType, Native extends z.core.$ZodType, Operation extends z.core.$ZodType = typeof PluginJsonValueV2Schema>(

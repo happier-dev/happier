@@ -1,5 +1,4 @@
-import { isNodeTlsCertificateErrorCode } from '../connectivity/nodeTlsCertificateErrorCode.js';
-import { AccountErasureReviewV1Schema } from '../auth/accountErasureReview.js';
+import { AccountErasureReviewV1Schema } from '../auth/accountErasureReviewBindingV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SessionGoalControlFailureV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
@@ -11,13 +10,12 @@ import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV
 import { isPluginError } from '../plugins/errorPredicate.js';
 import { ApprovalProfileResolutionV1Schema } from './approvalProfiles.js';
 import { ActionOperationIdentifierV1Schema } from './operations/identifierV1.js';
-import { ActionIdSchema } from './actionIds.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { DeploymentTargetRoleFailureV1Schema } from '../plugins/contributions/deploymentTargetRoleFailureV1.js';
-import { ManagedRefusalCodeV1Schema } from '../machines/managed/managedRefusalCodeV1.js';
 import { MachineSetupRetryV1Schema } from '../machines/setup/machineSetupOperationV1.js';
-import { REASONING_EFFORT_NOT_ALLOWED, TeamReasoningEffortRefusalV1Schema, type TeamReasoningEffortRefusalV1 } from '../providers/catalog/reasoningEffort.js';
-import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '../workflows/workflowTargetUnavailableReasonV1.js';
+import { ActionFailureCauseV1Schema, ActionFailurePhaseV1Schema, readActionFailureCauseV1,
+  readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
+export { ActionFailureCauseV1ProtocolSchema, ActionFailureCauseV1Schema, readActionFailureCauseV1,
+  readUnexpectedActionErrorDiagnosticV1, UNKNOWN_ACTION_FAILURE_CAUSE_V1, type ActionFailureCauseV1 } from './actionFailureCauseV1.js';
 export { readActionErrorCodeV1 } from './actionErrorClassV1.js';
 export { readActionFailurePresentationV1, projectActionFailureForAgentV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
 
@@ -228,91 +226,6 @@ export type ActionExecuteFailure = Readonly<Omit<z.infer<typeof ActionExecuteFai
   automationNotices?: readonly ActionAutomationNoticeV1[] | undefined;
 }>;
 
-const CodexLaunchPathIdentitySchema = lazyZodSchema(() => z.strictObject({
-  codexHome: z.nullable(z.string().check(z.regex(/^[0-9a-f]{64}$/u))),
-  sqliteHome: z.nullable(z.string().check(z.regex(/^[0-9a-f]{64}$/u))),
-}));
-
-/** Closed cause; never exception messages, native output or arbitrary paths. */
-type KnownActionFailureCauseV1 = Readonly<{
-  phase: string;
-  errorClass: ActionErrorClassV1;
-  errorCode: string | null;
-  httpStatus: number | null;
-  /** Provider-authored code, independent of Happier error classification. */
-  nativeErrorCode?: string;
-  /** Producer-projected public reason code; never raw vendor close prose. */
-  nativeErrorReason?: string;
-  /** SHA-256 of normalized paths relative to the native runtime user's home. */
-  codexLaunchPathIdentity?: z.infer<typeof CodexLaunchPathIdentitySchema>;
-  /** Only the requester's refused Team Session start carries these values. */
-  reasoningEffort?: TeamReasoningEffortRefusalV1;
-  diagnostic?: WorkflowTargetUnavailableDiagnosticV1;
-}>;
-export const UNKNOWN_ACTION_FAILURE_CAUSE_V1 = Object.freeze({
-  kind: 'unknown', phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: 'unknown_failure_cause', httpStatus: null,
-} as const);
-export type ActionFailureCauseV1 = KnownActionFailureCauseV1 | typeof UNKNOWN_ACTION_FAILURE_CAUSE_V1;
-const ActionFailurePhaseV1Schema = lazyZodSchema(() => z.union([z.literal('dispatch'), z.literal('execution_authorization'), ActionIdSchema,
-  z.string().check(z.regex(/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/u))]));
-
-const ActionNativeErrorCodeV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-z0-9_.:-]+$/iu)));
-
-export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = lazyZodSchema(() => z.union([z.strictObject({
-  phase: ActionFailurePhaseV1Schema,
-  errorClass: ActionErrorClassV1Schema,
-  errorCode: z.nullable(z.string()),
-  nativeErrorCode: z.optional(ActionNativeErrorCodeV1Schema),
-  nativeErrorReason: z.optional(ActionNativeErrorCodeV1Schema),
-  codexLaunchPathIdentity: z.optional(CodexLaunchPathIdentitySchema),
-  reasoningEffort: z.optional(TeamReasoningEffortRefusalV1Schema),
-  diagnostic: z.optional(WorkflowTargetUnavailableDiagnosticV1Schema),
-  httpStatus: z.nullable(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
-}).check(z.refine(value => value.reasoningEffort === undefined || value.errorCode === REASONING_EFFORT_NOT_ALLOWED),
-  z.refine(value => value.diagnostic === undefined || value.errorCode === 'target_unavailable'),
-  z.refine(value => value.codexLaunchPathIdentity === undefined || value.phase === 'codex.app_server_initialize'),
-  z.refine(value => readActionErrorCodeV1({ code: value.errorCode }) === value.errorCode || readUnexpectedActionErrorDiagnosticV1({
-  name: value.errorClass, code: value.errorCode,
-}).errorCode === value.errorCode || (value.errorCode !== null
-  && readUnexpectedActionErrorDiagnosticV1({ name: 'JsonRpcApplicationError', code: Number(value.errorCode) })
-    .errorCode === value.errorCode))), z.strictObject({
-  kind: z.literal(UNKNOWN_ACTION_FAILURE_CAUSE_V1.kind),
-  phase: z.literal(UNKNOWN_ACTION_FAILURE_CAUSE_V1.phase),
-  errorClass: z.literal(UNKNOWN_ACTION_FAILURE_CAUSE_V1.errorClass),
-  errorCode: z.literal(UNKNOWN_ACTION_FAILURE_CAUSE_V1.errorCode),
-  httpStatus: z.null(),
-})]));
-
-/** The same cause validator supplies nested authored Action result schemas. */
-export const ActionFailureCauseV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ActionFailureCauseV1Schema));
-
-/** Optional diagnostic reads degrade explicitly; unknown content is never retained. */
-export function readActionFailureCauseV1(value: unknown): ActionFailureCauseV1 {
-  const parsed = ActionFailureCauseV1Schema.safeParse(value);
-  if (parsed.success) return parsed.data;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return UNKNOWN_ACTION_FAILURE_CAUSE_V1;
-  const record = value as Readonly<Record<string, unknown>>;
-  const phase = ActionFailurePhaseV1Schema.safeParse(record.phase);
-  const errorClass = ActionErrorClassV1Schema.safeParse(record.errorClass);
-  if (!phase.success && !errorClass.success) return UNKNOWN_ACTION_FAILURE_CAUSE_V1;
-  const settledPhase = phase.success ? phase.data : 'dispatch';
-  const settledClass = errorClass.success ? errorClass.data : 'UnknownThrownValue';
-  // Normalize each authored leaf independently; a bad code cannot erase status.
-  const native = ActionNativeErrorCodeV1Schema.safeParse(record.nativeErrorCode);
-  const nativeErrorCode = native.success ? native.data
-    : typeof record.errorCode === 'string' && /^\d+$/u.test(record.errorCode) ? record.errorCode : undefined;
-  const nativeReason = ActionNativeErrorCodeV1Schema.safeParse(record.nativeErrorReason);
-  const candidate = { phase: settledPhase, errorClass: settledClass,
-    errorCode: record.errorCode, httpStatus: null };
-  const code = ActionFailureCauseV1Schema.safeParse(candidate);
-  const status = ActionFailureCauseV1Schema.safeParse({ ...candidate, errorCode: null, httpStatus: record.httpStatus });
-  return { phase: settledPhase, errorClass: settledClass,
-    errorCode: code.success ? code.data.errorCode : null,
-    httpStatus: status.success ? status.data.httpStatus : null,
-    ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }),
-    ...(nativeReason.success ? { nativeErrorReason: nativeReason.data } : {}) };
-}
-
 function readDeclaredActionFailureCode(error: unknown): string | null {
   try {
     const failure = parseActionExecuteFailure(error);
@@ -429,85 +342,6 @@ export function projectUnexpectedActionFailureV1(admissionCommitted: boolean | n
     ...(requestId ? { details: { requestId } } : {}),
   };
 }
-
-/** Code-only diagnostic shared by the existing Home and daemon log owners. */
-export function readUnexpectedActionErrorDiagnosticV1(error: unknown): Readonly<{
-  errorClass: ActionErrorClassV1;
-  errorCode: string | null;
-  httpStatus: number | null;
-  stackFrames: readonly Readonly<{ file: string; line: number; column: number }>[];
-}> {
-  let errorClass: ActionErrorClassV1 = 'UnknownThrownValue';
-  let errorCode: string | null = null;
-  let httpStatus: number | null = null;
-  const stackFrames: Array<{ file: string; line: number; column: number }> = [];
-  try {
-    errorClass = error instanceof TypeError ? 'TypeError' : error instanceof RangeError ? 'RangeError'
-      : error instanceof SyntaxError ? 'SyntaxError' : error instanceof Error ? 'Error' : 'UnknownThrownValue';
-    if (error && typeof error === 'object') {
-      const name = 'name' in error ? error.name : undefined;
-      const parsedClass = ActionErrorClassV1Schema.safeParse(name);
-      if (parsedClass.success) errorClass = parsedClass.data;
-      const code = 'code' in error ? error.code : 'rpcErrorCode' in error ? error.rpcErrorCode : undefined;
-      // Only known public codes; arbitrary fields may be private content.
-      if (typeof code === 'string' && (/^P\d{4}$/u.test(code) || [
-        'EACCES', 'EPERM', 'ENOENT', 'EEXIST', 'EISDIR', 'EIO', 'ENOSPC', 'EMFILE', 'ENFILE', 'EBUSY', 'EINVAL',
-        'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN',
-        'ERR_BAD_RESPONSE', 'ERR_INVALID_ARG_VALUE', 'UND_ERR_INVALID_ARG',
-        'plugin_exec_system_tool_unavailable', 'guest_payload_missing', 'remote_command_failed',
-        'service_unavailable',
-        'SQLITE_BUSY', 'SQLITE_LOCKED', 'SQLITE_IOERR', 'SQLITE_FULL', 'SQLITE_CONSTRAINT', 'SQLITE_ERROR',
-        'SQLITE_CANTOPEN', 'SQLITE_CORRUPT',
-        'session_detail_invalid_response', 'session_detail_projection_unavailable', 'not_authenticated', 'client-upgrade-required',
-        'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable',
-        'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', 'socket_connect_timeout', 'socket_disconnected_before_connect', 'socket_destroyed',
-        'workspace_sync_child_unavailable',
-        'route_conflict', 'invalid_provider_output',
-      ].includes(code) || isNodeTlsCertificateErrorCode(code) || Object.values(RPC_ERROR_CODES).some(known => known === code)
-        || DeploymentTargetRoleFailureV1Schema.shape.code.safeParse(code).success
-        || ManagedRefusalCodeV1Schema.safeParse(code).success
-        || (name === 'ManagedMachineControllerError' && (code === 'managed_request_failed'
-          || code === 'native_acquisition_unconfirmed')))) errorCode = code;
-      // JSON-RPC reserves these protocol/server codes. Preserve only that
-      // bounded vocabulary, never native application data or message text.
-      if (name === 'JsonRpcApplicationError' && typeof code === 'number' && Number.isInteger(code)
-        && ([-32700, -32600, -32601, -32602, -32603].includes(code)
-          || (code >= -32099 && code <= -32000))) errorCode = String(code);
-      const response = 'response' in error ? error.response : undefined;
-      // Only the Home's known availability vocabulary may cross from an HTTP
-      // body. An arbitrary server error/code can itself contain private data.
-      const data = response && typeof response === 'object' && 'data' in response ? response.data : undefined;
-      if ((errorCode === null || errorCode === 'ERR_BAD_RESPONSE') && data && typeof data === 'object') {
-        const serverCodes = ['error' in data ? data.error : undefined, 'code' in data ? data.code : undefined];
-        for (const serverCode of serverCodes) {
-          if (serverCode === 'database_transaction_conflict_exhausted' || serverCode === 'database_transaction_timeout'
-            || serverCode === 'database_connection_unavailable') {
-            errorCode = serverCode;
-            break;
-          }
-        }
-      }
-      const status = response && typeof response === 'object' && 'status' in response ? response.status
-        : 'status' in error ? error.status : undefined;
-      if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599) httpStatus = status;
-      const stack = 'stack' in error ? error.stack : undefined;
-      const message = 'message' in error ? error.message : undefined;
-      // V8 renders the entire (possibly multiline) message before its frames.
-      // Without that exact header, a source-looking line has no established
-      // provenance and must not be persisted as a code-only diagnostic.
-      const header = typeof name === 'string' && typeof message === 'string'
-        ? (name ? (message ? `${name}: ${message}` : name) : message) : undefined;
-      const frames = typeof stack === 'string' && header !== undefined && stack.startsWith(`${header}\n`)
-        ? stack.slice(header.length + 1).split('\n') : [];
-      for (const frame of frames) {
-        const pointer = /^\s*at (?:.*\()?((?:file:\/\/\/|\/|[A-Za-z]:[\\/])[\w./\\:@+-]+\.(?:[cm]?js|tsx?)):(\d+):(\d+)\)?$/u.exec(frame);
-        if (pointer) stackFrames.push({ file: pointer[1], line: Number(pointer[2]), column: Number(pointer[3]) });
-      }
-    }
-  } catch { /* Hostile Error accessors cannot replace the original failure. */ }
-  return { errorClass, errorCode, httpStatus, stackFrames };
-}
-
 
 /**
  * Projects an Action failure onto the public envelope. This is intentionally
