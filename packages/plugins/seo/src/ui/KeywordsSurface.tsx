@@ -10,13 +10,12 @@ import {
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
+import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
 import { dataForSeoKeywordIdeasRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
 import {
-  aiAddition,
   libraryRows,
   siteKeywordRows,
-  undoAiAddition,
   type SeoKeywordList,
 } from './keywordModel.js';
 import { useSeoRead } from './useSeoRead.js';
@@ -57,8 +56,7 @@ export function SeoKeywordLibrarySurface(
   );
   const [selectedId, setSelectedId] = React.useState(props.listId);
   const [prompt, setPrompt] = React.useState('');
-  /** The list as it was when the person asked the agent to add; the add is what appeared since. */
-  const [snapshot, setSnapshot] = React.useState<SeoKeywordList | null>(null);
+  const [addition, setAddition] = React.useState<{ listId: string; id: string } | null>(null);
   const [undoing, setUndoing] = React.useState(false);
   const [read, retry] = useSeoRead(
     async (signal) => {
@@ -99,10 +97,12 @@ export function SeoKeywordLibrarySurface(
     rows.find((row) => row.list.id === selectedId)?.list ??
     rows[0]?.list ??
     null;
-  const added =
-    snapshot && selected && snapshot.id === selected.id
-      ? aiAddition(snapshot, selected)
-      : null;
+  const additionPrefix = addition && selected?.id === addition.listId
+    ? keywordAdditionTermPrefix(addition.id)
+    : null;
+  const added = additionPrefix && selected
+    ? selected.terms.filter(term => term.id.startsWith(additionPrefix))
+    : null;
 
   return (
     <SeoKeywordLibrary
@@ -110,7 +110,7 @@ export function SeoKeywordLibrarySurface(
       selectedId={selected?.id ?? null}
       onSelect={(id) => {
         setSelectedId(id);
-        setSnapshot(null);
+        setAddition(null);
       }}
       onNewList={() =>
         void host.openNewSession({
@@ -136,29 +136,30 @@ export function SeoKeywordLibrarySurface(
               prompt,
               onPromptChange: setPrompt,
               onSearch: () => {
-                setSnapshot(selected);
+                const id = globalThis.crypto.randomUUID();
+                setAddition({ listId: selected.id, id });
                 void host.openNewSession({
                   sessionName: `Add keywords to ${selected.name}`,
-                  prompt: `Use the seo-growth skill to research keywords for: ${prompt.trim()}. Propose them for review, then add the approved ones to the list "${selected.name}" (id ${selected.id}) with seo_keywords_save and source "agent". Any paid research asks first.`,
+                  prompt: `Use the seo-growth skill to research keywords for: ${prompt.trim()}. Propose them for review. Then call seo_keywords_save with listId ${selected.id}, operation ${JSON.stringify({ kind: 'append', id })}, and only the approved new terms. Any paid research asks first.`,
                 });
                 retry();
               },
               added,
               undoing,
               onUndo: async () => {
-                if (!added) return;
+                if (!addition || !added?.length) return;
                 setUndoing(true);
                 const outcome = await host
                   .executeAction(
                     action(SEO_ACTION_IDS.keywordsSave),
-                    undoAiAddition(selected, added) as never,
+                    { listId: addition.listId, operation: { kind: 'undo', id: addition.id } } as never,
                   )
                   .then(
                     () => true,
                     () => false,
                   );
                 setUndoing(false);
-                if (outcome) setSnapshot(null);
+                if (outcome) setAddition(current => current === addition ? null : current);
                 retry();
               },
               onConnectResearch: () =>

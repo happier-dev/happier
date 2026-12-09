@@ -8,8 +8,6 @@ import {
 } from './sources.js';
 import { labDiffRows, labFacts, speedLanes } from './speedModel.js';
 import {
-  aiAddition,
-  undoAiAddition,
   libraryRows,
   type SeoKeywordList,
 } from './keywordModel.js';
@@ -100,7 +98,7 @@ describe('speed: three sources, never blended, no lab INP', () => {
   });
 });
 
-describe('keywords: Account library and AI add Undo', () => {
+describe('keywords: Account library', () => {
   const before: SeoKeywordList = {
     id: 'core',
     name: 'Core product',
@@ -126,28 +124,6 @@ describe('keywords: Account library and AI add Undo', () => {
       },
     ],
   };
-
-  it('undoes exactly what one AI add inserted and keeps a term the person added since', () => {
-    const added = aiAddition(before, after);
-    expect(added.map((term) => term.id)).toEqual(['t2', 't3']);
-    const now: SeoKeywordList = {
-      ...after,
-      terms: [
-        ...after.terms,
-        {
-          id: 't4',
-          keyword: 'search code by meaning',
-          priority: 2,
-          source: 'manual',
-        },
-      ],
-    };
-    expect(undoAiAddition(now, added)).toEqual({
-      listId: 'core',
-      name: 'Core product',
-      terms: [before.terms[0], now.terms[3]],
-    });
-  });
 
   it("reads each list's site attachments from the site, with that site's target pages", () => {
     const site = {

@@ -89,38 +89,9 @@ export function attachmentLine(attachment: SeoListAttachment): string {
     : `Site · ${targets}`;
 }
 
-/** What one "Search & add with AI" inserted: the agent-sourced terms that were not in the list when it started. */
-export function aiAddition(
-  before: SeoKeywordList,
-  after: SeoKeywordList,
-): readonly SeoKeywordTerm[] {
-  const existing = new Set(before.terms.map((term) => term.id));
-  return after.terms.filter(
-    (term) => term.source === 'agent' && !existing.has(term.id),
-  );
-}
-
 export function aiAdditionLine(added: readonly SeoKeywordTerm[]): string {
   const clusters = new Set(added.map((term) => term.cluster ?? '')).size;
   return `Added ${added.length} keyword${added.length === 1 ? '' : 's'} in ${clusters} cluster${clusters === 1 ? '' : 's'}`;
-}
-
-/**
- * The save input that undoes one AI add: the current list without exactly the terms that add inserted. Terms the
- * person or another source added since, and every existing term, stay as they are now.
- */
-export function undoAiAddition(
-  current: SeoKeywordList,
-  added: readonly SeoKeywordTerm[],
-) {
-  const remove = new Set(added.map((term) => term.id));
-  return {
-    listId: current.id,
-    name: current.name,
-    terms: current.terms
-      .filter((term) => !remove.has(term.id))
-      .map(({ targetUrl: _site, ...term }) => term),
-  };
 }
 
 export type SeoSiteKeywordRow = Readonly<{

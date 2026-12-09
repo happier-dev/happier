@@ -33,6 +33,13 @@ Retained page analysis can carry typed DOM observations. Older rows remain
 readable. Audit reports whether it has complete retained edge evidence
 independently of its graph coverage. The contributor finding schema stays stable.
 
+SEO Keyword Save accepts a closed `operation` input for Search & add with AI.
+Append adds approved terms to the current list and assigns operation-scoped
+term IDs. Undo removes that operation's terms from the current revision. The
+ordinary name-and-terms save remains available. The Account collection schema
+and revision checks are unchanged. Load matching 0.3 SEO Action and UI
+declarations for operation inputs.
+
 ## Scheduled Cloud Growth quota reservations (unreleased 0.3)
 
 Apply `20261209123000_cloud_growth_usage_reservation` before loading the

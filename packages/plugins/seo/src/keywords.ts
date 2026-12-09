@@ -1,10 +1,11 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import type { Finding } from './checks.js';
 import type { Page } from './crawler.js';
+import { KEYWORD_ADDITION_TERM_PREFIX, keywordAdditionTermPrefix } from './keywordAdditionIdentity.js';
 import { httpUrl, integer, readSite, saveSiteKeywordAttachment, text, type Site } from './sites.js';
 
 const closed = { policy: 'closed' } as const;
@@ -20,8 +21,14 @@ export const keywordLists = defineAccountCollection({
 });
 const mapping = defineProtocolObject({ termId: text, targetUrl: text }, closed);
 export const listKeywordsInput = defineProtocolObject({ siteId: text.optional(), cursor: text.optional() }, closed);
-export const saveKeywordsInput = defineProtocolObject({ ...fields, listId: text.optional(), siteId: text.optional(),
-    targets: defineProtocolArray(mapping).optional() }, closed);
+const keywordOperation = defineProtocolObject({
+    kind: defineProtocolUnion([defineProtocolLiteral('append'), defineProtocolLiteral('undo')]),
+    id: defineProtocolString({ pattern: '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$' }),
+}, closed);
+export const saveKeywordsInput = defineProtocolObject({
+    name: text.optional(), terms: fields.terms.optional(), listId: text.optional(), siteId: text.optional(),
+    targets: defineProtocolArray(mapping).optional(), operation: keywordOperation.optional(),
+}, closed);
 export const removeKeywordsInput = defineProtocolObject({ listId: text }, closed);
 
 type KeywordReadContext = PluginInvocationContext | PluginAccountActionContext;
@@ -58,9 +65,40 @@ export async function saveKeywords(input: ReturnType<typeof saveKeywordsInput.pa
     const { signal } = context;
     const before = input.listId ? await store.get(input.listId, { signal }) : null;
     if (input.listId && !before) throw new PluginError({ code: 'seo_keyword_list_not_found' });
+    const termIds = new Set(input.terms?.map(item => item.id));
+    if (input.terms && termIds.size !== input.terms.length) throw new PluginError({ code: 'seo_duplicate_keyword_term' });
+    if (input.operation) {
+        if (!before || input.name !== undefined || input.siteId !== undefined || input.targets !== undefined) {
+            throw new PluginError({ code: 'seo_keyword_operation_invalid' });
+        }
+        const prefix = keywordAdditionTermPrefix(input.operation.id);
+        const current = before.value.terms;
+        if (input.operation.kind === 'undo') {
+            if (input.terms !== undefined) throw new PluginError({ code: 'seo_keyword_operation_invalid' });
+            const terms = current.filter(item => !item.id.startsWith(prefix));
+            if (terms.length === current.length) return { list: before.value };
+            const row = await store.put({ ...before.value, terms }, { expectedRevision: before.revision, signal });
+            return { list: row.value };
+        }
+        if (!input.terms) throw new PluginError({ code: 'seo_keyword_operation_invalid' });
+        const existingIds = new Set(current.map(item => item.id));
+        const inserted = input.terms
+            .filter(item => !existingIds.has(item.id) && !existingIds.has(prefix + item.id))
+            .map(item => ({ ...item, id: prefix + item.id, source: 'agent' as const }));
+        const insertedTermIds = inserted.map(item => item.id);
+        if (!inserted.length) return { list: before.value, insertedTermIds };
+        const row = await store.put({ ...before.value, terms: [...current, ...inserted] },
+            { expectedRevision: before.revision, signal });
+        return { list: row.value, insertedTermIds };
+    }
+    if (!input.name || !input.terms) throw new PluginError({ code: 'seo_keyword_save_fields_required' });
     const id = before?.rowId ?? globalThis.crypto.randomUUID();
-    const termIds = new Set(input.terms.map(item => item.id));
-    if (termIds.size !== input.terms.length) throw new PluginError({ code: 'seo_duplicate_keyword_term' });
+    if (input.terms.some(item => item.id.startsWith(KEYWORD_ADDITION_TERM_PREFIX))) {
+        const existingIds = new Set(before?.value.terms.map(item => item.id));
+        if (input.terms.some(item => item.id.startsWith(KEYWORD_ADDITION_TERM_PREFIX) && !existingIds.has(item.id))) {
+            throw new PluginError({ code: 'seo_keyword_operation_invalid' });
+        }
+    }
     if (input.targets && !input.siteId) throw new PluginError({ code: 'seo_keyword_site_required' });
     const site = input.siteId ? (await readSite(input.siteId, context)).value : undefined;
     const seen = new Set<string>();

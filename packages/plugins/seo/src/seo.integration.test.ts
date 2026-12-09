@@ -533,6 +533,40 @@ it('reuses Account keywords with a site-specific optional target and consumes ob
     await expect(action('keywords/remove', { listId: saved.list.id })).resolves.toMatchObject({ removed: true });
 });
 
+it('undoes only terms inserted by the selected AI addition against the latest keyword list', async () => {
+    const { action } = await hostFixture(fixtureOrigin);
+    const original = { id: 'existing', keyword: 'original', priority: 1, source: 'manual' };
+    const { list: { id: listId } } = await action(SEO_ACTION_IDS.keywordsSave, {
+        name: 'Terms', terms: [original],
+    }) as { list: { id: string } };
+    const operationA = '00000000-0000-4000-8000-000000000001';
+    const operationB = '00000000-0000-4000-8000-000000000002';
+    const inserted = await action(SEO_ACTION_IDS.keywordsSave, {
+        listId, operation: { kind: 'append', id: operationA },
+        terms: [original, { id: 'a', keyword: 'first agent', priority: 1, source: 'agent' }],
+    }) as { list: { terms: Record<string, JsonValue>[] }; insertedTermIds: string[] };
+    expect(inserted.insertedTermIds).toEqual([inserted.list.terms[1]?.id]);
+    const second = await action(SEO_ACTION_IDS.keywordsSave, {
+        listId, operation: { kind: 'append', id: operationB },
+        terms: [{ id: 'b', keyword: 'second agent', priority: 1, source: 'agent' }],
+    }) as typeof inserted;
+    await action(SEO_ACTION_IDS.keywordsSave, {
+        listId, name: 'Renamed', terms: [
+            { ...original, keyword: 'edited original' }, ...second.list.terms.slice(1),
+            { id: 'manual', keyword: 'later manual addition', priority: 2, source: 'manual' },
+        ],
+    });
+
+    await action(SEO_ACTION_IDS.keywordsSave, { listId, operation: { kind: 'undo', id: operationA } });
+    await expect(action(SEO_ACTION_IDS.keywordsList)).resolves.toMatchObject({ items: [{
+        id: listId, name: 'Renamed', terms: [
+            { id: original.id, keyword: 'edited original' },
+            { id: second.insertedTermIds[0], keyword: 'second agent' },
+            { id: 'manual', keyword: 'later manual addition' },
+        ],
+    }] });
+});
+
 it('keeps Bing rows source-specific and inspects the exact URL including its query', async () => {
     const inspectionUrl = fixtureOrigin + '/?page=2&sort=recent';
     const vendorRequest = vi.fn<HttpService['request']>(async ({ url, method }) => {
