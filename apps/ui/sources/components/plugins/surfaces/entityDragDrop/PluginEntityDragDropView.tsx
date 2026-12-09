@@ -17,6 +17,7 @@ import { EntityDragGripTrigger, EntityStagedMoveDock, useEntityStagedMoveHints }
 import { EntityDropSettledFeedback } from '@/components/ui/treeDragDrop/ui/EntityDropSettledFeedback';
 import { useEntityDropOutcome } from '@/components/ui/treeDragDrop/ui/entityDropOutcome';
 import { TreeDropOutline } from '@/components/ui/treeDragDrop/ui/TreeDropOutline';
+import { EntityDragEnclosingItemContext } from '@/components/ui/treeDragDrop/entityDragEnclosingItem';
 import type { EntityDragCarry, EntityDropDestination } from '@/components/ui/treeDragDrop/entityDragDropTypes';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { t } from '@/text';
@@ -47,9 +48,11 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
     const revision = usePluginUiClientExecutableRegistrationRevision();
     const reference = React.useRef(props.reference);
     reference.current = props.reference;
+    // The host destination row this entry sits in (its page): workspace drops open that page.
+    const getEnclosingItem = React.useContext(EntityDragEnclosingItemContext);
     const prepared = React.useMemo(() => props.disabled ? null : binding.prepareSource({
-        mountId, sourceId: props.sourceId, reference: reference.current,
-    }), [binding, mountId, props.sourceId, referenceKey, props.disabled, revision]);
+        mountId, sourceId: props.sourceId, reference: reference.current, ...(getEnclosingItem ? { getEnclosingItem } : {}),
+    }), [binding, mountId, props.sourceId, referenceKey, props.disabled, revision, getEnclosingItem]);
     const latest = React.useRef(prepared);
     latest.current = prepared;
     const runtime = binding.runtime;

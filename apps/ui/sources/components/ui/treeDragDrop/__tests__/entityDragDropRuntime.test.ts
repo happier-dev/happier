@@ -629,6 +629,40 @@ describe('mounted entity drag owner', () => {
         expect(f.effects).toHaveLength(1);
     });
 
+    it('a nested source keeps its own identity where accepted and offers its enclosing row only to targets that take that instead', async () => {
+        const runtime = createEntityDragDropRuntime();
+        const entry: EntityDragItemV1 = { kind: 'plugin', scope, contribution: { pluginId: 'acme.triage', localId: 'entry' }, reference: { id: 'e-42' } };
+        const page: EntityDragItemV1 = { kind: 'destination', scope, href: '/plugins/acme.triage/inbox/entry/e-42' };
+        let enclosing: EntityDragItemV1 | null = page;
+        runtime.registerSource({ id: 'row', scope, getItem: () => entry, getEnclosingItem: () => enclosing, isCurrent: () => true });
+        const received: Record<string, EntityDragItemV1[]> = { workspace: [], order: [] };
+        const register = (id: 'workspace' | 'order', acceptedKinds: EntityDropTarget['acceptedKinds'], bounds: { x: number; y: number; width: number; height: number }) =>
+            runtime.registerTarget({ id, scope, acceptedKinds, getBounds: () => bounds,
+                listDestinations: () => [{ destination: null, label: id }],
+                resolve: ({ item }) => { received[id]!.push(item); return allowed; },
+                execute: async (_effect, { item }) => { received[id]!.push(item); return { status: 'applied' }; } });
+        register('workspace', ['destination'], { x: 0, y: 0, width: 400, height: 400 });
+        register('order', ['plugin:acme.triage/entry'], { x: 0, y: 0, width: 50, height: 50 });
+        // The keyboard chooser lists both places, each admitting the identity it accepts.
+        expect(runtime.getDestinations('row').map(destination => destination.targetId).sort()).toEqual(['order', 'workspace']);
+        const overRow = runtime.begin('row')!;
+        overRow.move({ x: 10, y: 10 });
+        expect(runtime.getSnapshot()).toMatchObject({ targetId: 'order', item: entry });
+        await overRow.release();
+        expect(received.order!.at(-1)).toBe(entry);
+        const overPane = runtime.begin('row')!;
+        overPane.move({ x: 200, y: 200 });
+        // The carry still is the entry; only the workspace resolves and opens its page.
+        expect(runtime.getSnapshot()).toMatchObject({ targetId: 'workspace', item: entry, admission: { status: 'allowed' } });
+        expect(await overPane.release()).toEqual({ status: 'applied' });
+        expect(received.workspace!.at(-1)).toEqual(page);
+        enclosing = null;
+        const bare = runtime.begin('row')!;
+        bare.move({ x: 200, y: 200 });
+        expect(runtime.getSnapshot().targetId).toBeNull();
+        bare.cancel();
+    });
+
     it('same-id references in another Home or Account refuse without invoking the domain writer', async () => {
         const f = fixture();
         f.setItem({ ...session, scope: { ...scope, accountId: 'other' } });

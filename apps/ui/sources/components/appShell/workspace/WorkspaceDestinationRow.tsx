@@ -12,6 +12,7 @@ import { readDestinationInstanceTitle, resolveDestinationRefFromHref } from '../
 import type { EntityDragItemV1 } from '@happier-dev/protocol/plugins/ui';
 import { resolveWorkspaceDestinationEntityItem } from './workspaceEntitySource';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
+import { EntityDragEnclosingItemContext } from '@/components/ui/treeDragDrop/entityDragEnclosingItem';
 import { t } from '@/text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 
@@ -110,6 +111,8 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
     const getItem = (): EntityDragItemV1 | null => latest.current.resolvedItem;
     const currentGetItem = React.useRef(getItem);
     currentGetItem.current = getItem;
+    // A nested source that swallows this row's gesture (a plugin entry) still opens this destination in the workspace.
+    const readEnclosingItem = React.useCallback(() => currentGetItem.current(), []);
     // The carried card names the destination the way its tab will (DnD lab E1/C2).
     const describe = (): string | null => {
         const { props: current, workspace: navigation } = latest.current;
@@ -193,7 +196,9 @@ function WorkspaceDestinationRowDestination(props: WorkspaceDestinationRowProps)
         };
     }, [openMenu, sourceRef]);
     return <View ref={attach} style={props.style} {...{ dataSet: props.dataSet }}>
-        {typeof props.children === 'function' ? props.children({ ...actions, openMenu }) : props.children}
+        <EntityDragEnclosingItemContext.Provider value={readEnclosingItem}>
+            {typeof props.children === 'function' ? props.children({ ...actions, openMenu }) : props.children}
+        </EntityDragEnclosingItemContext.Provider>
         {!props.existingMenu && anchor !== null ? (
             <WorkspaceDestinationRowMenu
                 anchor={anchor}

@@ -2,7 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import {
     EntityDragItemV1Schema, EntityDropOutcomeV1Schema,
     entityDragKindV1, entityDragScopesEqualV1,
-    type EntityDragItemV1, type EntityDropAdmissionV1, type EntityDropOutcomeV1,
+    type EntityDragItemV1, type EntityDragKindV1, type EntityDropAdmissionV1, type EntityDropOutcomeV1,
 } from '@happier-dev/protocol/plugins/ui/entityDragDrop';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { isFiniteRect } from './geometry/treeDropCoordinateSpace';
@@ -40,6 +40,9 @@ export function createEntityDragDropRuntime(options: Readonly<{
     type Carry = {
         source: EntityDragSource;
         item: EntityDragItemV1;
+        itemKind: EntityDragKindV1;
+        /** Read once with the item: offered only to a target that does not accept `item`'s kind. */
+        enclosing: Readonly<{ item: EntityDragItemV1; kind: EntityDragKindV1 }> | null;
         input: EntityDragInput;
         selected: EntityDropTarget | null;
         destination: PluginUiJsonValueV1 | null;
@@ -179,10 +182,24 @@ export function createEntityDragDropRuntime(options: Readonly<{
             publish({ ...IDLE, phase: 'pending' });
         } else cancel('retired');
     };
+    const parseSourceItem = (source: EntityDragSource, value: unknown): EntityDragItemV1 | null => {
+        const parsed = EntityDragItemV1Schema.safeParse(value);
+        return parsed.success && entityDragScopesEqualV1(parsed.data.scope, source.scope) ? parsed.data : null;
+    };
     const readItem = (source: EntityDragSource): EntityDragItemV1 | null => {
         if (!source.isCurrent()) return null;
-        const parsed = EntityDragItemV1Schema.safeParse(source.getItem());
-        return parsed.success && entityDragScopesEqualV1(parsed.data.scope, source.scope) ? parsed.data : null;
+        return parseSourceItem(source, source.getItem());
+    };
+    const readEnclosingItem = (source: EntityDragSource, itemKind: EntityDragKindV1): Carry['enclosing'] => {
+        if (!source.getEnclosingItem) return null;
+        let enclosing: EntityDragItemV1 | null;
+        try { enclosing = parseSourceItem(source, source.getEnclosingItem()); } catch { return null; }
+        const kind = enclosing && entityDragKindV1(enclosing);
+        return enclosing && kind && kind !== itemKind ? { item: enclosing, kind } : null;
+    };
+    const startCarry = (source: EntityDragSource, item: EntityDragItemV1, input: EntityDragInput): Carry => {
+        const itemKind = entityDragKindV1(item);
+        return { source, item, itemKind, enclosing: readEnclosingItem(source, itemKind), input, selected: null, destination: null, dispatched: false };
     };
     const sourceCurrent = (active: Carry) => {
         if (sources.get(active.source.id) !== active.source || !active.source.isCurrent()) return false;
@@ -197,19 +214,24 @@ export function createEntityDragDropRuntime(options: Readonly<{
         try { return targets.get(target.id) === target && target.isCurrent?.() !== false; } catch { return false; }
     };
     const accepts = (target: EntityDropTarget, item: EntityDragItemV1) => target.acceptedKinds.includes(entityDragKindV1(item));
+    /** The identity this target is offered: the carried item, else the enclosing row when only that is accepted. */
+    const itemFor = (active: Carry, target: EntityDropTarget): EntityDragItemV1 | null =>
+        target.acceptedKinds.includes(active.itemKind) ? active.item
+            : active.enclosing && target.acceptedKinds.includes(active.enclosing.kind) ? active.enclosing.item : null;
     const matchesScope = (target: EntityDropTarget, item: EntityDragItemV1) => target.scopeMode === 'source'
         || entityDragScopesEqualV1(item.scope, target.scope);
     const resolve = (active: Carry, target: EntityDropTarget, hitBounds?: WindowBounds): EntityDropAdmissionV1 => {
         if (!targetCurrent(target)) return refused('target-retired');
-        if (!matchesScope(target, active.item)) return refused('scope-mismatch');
-        if (!accepts(target, active.item)) return refused('kind-not-accepted');
+        const item = itemFor(active, target) ?? active.item;
+        if (!matchesScope(target, item)) return refused('scope-mismatch');
+        if (!accepts(target, item)) return refused('kind-not-accepted');
         try {
             const parent = target.parentId === undefined ? undefined : targets.get(target.parentId);
             return target.resolve({
-                item: active.item, pointer: active.input === 'pointer' ? pointer : null,
+                item, pointer: active.input === 'pointer' ? pointer : null,
                 ...(hitBounds ? { hitBounds } : {}),
                 destination: active.destination, input: active.input,
-                parentTargetInput: parent && targetCurrent(parent) && matchesScope(parent, active.item) ? parent.input ?? null : null,
+                parentTargetInput: parent && targetCurrent(parent) && matchesScope(parent, item) ? parent.input ?? null : null,
             });
         } catch { return refused('admission-unavailable'); }
     };
@@ -230,17 +252,17 @@ export function createEntityDragDropRuntime(options: Readonly<{
     };
     const hitTarget = (active: Carry) => {
         if (!pointer) return null;
-        const itemKind = entityDragKindV1(active.item);
         let selected: { target: EntityDropTarget; bounds: WindowBounds } | null = null;
         let selectedDepth = -1;
         let selectedArea = Infinity;
         let selectedCapturesKind = false;
         for (const target of targets.values()) {
-            let eligible = false;
+            let item: EntityDragItemV1 | null = null;
             try {
-                eligible = target.acceptedKinds.includes(itemKind) && target.isCurrent?.() !== false;
-            } catch { eligible = false; }
-            if (!eligible) continue;
+                item = target.isCurrent?.() !== false ? itemFor(active, target) : null;
+            } catch { item = null; }
+            if (!item) continue;
+            const itemKind = item === active.item ? active.itemKind : active.enclosing!.kind;
             // A target whose geometry cannot be read is not under the pointer; it cannot wedge the carry.
             let inside = false;
             let bounds: WindowBounds | null = null;
@@ -282,7 +304,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
         const admission = target ? resolve(active, target, hit?.bounds) : null;
         if (carry !== active) return;
         const destinationKey = target && admission?.status === 'allowed'
-            ? target.getDestinationKey ? target.getDestinationKey({ item: active.item,
+            ? target.getDestinationKey ? target.getDestinationKey({ item: itemFor(active, target) ?? active.item,
                 pointer: active.input === 'pointer' ? pointer : null, destination: active.destination,
                 input: active.input }, admission) : target.id
             : null;
@@ -304,9 +326,11 @@ export function createEntityDragDropRuntime(options: Readonly<{
         if (carry?.input === 'pointer' && !carry.dispatched) refresh();
         else retireFeedback();
     };
-    const matchingMeasurementTargets = (active: Carry) => active.input === 'pointer' ? [...targets.values()].filter(target =>
-        targetCurrent(target) && accepts(target, active.item)
-        && matchesScope(target, active.item) && target.measureBounds) : [];
+    const matchingMeasurementTargets = (active: Carry) => active.input === 'pointer' ? [...targets.values()].filter(target => {
+        if (!targetCurrent(target) || !target.measureBounds) return false;
+        const item = itemFor(active, target);
+        return item !== null && matchesScope(target, item);
+    }) : [];
     const refreshMeasurements = async () => {
         const active = carry;
         if (!active || active.input !== 'pointer' || active.dispatched || active.releasePromise) return;
@@ -382,7 +406,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
         let outcome: EntityDropOutcomeV1;
         try {
             const parsed = EntityDropOutcomeV1Schema.safeParse(await target.execute(admission.effect, {
-                item: active.item, pointer: active.input === 'pointer' ? pointer : null,
+                item: itemFor(active, target) ?? active.item, pointer: active.input === 'pointer' ? pointer : null,
                 destination: active.destination, input: active.input,
             }));
             outcome = parsed.success ? parsed.data : { status: 'unknown', reason: reason('invalid-effect-outcome') };
@@ -417,7 +441,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
         const source = sources.get(sourceId);
         const item = source && readItem(source);
         if (!source || !item) return null;
-        const active: Carry = { source, item, input, selected: null, destination: null, dispatched: false };
+        const active = startCarry(source, item, input);
         carry = active;
         captureSourceFeedback(source);
         publish({ phase: 'carrying', item, sourceId, targetId: null, destinationKey: null, admission: null, outcome: null });
@@ -485,13 +509,14 @@ export function createEntityDragDropRuntime(options: Readonly<{
             const source = sources.get(sourceId);
             const item = source && readItem(source);
             if (!source || !item) return [];
-            const active: Carry = { source, item, input: 'chooser', selected: null, destination: null, dispatched: false };
-            return [...targets.values()].filter(target => targetCurrent(target) && accepts(target, item))
+            const active = startCarry(source, item, 'chooser');
+            return [...targets.values()].filter(target => targetCurrent(target) && itemFor(active, target) !== null)
                 .flatMap((target): EntityDropDestination[] => {
-                    if (!target.listDestinations || !matchesScope(target, item)) {
+                    const offered = itemFor(active, target)!;
+                    if (!target.listDestinations || !matchesScope(target, offered)) {
                         return [{ targetId: target.id, admission: resolve(active, target) }];
                     }
-                    return target.listDestinations(item).map(destination => ({
+                    return target.listDestinations(offered).map(destination => ({
                         ...destination, targetId: target.id,
                         admission: resolve({ ...active, destination: destination.destination }, target),
                     }));

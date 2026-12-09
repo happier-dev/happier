@@ -25,6 +25,11 @@ export type EntityDragSource = Readonly<{
     id: string;
     scope: EntityDragScopeV1;
     getItem: () => EntityDragItemV1 | null;
+    /**
+     * The row this source sits inside (a Triage entry inside its page's destination row). Targets that do not
+     * accept this item's own kind are offered the enclosing identity instead; the carry stays this item.
+     */
+    getEnclosingItem?: () => EntityDragItemV1 | null;
     isCurrent: () => boolean;
     /** Localized identity read by the realm overlay, never serialized with the item. */
     describe?: () => EntityDragSourceDescription | null;

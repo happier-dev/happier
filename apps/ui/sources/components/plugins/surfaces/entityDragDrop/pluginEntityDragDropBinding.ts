@@ -7,7 +7,7 @@ import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugin
 import { validatePluginDragSourceReferenceV1, isPluginDropTargetActionAllowedV1, type PluginDragSourceContributionV1, type PluginDropTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/entityDragDrop';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { EntityDropAdmissionV1Schema, PluginUiJsonValueV1Schema, type EntityDragScopeV1, type EntityDropAdmissionV1, type PluginUiJsonValueV1, type EntityDropOutcomeV1, type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
-import type { EntityDragCarry, EntityDragDropRuntime, EntityDropResolveContext, EntityDragSourceDescription } from '@/components/ui/treeDragDrop/entityDragDropTypes';
+import type { EntityDragCarry, EntityDragDropRuntime, EntityDragSource, EntityDropResolveContext, EntityDragSourceDescription } from '@/components/ui/treeDragDrop/entityDragDropTypes';
 import type { WindowBounds } from '@/components/ui/treeDragDrop/treeDragDropTypes';
 import { randomUUID } from '@/platform/randomUUID';
 import { readPluginSurfaceHostApiErrorPayload, type PluginSurfaceHostApiV1 } from '../createPluginSurfaceHostApi';
@@ -26,7 +26,11 @@ export type PluginEntityDropTargetRegistration = Readonly<{
 }>;
 export type PluginEntityDragSourceMount = Readonly<{ id: string; isCurrent: () => boolean; begin: (input?: 'pointer' | 'keyboard') => EntityDragCarry | null; dispose: () => void }>;
 export type PluginEntityDropTargetMount = Readonly<{ id: string; isCurrent: () => boolean; dispose: () => void }>;
-type PluginEntityDragSourceMountInput = Readonly<{ mountId: string; sourceId: string; reference: PluginUiJsonValueV1 }>;
+type PluginEntityDragSourceMountInput = Readonly<{
+    mountId: string; sourceId: string; reference: PluginUiJsonValueV1;
+    /** Host-only: the destination row around this entry, never part of the plugin's carried reference. */
+    getEnclosingItem?: EntityDragSource['getEnclosingItem'];
+}>;
 type PluginEntityDropTargetMountInput = Readonly<{ mountId: string; targetId: string; input?: PluginUiJsonValueV1; parentId?: string; getBounds: () => WindowBounds | null; refreshBounds?: () => Promise<void> }>;
 export type PluginEntityDragDropBinding = Readonly<{
     runtime: EntityDragDropRuntime;
@@ -179,6 +183,7 @@ export function createPluginEntityDragDropBinding(input: CreatePluginEntityDragD
                 const participantCurrent = () => isCurrent() && interactionEnabled();
                 const retire = input.runtime.registerSource({ id: sourceId, scope: input.scope,
                     isCurrent: participantCurrent, getItem: () => participantCurrent() ? item : null,
+                    ...(mount.getEnclosingItem ? { getEnclosingItem: mount.getEnclosingItem } : {}),
                     describe });
                 return Object.freeze({ id: sourceId, isCurrent, begin: (activation?: 'pointer' | 'keyboard') => participantCurrent() ? input.runtime.begin(sourceId, activation) : null,
                     dispose: ownRetirement(() => { mounted = false; retire(); }) });
