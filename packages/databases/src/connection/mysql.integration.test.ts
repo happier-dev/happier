@@ -130,11 +130,12 @@ for (const fixture of workbenchFixtures) {
                         const pending = waiter.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
                             statements: [{ sql: "UPDATE items SET label='waiter' WHERE id=1", parameters: [] }] });
                         try {
+                            // Reading the InnoDB transaction tables resets MariaDB's 100 ms snapshot idle window.
                             await vi.waitFor(async () => {
                                 expect(await connection.execute(activity)).toMatchObject({ ok: true, observation: {
                                     data: expect.arrayContaining([expect.objectContaining({ blockingKeys: [String(holder.threadId)] })]),
                                 } });
-                            }, { timeout: 60_000 });
+                            }, { interval: 200, timeout: 60_000 });
                         } finally {
                             try { await holder.rollback(); await pending; }
                             finally { await waiter.close(); }
