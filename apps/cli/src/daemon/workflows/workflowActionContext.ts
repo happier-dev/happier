@@ -84,6 +84,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
     ...(execution.workspace ? { executionRunTargetMachineId: execution.workspace.machineId } : {}),
     callerPermissionMode: execution.authorization.admittedPermissionCeiling,
+    ...(execution.authorization.machineDriveReach ? { machineDriveReach: execution.authorization.machineDriveReach } : {}),
+    ...(execution.authorization.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: execution.authorization.machineDriveReachCallerMachineId } : {}),
     ...(execution.signal ? { signal: execution.signal } : {}),
   };
 }
@@ -92,7 +94,7 @@ export type WorkflowActionPolicyContextFields = Pick<
   ActionExecutorContext,
   'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'
   | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause'
-  | 'agentStartContext'
+  | 'agentStartContext' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
 >;
 
 export type WorkflowActionPolicyAdmissionContext = Readonly<{
@@ -161,6 +163,8 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
       workflowSessionInput: policy.workflowSessionInput,
       ...(policy.workflowAutomationCause ? { workflowAutomationCause: policy.workflowAutomationCause } : {}),
       ...(policy.agentStartContext ? { agentStartContext: policy.agentStartContext } : {}),
+      ...(policy.machineDriveReach ? { machineDriveReach: policy.machineDriveReach } : {}),
+      ...(policy.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: policy.machineDriveReachCallerMachineId } : {}),
     },
     actionInvocation: invocation,
     structure,
@@ -277,6 +281,8 @@ export function createWorkflowActionContextResolver(
       agentStartContext: { caller: { kind: 'originless' as const, runId: execution.runId, runDepth: execution.workDepth,
           ...(execution.originSessionId ? { runOriginSessionId: execution.originSessionId } : {}) },
         baseline: { machineId: execution.workspace.machineId, directory: execution.workspace.directory },
+        ...(execution.authorization.machineDriveReach ? { machineDriveReach: execution.authorization.machineDriveReach } : {}),
+        ...(execution.authorization.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: execution.authorization.machineDriveReachCallerMachineId } : {}),
         ledSubtreeSessionIds: [], roles: execution.role ? { [execution.role.roleId]: execution.role } : {},
         callerPermissionCeiling: execution.authorization.admittedPermissionCeiling,
         workDepthLimit: current.workDepthLimit, allowLists: current.allowLists } };

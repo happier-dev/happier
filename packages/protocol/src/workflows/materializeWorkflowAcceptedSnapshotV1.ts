@@ -1146,11 +1146,17 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       return intent === null ? [] : [intent];
     }));
   let workDepth = input.admission.kind === 'trigger' ? input.admission.workDepth : 0;
+  let machineDriveReach = input.context.authorization.machineDriveReach;
+  let machineDriveReachCallerMachineId = input.context.authorization.machineDriveReachCallerMachineId;
   if (input.admission.kind === 'agent' && agentStartLeaves.length === 0) {
     const admitted = await input.admission.admitRun?.({ permissionCeiling });
     if (!admitted) return { ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable' } };
     if (!admitted.ok) return { ok: false, error: admitted.refusal };
     workDepth = admitted.stamped.workDepth;
+    if (admitted.stamped.machineDriveReach) {
+      machineDriveReach = admitted.stamped.machineDriveReach;
+      machineDriveReachCallerMachineId = admitted.stamped.machineDriveReachCallerMachineId;
+    }
   }
   if (input.admission.kind !== 'user') {
     for (const leaf of agentStartLeaves) {
@@ -1165,7 +1171,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           || leaf.kind === 'action' && hasUnresolvedValue(leaf.facts))
         ? { code: 'definition_exceeds_authority', blockId: leaf.blockId, cause: admitted.refusal }
         : { ...admitted.refusal, blockId: admitted.refusal.blockId ?? leaf.blockId } };
-      if (input.admission.kind === 'agent') workDepth = admitted.stamped.workDepth;
+      if (input.admission.kind === 'agent') {
+        workDepth = admitted.stamped.workDepth;
+        if (admitted.stamped.machineDriveReach) {
+          machineDriveReach = admitted.stamped.machineDriveReach;
+          machineDriveReachCallerMachineId = admitted.stamped.machineDriveReachCallerMachineId;
+        }
+      }
     }
   }
   const originSessionId = purpose === 'run' ? input.context.origin?.originSessionId : undefined;
@@ -1213,7 +1225,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     startedBy: actionCaller ? resolveWorkflowRunStartedByForActionCallerV1(actionCaller) : input.admission.kind,
     metadata: sharedContext.metadata ?? null,
     roleOverrides: overrides.data,
-    authorization: { ...input.context.authorization, admittedPermissionCeiling: permissionCeiling },
+    authorization: { ...input.context.authorization, admittedPermissionCeiling: permissionCeiling,
+      ...(machineDriveReach ? { machineDriveReach } : {}),
+      ...(machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId } : {}) },
   });
   if (!snapshot.success) return invalidInput();
   return { ok: true, snapshot: snapshot.data, agentStartLeaves };

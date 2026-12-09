@@ -2121,7 +2121,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   }>) => Promise<ActionExecutorContext>;
   execution: WorkflowProductionExecutionDeps;
   resolveMaterializationHost?: (input: Readonly<{
-    runId: string; workDepth: number; directory: string; originSessionId?: string; signal?: AbortSignal;
+    runId: string; workDepth: number; directory: string; originSessionId?: string;
+    machineDriveReach?: import('@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1').MachineReachV1;
+    machineDriveReachCallerMachineId?: string;
+    signal?: AbortSignal;
   }>) => Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'roleSelection' | 'effects'> & Readonly<{
     admitLeaf: Extract<MaterializeWorkflowAcceptedSnapshotV1Input['admission'], { kind: 'trigger' }>['admitLeaf'];
   }>>;

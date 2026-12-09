@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type MachineReachV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { materializeWorkflowAcceptedSnapshotV1, readWorkflowAcceptedActionStartDepthV1, readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WorkflowAcceptedAuthorizationV1Schema, WorkflowAcceptedOriginV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { buildWorkflowActionContext } from './workflowActionContext';
+import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 
 describe('retained Workflow authority at local Action execution', () => {
   it('carries the admitted person’s Session policy without changing Workflow transport authority', () => {
@@ -70,5 +73,247 @@ describe('retained Workflow authority at local Action execution', () => {
     expect(() => buildWorkflowActionContext({ runId: 'run', authorization: {
       admittedPermissionCeiling: 'default', principal: authorization.principal,
     } })).toThrow('run_access_denied');
+  });
+
+  it('carries starter machineDriveReach through accepted Workflow authorization into drive leaves (session.message.send)', async () => {
+    const runDrive = async (machineDriveReach: MachineReachV1, targetSessionId: 's-m1' | 's-m2') => {
+      const starterContext = {
+        caller: { kind: 'session' as const, sessionId: 'starter-session', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'm1', directory: '/repo' },
+        ledSubtreeSessionIds: ['s-m1', 's-m2'],
+        workDepthLimit: 4,
+        roles: {},
+        callerPermissionCeiling: 'default' as const,
+        machineDriveReach,
+      };
+      const materialized = await materializeWorkflowAcceptedSnapshotV1({
+        definition: {
+          version: 1,
+          defaults: {},
+          inputs: [],
+          blocks: [
+            {
+              id: 'drive',
+              kind: 'action',
+              actionId: 'session.message.send',
+              input: {
+                sessionId: { kind: 'literal', value: targetSessionId },
+                message: { kind: 'literal', value: 'hello from workflow' },
+              },
+            },
+          ],
+        },
+        context: {
+          actionCaller: { kind: 'session', sessionId: 'starter-session', starterDepth: 0, turnDepth: 0 },
+          source: { kind: 'inline' },
+          inputs: {},
+          machineId: 'm1',
+          executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId: 'm1', directory: '/repo', checkoutRootPath: '/repo' } },
+          authorization: { principal: { kind: 'session', sessionId: 'starter-session' } },
+        },
+        admission: {
+          kind: 'agent',
+          admitRun: async ({ permissionCeiling }) =>
+            admitAgentStartV1(
+              DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+              { kind: 'workflow_run', facts: { machineId: 'm1', directory: '/repo', permissionMode: permissionCeiling } },
+              starterContext,
+            ),
+          admitLeaf: async () => {
+            throw new Error('drive-only workflow has no agent-start leaves');
+          },
+        },
+        effects: {
+          resolveTargetAvailability: async () => true,
+          readActionContract: async () => ({
+            inputSchema: { type: 'object', properties: { sessionId: { type: 'string' }, message: { type: 'string' } }, required: ['sessionId', 'message'] },
+            outputSchema: { type: 'object' },
+            retrySafe: false,
+          }),
+        },
+      });
+      expect(materialized).toMatchObject({ ok: true });
+      if (!materialized.ok) throw new Error('expected materialized snapshot');
+
+      const resolveContext = createWorkflowActionContextResolver(
+        async () => ({
+          effects: { resolveTargetAvailability: async () => true },
+          agentStartPolicySnapshot: {
+            policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+            workDepthLimit: 4,
+            allowLists: { allowedRoleIds: null, allowedAgentTargetKeys: null },
+          },
+        }) as never,
+      );
+      const actionContext = await resolveContext({
+        runId: 'wf-drive-run',
+        invocationRecordId: 'inv-1',
+        authorization: materialized.snapshot.authorization,
+        workspace: materialized.snapshot.workspaceTarget.project,
+        workDepth: materialized.snapshot.workDepth,
+        originSessionId: 'starter-session',
+      });
+
+      const sessionSendMessage = vi.fn(async () => ({ status: 'accepted', localId: 'msg-1' }));
+      const executor = createActionExecutor({
+        sessionSendMessage,
+        sessionRead: async ({ sessionId }) => ({
+          id: sessionId,
+          active: true,
+          metadata: { machineId: sessionId === 's-m2' ? 'm2' : 'm1', path: '/repo', parentSessionId: 'starter-session' },
+        }),
+        sessionStatusGet: async ({ sessionId }) => ({
+          session: { id: sessionId, active: true, machineId: sessionId === 's-m2' ? 'm2' : 'm1' },
+        }),
+      });
+      const result = await executor.execute(
+        'session.message.send',
+        { sessionId: targetSessionId, message: 'hello from workflow' },
+        { ...actionContext, bypassApprovals: true },
+      );
+      return { result, sessionSendMessage, authorization: materialized.snapshot.authorization };
+    };
+
+    // Starter on m1 with "this" machine reach driving Session on m2 must be refused.
+    const denied = await runDrive({ kind: 'own_machine' }, 's-m2');
+    expect(denied.authorization).toMatchObject({
+      machineDriveReach: { kind: 'own_machine' },
+      machineDriveReachCallerMachineId: 'm1',
+    });
+    expect(denied.result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+    expect(denied.sessionSendMessage).not.toHaveBeenCalled();
+
+    // Same starter driving Session on m1 succeeds.
+    const sameMachine = await runDrive({ kind: 'own_machine' }, 's-m1');
+    expect(sameMachine.result, JSON.stringify(sameMachine.result)).toMatchObject({ ok: true });
+    expect(sameMachine.sessionSendMessage).toHaveBeenCalledTimes(1);
+
+    // Starter with "any" reach driving Session on m2 succeeds.
+    const anyReach = await runDrive({ kind: 'any' }, 's-m2');
+    expect(anyReach.result, JSON.stringify(anyReach.result)).toMatchObject({ ok: true });
+    expect(anyReach.sessionSendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries starter machineDriveReach into deferred-Machine Agent-start leaves (session.spawn_new)', async () => {
+    const runDeferredSpawn = async (machineDriveReach: MachineReachV1, resolvedMachineId: 'm1' | 'm2') => {
+      const starterContext = {
+        caller: { kind: 'session' as const, sessionId: 'starter-session', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'm1', directory: '/repo' },
+        ledSubtreeSessionIds: [],
+        workDepthLimit: 4,
+        roles: {},
+        callerPermissionCeiling: 'default' as const,
+        machineDriveReach,
+      };
+      const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+      const materialized = await materializeWorkflowAcceptedSnapshotV1({
+        definition: {
+          version: 1,
+          defaults: {},
+          inputs: [],
+          blocks: [
+            {
+              id: 'pick',
+              kind: 'wait',
+              document: { text: 'Choose a machine', references: [], attachments: [] },
+            },
+            {
+              id: 'spawn',
+              kind: 'action',
+              actionId: 'session.spawn_new',
+              input: {
+                executionTarget: { kind: 'result', producer: { blockId: 'pick', scope: { kind: 'current' } }, path: [] },
+                directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
+                agentTarget: { kind: 'literal', value: agentTarget },
+              },
+            },
+          ],
+        },
+        context: {
+          actionCaller: { kind: 'session', sessionId: 'starter-session', starterDepth: 0, turnDepth: 0 },
+          source: { kind: 'inline' },
+          inputs: {},
+          machineId: 'm1',
+          executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId: 'm1', directory: '/repo', checkoutRootPath: '/repo' } },
+          authorization: { principal: { kind: 'session', sessionId: 'starter-session' } },
+        },
+        admission: {
+          kind: 'agent',
+          admitLeaf: async (leaf) =>
+            admitAgentStartV1(
+              DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+              readWorkflowRunLeafStartRequestV1(leaf),
+              starterContext,
+            ),
+        },
+        effects: {
+          resolveTargetAvailability: async () => true,
+          readActionContract: async () => ({
+            inputSchema: { type: 'object' },
+            outputSchema: { type: 'object' },
+            retrySafe: false,
+          }),
+        },
+      });
+      expect(materialized).toMatchObject({ ok: true });
+      if (!materialized.ok) throw new Error('expected materialized snapshot');
+
+      const spawnLeaf = materialized.snapshot.materializedLeaves.find((leaf) => leaf.blockId === 'spawn')!;
+      expect(readWorkflowAcceptedActionStartDepthV1(materialized.snapshot, spawnLeaf)).toBeUndefined();
+
+      const resolveContext = createWorkflowActionContextResolver(
+        async () => ({
+          effects: { resolveTargetAvailability: async () => true },
+          agentStartPolicySnapshot: {
+            policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+            workDepthLimit: 4,
+            allowLists: { allowedRoleIds: null, allowedAgentTargetKeys: null },
+          },
+        }) as never,
+      );
+      const actionContext = await resolveContext({
+        runId: 'wf-spawn-run',
+        authorization: materialized.snapshot.authorization,
+        workspace: materialized.snapshot.workspaceTarget.project,
+        workDepth: materialized.snapshot.workDepth,
+      });
+
+      const sessionSpawnNew = vi.fn(async () => ({ type: 'pending' as const, retryWithSameCreationKey: true as const, outcome: 'accepted' as const }));
+      const executor = createActionExecutor({
+        sessionSpawnNew,
+      });
+      const result = await executor.execute(
+        'session.spawn_new',
+        {
+          creationKey: `wf-spawn-${resolvedMachineId}`,
+          executionTarget: { serverId: 'server', machineId: resolvedMachineId },
+          directory: { kind: 'path', path: '/repo' },
+          agentTarget,
+        },
+        { ...actionContext, serverId: 'server', bypassApprovals: true },
+      );
+      return { result, sessionSpawnNew, authorization: materialized.snapshot.authorization };
+    };
+
+    // Starter on m1 with "this" machine reach resolving deferred spawn to m2 must be refused.
+    const denied = await runDeferredSpawn({ kind: 'own_machine' }, 'm2');
+    expect(denied.authorization).toMatchObject({
+      machineDriveReach: { kind: 'own_machine' },
+      machineDriveReachCallerMachineId: 'm1',
+    });
+    expect(denied.result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+    expect(denied.sessionSpawnNew).not.toHaveBeenCalled();
+
+    // Resolving deferred spawn to m1 succeeds.
+    const sameMachine = await runDeferredSpawn({ kind: 'own_machine' }, 'm1');
+    expect(sameMachine.result, JSON.stringify(sameMachine.result)).toMatchObject({ ok: true });
+    expect(sameMachine.sessionSpawnNew).toHaveBeenCalledTimes(1);
+
+    // Starter with "any" reach resolving deferred spawn to m2 succeeds.
+    const anyReach = await runDeferredSpawn({ kind: 'any' }, 'm2');
+    expect(anyReach.result, JSON.stringify(anyReach.result)).toMatchObject({ ok: true });
+    expect(anyReach.sessionSpawnNew).toHaveBeenCalledTimes(1);
   });
 });

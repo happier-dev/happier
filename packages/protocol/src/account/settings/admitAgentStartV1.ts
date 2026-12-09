@@ -138,6 +138,8 @@ export type AgentStartContextV1 = Readonly<{
   botPausedAt?: number | null;
   /** Home projection for an early refusal. */
   machineDriveReach?: MachineReachV1;
+  /** Original starter Machine when evaluating carried `own_machine` reach across hops. */
+  machineDriveReachCallerMachineId?: string;
   caller: AgentStartCallerV1;
   baseline: AgentStartBaselineV1;
   ledSubtreeSessionIds: readonly string[];
@@ -154,6 +156,8 @@ export type StampedStartV1 = Readonly<{
   profileId?: string;
   roleId?: string;
   workspaceWrites?: 'allow' | 'deny';
+  machineDriveReach?: MachineReachV1;
+  machineDriveReachCallerMachineId?: string;
 }>;
 export type AgentStartRefusalV1 = Readonly<{
   code: (typeof AGENT_START_REFUSAL_CODES_V1)[number];
@@ -218,13 +222,13 @@ function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV
 /** Early refusal from Home's Machine reach projection. */
 export function readAgentMachineReachRefusalV1(
   targetMachineId: AgentStartFactsV1['machineId'],
-  context: Pick<AgentStartContextV1, 'baseline' | 'initiator' | 'machineDriveReach'>,
+  context: Pick<AgentStartContextV1, 'baseline' | 'initiator' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'>,
 ): AgentStartRefusalV1 | null {
   const rule = context.machineDriveReach;
   if (context.initiator === 'user' || !rule || rule.kind === 'any') return null;
   if (isUnresolved(targetMachineId)) return { code: 'target_unavailable', reason: 'selection_unavailable' };
-  const callerMachineId = context.baseline.machineId;
-  const machineId = typeof targetMachineId === 'string' ? targetMachineId : targetMachineId === undefined ? callerMachineId : null;
+  const callerMachineId = context.machineDriveReachCallerMachineId ?? context.baseline.machineId;
+  const machineId = typeof targetMachineId === 'string' ? targetMachineId : targetMachineId === undefined ? context.baseline.machineId : null;
   return readMachineReachDenialDetailsV1(rule, callerMachineId, machineId)
     ? { code: 'machine_reach_denied', ...(machineId === null ? {} : { machineId }), rule }
     : null;
@@ -237,6 +241,14 @@ export function admitAgentStartV1(
 ): AgentStartAdmissionV1 {
   const allowLists = context.allowLists ?? DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1;
   const workDepth = context.initiator === 'user' ? 0 : readAgentStartCallerWorkDepthV1(context.caller) + 1;
+  const stampedReach = context.initiator !== 'user' && context.machineDriveReach && context.machineDriveReach.kind !== 'any'
+    ? {
+        machineDriveReach: context.machineDriveReach,
+        ...(context.machineDriveReach.kind === 'own_machine'
+          ? { machineDriveReachCallerMachineId: context.machineDriveReachCallerMachineId ?? context.baseline.machineId }
+          : {}),
+      }
+    : {};
   const refuse = (refusal: AgentStartRefusalV1): AgentStartAdmissionV1 => ({ ok: false, refusal });
   if (context.initiator !== 'user' && context.caller.kind === 'session' && context.botPausedAt != null
     && (request.kind === 'spawn_new' || request.kind === 'execution_run' || request.kind === 'workflow_run')) {
@@ -253,7 +265,7 @@ export function admitAgentStartV1(
   if (request.kind === 'session_target') {
     const reachRefusal = request.targetMachineId === undefined ? null
       : readAgentMachineReachRefusalV1(request.targetMachineId, context);
-    return reachRefusal ? refuse(reachRefusal) : { ok: true, stamped: { workDepth } };
+    return reachRefusal ? refuse(reachRefusal) : { ok: true, stamped: { workDepth, ...stampedReach } };
   }
 
   // An originless Run has no Session configuration to inherit or compare against.
@@ -352,7 +364,7 @@ export function admitAgentStartV1(
       : context.initiator !== 'user' && !assertNonEscalatingPermissionMode({ requestedMode: permissionMode, callerMode: context.callerPermissionCeiling }).ok) {
       return refuse({ code: 'permission_exceeds_ceiling' });
     }
-    if (deferredSelection || !requiresAgentSelection) return { ok: true, stamped: { workDepth } };
+    if (deferredSelection || !requiresAgentSelection) return { ok: true, stamped: { workDepth, ...stampedReach } };
     if (!effectiveTarget || isUnresolved(effectiveTarget)) return refuse({ code: 'target_unavailable', reason: 'selection_unavailable' });
     const selection = modelRef(effectiveFacts.modelSelection ?? baseline.configuration?.modelSelection);
     const stampedEngine: RoleEngineV1 = engine ?? {
@@ -365,7 +377,7 @@ export function admitAgentStartV1(
       ? directKind ? role?.profileId : effectiveFacts.profileId
       : effectiveFacts.profileId ?? baseline.configuration?.profileId;
     return { ok: true, stamped: {
-      workDepth, engine: stampedEngine,
+      workDepth, ...stampedReach, engine: stampedEngine,
       ...((materialized?.workspaceWrites ?? role?.workspaceWrites) !== undefined
         ? { workspaceWrites: materialized?.workspaceWrites ?? role?.workspaceWrites }
         : {}),
@@ -383,7 +395,7 @@ export function admitAgentStartV1(
       const admission = checkSelection(leaf.facts, leaf.roleId, undefined, [], leaf);
       if (!admission.ok) return refuse({ code: 'definition_exceeds_authority', blockId: leaf.blockId, cause: admission.refusal });
     }
-    return { ok: true, stamped: { workDepth } };
+    return { ok: true, stamped: { workDepth, ...stampedReach } };
   }
   const admission = request.kind === 'workflow_run'
     ? checkSelection(request.facts, undefined, undefined, [], undefined, undefined, false, false)

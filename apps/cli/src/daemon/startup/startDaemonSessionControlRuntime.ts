@@ -13481,9 +13481,11 @@ export async function startDaemonSessionControlRuntime(
             try {
               const reach = axios.get<{ rule?: unknown }>(`${params.serverBaseUrl}${CALLER_MACHINE_DRIVE_REACH_PATH_V1}`,
                 { headers: { Authorization: `Bearer ${params.credentials.token}` }, signal })
-                .then(({ data }) => MachineReachV1Schema.safeParse(data.rule))
-                .then(parsed => parsed.success ? { machineDriveReach: parsed.data } : {})
-                .catch(() => ({}));
+                .then(({ data }) => {
+                  const parsed = MachineReachV1Schema.safeParse(data?.rule);
+                  return parsed.success ? parsed.data : null;
+                })
+                .catch(() => null);
               return await withSessionAccountContext(sessionId, async requester => {
                 if (!requester) {
                   const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);

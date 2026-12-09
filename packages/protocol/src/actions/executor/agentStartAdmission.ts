@@ -79,7 +79,9 @@ export async function admitActionAgentMachineReachV1(
     if (!caller) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
     const resolved = await resolveActionAgentMachineReachTargetV1(deps, context, caller, target);
     if (!resolved.ok) return resolved;
-    const refusal = readAgentMachineReachRefusalV1(resolved.machineId, { ...caller, machineDriveReach: rule });
+    const callerMachineId = context.machineDriveReachCallerMachineId ?? caller.machineDriveReachCallerMachineId;
+    const refusal = readAgentMachineReachRefusalV1(resolved.machineId, { ...caller, machineDriveReach: rule,
+        ...(callerMachineId ? { machineDriveReachCallerMachineId: callerMachineId } : {}) });
     return refusal ? { ok: false as const, errorCode: refusal.code, error: refusal.code, details: refusal }
         : { ok: true as const, machineId: resolved.machineId };
 }
@@ -729,8 +731,10 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
         return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason },
             error };
     }
+    const callerMachineId = context.machineDriveReachCallerMachineId ?? resolved.machineDriveReachCallerMachineId;
     const admission = admitAgentStartV1(policy.data, request, {
         ...resolved, machineDriveReach: context.machineDriveReach ?? resolved.machineDriveReach,
+        ...(callerMachineId ? { machineDriveReachCallerMachineId: callerMachineId } : {}),
     });
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)
         context.recordActionStartDiagnostic?.({ phase: 'agent_start_context', refusalReason: admission.refusal.reason });

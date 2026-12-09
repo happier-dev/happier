@@ -31,6 +31,7 @@ import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { AgentPermissionIntentV1Schema, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
+import { MachineReachV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivilege.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
@@ -341,6 +342,8 @@ const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictO
 
 const WorkflowAcceptedAuthorizationBaseV1Schema = lazyZodSchema(() => z.strictObject({
   admittedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
+  machineDriveReach: zMini.optional(MachineReachV1Schema),
+  machineDriveReachCallerMachineId: zMini.optional(preservedBoundedNfcString(191, 'Machine ids')),
   principal: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('host') }),
     z.strictObject({ kind: z.literal('session'), sessionId: preservedBoundedNfcString(191, 'Session ids') }),

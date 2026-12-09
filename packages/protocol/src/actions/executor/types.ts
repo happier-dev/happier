@@ -1316,6 +1316,8 @@ export type ActionExecutorContext = Readonly<{
   sessionAgentSpawnPolicyV1?: unknown;
   /** Home projection for an early refusal. */
   machineDriveReach?: import('../../account/settings/sessionAgentSpawnPolicyV1.js').MachineReachV1;
+  /** Original starter Machine when evaluating carried `own_machine` reach across hops. */
+  machineDriveReachCallerMachineId?: string;
 
   /**
    * Live action settings for this invocation. Passing the concrete settings lets

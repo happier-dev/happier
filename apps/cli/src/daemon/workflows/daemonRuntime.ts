@@ -426,6 +426,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             roles: facts.role ? { [facts.role.roleId]: facts.role } : {},
             callerPermissionCeiling: facts.permissionCeiling, workDepthLimit: current.workDepthLimit,
             allowLists: current.allowLists,
+            ...(claim.machineDriveReach ? { machineDriveReach: claim.machineDriveReach } : {}),
+            ...(claim.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: claim.machineDriveReachCallerMachineId } : {}),
           }) };
       };
       const resolveWorkflowActionContext = createWorkflowActionContextResolver(resolveMaterializer, requesterWorkAttributionV1,
