@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ProjectSourcesCreateInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { createUiScmAction } from '@/sync/ops/actions/scmActionDeps';
 import { storage } from '@/sync/domains/state/storage';
@@ -17,7 +19,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 const scope = { serverId: 'home-a', accountId: 'account-a' };
 const selector = { provider: { id: 'example.forge/forge', kind: 'custom' as const, displayName: 'Forge', baseUrl: 'https://forge.test' },
     repository: { nameWithOwner: 'team/repo', cloneUrl: 'https://forge.test/team/repo' }, protocol: 'https' as const };
-const machines = [{ id: 'online', active: true }, { id: 'preferred', active: true }, { id: 'offline', active: false }];
+const machines = [
+    createMachineFixture({ id: 'online', activeAt: Date.now() }),
+    createMachineFixture({ id: 'preferred', activeAt: Date.now() }),
+    createMachineFixture({ id: 'offline', active: false }),
+];
 const inventory = { machines, inventoryStatus: 'idle' as const };
 function harness(readAddressMachines: () => ProjectSourceAddressMachines = () => inventory) {
     const request = vi.fn<ServerFetch>().mockImplementation(async (_path, init) => {
@@ -35,6 +41,7 @@ function harness(readAddressMachines: () => ProjectSourceAddressMachines = () =>
 }
 beforeEach(() => {
     clearMachineRequestReachabilityForTest();
+    publishMachineActivityForTest(machines);
     storage.setState(storage.getInitialState(), true);
     rpc.mockReset();
     rpc.mockResolvedValue({ success: true, kind: 'resolved', selector });
