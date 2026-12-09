@@ -191,11 +191,15 @@ export function readProviderRouteConnectionId(selection: RouteSelection): string
 export function readProjectedConnectedAccountRoute(selection: Extract<SessionModelRefV2, { source: 'connected_account' }>,
     sources: readonly ProviderRouteSource[] | undefined) {
     const key = sessionModelSelectionKey(selection);
+    let match: { source: ProviderRouteSource; row: NonNullable<ProviderRouteSource['rows']>[number] } | null = null;
     for (const source of sources ?? []) {
         const row = source.rows?.find(row => sessionModelSelectionKey(row.ref) === key);
-        if (row) return { source, row };
+        if (!row) continue;
+        // A purpose-only ref can appear under more than one Account or Pool.
+        if (match && match.source.connectionId !== source.connectionId) return null;
+        match = { source, row };
     }
-    return null;
+    return match;
 }
 
 export function resolveSessionRoutePresentation(input: SessionRoutePresentationInput): Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }> {

@@ -45,6 +45,20 @@ describe('session route presentation', () => {
         })).toMatchObject({ state: 'ready', signIn: { status: 'signedOut' } });
         expect(resolveSelectedProviderRoute({ ...input, selection: { ...selection, endpointTemplateId: 'vercel-chat' } }))
             .toMatchObject({ ready: false });
+
+        const otherTarget = { ...target, account: { ...target.account, accountId: 'personal' } };
+        const otherSource = createProviderModelProjectionGroupFixture({
+            ...source,
+            connectionId: 'connected-source:vercel-personal',
+            connectionName: 'Vercel personal',
+            connectedAccountTarget: otherTarget,
+            rows: source.rows.map(row => ({ ...row, gatewaySlots: [{ purpose: selection.purpose, target: otherTarget }] })),
+        });
+        expect(resolveSessionRoutePresentation({ phase: 'running', selection, appliedSelection: selection,
+            native: { label: 'Native', authSource: 'native', connectedCount: 0 },
+            sources: [otherSource, source] }).applied).toEqual({ kind: 'unknown' });
+        expect(resolveSelectedProviderRoute({ ...input, providerSources: [otherSource, source] }))
+            .toMatchObject({ ready: false });
     });
 
     it('names a same-name source once in the model picker route', () => {
