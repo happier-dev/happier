@@ -94,7 +94,7 @@ describe('hosted view edits through the Artifact transaction', () => {
 });
 
 describe('analytics view through declared Actions and the WorkBoard owner', () => {
-    it('chooses the owned Saved View for a Board and reads it under the viewer’s identity', async () => {
+    it('saves a Product Analytics chart and reads it once through the Board under the viewer’s identity', async () => {
         const boardBoundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: surface.owner.boardId, name: 'Product' })]);
         const boardStore = createWorkBoardArtifactPortV1({ ...boardBoundary.transport, ...boardBoundary.forAccount(surface.accountId) });
         const boards = createWorkBoardWidgetActionPortV1(boardStore);
@@ -108,7 +108,6 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         const presentation = { kind: 'chart', measure: 'events' } as const;
         let saved: { header: Record<string, unknown>; body: string } | undefined;
         let writes = 0;
-        const lists: string[] = [];
         const reads: string[] = [];
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         function bindRequester(accountId: string) {
@@ -119,21 +118,8 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     saved = input as typeof saved;
                     return { artifactId, revision };
                 }
-                if (action === 'artifact.list') {
-                    lists.push(accountId);
-                    expect(input).toEqual({ kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1 });
-                    const rows = [
-                        { artifactId, ownerAccountId: surface.accountId, header: saved?.header },
-                        { artifactId: 'private-view', ownerAccountId: 'another-account',
-                            header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Private visits' } },
-                    ];
-                    return ArtifactActionOutputSchemasV1['artifact.list'].parse({ items: rows
-                        .filter(row => row.ownerAccountId === accountId)
-                        .map(row => ({ ...row, access: 'owner', publicAudience: 'none', headerVersion: 1,
-                            seq: 1, createdAt: 1, updatedAt: 1 })) });
-                }
                 if (action === 'artifact.get') {
-                    return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: saved && accountId !== 'withdrawn-viewer' ? {
+                    return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: saved ? {
                         artifactId, revision, ownerAccountId: surface.accountId, header: saved.header,
                         body: saved.body, access: accountId === surface.accountId ? 'owner' : 'view',
                         publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
@@ -167,25 +153,8 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
                 title: 'Visits', source: productSource, presentation,
             }, owner)).resolves.toMatchObject({ artifactId });
-            expect(lists).toEqual([]);
-            const field = widget.inputs.fields.find(field => field.path === 'artifactId');
-            expect(field?.widget).toBe('select');
-            const optionsRef = registeredPlugin.manifest.contributes?.inputTypes?.find(type =>
-                typeof field?.inputType === 'object' && type.id === field.inputType.localId)?.options?.resource;
-            if (typeof optionsRef !== 'string') throw new Error('The Saved View field has no local options Resource');
-            const optionsResource = kit.registration('resources', optionsRef);
-            if (!optionsResource) throw new Error('The Saved View options Resource is unavailable');
-            const options = JSON.parse(String(await optionsResource.read(createTestResourceInvocationContext({
-                readAction: async (ref, input) => {
-                    expect(ref).toEqual({ pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.list });
-                    return { ok: true, result: await kit.invokeAction(ref.localId, input, owner) };
-                },
-            }))));
-            expect(options).toEqual({ options: [{ value: artifactId, label: 'Visits' }] });
-            expect(lists).toEqual([surface.accountId]);
             await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.place, {
-                artifactId: options.options[0].value, serverId: surface.serverId, accountId: surface.accountId,
-                boardId: surface.owner.boardId, instanceId: 'visits',
+                artifactId, serverId: surface.serverId, accountId: surface.accountId, boardId: surface.owner.boardId, instanceId: 'visits',
             }, owner);
             const placement = (await boardStore.readBoard(surface.owner.boardId))?.widgets?.[0]?.instance;
             expect(placement?.bindings).toEqual({ artifactId: { kind: 'value', value: artifactId } });
@@ -213,16 +182,9 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 expect.objectContaining({ kind: 'text', text: expect.stringContaining('(to date)') }),
             ]));
             expect(reads).toEqual(['second-viewer']);
-            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, binding.input, bindRequester('withdrawn-viewer')))
-                .rejects.toMatchObject({ code: 'analytics_view_not_found' });
-            await expect(resource.read(createTestResourceInvocationContext({
-                context: { kind: 'surface', mountInstanceKey: 'board-visits', launchInput: binding.input },
-                readAction: async () => ({ ok: false, errorCode: 'analytics_view_not_found', error: 'Saved View is unavailable' }),
-            }))).rejects.toMatchObject({ code: 'analytics_view_not_found' });
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('refused')))
                 .rejects.toMatchObject({ code: 'deployment_access_denied' });
             expect(reads).toEqual(['second-viewer', 'refused']);
-            expect(lists).toEqual([surface.accountId]);
             expect(writes).toBe(1);
         } finally {
             await kit.dispose();

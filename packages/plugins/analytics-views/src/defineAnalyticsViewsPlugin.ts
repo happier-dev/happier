@@ -1,20 +1,10 @@
 import { definePlugin, type PluginContributionRef } from '@happier-dev/plugin-sdk';
-import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
+import { ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
 import { createAnalyticsViewActions } from './viewActions.js';
 import { analyticsViewDocumentResource } from './viewWidget.js';
 
 const renderer = 'saved-view-document';
-const savedViewInputType = 'saved-view-reference';
-const savedViewOptions = 'saved-view-options';
-const savedViewIdSchema = { type: 'string', minLength: 1 } as const;
-const artifactInput = {
-    path: 'artifactId', title: 'Saved view', widget: 'select', required: true,
-    inputType: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: savedViewInputType },
-} as const;
-const listViews = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.list };
+const artifactInput = { path: 'artifactId', title: 'Saved view', widget: 'text', required: true } as const;
 
 export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRef, connectionReadAction: PluginContributionRef) {
     return definePlugin({
@@ -24,10 +14,6 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
         description: 'Read saved queries and place results on existing work boards.',
         entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
         actions: createAnalyticsViewActions(queryReadAction, connectionReadAction),
-        inputTypes: {
-            [savedViewInputType]: { title: artifactInput.title, semantic: 'analytics-view',
-                valueSchema: savedViewIdSchema, options: { resource: savedViewOptions } },
-        },
         ui: {
             renderers: [{
                 id: renderer, kind: 'declarative',
@@ -42,32 +28,10 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 inputs: { fields: [artifactInput] },
                 inputSchema: {
                     type: 'object', additionalProperties: false, required: ['artifactId'],
-                    properties: { artifactId: savedViewIdSchema },
+                    properties: { artifactId: { type: 'string', minLength: 1 } },
                 },
             }],
         },
-        resources: {
-            [ANALYTICS_VIEW_DOCUMENT_ID]: analyticsViewDocumentResource,
-            [savedViewOptions]: {
-                source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global',
-                execution: { target: 'daemon' }, optionsAction: listViews.localId,
-                runtime: {
-                    async read({ readAction, query, signal }) {
-                        const outcome = await readAction(listViews, query?.cursor ? { cursor: query.cursor } : {}, { signal });
-                        if (!outcome.ok) throw new PluginError({
-                            code: outcome.errorCode, message: outcome.error, failureCause: outcome.failureCause,
-                            effectAttempted: outcome.effectAttempted,
-                            details: outcome.details === undefined ? undefined : projectNativeJsonValueForTransport(outcome.details),
-                        });
-                        // Analytics Views returns the result already admitted by the Artifact list Action.
-                        const { items, nextCursor } = outcome.result as PluginActionResultById['artifact.list'];
-                        const options = items.flatMap(({ artifactId, header: { title } }) =>
-                            typeof title === 'string' ? [{ value: artifactId, label: title }] : []);
-                        return JSON.stringify({ options, nextCursor });
-                    },
-                    observe: () => ({ dispose() {} }),
-                },
-            },
-        },
+        resources: { [ANALYTICS_VIEW_DOCUMENT_ID]: analyticsViewDocumentResource },
     });
 }
