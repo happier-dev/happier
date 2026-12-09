@@ -1,3 +1,4 @@
+import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { Prisma } from "@prisma/client";
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema, ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetRecipientCensusInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema, type AccountEncryptionMigrateManagedMachinePresetsDirectiveV1, type ManagedMachinePresetAccountEncryptionMigrationInventoryV1, type ManagedMachinePresetV1, type ManagedMachinePresetCreateInputV1, type ManagedMachinePresetRecipientCensusInputV1, type ManagedMachinePresetRecipientCensusResultV1, type ManagedMachinePresetUpdateInputV1, type ManagedMachinePresetRevisionInputV1, type ManagedMachinePresetGetInputV1, type ManagedMachinePresetListInputV1, type ManagedMachinePresetGetResultV1, type ManagedMachinePresetListResultV1, type PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -815,6 +816,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
         fromMode: 'plain' | 'e2ee';
         toMode: 'plain' | 'e2ee';
         ownerContentPublicKeyFingerprint: string | null;
+        targetRecipient?: VerifiedOtherResourceRecipientV1;
         directive: AccountEncryptionMigrateManagedMachinePresetsDirectiveV1 | undefined;
     }>,
 ): Promise<AccountManagedMachinePresetEncryptionMigrationResult> {
@@ -893,6 +895,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                     || readTargetOwnerRecipientEnvelopeRejectionV1({
                         ownerAccountId: input.accountId,
                         ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint,
+                        targetRecipient: input.targetRecipient,
                         envelopes: targetRecipientEnvelopes,
                     }) !== null)
         ) {
@@ -969,6 +972,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                     || readTargetOwnerRecipientEnvelopeRejectionV1({
                         ownerAccountId: input.accountId,
                         ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint,
+                        targetRecipient: input.targetRecipient,
                         envelopes: targetRecipientEnvelopes,
                     }) !== null)
         ) {

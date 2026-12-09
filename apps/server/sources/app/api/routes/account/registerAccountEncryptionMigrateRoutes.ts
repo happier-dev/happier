@@ -1,3 +1,6 @@
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { projectVerifiedOtherResourceRecipientV1,
+    type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -43,6 +46,7 @@ import {
 } from "@/app/events/eventPayloadBuilders";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import {
+    readAccountPqModeConversionBindingInTx,
     verifyAccountContentKeyBinding,
     type VerifiedAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
@@ -1532,6 +1536,16 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     contentKeyBinding = verifiedKeyProof.contentKeyBinding;
                 }
 
+                let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
+                if (toMode === "e2ee" && (pqcWriterActivationEnabled || migrationRequest.targetAccountRecipient)) {
+                    const proof = await readAccountPqModeConversionBindingInTx(tx, userId, migrationRequest.targetAccountRecipient);
+                    if (!proof) return {
+                        type: "invalid-params" as const,
+                        reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.recipient_key_unavailable,
+                    };
+                    targetRecipient = projectVerifiedOtherResourceRecipientV1(proof.binding);
+                }
+
                 const protocolRequestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({
                     request: migrationRequest, accountId: userId, sourceMode: currentMode,
                 });
@@ -1938,6 +1952,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 const savedSecretResourcesMigration = await migrateSavedSecretResourcesForAccountModeInTx(tx, {
                     accountId: userId, fromMode: currentMode, toMode,
                     ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint ?? null,
+                    targetRecipient,
                     directive: savedSecretResources,
                 });
                 if (savedSecretResourcesMigration.status !== "applied") {
@@ -1949,6 +1964,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     fromMode: currentMode,
                     toMode,
                     ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint ?? null,
+                    targetRecipient,
                     directive: managedMachinePresets,
                 });
                 if (managedMachinePresetsMigration.status !== 'applied') {
@@ -1963,6 +1979,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     fromMode: currentMode,
                     toMode,
                     ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint ?? null,
+                    targetRecipient,
                     directive: privateLabels,
                 });
                 if (privateLabelsMigration.status !== "applied") {

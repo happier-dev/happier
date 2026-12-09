@@ -1,6 +1,9 @@
 import { completeAccountContentRootUpgradeInTx } from "./completeAccountContentRootUpgrade";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { Prisma } from "@prisma/client";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import {
     ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1,
@@ -198,9 +201,19 @@ const accountPqEnrollmentSelect = {
     pqEnrollmentPredecessorInstallations: true, pqRecoveryRotationProofV1: true,
 } as const;
 
+type AccountPqEnrollmentRow = Prisma.AccountGetPayload<{ select: typeof accountPqEnrollmentSelect }>;
+
 async function readAccountPqEnrollmentStateInTx(tx: Tx, accountId: string) {
     const account = await tx.account.findUnique({ where: { id: accountId }, select: accountPqEnrollmentSelect });
     const homeId = await readCurrentServerIdentityId(process.env, tx);
+    return readAccountPqEnrollmentState({ account, homeId, accountId });
+}
+
+async function readAccountPqEnrollmentState({ account, homeId, accountId }: Readonly<{
+    account: AccountPqEnrollmentRow | null;
+    homeId: string | null;
+    accountId: string;
+}>) {
     const locator = decodeAccountSigningPublicKey(account?.publicKey ?? null);
     if (!account || !isActiveHomeAccountStatus(account.status) || !homeId || !locator) return null;
     const expected = { homeId, accountId, ed25519Pk: encodeBase64(locator, 'base64url') };
@@ -242,10 +255,43 @@ export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string)
     proof: AccountPqCurrentBindingProof;
 }> | null> {
     const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
-    if (!state || state.mode !== "e2ee" || state.status === "unenrolled") return null;
-    if (state.status === "rotated") return { binding: state.proof.binding, proof: state.proof };
-    const proof = await verifyAccountPqCurrentBinding(state.enrollment, state.expected);
+    const proof = state?.mode === "e2ee" ? await readAccountPqBindingProof(state) : null;
     return proof ? { binding: proof.binding, proof } : null;
+}
+
+async function readAccountPqBindingProof(state: Awaited<ReturnType<typeof readAccountPqEnrollmentState>>) {
+    if (!state || state.status === "unenrolled") return null;
+    return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBinding(state.enrollment, state.expected);
+}
+
+/** The caller supplies only Account IDs it has already admitted to the resource audience. */
+export async function readCurrentAccountPqBindingProofsInTx(
+    tx: Tx, accountIds: readonly string[],
+): Promise<ReadonlyMap<string, AccountPqCurrentBindingProof>> {
+    const proofs = new Map<string, AccountPqCurrentBindingProof>();
+    if (!accountIds.length) return proofs;
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    if (!homeId) return proofs;
+    for (const ids of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1 })) {
+        const accounts = await tx.account.findMany({
+            where: { id: { in: [...ids] }, encryptionMode: "e2ee" },
+            select: { id: true, ...accountPqEnrollmentSelect },
+        });
+        for (const account of accounts) {
+            const proof = await readAccountPqBindingProof(await readAccountPqEnrollmentState({ account, homeId, accountId: account.id }));
+            if (proof) proofs.set(account.id, proof);
+        }
+    }
+    return proofs;
+}
+
+/** Verify the target under the conversion's Account fence while source mode is still Plain. */
+export async function readAccountPqModeConversionBindingInTx(
+    tx: Tx, accountId: string, requested: AccountPqCurrentBindingProof | undefined,
+): Promise<AccountPqCurrentBindingProof | null> {
+    if (!requested) return null;
+    const proof = await readAccountPqBindingProof(await readAccountPqEnrollmentStateInTx(tx, accountId));
+    return proof && isDeepStrictEqual(proof, requested) ? proof : null;
 }
 
 /** Rotation and exact historical demand share this authenticated capsule read. */

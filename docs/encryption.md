@@ -9145,8 +9145,19 @@ build, these flows return `native_crypto_worker_unavailable`. Home enrollment
 asks the user to update the app. Notifications for shared OTHER Sessions use the generic preview.
 Activation follows the protected Session birth writer.
 
-Saved Secret creation, grants, envelope repair and E2EE conversion use that
-Account recipient check before accepting a classical recipient envelope.
+In the 0.3 development writer migration, the Saved Secret admitted-audience
+census adds `signedXWingRecipient` for eligible Accounts when protected writers
+are enabled. Clients verify that proof against their admitted Home, Account and
+locator before sealing an OTHER data-key envelope. For creation, grants and
+repair, Home compares its fingerprint and suite with the current binding
+resolved for the authorized audience. The classical readiness fields still
+carry the predecessor binding for compatibility.
+
+A protected Plain-to-E2EE request signs `targetAccountRecipient` as part of the
+mode-change request. Under the Account fence, Home verifies that it matches the
+persisted enrollment and uses that target for Saved Secret, private-label and
+managed-preset conversion envelopes. If the target binding is missing or stale,
+Home returns `recipient_key_unavailable`. Enrollment is a prerequisite.
 
 The predecessor Session and membership-history repair preflight covers each
 target tuple and its Session owner's tuple under the same fence. A stored SELF

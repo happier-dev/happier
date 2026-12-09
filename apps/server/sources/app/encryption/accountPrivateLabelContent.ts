@@ -1,3 +1,4 @@
+import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import {
     parsePrivateLabelStoredV1,
     projectPrivateLabelForRecipientV1,
@@ -218,6 +219,7 @@ export async function migrateAccountPrivateLabelsForModeInTx(
         fromMode: AccountPrivateLabelModeV1;
         toMode: AccountPrivateLabelModeV1;
         ownerContentPublicKeyFingerprint: string | null;
+        targetRecipient?: VerifiedOtherResourceRecipientV1;
         directive: AccountEncryptionMigratePrivateLabelsDirectiveV1 | undefined;
     }>,
 ): Promise<AccountPrivateLabelMigrationResultV1> {
@@ -284,6 +286,7 @@ export async function migrateAccountPrivateLabelsForModeInTx(
                     ownerAccountId: input.accountId,
                     ownerContentPublicKeyFingerprint:
                         input.ownerContentPublicKeyFingerprint,
+                    targetRecipient: input.targetRecipient,
                     envelopes: targetEnvelopes,
                 }) !== null
             ) return { status: "invalid_content" };

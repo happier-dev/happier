@@ -2,6 +2,7 @@ import { hexToBytes } from '@noble/hashes/utils';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { verifyAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { createAccountPqCurrentBindingSigningInput, type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
+import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
 import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
@@ -46,6 +47,45 @@ export function prepareVerifiedOtherResourceRecipientEnvelopeV1(params: Readonly
     encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       suite: 'other', purpose: params.purpose, dataKey: params.dataKey,
       recipientPublicKey: params.recipient.publicKey, kem: params.kem, randomBytes: params.randomBytes,
+    })),
+  };
+}
+
+export type AdmittedAccountSealRecipient =
+  | Readonly<{ kind: 'other'; recipient: VerifiedOtherResourceRecipientV1 }>
+  | Readonly<{ kind: 'legacy'; recipientAccountId: string; contentPublicKey: Uint8Array; contentPublicKeyFingerprint: string }>
+  | Readonly<{ kind: 'unavailable'; reason: AccountRecipientEnvelopeUnavailableReason }>;
+
+export class AccountRecipientKeyUnavailableError extends Error {
+  readonly code = 'recipient_key_unavailable';
+
+  constructor(readonly reason: AccountRecipientEnvelopeUnavailableReason | 'update_required') {
+    super('recipient_key_unavailable');
+  }
+}
+
+/** Seal an Account-owned or shared key to the binding admitted by its Account recipient owner. */
+export async function sealAccountRecipientDataKey(params: Readonly<{
+  recipient: AdmittedAccountSealRecipient;
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  dataKey: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  writePolicy?: AdmittedAccountWritePolicy;
+}>): Promise<ResourceRecipientKeyEnvelopeInputV1> {
+  const { recipient, dataKey, purpose, randomBytes, writePolicy } = params;
+  if (recipient.kind === 'unavailable') throw new AccountRecipientKeyUnavailableError(recipient.reason);
+  if (recipient.kind === 'other') {
+    const { loadXWingDraft11 } = await import('../crypto/xWingDraft11.js');
+    return prepareVerifiedOtherResourceRecipientEnvelopeV1({
+      recipient: recipient.recipient, dataKey, purpose, randomBytes, kem: await loadXWingDraft11(),
+    });
+  }
+  if (writePolicy?.writeRule === 'current') throw new AccountRecipientKeyUnavailableError('update_required');
+  return {
+    recipientAccountId: recipient.recipientAccountId,
+    recipientContentPublicKeyFingerprint: recipient.contentPublicKeyFingerprint,
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'legacy', purpose, dataKey, recipientPublicKey: recipient.contentPublicKey, randomBytes,
     })),
   };
 }

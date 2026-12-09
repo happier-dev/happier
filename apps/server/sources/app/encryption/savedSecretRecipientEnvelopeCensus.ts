@@ -1,5 +1,11 @@
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
-import { parseEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { type AccountPqCurrentBindingProof } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
+    readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { projectVerifiedOtherResourceRecipientV1,
+    type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { readCurrentAccountPqBindingProofsInTx } from "./accountContentKeyAdmission";
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import * as privacyKit from "privacy-kit";
 
@@ -25,7 +31,21 @@ export const RESOURCE_RECIPIENT_ACCOUNT_SELECT = {
     contentPublicKeySig: true,
 } as const;
 
-export type ResourceRecipientAccountRow = AccountDisplayProfileRow & AccountRecipientEnvelopeReadinessRow;
+export type ResourceRecipientAccountRow = AccountDisplayProfileRow & AccountRecipientEnvelopeReadinessRow & Readonly<{
+    signedXWingRecipient?: AccountPqCurrentBindingProof;
+}>;
+
+/** Attach signed keys only after the caller has resolved its authorized audience. */
+export async function attachResourceRecipientPqBindingsInTx<Row extends ResourceRecipientAccountRow>(
+    tx: Tx, accounts: readonly Row[],
+): Promise<readonly Row[]> {
+    if (!pqcWriterActivationEnabled || !accounts.length) return accounts;
+    const proofs = await readCurrentAccountPqBindingProofsInTx(tx, accounts.map(account => account.id));
+    return accounts.map(account => {
+        const signedXWingRecipient = proofs.get(account.id);
+        return signedXWingRecipient ? { ...account, signedXWingRecipient } : account;
+    });
+}
 
 /** A caller-normalized data-key envelope. Storage adapters own serialization. */
 export type ResourceRecipientEnvelopeRow = Readonly<{
@@ -48,6 +68,7 @@ export type RequiredResourceRecipientEnvelopeRejectionV1 =
 export type TargetOwnerRecipientEnvelopeRejectionV1 =
     | "recipient_set_mismatch"
     | "owner_recipient_mismatch"
+    | "key_unavailable"
     | "fingerprint_mismatch"
     | "malformed_envelope";
 
@@ -109,7 +130,7 @@ async function readTeamAudienceAccountsInTx(tx: Tx, teamIds: readonly string[]) 
 }
 
 /** Explicit Account grants and submitted envelope IDs have no membership relation to query. */
-export async function readExplicitResourceRecipientAccountsInTx(
+async function readExplicitResourceRecipientRowsInTx(
     tx: Tx,
     accountIds: readonly string[],
     where: Prisma.AccountWhereInput = {},
@@ -121,6 +142,13 @@ export async function readExplicitResourceRecipientAccountsInTx(
         }));
     }
     return accounts;
+}
+
+export async function readExplicitResourceRecipientAccountsInTx(
+    tx: Tx, accountIds: readonly string[], where: Prisma.AccountWhereInput = {},
+) {
+    const accounts = await readExplicitResourceRecipientRowsInTx(tx, accountIds, where);
+    return attachResourceRecipientPqBindingsInTx(tx, accounts);
 }
 
 /** Capture Team membership attribution and current keys without rebinding the member IDs. */
@@ -151,11 +179,12 @@ export async function readTeamResourceRecipientAccountsInTx(
             }
         }
     }
-    const additionalAccounts = await readExplicitResourceRecipientAccountsInTx(
+    const additionalAccounts = await readExplicitResourceRecipientRowsInTx(
         tx, additionalAccountIds.filter(id => !accountsById.has(id)),
     );
     for (const account of additionalAccounts) accountsById.set(account.id, account);
-    return { memberIdsByTeam, accountsById };
+    const admitted = await attachResourceRecipientPqBindingsInTx(tx, [...accountsById.values()]);
+    return { memberIdsByTeam, accountsById: new Map(admitted.map(account => [account.id, account])) };
 }
 
 type SavedSecretAudience = Readonly<{
@@ -230,11 +259,15 @@ export async function readSavedSecretAudienceRecipientAccountsInTx(tx: Tx, input
         readGroupAudienceAccountsInTx(tx, input.groupIds ?? []),
     ]);
     const accountsById = new Map([...teamAccounts, ...groupAccounts].map(account => [account.id, account]));
-    const explicitAccounts = await readExplicitResourceRecipientAccountsInTx(
+    const explicitAccounts = await readExplicitResourceRecipientRowsInTx(
         tx, explicitIds.filter(id => !accountsById.has(id)),
     );
     for (const account of explicitAccounts) accountsById.set(account.id, account);
-    return { recipientAccountIds: [...new Set([...explicitIds, ...accountsById.keys()])], accountsById };
+    const admitted = await attachResourceRecipientPqBindingsInTx(tx, [...accountsById.values()]);
+    return {
+        recipientAccountIds: [...new Set([...explicitIds, ...accountsById.keys()])],
+        accountsById: new Map(admitted.map(account => [account.id, account])),
+    };
 }
 
 /** Current recipient rows and canonical readiness wire projection for a fresh or repaired resource revision. */
@@ -266,6 +299,18 @@ export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input:
     return recipients.filter(recipient => isPrivateLabelEnvelopeRecipient(accountsById.get(recipient.account.accountId)));
 }
 
+export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientAccountRow) {
+    if (pqcWriterActivationEnabled) {
+        const proof = account.signedXWingRecipient;
+        if (!proof || account.encryptionMode !== "e2ee" || proof.binding.accountId !== account.id) return null;
+        return { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: projectVerifiedOtherResourceRecipientV1(proof.binding).bindingFingerprint };
+    }
+    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    return readiness.status === "available"
+        ? { tag: ENCRYPTED_DATA_KEY_LEGACY_TAG, fingerprint: readiness.binding.contentPublicKeyFingerprint }
+        : null;
+}
+
 /** One owner-level answer to whether one submitted envelope is current and structurally valid. */
 export function readResourceRecipientEnvelopeRejectionV1(
     input: Readonly<{
@@ -278,12 +323,10 @@ export function readResourceRecipientEnvelopeRejectionV1(
     for (const envelope of input.envelopes) {
         const recipient = input.recipientsById.get(envelope.accountId);
         if (!recipient) return "unknown_recipient";
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(recipient);
-        if (readiness.status !== "available") return "key_unavailable";
-        if (readiness.binding.contentPublicKeyFingerprint !== envelope.recipientContentPublicKeyFingerprint) {
-            return "fingerprint_mismatch";
-        }
-        if (parseEncryptedDataKeyEnvelopeV1(envelope.encryptedDataKey) === null) return "malformed_envelope";
+        const exactBinding = readResourceRecipientEnvelopeBinding(recipient);
+        if (!exactBinding) return "key_unavailable";
+        if (exactBinding.fingerprint !== envelope.recipientContentPublicKeyFingerprint) return "fingerprint_mismatch";
+        if (readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== exactBinding.tag) return "malformed_envelope";
     }
     return null;
 }
@@ -297,16 +340,20 @@ export function readTargetOwnerRecipientEnvelopeRejectionV1(
     input: Readonly<{
         ownerAccountId: string;
         ownerContentPublicKeyFingerprint: string;
+        targetRecipient?: VerifiedOtherResourceRecipientV1;
         envelopes: readonly ResourceRecipientEnvelopeRow[];
     }>,
 ): TargetOwnerRecipientEnvelopeRejectionV1 | null {
     if (input.envelopes.length !== 1) return "recipient_set_mismatch";
     const [ownerEnvelope] = input.envelopes;
     if (!ownerEnvelope || ownerEnvelope.accountId !== input.ownerAccountId) return "owner_recipient_mismatch";
-    if (ownerEnvelope.recipientContentPublicKeyFingerprint !== input.ownerContentPublicKeyFingerprint) {
-        return "fingerprint_mismatch";
-    }
-    return parseEncryptedDataKeyEnvelopeV1(ownerEnvelope.encryptedDataKey) === null ? "malformed_envelope" : null;
+    const target = input.targetRecipient;
+    if (pqcWriterActivationEnabled && !target) return "key_unavailable";
+    if (target && target.recipientAccountId !== input.ownerAccountId) return "owner_recipient_mismatch";
+    const fingerprint = target?.bindingFingerprint ?? input.ownerContentPublicKeyFingerprint;
+    if (ownerEnvelope.recipientContentPublicKeyFingerprint !== fingerprint) return "fingerprint_mismatch";
+    const expectedTag = target ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+    return readEncryptedDataKeyEnvelopeV1Tag(ownerEnvelope.encryptedDataKey) === expectedTag ? null : "malformed_envelope";
 }
 
 /** A Team-authored E2EE revision must cover its complete current recipient audience. */
@@ -351,6 +398,7 @@ export function projectResourceRecipientReadinessV1(
                 contentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
             }
             : readiness,
+        ...(account.signedXWingRecipient ? { signedXWingRecipient: account.signedXWingRecipient } : {}),
     };
 }
 
@@ -360,11 +408,12 @@ export function projectStoredResourceRecipientEnvelopeCensusV1(
     fingerprint: string | null,
 ): SavedSecretResourceEnvelopeCensusRecipientV1 {
     const recipient = projectResourceRecipientReadinessV1(account);
+    const exactBinding = readResourceRecipientEnvelopeBinding(account);
     return {
         ...recipient,
         envelopeStatus: fingerprint === null
             ? "missing"
-            : recipient.readiness.status === "available" && fingerprint === recipient.readiness.contentPublicKeyFingerprint
+            : fingerprint === exactBinding?.fingerprint
                 ? "prepared"
                 : "stale",
     };
@@ -386,7 +435,7 @@ export function projectSavedSecretRecipientEnvelopeCensusRecipientsV1(
         const recipient = projectStoredResourceRecipientEnvelopeCensusV1(
             account, envelope?.recipientContentPublicKeyFingerprint ?? null,
         );
-        return envelope && parseEncryptedDataKeyEnvelopeV1(envelope.encryptedDataKey) === null
+        return envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === null
             ? { ...recipient, envelopeStatus: "invalid" }
             : recipient;
     });

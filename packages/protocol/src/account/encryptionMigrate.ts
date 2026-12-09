@@ -1,3 +1,4 @@
+import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { AccountEncryptionMigrateDiscussionsDirectiveV1Schema } from '../discussions/accountEncryptionMigration.js';
 import { ArtifactReviewGraphAccountEncryptionMigrationReplacementV1Schema } from '../artifacts/artifactAccountEncryptionMigrationV1.js';
@@ -699,6 +700,7 @@ export type AccountEncryptionMigrateSessionDraftItem = z.infer<
 function refineAccountEncryptionMigrateRequest(
   request: {
     toMode: 'plain' | 'e2ee';
+    targetAccountRecipient?: z.infer<typeof AccountPqCurrentBindingProofSchema>;
     keyProof?: {
       contentPublicKey?: string;
       contentPublicKeySig?: string;
@@ -799,6 +801,10 @@ function refineAccountEncryptionMigrateRequest(
         message:
           'e2ee migrations require a complete signed content-key binding',
       });
+    }
+    if (request.toMode === 'plain' && request.targetAccountRecipient) {
+      context.addIssue({ code: 'custom', path: ['targetAccountRecipient'],
+        message: 'A target Account recipient requires E2EE mode' });
     }
     const targetEnvelopeKind =
       request.toMode === 'plain' ? 'plain' : 'encrypted';
@@ -1764,6 +1770,7 @@ export type AccountEncryptionMigrateSettingsHistoryInventoryPage = z.infer<typeo
 
 const AccountEncryptionMigrateCurrentRequestShape = {
   toMode: AccountEncryptionMigrateToModeSchema,
+  targetAccountRecipient: z.optional(AccountPqCurrentBindingProofSchema),
   expectedAccountVersion: NonNegativeSafeIntegerSchema,
   expectedSigningKeyFingerprint:
     z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
@@ -2233,6 +2240,7 @@ export const AccountEncryptionMigrateSuccessResponseSchema: z.ZodMiniType<Accoun
 export const AccountEncryptionMigrateInvalidParamsReasonSchema = lazyZodSchema(() => z.enum([
   'restore_required',
   'key_proof_required',
+  'recipient_key_unavailable',
   'migration_inventory_changed',
 ]));
 export type AccountEncryptionMigrateInvalidParamsReason = z.infer<
