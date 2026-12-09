@@ -164,6 +164,42 @@ describe('createReplayForkSession', () => {
     expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
   });
 
+  it('applies Account Replay policy when a point fork has no persisted checkpoint', async () => {
+    setActiveAccountSettingsSnapshot({
+      source: 'network', settings: accountSettingsParse({ sessionReplayEnabled: false }),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    });
+    const parentSessionId = 'parent-session';
+    fetchSessionByIdCompatMock.mockResolvedValue({
+      id: parentSessionId, seq: 3, encryptionMode: 'plain', metadata: JSON.stringify({
+        flavor: 'codex', path: '/tmp/parent', machineId: 'machine',
+        nativeResumeIdentityV1: { v: 1, vendorResumeId: 'provider-parent' },
+        agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { fromMessage: 'supported' } } },
+      }),
+    });
+    const spawnSession = vi.fn<ForkSpawnSession>();
+    const handler = createForkSessionLifecycleActionHandler({
+      sessionHostBridge: getSessionHostBridge(),
+      resolveExecutionSurfaces: async () => ({
+        terminalRuntime: null, externalSession: null, attach: null, handoff: null, fork: null, checkpoint: null,
+      }),
+      handlers: { spawnSession, stopSession: async () => false },
+    });
+    const request = { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 2 } } as const;
+    await withReplayHome('machine', () => withCliApiToken(
+      `hap_v1_123e4567-e89b-42d3-a456-426614174000_${'A'.repeat(43)}`, async () => {
+        await expect(handler({ ...request, strategy: 'auto' })).resolves.toMatchObject({
+          ok: false, errorCode: 'action_disabled', effectAttempted: false,
+        });
+        await expect(handler({ ...request, strategy: 'native' })).resolves.toMatchObject({
+          ok: false, errorCode: 'agent_session_fork_unavailable', effectAttempted: false,
+        });
+      },
+    ));
+    expect(spawnSession).not.toHaveBeenCalled();
+    expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
+  });
+
   it('uses provider replay child launch directory hints for spawning', async () => {
     const resolveReplayChildLaunch = vi.fn().mockResolvedValue({
         directory: '/tmp/provider-child-worktree',

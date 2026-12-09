@@ -20,7 +20,7 @@ describe('AGENT_DEFINITION', () => {
       sessionStorage: { direct: true, persisted: true },
       sessionCapabilities: {
         sessionListing: 'supported',
-        sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
+        sessionFork: { conversation: 'supported', fromMessage: 'supported' },
         sessionRollback: { conversation: 'supported' },
         usageLimitRecovery: { checkNow: 'supported' },
       },
@@ -30,7 +30,7 @@ describe('AGENT_DEFINITION', () => {
           acp: {
             overrides: {
               sessionCapabilities: {
-                sessionFork: { conversation: 'unsupported' },
+                sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
                 sessionRollback: { conversation: 'unsupported' },
                 usageLimitRecovery: { checkNow: 'unsupported' },
               },

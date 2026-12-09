@@ -97,7 +97,7 @@ export const AGENT_DEFINITION = Object.freeze({
     structuredOutput: { formats: ['json'] },
     sessionCapabilities: {
       sessionListing: 'supported',
-      sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
+      sessionFork: { conversation: 'supported', fromMessage: 'supported' },
       sessionRollback: { conversation: 'supported' },
       usageLimitRecovery: { checkNow: 'supported' },
       usageReporting: 'supported',
@@ -112,7 +112,7 @@ export const AGENT_DEFINITION = Object.freeze({
             tools: { nativeCodeMode: false },
             resume: { vendorResume: 'unsupported' as const },
             sessionCapabilities: {
-              sessionFork: { conversation: 'unsupported' },
+              sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
               sessionRollback: { conversation: 'unsupported' },
               usageLimitRecovery: { checkNow: 'unsupported' },
               usageReporting: 'unsupported',
@@ -127,7 +127,7 @@ export const AGENT_DEFINITION = Object.freeze({
           overrides: {
             tools: { nativeCodeMode: false },
             sessionCapabilities: {
-              sessionFork: { conversation: 'unsupported' },
+              sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
               sessionRollback: { conversation: 'unsupported' },
               usageLimitRecovery: { checkNow: 'unsupported' },
               usageReporting: 'unsupported',

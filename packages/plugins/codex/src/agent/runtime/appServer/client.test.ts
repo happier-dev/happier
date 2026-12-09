@@ -327,7 +327,7 @@ describe('createCodexAppServerClient', () => {
         }
     });
 
-    it('delivers Session MCP credentials on the native fork RPC without putting them on a spawn or probe argv', async () => {
+    it('opens a historical native fork with Session MCP credentials scoped to its RPC', async () => {
         const capture = createCapturingExec({
             async request(method, params): Promise<JsonValue> {
                 capture.requests.push({ method, params });
@@ -347,7 +347,11 @@ describe('createCodexAppServerClient', () => {
 
         const runtime = await openCodexNativeAppServerSession({
             kind: 'fork', sessionId: 'fork-mcp', cwd: osBoundary.home,
-            source: { sessionId: 'source-session', providerSessionId: '11111111-1111-4111-8111-111111111111' },
+            source: {
+                sessionId: 'source-session',
+                providerSessionId: '11111111-1111-4111-8111-111111111111',
+                target: { turnId: 'host-turn-2', providerCheckpoint: 'codex-turn-2' },
+            },
             launchEnvironment: { values: { CODEX_HOME: osBoundary.home, CODEX_SQLITE_HOME: osBoundary.home }, unset: [] },
             mcpServers: { happier: { command: 'fixture-bridge', env: { HAPPIER_SESSION_MCP_BEARER: 'fixture-fork-mcp-bearer' } } },
         }, context);
@@ -356,6 +360,7 @@ describe('createCodexAppServerClient', () => {
             expect(capture.specs.flatMap(spec => spec.launch.args).join(' ')).not.toContain('fixture-fork-mcp-bearer');
             expect(vi.mocked(capture.exec.run).mock.calls.flatMap(([request]) => request.args).join(' ')).not.toContain('fixture-fork-mcp-bearer');
             expect(capture.requests.find(request => request.method === 'thread/fork')?.params).toMatchObject({
+                lastTurnId: 'codex-turn-2',
                 config: {
                     'mcp_servers.happier.command': 'fixture-bridge',
                     'mcp_servers.happier.env': { HAPPIER_SESSION_MCP_BEARER: 'fixture-fork-mcp-bearer' },

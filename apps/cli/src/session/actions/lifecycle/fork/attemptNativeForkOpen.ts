@@ -18,13 +18,7 @@ import {
 } from '@/session/shared/spawnSessionContract';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 
-import {
-    archiveSessionBestEffort,
-    cleanupForkChildBestEffort,
-    fetchForkChildSessionOrThrow,
-} from './forkChildSessionRecovery';
-import { resolveEstablishedForkLineageCutoff } from './resolveEstablishedForkLineageCutoff';
-import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
+import { persistNativeForkChildLineage, recoverFailedNativeForkChild } from './finalizeNativeForkChild';
 import type {
     ForkBackendResolution,
     ForkInheritedOverrides,
@@ -33,7 +27,7 @@ import type {
     ForkPoint,
     ForkSpawnSession,
     ForkStopSession,
-    ForkStrategyAttemptResult,
+    ForkLifecycleResult,
 } from './forkLifecycleTypes';
 import type { SessionLifecycleMachineDeps } from '../sessionLifecycleTypes';
 import { prepareManagedForkDirectory } from './prepareManagedForkDirectory';
@@ -93,7 +87,6 @@ export async function attemptNativeForkOpen(params: Readonly<{
     parentMetadata: ForkLifecycleMetadata;
     directory: string;
     forkPoint: ForkPoint;
-    targetSeqInclusive: number;
     effectiveCutoffSeqInclusive: number;
     signal?: AbortSignal;
     requestId?: string | null;
@@ -103,7 +96,11 @@ export async function attemptNativeForkOpen(params: Readonly<{
     spawnSession: ForkSpawnSession;
     stopSession: ForkStopSession;
     awaitAgentSessionOpen?: SessionLifecycleMachineDeps['awaitAgentSessionOpen'];
-}>): Promise<ForkStrategyAttemptResult> {
+}>): Promise<Exclude<ForkLifecycleResult, { ok: true }> | Readonly<{
+    ok: true;
+    childSessionId: string;
+    cutoffSeqInclusive?: number;
+}>> {
     const providerSessionId = readProviderSessionIdSessionState(params.parentMetadata).value;
     if (!providerSessionId) {
         return {
@@ -114,6 +111,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
     }
 
     let target: NativeForkSource['target'];
+    let cutoffSeqInclusive = params.effectiveCutoffSeqInclusive;
     if (params.forkPoint.type === 'seq') {
         let projection;
         try {
@@ -133,18 +131,21 @@ export async function attemptNativeForkOpen(params: Readonly<{
         }
         const resolved = projection
             ? resolveProviderCheckpointForFork({
-                targetSeqInclusive: params.targetSeqInclusive,
+                targetSeqInclusive: params.effectiveCutoffSeqInclusive,
                 turns: projection.turns,
             })
             : null;
         if (!resolved) {
             return {
                 ok: false,
-                errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                errorCode: 'agent_session_fork_unavailable',
                 errorMessage: 'Native point fork requires one exact persisted provider checkpoint',
+                effectAttempted: false,
             };
         }
-        target = Object.freeze(resolved);
+        const { cutoffSeqInclusive: resolvedCutoff, ...resolvedTarget } = resolved;
+        cutoffSeqInclusive = resolvedCutoff;
+        target = Object.freeze(resolvedTarget);
     }
 
     const managedDirectory = prepareManagedForkDirectory(params);
@@ -204,10 +205,6 @@ export async function attemptNativeForkOpen(params: Readonly<{
     const childSessionId = result.sessionId;
     let expectedTrackedRunner: ExactTrackedRunnerStopWitness | undefined;
     let launchError: SessionSpawnLaunchErrorV1 | undefined;
-    const requestId = typeof params.requestId === 'string'
-        && params.requestId.trim().length > 0
-        ? params.requestId.trim()
-        : null;
     try {
         if (!params.awaitAgentSessionOpen) {
             throw new Error('Native fork runtime-open attestation is unavailable');
@@ -254,40 +251,19 @@ export async function attemptNativeForkOpen(params: Readonly<{
         if (openMismatch) {
             throw new Error(openMismatch);
         }
-        const childRaw = await fetchForkChildSessionOrThrow({
-            token: params.credentials.token,
-            sessionId: childSessionId,
-        });
-        await updateSessionMetadataWithRetry({
-            token: params.credentials.token,
+        await persistNativeForkChildLineage({
             credentials: params.credentials,
-            currentness: { signal: params.signal },
             sessionId: childSessionId,
-            rawSession: childRaw,
-            updater: (metadata) => ({
-                ...metadata,
+            parentSessionId: params.parentSessionId,
+            cutoffSeqInclusive,
+            strategy: 'provider_native',
+            requestId: params.requestId,
+            signal: params.signal,
+            metadataOverlay: {
                 ...inheritedForkOverrides.metadata,
                 ...params.forkBackendResolution.metadataOverlay,
-                forkV1: {
-                    ...(typeof metadata.forkV1 === 'object' && metadata.forkV1 !== null
-                        && 'parentSessionId' in metadata.forkV1
-                        && metadata.forkV1.parentSessionId === params.parentSessionId ? metadata.forkV1 : {}),
-                    v: 1,
-                    parentSessionId: params.parentSessionId,
-                    parentCutoffSeqInclusive: resolveEstablishedForkLineageCutoff({
-                        metadata,
-                        parentSessionId: params.parentSessionId,
-                        requestId,
-                        fallbackCutoffSeqInclusive: params.effectiveCutoffSeqInclusive,
-                    }),
-                    createdAtMs: Date.now(),
-                    strategy: 'provider_native',
-                    ...(requestId ? { requestId } : {}),
-                    agentHint: {
-                        agentId: params.forkBackendResolution.agentHintAgentId,
-                    },
-                },
-            }),
+            },
+            agentHint: { agentId: params.forkBackendResolution.agentHintAgentId },
         });
     } catch (error) {
         if (
@@ -297,22 +273,13 @@ export async function attemptNativeForkOpen(params: Readonly<{
         ) {
             throw error;
         }
-        await cleanupForkChildBestEffort({
+        await recoverFailedNativeForkChild({
             credentials: params.credentials,
             fallbackStopSession: params.stopSession,
             sessionId: childSessionId,
-            ...(expectedTrackedRunner ? { expectedTrackedRunner } : {}),
+            expectedTrackedRunner,
+            error,
         });
-        if (isAuthenticationError(error)) throw error;
-        try {
-            await archiveSessionBestEffort(
-                params.credentials.token,
-                childSessionId,
-            );
-        } catch {
-            // Preserve the initiating fork failure. Archival is recovery and
-            // must not replace the error that caused recovery to start.
-        }
         return {
             ok: false,
             errorCode: launchError?.code ?? SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
@@ -322,5 +289,5 @@ export async function attemptNativeForkOpen(params: Readonly<{
                 : 'Failed to load native fork child session metadata',
         };
     }
-    return { ok: true, childSessionId };
+    return { ok: true, childSessionId, ...(target ? { cutoffSeqInclusive } : {}) };
 }

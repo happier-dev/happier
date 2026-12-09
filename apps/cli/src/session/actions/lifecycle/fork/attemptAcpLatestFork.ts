@@ -4,7 +4,6 @@ import {
     type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
 import { createConnectedServiceForkLaunchContext } from '@/session/fork/connectedServiceForkLaunchContext';
-import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { isAmbiguousSpawnSessionFailure } from '@/session/shared/spawnNonce';
 import type { ForkResultV1 } from '@happier-dev/agents';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -12,12 +11,7 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
 import { prepareManagedForkDirectory } from './prepareManagedForkDirectory';
 
-import {
-    archiveSessionBestEffort,
-    cleanupForkChildBestEffort,
-    fetchForkChildSessionOrThrow,
-} from './forkChildSessionRecovery';
-import { resolveEstablishedForkLineageCutoff } from './resolveEstablishedForkLineageCutoff';
+import { persistNativeForkChildLineage, recoverFailedNativeForkChild } from './finalizeNativeForkChild';
 import type {
     ForkBackendResolution,
     ForkBridgeSurface,
@@ -103,58 +97,32 @@ export async function attemptAcpLatestFork(params: Readonly<{
             if (childSessionId === params.parentSessionId) {
                 return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'Fork spawn returned parent session id' };
             }
-            const requestId = typeof params.requestId === 'string'
-                && params.requestId.trim().length > 0
-                ? params.requestId.trim()
-                : null;
-
             try {
-                const childRaw = await fetchForkChildSessionOrThrow({ token: params.credentials.token, sessionId: childSessionId });
-                await updateSessionMetadataWithRetry({
-                    token: params.credentials.token,
+                await persistNativeForkChildLineage({
                     credentials: params.credentials,
                     sessionId: childSessionId,
-                    rawSession: childRaw,
-                    updater: (metadata) => ({
-                        ...metadata,
+                    parentSessionId: params.parentSessionId,
+                    cutoffSeqInclusive: params.effectiveCutoffSeqInclusive,
+                    strategy: 'acp_fork_latest',
+                    requestId: params.requestId,
+                    metadataOverlay: {
                         ...inheritedForkOverrides.metadata,
                         ...params.forkBackendResolution.metadataOverlay,
                         ...launchMetadata,
-                        forkV1: {
-                            ...(typeof metadata.forkV1 === 'object' && metadata.forkV1 !== null
-                                && 'parentSessionId' in metadata.forkV1
-                                && metadata.forkV1.parentSessionId === params.parentSessionId ? metadata.forkV1 : {}),
-                            v: 1,
-                            parentSessionId: params.parentSessionId,
-                            parentCutoffSeqInclusive: resolveEstablishedForkLineageCutoff({
-                                metadata,
-                                parentSessionId: params.parentSessionId,
-                                requestId,
-                                fallbackCutoffSeqInclusive: params.effectiveCutoffSeqInclusive,
-                            }),
-                            createdAtMs: Date.now(),
-                            strategy: 'acp_fork_latest',
-                            ...(requestId ? { requestId } : {}),
-                            agentHint: {
-                                agentId: params.forkBackendResolution.agentHintAgentId,
-                                ...(backendMode ? { backendMode } : {}),
-                                agentSessionId: forkedProviderSessionId,
-                            },
-                        },
-                    }),
+                    },
+                    agentHint: {
+                        agentId: params.forkBackendResolution.agentHintAgentId,
+                        ...(backendMode ? { backendMode } : {}),
+                        agentSessionId: forkedProviderSessionId,
+                    },
                 });
             } catch (error) {
-                await cleanupForkChildBestEffort({
+                await recoverFailedNativeForkChild({
                     credentials: params.credentials,
                     fallbackStopSession: params.stopSession,
                     sessionId: childSessionId,
+                    error,
                 });
-                if (isAuthenticationError(error)) throw error;
-                try {
-                    await archiveSessionBestEffort(params.credentials.token, childSessionId);
-                } catch {
-                    // Recovery must not replace the initiating finalization failure.
-                }
                 return {
                     ok: false,
                     errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,

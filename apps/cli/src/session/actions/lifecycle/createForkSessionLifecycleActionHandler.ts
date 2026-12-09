@@ -258,6 +258,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         }
         if (context?.signal?.aborted) return cancelled();
 
+        let forkVisualCutoffSeqInclusive = effectiveCutoffSeqInclusive;
         const forkPromise = (async (): Promise<ForkLifecycleResult> => {
             if (!await isCurrent()) return requesterUnavailable();
             const spawnNonce = createStableSpawnNonce('session.fork', forkAttemptIdentity);
@@ -278,6 +279,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     metadata: parentMetadata,
                 });
 
+            let skipLegacyProviderFork = false;
             if (
                 nativeFork.strategy === 'native'
                 && (genericNativeIntent || requestedStrategy === 'provider_native')
@@ -288,7 +290,6 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     parentMetadata,
                     directory,
                     forkPoint,
-                    targetSeqInclusive,
                     effectiveCutoffSeqInclusive,
                     ...(context?.signal ? { signal: context.signal } : {}),
                     requestId: forkRequestId,
@@ -301,8 +302,16 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                         ? { awaitAgentSessionOpen: params.deps.awaitAgentSessionOpen }
                         : {}),
                 });
-                if (nativeForkOpen) return nativeForkOpen;
-                if (context?.signal?.aborted) return cancelled();
+                if (nativeForkOpen) {
+                    if (nativeForkOpen.ok) {
+                        forkVisualCutoffSeqInclusive = nativeForkOpen.cutoffSeqInclusive ?? effectiveCutoffSeqInclusive;
+                        return { ok: true, childSessionId: nativeForkOpen.childSessionId };
+                    }
+                    if (requestedStrategy !== 'auto'
+                        || nativeForkOpen.errorCode !== 'agent_session_fork_unavailable'
+                        || nativeForkOpen.effectAttempted !== false) return nativeForkOpen;
+                    skipLegacyProviderFork = true;
+                }
             }
 
             const maxTextChars = readReplayTextLimitFromEnv();
@@ -315,7 +324,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             // An agent-owned fork surface can implement both native and ACP
             // modes. Route ACP-backed sessions directly to the ACP lifecycle so
             // one surface invocation has one authoritative persisted strategy.
-            if (!workspaceRequiresReplay && !inPlaceFork && !providerBoundFork && !(genericNativeIntent && shouldAttemptAcpForkLatest)) {
+            if (!skipLegacyProviderFork && !workspaceRequiresReplay && !inPlaceFork && !providerBoundFork && !(genericNativeIntent && shouldAttemptAcpForkLatest)) {
                 const providerNativeFork = await attemptProviderNativeFork({
                     requestedStrategy,
                     credentials,
@@ -398,7 +407,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             });
         })().then(async result => {
             if (result.ok) await seedForkVisualsBestEffort({ credentials, sourceSessionId: parentSessionId,
-                cutoffSeqInclusive: effectiveCutoffSeqInclusive, childSessionId: result.childSessionId,
+                cutoffSeqInclusive: forkVisualCutoffSeqInclusive, childSessionId: result.childSessionId,
                 sourceRawSession: parentSession, sourceMetadata: parentMetadata });
             return result;
         }).catch((error: unknown): ForkLifecycleResult => {

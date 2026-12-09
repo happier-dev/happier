@@ -392,7 +392,7 @@ describe('createForkSessionLifecycleActionHandler', () => {
     })).resolves.toEqual({ ok: true, childSessionId: 'child-native-open' });
     expect(mocks.attemptNativeForkOpen).toHaveBeenCalledWith(expect.objectContaining({
       forkPoint: { type: 'seq', upToSeqInclusive: 7 },
-      targetSeqInclusive: 7,
+      effectiveCutoffSeqInclusive: 7,
       awaitAgentSessionOpen,
       requestId: 'native-open-request',
     }));

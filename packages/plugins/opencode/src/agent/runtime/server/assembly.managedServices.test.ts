@@ -618,7 +618,7 @@ describe('OpenCode server managed-service assembly', () => {
       expect(requests.some((path) => path.startsWith('/session'))).toBe(false);
       expect(assembly.runtime.runtimeCapabilities?.sessionCapabilities?.sessionFork).toEqual({
         conversation: 'supported',
-        fromMessage: 'unsupported',
+        fromMessage: 'supported',
       });
       expect(assembly.runtime.runtimeCapabilities?.tools).toEqual({
         delivery: 'native_mcp',
@@ -733,7 +733,7 @@ describe('OpenCode server managed-service assembly', () => {
       });
       expect(assembly.runtime.runtimeCapabilities?.sessionCapabilities?.sessionFork).toEqual({
         conversation: 'supported',
-        fromMessage: 'unsupported',
+        fromMessage: 'supported',
       });
       expect(assembly.runtime.runtimeCapabilities?.tools).toEqual({
         delivery: 'native_mcp',
@@ -1231,7 +1231,8 @@ describe('OpenCode server managed-service assembly', () => {
       managedServerRequest: async (input) => {
         requests.push(input.pathAndQuery);
         const path = input.pathAndQuery.split('?')[0];
-        const found = path === '/api/info' || path === '/api/session';
+        const found = path === '/api/info' || path === '/api/session' || path === '/api/session/oc-session-v2'
+          || path === '/api/session/oc-session-v2/revert/stage' || path === '/api/session/oc-session-v2/revert/commit';
         return {
           ok: found,
           status: found ? 200 : 404,
@@ -1239,7 +1240,9 @@ describe('OpenCode server managed-service assembly', () => {
           headers: { 'content-type': 'application/json' },
           body: new Response(JSON.stringify(path === '/api/info'
             ? { version: '2.0.15', pid: 123, urls: [], paths: { tmp: '/tmp' } }
-            : { data: { id: 'oc-session-v2' } })).body,
+            : path === '/api/session/oc-session-v2/revert/stage'
+              ? { data: { messageID: 'native-user-point', files: [] } }
+              : { data: { id: 'oc-session-v2' } })).body,
         };
       },
     });
@@ -1264,6 +1267,18 @@ describe('OpenCode server managed-service assembly', () => {
     expect(vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0]?.healthCheck).toEqual({ kind: 'none' });
     expect(requests.slice(0, 4)).toEqual(['/global/health', '/api/health', '/api/info', '/api/session']);
     expect(requests.some((path) => path.startsWith('/session'))).toBe(false);
-    await assembly.dispose();
+    try {
+      await expect(assembly.runtime.conversationRollback?.rollback({
+        operationId: 'rewind', target: { kind: 'beforeTurn', turnId: 'happier-turn' },
+        providerSessionId: 'oc-session-v2', runtimeIncarnationId: 'runtime-1',
+        affectedTurns: [{ turnId: 'happier-turn', providerCheckpoint: {
+          kind: 'opencode_incoming_message_id', messageId: 'native-user-point',
+        } }],
+      })).resolves.toEqual({ status: 'applied', effects: { restoredScopes: ['conversation'] } });
+      expect(requests.slice(-2)).toEqual([
+        '/api/session/oc-session-v2/revert/stage',
+        '/api/session/oc-session-v2/revert/commit',
+      ]);
+    } finally { await assembly.dispose(); }
   });
 });

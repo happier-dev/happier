@@ -67,7 +67,7 @@ describe('attemptNativeForkOpen', () => {
             type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: 'OS launch boundary rejection',
         }));
         await attemptNativeForkOpen({ credentials, parentSessionId: 'host-parent', parentMetadata: metadata,
-            directory: '/source', forkPoint: { type: 'latest' }, targetSeqInclusive: 9, effectiveCutoffSeqInclusive: 9,
+            directory: '/source', forkPoint: { type: 'latest' }, effectiveCutoffSeqInclusive: 9,
             spawnNonce: 'native-profile', forkBackendResolution,
             inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(metadata, forkBackendResolution.backendTargetV2),
             spawnSession, stopSession: vi.fn(),
@@ -89,7 +89,7 @@ describe('attemptNativeForkOpen', () => {
             credentials, parentSessionId: 'host-parent',
             parentMetadata: { ...parentMetadata, nativeResumeIdentityV1: { v: 1, vendorResumeId: 'provider-parent' }, sessionDirectoryV1: { v: 1, kind: 'managed' }, sessionCreationCorrespondenceV1: correspondence },
             directory: '/source-managed-allocation', forkPoint: { type: 'latest' },
-            targetSeqInclusive: 9, effectiveCutoffSeqInclusive: 9, spawnNonce: 'fork:managed-native',
+            effectiveCutoffSeqInclusive: 9, spawnNonce: 'fork:managed-native',
             forkBackendResolution, inheritedForkOverrides: { spawn: {}, metadata: {} },
             spawnSession, stopSession: vi.fn(),
         });
@@ -117,7 +117,7 @@ describe('attemptNativeForkOpen', () => {
             credentials, parentSessionId: 'host-parent',
             parentMetadata: { ...parentMetadata, nativeResumeIdentityV1: { v: 1, vendorResumeId: 'provider-parent' },
                 sessionDirectoryV1: { v: 1, kind: 'managed' }, sessionCreationCorrespondenceV1: correspondence },
-            directory: '/controller/runner', forkPoint: { type: 'latest' }, targetSeqInclusive: 9, effectiveCutoffSeqInclusive: 9,
+            directory: '/controller/runner', forkPoint: { type: 'latest' }, effectiveCutoffSeqInclusive: 9,
             spawnNonce: 'fork:in-place-native', forkBackendResolution, inheritedForkOverrides: { spawn: {}, metadata: {} },
             spawnSession, stopSession: vi.fn(),
         });
@@ -131,7 +131,10 @@ describe('attemptNativeForkOpen', () => {
         expect(request?.sessionCreationTag).not.toBe(sourceTag);
     });
 
-    it('hydrates one exact point checkpoint and passes it to the child spawn without pre-forking', async () => {
+    it.each([
+        { selected: 10, effective: 9 },
+        { selected: 8, effective: 8 },
+    ])('forks the completed turn and records its end when selected at seq $selected', async ({ selected, effective }) => {
         const persistedCheckpoint = SessionTurnProviderCheckpointV1Schema.parse({
             kind: 'grok_prompt_index',
             promptIndex: 42,
@@ -149,6 +152,7 @@ describe('attemptNativeForkOpen', () => {
                     startUserMessageSeq: 7,
                     startSeqInclusive: 7,
                     endSeqInclusive: 9,
+                    finalAssistantMessageSeq: 8,
                     providerCheckpoint: persistedCheckpoint,
                 },
                 rollback: {
@@ -182,9 +186,8 @@ describe('attemptNativeForkOpen', () => {
             parentSessionId: 'host-parent',
             parentMetadata,
             directory: '/source',
-            forkPoint: { type: 'seq', upToSeqInclusive: 8 },
-            targetSeqInclusive: 8,
-            effectiveCutoffSeqInclusive: 9,
+            forkPoint: { type: 'seq', upToSeqInclusive: selected },
+            effectiveCutoffSeqInclusive: effective,
             requestId: 'fork-request-1',
             spawnNonce: 'fork:native-open',
             forkBackendResolution,
@@ -192,7 +195,7 @@ describe('attemptNativeForkOpen', () => {
             spawnSession,
             stopSession: vi.fn(),
             awaitAgentSessionOpen,
-        })).resolves.toEqual({ ok: true, childSessionId: 'host-child' });
+        })).resolves.toEqual({ ok: true, childSessionId: 'host-child', cutoffSeqInclusive: 9 });
 
         expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
             runtimeDescriptorV1: parentMetadata.runtimeDescriptorV1,
@@ -264,7 +267,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'latest' },
-            targetSeqInclusive: 12,
             effectiveCutoffSeqInclusive: 12,
             signal: controller.signal,
             spawnNonce: 'fork:native-cancelled-after-dispatch',
@@ -312,7 +314,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'latest' },
-            targetSeqInclusive: 12,
             effectiveCutoffSeqInclusive: 12,
             spawnNonce: 'fork:native-open',
             forkBackendResolution,
@@ -383,7 +384,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'latest' },
-            targetSeqInclusive: 12,
             effectiveCutoffSeqInclusive: 12,
             spawnNonce: 'fork:native-open',
             forkBackendResolution,
@@ -424,7 +424,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'latest' },
-            targetSeqInclusive: 12,
             effectiveCutoffSeqInclusive: 12,
             spawnNonce: 'fork:native-open-timeout',
             forkBackendResolution,
@@ -453,7 +452,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'latest' },
-            targetSeqInclusive: 12,
             effectiveCutoffSeqInclusive: 12,
             spawnNonce: 'fork:native-open-runner-exited',
             forkBackendResolution,
@@ -504,7 +502,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'latest' },
-            targetSeqInclusive: 12,
             effectiveCutoffSeqInclusive: 12,
             spawnNonce: 'fork:native-open',
             forkBackendResolution,
@@ -549,7 +546,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'latest' },
-            targetSeqInclusive: 12,
             effectiveCutoffSeqInclusive: 12,
             spawnNonce: 'fork:native-finalization-cleanup-failure',
             forkBackendResolution,
@@ -615,7 +611,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'latest' },
-            targetSeqInclusive: 12,
             effectiveCutoffSeqInclusive: 12,
             spawnNonce: 'fork:native-auth-failure',
             forkBackendResolution,
@@ -680,7 +675,6 @@ describe('attemptNativeForkOpen', () => {
             parentMetadata,
             directory: '/source',
             forkPoint: { type: 'seq', upToSeqInclusive: 8 },
-            targetSeqInclusive: 8,
             effectiveCutoffSeqInclusive: 8,
             spawnNonce: 'fork:native-open',
             forkBackendResolution,
@@ -690,7 +684,8 @@ describe('attemptNativeForkOpen', () => {
             awaitAgentSessionOpen: vi.fn(),
         })).resolves.toMatchObject({
             ok: false,
-            errorCode: 'INVALID_REQUEST',
+            errorCode: 'agent_session_fork_unavailable',
+            effectAttempted: false,
         });
         expect(spawnSession).not.toHaveBeenCalled();
     });

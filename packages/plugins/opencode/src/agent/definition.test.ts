@@ -20,7 +20,7 @@ describe('OpenCode AGENT_DEFINITION', () => {
         sessionStorage: { direct: true, persisted: true },
         sessionCapabilities: {
           sessionListing: 'supported',
-          sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
+          sessionFork: { conversation: 'supported', fromMessage: 'supported' },
           usageLimitRecovery: { checkNow: 'unsupported' },
         },
         tools: { delivery: 'native_mcp', support: 'supported' },

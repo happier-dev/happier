@@ -180,12 +180,13 @@ When registering MCP servers on OpenCode V2, the server can report a connected s
 
 These are current development gaps rather than settings you can turn on:
 
-- **Fork from a particular message.** Forking the conversation at its current point works, but forking from an earlier message checkpoint is not yet supported.
 - **Native to-do work state.** OpenCode V2 does not yet expose a read endpoint for its to-do list, so the to-do panel stays empty.
 - **Per-prompt configuration overrides** and global default-model discovery. Model and variant selection work directly on the session before each prompt.
 - **V2-only config keys on V1 installs.** V1 installations reject V2-only configuration blocks (such as V2 permissions); keep V2-only config on machines running V2.
 
 Browsing external OpenCode sessions works with both Happier-started and user-started V2 servers using the same authenticated version negotiation.
+
+In unreleased 0.3 development, both OpenCode server versions can [fork through a saved, completed turn](/sessions/session-forking#branch-and-edit-semantics). The native checkpoint requires a following turn with a saved OpenCode message ID.
 
 ## Provider model readback (unreleased 0.3 development)
 

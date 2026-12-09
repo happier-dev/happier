@@ -18,20 +18,29 @@ export function resolveProviderCheckpointForFork(params: Readonly<{
   turns: readonly SessionTurnV1[];
 }>): Readonly<{
   turnId: string;
+  cutoffSeqInclusive: number;
   providerCheckpoint: NonNullable<
     NonNullable<SessionTurnV1['transcriptAnchors']>['providerCheckpoint']
   >;
 }> | null {
   if (!Number.isSafeInteger(params.targetSeqInclusive) || params.targetSeqInclusive < 0) return null;
-  const candidates = params.turns.filter((turn) => (
-    turn.rollback?.state === 'eligible'
-    && turn.transcriptAnchors?.providerCheckpoint !== undefined
-    && containsTargetSeq(turn, params.targetSeqInclusive)
-  ));
+  const candidates = params.turns.filter((turn) => containsTargetSeq(turn, params.targetSeqInclusive));
   if (candidates.length !== 1) return null;
   const turn = candidates[0]!;
+  const anchors = turn.transcriptAnchors;
+  const endSeqInclusive = anchors?.endSeqInclusive;
+  if (
+    turn.status !== 'completed'
+    || turn.rollback?.state !== 'eligible'
+    || typeof endSeqInclusive !== 'number'
+    || (endSeqInclusive !== params.targetSeqInclusive
+      && anchors?.finalAssistantMessageSeq !== params.targetSeqInclusive)
+    || anchors?.providerCheckpoint === undefined
+  ) return null;
+
   return Object.freeze({
     turnId: turn.turnId,
-    providerCheckpoint: turn.transcriptAnchors!.providerCheckpoint!,
+    cutoffSeqInclusive: endSeqInclusive,
+    providerCheckpoint: anchors.providerCheckpoint,
   });
 }

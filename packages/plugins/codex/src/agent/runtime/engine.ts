@@ -146,7 +146,7 @@ async function openCodexSession(
         sessionListing: 'supported',
         sessionFork: {
           conversation: backendMode === 'appServer' ? 'supported' : 'unsupported',
-          fromMessage: 'unsupported',
+          fromMessage: backendMode === 'appServer' ? 'supported' : 'unsupported',
           ...(backendMode === 'acp' ? { protocol: 'acp' as const } : {}),
         },
         sessionRollback: {

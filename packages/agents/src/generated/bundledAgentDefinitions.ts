@@ -1720,7 +1720,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "sessionCapabilities": {
               "compaction": null,
               "sessionFork": {
-                "conversation": "unsupported"
+                "conversation": "unsupported",
+                "fromMessage": "unsupported"
               },
               "sessionRollback": {
                 "conversation": "unsupported"
@@ -1751,7 +1752,8 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "sessionCapabilities": {
               "compaction": null,
               "sessionFork": {
-                "conversation": "unsupported"
+                "conversation": "unsupported",
+                "fromMessage": "unsupported"
               },
               "sessionRollback": {
                 "conversation": "unsupported"
@@ -1781,7 +1783,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       },
       "sessionFork": {
         "conversation": "supported",
-        "fromMessage": "unsupported"
+        "fromMessage": "supported"
       },
       "sessionListing": "supported",
       "sessionRollback": {
@@ -4051,6 +4053,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "localControl": null,
             "sessionCapabilities": {
               "compaction": null,
+              "sessionFork": {
+                "fromMessage": "unsupported"
+              },
+              "sessionRollback": {
+                "conversation": "unsupported"
+              },
               "usageLimitRecovery": {
                 "checkNow": "unsupported"
               }
@@ -4078,11 +4086,11 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       },
       "sessionFork": {
         "conversation": "supported",
-        "fromMessage": "unsupported"
+        "fromMessage": "supported"
       },
       "sessionListing": "supported",
       "sessionRollback": {
-        "conversation": "unsupported"
+        "conversation": "supported"
       },
       "usageLimitRecovery": {
         "checkNow": "unsupported"

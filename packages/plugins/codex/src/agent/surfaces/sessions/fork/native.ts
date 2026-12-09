@@ -13,6 +13,7 @@ export type CodexAppServerNativeForkClient = Readonly<{
     method: CodexAppServerNativeForkMethod,
     params: Readonly<{
       threadId: string;
+      lastTurnId?: string;
       persistExtendedHistory: true;
       excludeTurns?: true;
       config?: Readonly<Record<string, JsonValue>>;
@@ -71,6 +72,7 @@ function isDefinitiveNativeForkMethodUnsupported(
 async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
   client: CodexAppServerNativeForkClient;
   parentCodexSessionId: string;
+  lastTurnId?: string;
   config?: Readonly<Record<string, JsonValue>>;
   signal?: AbortSignal;
   onEvent?: (event: CodexAppServerNativeForkEvent) => void;
@@ -87,11 +89,13 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
   params.signal?.throwIfAborted();
 
   for (const method of CODEX_APP_SERVER_NATIVE_FORK_METHODS) {
+    if (params.lastTurnId !== undefined && method !== 'thread/fork') break;
     params.onEvent?.({ type: 'methodAttempt', method });
     let response: unknown;
     try {
       response = await params.client.request(method, {
         threadId: parentCodexSessionId,
+        ...(params.lastTurnId === undefined ? {} : { lastTurnId: params.lastTurnId }),
         persistExtendedHistory: true,
         ...(method === 'thread/fork' ? { excludeTurns: true } : {}),
         ...(params.config && Object.keys(params.config).length > 0 ? { config: params.config } : {}),
@@ -135,6 +139,7 @@ async function attemptCodexNativeAppServerConversationFork(params: Readonly<{
 export async function forkCodexNativeAppServerConversation(params: Readonly<{
   client: CodexAppServerNativeForkClient;
   parentCodexSessionId: string;
+  lastTurnId?: string;
   config?: Readonly<Record<string, JsonValue>>;
   signal?: AbortSignal;
   onEvent?: (event: CodexAppServerNativeForkEvent) => void;

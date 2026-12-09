@@ -914,6 +914,11 @@ Native forks observe the same attestation inside their fork owner's child
 cleanup scope. The shared Project startup wrapper returns the physical child
 identity to that owner, which attempts the existing Stop and archival cleanup
 for a refused or exited child before reporting fork failure.
+For a historical native fork, the shared Session fork Action resolves the
+requested transcript sequence to a completed turn and its persisted native
+checkpoint. Selecting the final assistant reply selects the entire turn. The
+native SDK open receives that checkpoint, and the Action checks the exact open
+receipt before publishing the turn-end cutoff in child lineage.
 An attested refusal carries its captured runner witness into that same cleanup
 scope. Cleanup uses local exact-runner Stop even when the child has a Machine;
 incomplete or throwing Stop preserves the refusal without Session-wide fallback.

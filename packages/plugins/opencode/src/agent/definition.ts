@@ -19,11 +19,8 @@ const OPENCODE_AGENT_CORE = Object.freeze({
   sessionStorage: { direct: true, persisted: true },
   sessionCapabilities: {
     sessionListing: 'supported',
-    // Both released server dialects can fork the current conversation. The
-    // Happier from-message checkpoint path remains unsupported until its
-    // generic cutoff semantics can preserve the exact provider boundary.
-    sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
-    sessionRollback: { conversation: 'unsupported' },
+    sessionFork: { conversation: 'supported', fromMessage: 'supported' },
+    sessionRollback: { conversation: 'supported' },
     usageLimitRecovery: { checkNow: 'unsupported' },
     compaction: OPENCODE_SESSION_COMPACTION_CAPABILITY,
   } as const,
@@ -36,6 +33,8 @@ const OPENCODE_AGENT_CORE = Object.freeze({
         overrides: {
           sessionStorage: { direct: false },
           sessionCapabilities: {
+            sessionFork: { fromMessage: 'unsupported' },
+            sessionRollback: { conversation: 'unsupported' },
             usageLimitRecovery: { checkNow: 'unsupported' },
             compaction: null,
           } as const,

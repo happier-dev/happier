@@ -30,15 +30,16 @@ function turn(
 }
 
 describe('resolveProviderCheckpointForFork', () => {
-  it('selects the exact canonical turn checkpoint for a message inside that turn', () => {
+  it('selects the checkpoint at the exact completed transcript boundary', () => {
     expect(resolveProviderCheckpointForFork({
-      targetSeqInclusive: 8,
+      targetSeqInclusive: 9,
       turns: [
         turn('turn-1', 2, 5, { kind: 'grok_prompt_index', promptIndex: 0 }),
         turn('turn-2', 6, 9, { kind: 'grok_prompt_index', promptIndex: 1 }),
       ],
     })).toEqual({
       turnId: 'turn-2',
+      cutoffSeqInclusive: 9,
       providerCheckpoint: { kind: 'grok_prompt_index', promptIndex: 1 },
     });
   });
@@ -56,12 +57,21 @@ describe('resolveProviderCheckpointForFork', () => {
     };
 
     expect(resolveProviderCheckpointForFork({
-      targetSeqInclusive: 8,
+      targetSeqInclusive: 9,
       turns: [compatibleTurn],
     })).toEqual({
       turnId: 'turn-2',
+      cutoffSeqInclusive: 9,
       providerCheckpoint: { kind: 'grok_prompt_index', promptIndex: 1 },
     });
+  });
+
+  it('refuses a cutoff inside a turn or at the boundary of an open turn', () => {
+    const finished = turn('turn-1', 2, 5, 'provider-turn-1');
+    const open = { ...turn('turn-2', 6, 9, 'provider-turn-2'), status: 'in_progress' as const };
+
+    expect(resolveProviderCheckpointForFork({ targetSeqInclusive: 4, turns: [finished] })).toBeNull();
+    expect(resolveProviderCheckpointForFork({ targetSeqInclusive: 9, turns: [open] })).toBeNull();
   });
 
   it('fails closed for missing coordinates and synthetic transcript gaps', () => {

@@ -37,6 +37,7 @@ import { OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL } from '../../auth/se
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, resolveCodexHome, type CodexAppServerLaunchPreparation } from './client.js';
 import { CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY } from '../../cli/supportedRuntime.js';
+import { parseCodexCliStableVersion } from '../../cli/detect.js';
 import {
   createCodexAppServerRuntime,
   startCodexAppServerRuntime,
@@ -1074,6 +1075,12 @@ export async function openCodexNativeAppServerSession(
     : createCodexAppServerLaunchPreparation(context.services.exec, context.signal);
   let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
   if (request.kind === 'fork') {
+    const target = request.source.target;
+    const lastTurnId = target ? readExactCodexProviderSessionId(target.providerCheckpoint) : null;
+    if (target && !lastTurnId) {
+      throw new PluginError({ code: 'agent_session_fork_unavailable', retryable: false,
+        message: 'Codex point fork requires a native turn identifier.' });
+    }
     const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, { ...request.configuration, ...codeModePreference, skills: request.skills, mcpToolPolicy: request.mcpToolPolicy, promptProfile: request.promptProfile });
     const forkClient = await createCodexNativeAppServerClient({
       exec: context.services.exec,
@@ -1095,10 +1102,19 @@ export async function openCodexNativeAppServerSession(
       throw logCodexNativeStartupFailure(error, context.services.logger, 'client_start');
     });
     try {
+      if (lastTurnId) {
+        // App Server 0.142.0 omits lastTurnId and can accept an unknown field.
+        const version = parseCodexCliStableVersion(forkClient.launchFeatures?.nativeVersion ?? '');
+        if (!version || (version.major === 0 && version.minor < 143)) {
+          throw new PluginError({ code: 'agent_cli_update_required', retryable: false,
+            message: 'Update Codex to fork from a historical turn. This requires App Server 0.143.0 or newer.' });
+        }
+      }
       const forked = await forkCodexNativeAppServerConversation({
         client: forkClient,
         config: mcpConfig,
         parentCodexSessionId: request.source.providerSessionId,
+        ...(lastTurnId ? { lastTurnId } : {}),
         signal: context.signal,
       });
       if (!forked) throw new PluginError({
