@@ -1,19 +1,12 @@
-import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
-import Constants from 'expo-constants';
-import { requireOptionalNativeModule } from 'expo-modules-core';
 import type { BackgroundNotificationTaskResult, NotificationTaskPayload } from 'expo-notifications';
 import type * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 
-import { parseActivitySurfaceSessionTarget } from '@/activity/actions/activitySurfaceTargets';
-
 import type { LiveActivitySnapshot } from '../liveActivities/buildLiveActivitySnapshots';
-import { buildStableLiveActivitySnapshotFingerprint } from '../liveActivities/buildLiveActivitySnapshots';
-import { buildHappierFocusLiveActivityIdentity, buildLiveActivityInstanceKey } from '../liveActivities/liveActivityIdentity';
-import {
-    resolveLiveActivityBackgroundWakePayloadActivityInstanceKey,
-    resolveLiveActivityBackgroundWakePayloadApplication,
-    type LiveActivityBackgroundWakeCurrentState,
+import { buildStableLiveActivitySnapshotFingerprint } from '../liveActivities/liveActivitySnapshotFingerprint';
+import type {
+    LiveActivityBackgroundWakeApplicationResult,
+    LiveActivityBackgroundWakeCurrentState,
 } from './applyLiveActivityBackgroundWakePayload';
 
 declare const require: (id: string) => unknown;
@@ -26,7 +19,7 @@ type BackgroundWakeStorage = Readonly<{
     delete: (key: string) => void;
 }>;
 
-type LiveActivityHandle = Readonly<{
+export type LiveActivityHandle = Readonly<{
     update: (props: LiveActivitySnapshot, staleDate?: Date) => Promise<void>;
     end: (
         dismissalPolicy?: 'default' | 'immediate' | { after: Date },
@@ -35,7 +28,7 @@ type LiveActivityHandle = Readonly<{
     ) => Promise<void>;
 }>;
 
-type LiveActivityFactory = Readonly<{
+export type LiveActivityFactory = Readonly<{
     getInstances: () => readonly LiveActivityHandle[];
 }>;
 
@@ -75,8 +68,8 @@ export type LiveActivityBackgroundWakeTaskRegistrationResult =
     | Readonly<{ status: 'unregistered'; reason: 'fallback_disabled' | 'static_config_disabled' | 'platform_unsupported' }>
     | Readonly<{ status: 'already_unregistered'; reason: 'fallback_disabled' | 'static_config_disabled' | 'platform_unsupported' }>;
 
-type LiveActivityBackgroundWakeTaskApplicationResult =
-    | ReturnType<typeof resolveLiveActivityBackgroundWakePayloadApplication>
+export type LiveActivityBackgroundWakeTaskApplicationResult =
+    | LiveActivityBackgroundWakeApplicationResult
     | Readonly<{ action: 'ignore'; reason: 'activity_not_found' | 'ambiguous_activity_instances' | 'activity_state_not_found' }>;
 
 const CURRENT_STATE_PREFIX = 'liveActivityBackgroundWake.current.';
@@ -210,6 +203,11 @@ export function clearLiveActivityBackgroundWakeCurrentStates(): void {
 }
 
 export function resolveLiveActivityBackgroundWakeStaticConfigSupported(): boolean {
+    const rawConstants = require('expo-constants') as {
+        default?: { expoConfig?: { extra?: unknown } };
+        expoConfig?: { extra?: unknown };
+    };
+    const Constants = rawConstants.default ?? rawConstants;
     const appExtra = Constants.expoConfig?.extra as Readonly<{
         app?: Readonly<{ iosBackgroundWakeNotificationsEnabled?: unknown }>;
     }> | undefined;
@@ -279,13 +277,6 @@ function readTaskPayload(raw: unknown): unknown {
     return raw;
 }
 
-function readNativeLiveActivitySessionTarget(): string | null {
-    const bridge = requireOptionalNativeModule<{
-        readLiveActivitySessionTarget?: (activityName: string) => string | null;
-    }>('HappierLiveActivityAuthorization');
-    return bridge?.readLiveActivitySessionTarget?.(HAPPIER_FOCUS_LIVE_ACTIVITY_NAME) ?? null;
-}
-
 export async function applyLiveActivityBackgroundWakeTaskPayload(params: Readonly<{
     payload: unknown;
     stateStore?: LiveActivityBackgroundWakeStateStore;
@@ -293,41 +284,17 @@ export async function applyLiveActivityBackgroundWakeTaskPayload(params: Readonl
     readNativeSessionTarget?: () => string | null;
     readAccountNoticeKey?: (serverId: string) => Promise<Uint8Array | null>;
 }>): Promise<LiveActivityBackgroundWakeTaskApplicationResult> {
-    const { openSealedLiveActivityWakeContent } = await import('./sealedWakeContent');
+    const [{ openSealedLiveActivityWakeContent }, { executeLiveActivityBackgroundWakeTaskPayload }] = await Promise.all([
+        import('./sealedWakeContent'),
+        import('./liveActivityBackgroundWakeExecutor'),
+    ]);
     const payload = await openSealedLiveActivityWakeContent(readTaskPayload(params.payload), params.readAccountNoticeKey);
-    const stateStore = params.stateStore ?? getDefaultStateStore();
-    const activityInstanceKey = resolveLiveActivityBackgroundWakePayloadActivityInstanceKey(payload);
-    const current = activityInstanceKey ? stateStore.read(activityInstanceKey) : null;
-    if (activityInstanceKey && !current) {
-        return { action: 'ignore', reason: 'activity_state_not_found' };
-    }
-    const result = resolveLiveActivityBackgroundWakePayloadApplication({ payload, current });
-    if (result.action === 'ignore') return result;
-
-    const liveActivityFactory = params.liveActivityFactory
-        ?? (await import('../runtime/iosActivityWidgetModules')).HappierFocusLiveActivity;
-    const instances = liveActivityFactory.getInstances();
-    if (instances.length === 0) {
-        return { action: 'ignore', reason: 'activity_not_found' };
-    }
-    if (instances.length > 1) {
-        return { action: 'ignore', reason: 'ambiguous_activity_instances' };
-    }
-    const instance = instances[0];
-    const nativeTarget = (params.readNativeSessionTarget ?? readNativeLiveActivitySessionTarget)();
-    const nativeSession = nativeTarget ? parseActivitySurfaceSessionTarget(nativeTarget) : null;
-    const nativeKey = nativeSession && buildLiveActivityInstanceKey(buildHappierFocusLiveActivityIdentity(nativeSession));
-    if (nativeKey !== activityInstanceKey) return { action: 'ignore', reason: 'activity_mismatch' };
-
-    if (result.action === 'apply_end') {
-        await instance.end('immediate', undefined, new Date());
-        stateStore.forget(result.activityInstanceKey);
-        return result;
-    }
-
-    await instance.update(result.snapshot, new Date(result.snapshot.staleAt));
-    stateStore.rememberSnapshot(result.snapshot, result.snapshotFingerprint);
-    return result;
+    return executeLiveActivityBackgroundWakeTaskPayload({
+        payload,
+        stateStore: params.stateStore ?? getDefaultStateStore(),
+        liveActivityFactory: params.liveActivityFactory,
+        readNativeSessionTarget: params.readNativeSessionTarget,
+    });
 }
 
 export function defineLiveActivityBackgroundWakeTask(params: Readonly<{
@@ -341,7 +308,6 @@ export function defineLiveActivityBackgroundWakeTask(params: Readonly<{
     }
 
     const taskManager = params.taskManager ?? getTaskManagerDefinitionApi();
-    const notifications = params.notifications ?? getNotificationsApi();
     if (taskManager.isTaskDefined?.(LIVE_ACTIVITY_BACKGROUND_WAKE_TASK_NAME)) {
         return { status: 'already_defined' };
     }
@@ -349,6 +315,9 @@ export function defineLiveActivityBackgroundWakeTask(params: Readonly<{
     taskManager.defineTask<NotificationTaskPayload>(
         LIVE_ACTIVITY_BACKGROUND_WAKE_TASK_NAME,
         async ({ data, error }) => {
+            // Defer `expo-notifications` until an actual background wake fires so foreground
+            // cold open never eagerly initializes the notification bridge at app entry.
+            const notifications = params.notifications ?? getNotificationsApi();
             if (error) return notifications.BackgroundNotificationTaskResult.Failed;
             const result = await applyLiveActivityBackgroundWakeTaskPayload({ payload: data });
             return result.action === 'ignore'

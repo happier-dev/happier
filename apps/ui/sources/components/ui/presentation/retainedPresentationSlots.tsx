@@ -314,7 +314,7 @@ const portalStyles = StyleSheet.create(() => ({
  * provider (outside the router), the webview React instance survives panel unmount/remount — a route
  * change repositions the overlay instead of reloading the page.
  */
-export function RetainedPresentationPortalHost(props: Readonly<{
+export const RetainedPresentationPortalHost = React.memo(function RetainedPresentationPortalHost(props: Readonly<{
     /** Only the app root's portal hosts the floating layer; see `RetainedPresentationFloatingLayer`. */
     floatingLayerRef?: (node: View | null) => void;
     /** Native: the chrome presented into the layer, drawn inside it. */
@@ -353,12 +353,18 @@ export function RetainedPresentationPortalHost(props: Readonly<{
     }, [geometryDemanded, measureOrigin]);
     // A destination can occupy a split pane rather than the whole window. Binders measure in
     // window coordinates; subtract this portal's live origin without moving its retained DOM.
-    React.useLayoutEffect(measureOrigin);
+    // When no portal slots are mounted (`entries.length === 0`), `origin` is unused; skip the
+    // imperative `measureInWindow` bridge call on every root commit.
+    const hasEntries = entries.length > 0;
+    React.useLayoutEffect(() => {
+        if (!hasEntries) return;
+        measureOrigin();
+    });
     if (entries.length === 0 && !props.floatingLayerRef) {
         return null;
     }
     return (
-        <View ref={overlayRef} onLayout={measureOrigin} testID="browser-presentation-portal-host" style={portalStyles.overlay} pointerEvents="box-none">
+        <View ref={overlayRef} onLayout={hasEntries ? measureOrigin : undefined} testID="browser-presentation-portal-host" style={portalStyles.overlay} pointerEvents="box-none">
             {props.floatingLayerRef ? (
                 // Ordered by z-index, never by moving slots: a moved DOM node would reload its iframe.
                 <View ref={props.floatingLayerRef} onLayout={props.onFloatingLayerLayout} collapsable={false}
@@ -375,7 +381,7 @@ export function RetainedPresentationPortalHost(props: Readonly<{
             ))}
         </View>
     );
-}
+});
 
 function RetainedPresentationPortalSlot({ entry, origin }: Readonly<{ entry: RetainedPresentationSlotEntry; origin: Readonly<{ x: number; y: number }> }>) {
     const store = React.useContext(RetainedPresentationSlotsContext);
@@ -493,6 +499,14 @@ export function RetainedPresentationSlotsProvider(
     const floatingLayer = React.useMemo(() => Platform.OS === 'web'
         ? resolveWebFloatingLayer(layerNode)
         : resolveNativeFloatingLayer(nativeLayerRect, placeNativeChrome), [layerNode, nativeLayerRect, placeNativeChrome]);
+    const floatingChrome = React.useMemo(
+        () => (Platform.OS === 'web' || nativeChrome.size === 0
+            ? undefined
+            : Array.from(nativeChrome, ([id, node]) => (
+                <React.Fragment key={id}>{node}</React.Fragment>
+            ))),
+        [nativeChrome],
+    );
     return (
         <RetainedPresentationSlotsContext.Provider value={storeRef.current}>
             <RetainedPresentationFloatingLayerContext.Provider value={floatingLayer}>
@@ -501,9 +515,7 @@ export function RetainedPresentationSlotsProvider(
             <RetainedPresentationPortalHost
                 floatingLayerRef={setLayerNode}
                 onFloatingLayerLayout={Platform.OS === 'web' ? undefined : measureNativeLayer}
-                floatingChrome={Platform.OS === 'web' ? undefined : Array.from(nativeChrome, ([id, node]) => (
-                    <React.Fragment key={id}>{node}</React.Fragment>
-                ))}
+                floatingChrome={floatingChrome}
             />
         </RetainedPresentationSlotsContext.Provider>
     );

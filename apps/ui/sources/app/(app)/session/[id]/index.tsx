@@ -3,9 +3,14 @@ import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorks
 import { SessionDestinationBody } from '@/components/sessions/shell/SessionDestinationBody';
 import { PhoneRetainedSessionViews, useSessionRouteRetainedAddress } from '@/components/sessions/shell/PhoneRetainedSessionViews';
 
-const SESSION_ROUTE_BODY = <WorkspaceRouteEntry Body={SessionDestinationBody} />;
+let cachedSessionRouteBody: React.ReactElement | null = null;
+
+function getSessionRouteBody(): React.ReactElement {
+    return (cachedSessionRouteBody ??= <WorkspaceRouteEntry Body={SessionDestinationBody} />);
+}
 
 export default function SessionRouteEntry() {
     const retainedAddress = useSessionRouteRetainedAddress();
-    return retainedAddress ? <PhoneRetainedSessionViews address={retainedAddress} body={SESSION_ROUTE_BODY} /> : SESSION_ROUTE_BODY;
+    const sessionRouteBody = getSessionRouteBody();
+    return retainedAddress ? <PhoneRetainedSessionViews address={retainedAddress} body={sessionRouteBody} /> : sessionRouteBody;
 }

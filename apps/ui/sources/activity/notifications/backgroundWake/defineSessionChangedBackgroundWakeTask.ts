@@ -3,17 +3,7 @@ import type * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 
 import { parseSessionChangedWakeV1, type SessionChangedWakeV1 } from '@happier-dev/protocol/push/sessionChangedWake';
-import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
-import { notifyActivityReady, withMutedActivityLocalNotifications } from '../runtime/activityLocalNotificationBus';
-import { resolveIncomingMachineRemoteAlert } from '../remoteAlerts/machineRemoteAlertRouting';
-import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { readExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
-import { loadExpoNotifications, type ExpoNotificationsModule } from '@/utils/platform/loadExpoNotifications';
-import { reconcileGuardStopWarningNotifications } from '../guardStopWarningLifecycle';
-import { PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS } from '../permission/pushNotificationAccess';
-import { withTimeout } from '@/utils/timing/time';
-import { handleNotificationBackgroundTask } from '../runtime/notificationPermissionActions';
+import type { ExpoNotificationsModule } from '@/utils/platform/loadExpoNotifications';
 
 declare const require: (id: string) => unknown;
 
@@ -105,36 +95,26 @@ function getTaskManagerDefinitionApi(): TaskManagerDefinitionApi {
  * the strict wake payload is rejected rather than partially trusted.
  */
 export function readSessionChangedBackgroundWakePayload(raw: unknown): SessionChangedWakeV1 | null {
-    return readBackgroundPayload(raw, parseSessionChangedWakeV1);
+    return readBackgroundPayloadEnvelope(raw, parseSessionChangedWakeV1);
 }
 
-function readBackgroundPayload<T>(raw: unknown, parse: (raw: unknown) => T | null): T | null {
+export function readBackgroundPayloadEnvelope<T>(raw: unknown, parse: (raw: unknown) => T | null): T | null {
     const direct = parse(raw);
     if (direct) return direct;
     if (!raw || typeof raw !== 'object') return null;
     const record = raw as Readonly<Record<string, unknown>>;
     if (typeof record.dataString === 'string') {
         try {
-            return readBackgroundPayload(JSON.parse(record.dataString), parse);
+            return readBackgroundPayloadEnvelope(JSON.parse(record.dataString), parse);
         } catch {
             return null;
         }
     }
     const nested = record.data ?? record.body ?? record.notification;
     if (nested && typeof nested === 'object') {
-        return readBackgroundPayload(nested, parse);
+        return readBackgroundPayloadEnvelope(nested, parse);
     }
     return null;
-}
-
-async function reconcileExactHomeSession(wake: SessionChangedWakeV1): Promise<boolean> {
-    const result = await getSyncSingleton().ensureSessionVisibleForMessageRoute(wake.sessionId, {
-        forceRefresh: true,
-        hydrateMessages: true,
-        ...(wake.alert === 'muted' || wake.finished ? { awaitMessageHydration: true } : {}),
-        ...(wake.serverId ? { serverId: wake.serverId } : {}),
-    });
-    return result.kind === 'available';
 }
 
 export async function applySessionChangedBackgroundWakePayload(params: Readonly<{
@@ -143,59 +123,8 @@ export async function applySessionChangedBackgroundWakePayload(params: Readonly<
     /** Native dismissal boundary; the same Expo task owns receipt of data-only recovery. */
     notifications?: Pick<ExpoNotificationsModule, 'dismissNotificationAsync' | 'getPresentedNotificationsAsync'>;
 }>): Promise<SessionChangedBackgroundWakeResult> {
-    const machine = readBackgroundPayload(params.payload, raw => {
-        const incoming = resolveIncomingMachineRemoteAlert(raw);
-        return incoming.kind === 'not_machine_alert' ? null : incoming;
-    });
-    if (machine) {
-        if (machine.kind !== 'routable' || machine.alert.phase !== 'recovered') return { action: 'ignore', reason: 'machine_unavailable' };
-        const notifications = params.notifications ?? await loadExpoNotifications();
-        const scope = await resolveServerCredentialAccountScope(machine.serverId);
-        if (scope.kind !== 'bound' || scope.scope.accountId !== machine.alert.accountId || !readExactHomeAccountSettings(scope.scope)) {
-            return { action: 'ignore', reason: 'machine_unavailable' };
-        }
-        const presented = await notifications.getPresentedNotificationsAsync();
-        for (const notification of presented) {
-            const notice = resolveIncomingMachineRemoteAlert(notification.request.content.data);
-            if (notice.kind !== 'routable' || notice.alert.phase !== 'offline'
-                || notice.alert.serverId !== machine.alert.serverId || notice.alert.accountId !== machine.alert.accountId
-                || notice.alert.machineId !== machine.alert.machineId) continue;
-            // Listing notices and each earlier dismissal can await native work. Re-admit the exact Account/Home before every outward dismissal.
-            const currentScope = await resolveServerCredentialAccountScope(machine.serverId);
-            const current = resolveIncomingMachineRemoteAlert(machine.alert);
-            if (currentScope.kind !== 'bound' || currentScope.scope.accountId !== machine.alert.accountId
-                || !readExactHomeAccountSettings(currentScope.scope) || current.kind !== 'routable' || current.serverId !== machine.serverId) {
-                return { action: 'ignore', reason: 'machine_unavailable' };
-            }
-            // iOS's OS request id is not the payload's stable thread/tag identity.
-            await notifications.dismissNotificationAsync(notification.request.identifier);
-        }
-        return { action: 'dismissed', serverId: machine.serverId, machineId: machine.alert.machineId };
-    }
-    const wake = readSessionChangedBackgroundWakePayload(params.payload);
-    if (!wake) return { action: 'ignore', reason: 'not_a_session_changed_wake' };
-    const reconcile = params.reconcile ?? reconcileExactHomeSession;
-    const reconciled = wake.alert === 'muted'
-        ? await withMutedActivityLocalNotifications({
-            serverId: wake.serverId ?? getActiveServerSnapshot().serverId,
-            sessionId: wake.sessionId,
-        }, () => reconcile(wake))
-        : await reconcile(wake);
-    if (!reconciled) return { action: 'ignore', reason: 'session_unavailable' };
-    if (wake.serverId && wake.finished && wake.alert !== 'muted') {
-        const scope = await resolveServerCredentialAccountScope(wake.serverId);
-        if (scope.kind === 'bound' && scope.scope.accountId === wake.finished.accountId) {
-            notifyActivityReady({ serverId: wake.serverId, sessionId: wake.sessionId }, undefined,
-                { sequenceDomain: 'session_transcript', sequence: wake.finished.occurrence.messageSeq }, wake.finished.occurrence.localId);
-        }
-    }
-    if (wake.serverId) await reconcileGuardStopWarningNotifications({ notifications: params.notifications,
-        session: { serverId: wake.serverId, sessionId: wake.sessionId } });
-    return {
-        action: 'reconciled',
-        sessionId: wake.sessionId,
-        ...(wake.serverId ? { serverId: wake.serverId } : {}),
-    };
+    const { executeSessionChangedBackgroundWakePayload } = await import('./sessionChangedBackgroundWakeExecutor');
+    return executeSessionChangedBackgroundWakePayload(params);
 }
 
 async function registerSessionChangedBackgroundWakeTask(params: Readonly<{
@@ -227,6 +156,10 @@ export function syncSessionChangedBackgroundWakeTaskRegistration(
 ): Promise<SessionChangedBackgroundWakeTaskRegistrationResult> {
     const register = async (): Promise<SessionChangedBackgroundWakeTaskRegistrationResult> => {
         try {
+            const [{ PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS }, { withTimeout }] = await Promise.all([
+                import('../permission/pushNotificationAccess'),
+                import('@/utils/timing/time'),
+            ]);
             const result = await withTimeout(() => registerSessionChangedBackgroundWakeTask(params),
                 PUSH_NOTIFICATION_NATIVE_CALL_TIMEOUT_MS, 'notification task registration');
             if (result.status === 'unavailable') console.warn('[notifications] Background notification registration unavailable');
@@ -252,7 +185,6 @@ export function defineSessionChangedBackgroundWakeTask(params: Readonly<{
     }
 
     const taskManager = params.taskManager ?? getTaskManagerDefinitionApi();
-    const notifications = params.notifications ?? getNotificationsApi();
     if (taskManager.isTaskDefined?.(SESSION_CHANGED_BACKGROUND_WAKE_TASK_NAME)) {
         return { status: 'already_defined' };
     }
@@ -260,8 +192,12 @@ export function defineSessionChangedBackgroundWakeTask(params: Readonly<{
     taskManager.defineTask<NotificationTaskPayload>(
         SESSION_CHANGED_BACKGROUND_WAKE_TASK_NAME,
         async ({ data, error }) => {
+            // Defer `expo-notifications` and action handlers until a background wake actually
+            // fires so foreground cold open never eagerly initializes them at app entry.
+            const notifications = params.notifications ?? getNotificationsApi();
             if (error) return notifications.BackgroundNotificationTaskResult.Failed;
             if (platformOS === 'android') {
+                const { handleNotificationBackgroundTask } = await import('../runtime/notificationPermissionActions');
                 const outcome = await handleNotificationBackgroundTask({ data });
                 if (outcome.status !== 'ignored') {
                     return outcome.status === 'confirmed' ? notifications.BackgroundNotificationTaskResult.NewData

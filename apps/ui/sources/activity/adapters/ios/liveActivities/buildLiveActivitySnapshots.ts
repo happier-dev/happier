@@ -190,9 +190,10 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
     });
 }
 
+import { buildStableLiveActivitySnapshotFingerprint as buildStableLiveActivitySnapshotFingerprintImpl } from './liveActivitySnapshotFingerprint';
+
 export function buildStableLiveActivitySnapshotFingerprint(snapshot: LiveActivityPresentationSnapshot): string {
-    const { generatedAt: _generatedAt, staleAt: _staleAt, ...stableSnapshot } = snapshot;
-    return JSON.stringify(stableSnapshot);
+    return buildStableLiveActivitySnapshotFingerprintImpl(snapshot);
 }
 
 export function resolveLiveActivitySnapshotFreshness(

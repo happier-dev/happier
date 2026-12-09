@@ -63,7 +63,7 @@ function resolveSkiaDataSource(source: ImageProps['source'] | undefined): Native
     return undefined;
 }
 
-export function PetSprite(props: PetSpriteProps): React.ReactElement {
+export const PetSprite = React.memo(function PetSprite(props: PetSpriteProps): React.ReactElement {
     const { cellWidth, cellHeight } = props.frame;
     const box = props.fit?.box;
     const bounds = props.fit?.bounds;
@@ -92,12 +92,16 @@ export function PetSprite(props: PetSpriteProps): React.ReactElement {
     const x = useDerivedValue(() => offsets[step.get()]?.x ?? still.x, [offsets, still.x]);
     const y = useDerivedValue(() => offsets[step.get()]?.y ?? still.y, [offsets, still.y]);
 
-    const rootStyle = {
+    const rootStyle = React.useMemo<ViewStyle>(() => ({
         width: layout.width,
         height: layout.height,
         backgroundColor: 'transparent',
         overflow: 'hidden',
-    } satisfies ViewStyle;
+    }), [layout.height, layout.width]);
+    const canvasStyle = React.useMemo(() => ({
+        position: 'absolute' as const,
+        ...layout.clip,
+    }), [layout.clip]);
     const dataProps: PetSpriteDataProps = {
         testID: props.testID ?? 'pet-companion-sprite',
         dataSet: { petState: props.frame.state },
@@ -108,7 +112,7 @@ export function PetSprite(props: PetSpriteProps): React.ReactElement {
     return (
         <View {...dataProps}>
             {props.spritesheetSource ? (
-                <Canvas style={{ position: 'absolute', ...layout.clip }}>
+                <Canvas style={canvasStyle}>
                     <SkiaImage
                         image={image}
                         x={track ? x : still.x}
@@ -123,4 +127,4 @@ export function PetSprite(props: PetSpriteProps): React.ReactElement {
             ) : null}
         </View>
     );
-}
+});

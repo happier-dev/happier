@@ -3,7 +3,7 @@ import '../theme.css';
 import * as React from 'react';
 import * as SplashScreen from 'expo-splash-screen';
 import { hideAppSplash } from '@/boot/hideAppSplash';
-import * as Fonts from 'expo-font';
+import { loadAsync as loadExpoFontsAsync } from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
 import { FontAwesome, Ionicons } from '@expo/vector-icons';
 import { Slot, Stack } from 'expo-router';
@@ -25,7 +25,6 @@ import { SidebarNavigator } from '@/components/navigation/shell/SidebarNavigator
 import { HorizontalSafeAreaRoot } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { StepMotionStage } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { WindowFoldMetricsProvider } from '@/utils/platform/useWindowFoldMetrics';
-import sodium from '@/encryption/libsodium.lib';
 import { View, Platform, type LayoutChangeEvent } from 'react-native';
 import { AppPaneModalProvider } from '@/components/appShell/providers/AppPaneModalProvider';
 import { ModalProvider } from '@/modal/ModalProvider';
@@ -629,8 +628,17 @@ async function loadFonts() {
         }
 
         // Native platforms: register bundled fonts; boot can use platform fallback meanwhile.
-        await Fonts.loadAsync(fontMap);
+        await loadExpoFontsAsync(fontMap);
     });
+}
+
+function getSodiumReady(): PromiseLike<unknown> {
+    if (process.env.EXPO_OS === 'ios' || process.env.EXPO_OS === 'android') {
+        // Native uses the synchronous tweetnacl adapter (`libsodium.lib.ts` has `ready: Promise.resolve()`),
+        // so cold open does not need to eagerly require or evaluate tweetnacl while `_layout.tsx` loads.
+        return Promise.resolve();
+    }
+    return import('@/encryption/libsodium.lib').then((mod) => mod.default.ready);
 }
 
 function EmbedRootLayout() {
@@ -647,7 +655,7 @@ function EmbedAppBoot() {
             onPhase: reportDesktopAppBootPhase,
             context: 'embed',
             loadFonts,
-            sodiumReady: sodium.ready,
+            sodiumReady: getSodiumReady(),
             resolveCredentials: () => resolveBootCredentials(Platform.OS),
             prepareWarmCache: prepareWarmCacheStorage,
             prepareSessionDrafts: prepareSessionDraftPersistenceStorage,
@@ -875,7 +883,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                 if (!cancelled) setBootPhase(phase);
             },
             loadFonts,
-            sodiumReady: sodium.ready,
+            sodiumReady: getSodiumReady(),
             resolveCredentials: () => nativeSecondaryWindow
                 ? resolveDesktopAppWindowBootCredentials(Platform.OS)
                 : browserAppWindow === null ? Promise.resolve(null)

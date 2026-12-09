@@ -1563,12 +1563,12 @@ function LegendListTranscriptRendererInner<TItem>(
         ),
         inputs: [props.renderItem, revealNativeItem],
     }), [props.data, props.keyExtractor, props.renderItem, revealNativeItem]);
-    const renderItem: LegendListProps<TItem>['renderItem'] = (info) => {
+    const renderItem = React.useCallback<NonNullable<LegendListProps<TItem>['renderItem']>>((info) => {
         const sourceIndex = toSourceIndex(info.index, dataLength, projectChronologicalIndex);
         const itemKey = props.keyExtractor(info.item, sourceIndex);
         cellStore.noteIndex(itemKey, sourceIndex);
         return <TranscriptLegendCell store={cellStore} itemKey={itemKey} />;
-    };
+    }, [cellStore, dataLength, projectChronologicalIndex, props.keyExtractor]);
     const handleLegendViewableItemsChanged = React.useCallback<NonNullable<LegendListProps<TItem>['onViewableItemsChanged']>>((info) => {
         contentDemand.publish(info.viewableItems.filter((token) => token.isViewable).map((token) => token.key));
         props.onViewableItemsChanged?.({
@@ -1740,42 +1740,15 @@ function LegendListTranscriptRendererInner<TItem>(
         if (isWebScrollbarBandPress(event)) beginWebScrollbarDrag();
         props.platformInteractionProps?.onPointerDown?.(event);
     }, [beginWebScrollbarDrag, isWebScrollbarBandPress, props.platformInteractionProps, recordUserInteraction]);
-    const legendPlatformInteractionProps = {
-        ...props.platformInteractionProps,
-        onMouseDown: isWebFrame ? handleLegendMouseDown : props.platformInteractionProps?.onMouseDown,
-        onPointerDown: isWebFrame ? handleLegendPointerDown : props.platformInteractionProps?.onPointerDown,
-        onTouchMove: isWebFrame ? handleLegendTouchMove : props.platformInteractionProps?.onTouchMove,
-        onTouchStart: handleLegendTouchStart,
-        onWheel: isWebFrame ? handleLegendWheel : props.platformInteractionProps?.onWheel,
-    };
-    // Legend forwards React Native interaction and lifecycle props to its web
-    // scroll div, where React rejects them as unknown DOM props. Web interaction
-    // is owned by the DOM handlers above; preserve these contracts only on native.
-    const nativeScrollInteractionAndLifecycleProps = isWebFrame
-        ? {}
-        : {
-            keyboardDismissMode: props.frame.rendererOptions.interaction.keyboardDismissMode,
-            keyboardShouldPersistTaps: props.frame.rendererOptions.interaction.keyboardShouldPersistTaps,
-            onMomentumScrollBegin: handleLegendMomentumScrollBegin,
-            onMomentumScrollEnd: handleLegendMomentumScrollEnd,
-            onScrollBeginDrag: handleLegendScrollBeginDrag,
-            onScrollEndDrag: handleLegendScrollEndDrag,
-        };
-    const legendProps: LegendListProps<TItem> = {
-        ...legendPlatformInteractionProps,
-        ...nativeScrollInteractionAndLifecycleProps,
-        style: LEGEND_LIST_STYLE,
-        contentContainerStyle: legendContentContainerStyle,
-        // Tail alignment hugs rows to the bottom edge, which suits a chat with its composer. A
-        // sidechain is a detail page (a Run's result, a subagent's transcript): short content reads
-        // from the top under its header instead of sinking to the bottom edge under a void.
-        alignItemsAtEnd: props.frame.capability.kind !== 'sidechain',
-        data,
-        dataKey: props.dataKey,
-        dataVersion: legendDataVersion,
-        estimatedItemSize: LEGEND_TRANSCRIPT_ESTIMATED_ITEM_SIZE_PX,
-        extraData: props.extraData,
-        getItemType: props.getItemType
+    const legendKeyExtractor = React.useCallback(
+        (item: TItem, index: number) => props.keyExtractor(
+            item,
+            toSourceIndex(index, dataLength, projectChronologicalIndex),
+        ),
+        [dataLength, projectChronologicalIndex, props.keyExtractor],
+    );
+    const legendGetItemType = React.useMemo<LegendListProps<TItem>['getItemType']>(() => (
+        props.getItemType
             ? (item, index) => {
                 const type = props.getItemType?.(
                     item,
@@ -1784,78 +1757,179 @@ function LegendListTranscriptRendererInner<TItem>(
                 );
                 return typeof type === 'number' ? String(type) : type;
             }
-            : undefined,
-        getEstimatedItemSize: props.getEstimatedItemSize
+            : undefined
+    ), [dataLength, projectChronologicalIndex, props.extraData, props.getItemType]);
+    const legendGetEstimatedItemSize = React.useMemo<LegendListProps<TItem>['getEstimatedItemSize']>(() => (
+        props.getEstimatedItemSize
             ? (item, index) => props.getEstimatedItemSize?.(
                 item,
                 toSourceIndex(index, dataLength, projectChronologicalIndex),
                 props.extraData,
             )
-            : undefined,
-        getItemSizeVersion: props.getItemSizeVersion
+            : undefined
+    ), [dataLength, projectChronologicalIndex, props.extraData, props.getEstimatedItemSize]);
+    const legendGetItemSizeVersion = React.useMemo<LegendListProps<TItem>['getItemSizeVersion']>(() => (
+        props.getItemSizeVersion
             ? (item, index) => props.getItemSizeVersion?.(
                 item,
                 toSourceIndex(index, dataLength, projectChronologicalIndex),
                 props.extraData,
             )
-            : undefined,
-        // Continuous tail maintenance belongs to Legend, but initial placement must respect the
-        // app-owned discrete entry intent. A released/anchored entry starts away from the tail so
-        // entry restore can consume its saved anchor before any at-end observation clears it.
-        initialScrollAtEnd: initialPlacementAtEnd,
-        initialScrollIndex: retainedEntryIndex >= 0 && retainedEntry?.anchor
-            ? { index: retainedEntryIndex, viewOffset: retainedEntry.anchor.itemOffsetPx }
-            : undefined,
-        keyExtractor: (item, index) => props.keyExtractor(
-            item,
-            toSourceIndex(index, dataLength, projectChronologicalIndex),
-        ),
-        // Shell header/footer are FRAME LIST-SPACE slots. On
-        // newest-first frames the shell `header` slot (data-start) appears at the VISUAL
-        // BOTTOM — that is where callers put the composer keyboard-inset spacer. This adapter
-        // re-projects data to chronological standard space, so the slots must be re-projected
-        // with it: header -> visual bottom (ListFooterComponent), footer -> visual top
-        // (ListHeaderComponent). Without this, the inset spacer renders at the top and the
-        // last row lays out under the floating composer (native occlusion, live-measured
-        // ~130pt on 2026-07-08). Oldest-first frames already are standard space: no swap.
-        ListFooterComponent: legendVisualBottomSlot,
-        ListHeaderComponent: toLegendSlot(projectChronologicalIndex ? props.footer : props.header),
-        // Legend evaluates `withinPhysicalThreshold || isMaintainingScrollAtEnd()` — an OR, so
-        // a false predicate cannot veto maintenance while the viewport is still near the tail.
-        // The outer gate is therefore the only thing that can withhold maintenance from a
-        // detached reader, a keyed restore or a post-jump landing: omit maintenance entirely
-        // until held-end is the live positioning owner. Inside that gate the predicate is what
-        // keeps follow library-owned on BOTH platforms after a late measurement pushes the
-        // viewport past the threshold; without it native silently dropped follow and the app
-        // had to reposition a frame later (the visible send jiggle).
-        maintainScrollAtEnd: hasHeldEndPositioningOwnership()
+            : undefined
+    ), [dataLength, projectChronologicalIndex, props.extraData, props.getItemSizeVersion]);
+    const propsOnLoadRef = React.useRef(props.onLoad);
+    propsOnLoadRef.current = props.onLoad;
+    const legendOnLoad = React.useCallback<NonNullable<LegendListProps<TItem>['onLoad']>>((info) => {
+        emitSynthesizedContentSize({ forceOffsetSync: true });
+        requestHeldIntentSettle();
+        propsOnLoadRef.current?.(info);
+    }, [emitSynthesizedContentSize, requestHeldIntentSettle]);
+    const heldEndOwnership = hasHeldEndPositioningOwnership();
+    const legendMaintainScrollAtEnd = React.useMemo<LegendListProps<TItem>['maintainScrollAtEnd']>(() => (
+        heldEndOwnership
             ? {
                 animated: false,
                 isMaintainingScrollAtEnd: () => heldScrollIntentRef.current?.kind === 'end',
             }
-            : false,
-        maintainScrollAtEndThreshold: props.frame.rendererOptions.continuousFollow.endThresholdRatio,
-        maintainVisibleContentPosition: LEGEND_MAINTAIN_VISIBLE_CONTENT_POSITION,
-        onEndReached: props.onEndReached,
-        onEndReachedThreshold: props.onEndReachedThreshold,
-        onItemSizeChanged: handleLegendItemSizeChanged,
-        onLoad: (info) => {
-            emitSynthesizedContentSize({ forceOffsetSync: true });
-            requestHeldIntentSettle();
-            props.onLoad?.(info);
-        },
-        onScroll: handleLegendScroll,
-        onStartReached: handleLegendStartReached,
-        onStartReachedThreshold: props.onStartReachedThreshold,
-        onViewableItemsChanged: handleLegendViewableItemsChanged,
-        // Transcript rows still carry row-local transient UI state (hover/copy/fork affordances)
-        // in addition to keyed host expansion state. Keep remount-on-reuse semantics until a
-        // recycling-specific row-state audit proves every transient is key-safe.
-        recycleItems: false,
+            : false
+    ), [heldEndOwnership, heldScrollIntentRef]);
+    const retainedAnchorOffsetPx = retainedEntry?.anchor?.itemOffsetPx;
+    const legendInitialScrollIndex = React.useMemo(() => (
+        retainedEntryIndex >= 0 && retainedAnchorOffsetPx !== undefined
+            ? { index: retainedEntryIndex, viewOffset: retainedAnchorOffsetPx }
+            : undefined
+    ), [retainedAnchorOffsetPx, retainedEntryIndex]);
+    const legendListHeaderSlot = toLegendSlot(projectChronologicalIndex ? props.footer : props.header);
+    const alignItemsAtEnd = props.frame.capability.kind !== 'sidechain';
+    const keyboardDismissMode = props.frame.rendererOptions.interaction.keyboardDismissMode;
+    const keyboardShouldPersistTaps = props.frame.rendererOptions.interaction.keyboardShouldPersistTaps;
+    const maintainScrollAtEndThreshold = props.frame.rendererOptions.continuousFollow.endThresholdRatio;
+    const scrollEventThrottle = props.frame.rendererOptions.interaction.scrollEventThrottle;
+
+    const legendProps = React.useMemo<LegendListProps<TItem>>(() => {
+        const legendPlatformInteractionProps = {
+            ...props.platformInteractionProps,
+            onMouseDown: isWebFrame ? handleLegendMouseDown : props.platformInteractionProps?.onMouseDown,
+            onPointerDown: isWebFrame ? handleLegendPointerDown : props.platformInteractionProps?.onPointerDown,
+            onTouchMove: isWebFrame ? handleLegendTouchMove : props.platformInteractionProps?.onTouchMove,
+            onTouchStart: handleLegendTouchStart,
+            onWheel: isWebFrame ? handleLegendWheel : props.platformInteractionProps?.onWheel,
+        };
+        // Legend forwards React Native interaction and lifecycle props to its web
+        // scroll div, where React rejects them as unknown DOM props. Web interaction
+        // is owned by the DOM handlers above; preserve these contracts only on native.
+        const nativeScrollInteractionAndLifecycleProps = isWebFrame
+            ? {}
+            : {
+                keyboardDismissMode,
+                keyboardShouldPersistTaps,
+                onMomentumScrollBegin: handleLegendMomentumScrollBegin,
+                onMomentumScrollEnd: handleLegendMomentumScrollEnd,
+                onScrollBeginDrag: handleLegendScrollBeginDrag,
+                onScrollEndDrag: handleLegendScrollEndDrag,
+            };
+        return {
+            ...legendPlatformInteractionProps,
+            ...nativeScrollInteractionAndLifecycleProps,
+            style: LEGEND_LIST_STYLE,
+            contentContainerStyle: legendContentContainerStyle,
+            // Tail alignment hugs rows to the bottom edge, which suits a chat with its composer. A
+            // sidechain is a detail page (a Run's result, a subagent's transcript): short content reads
+            // from the top under its header instead of sinking to the bottom edge under a void.
+            alignItemsAtEnd,
+            data,
+            dataKey: props.dataKey,
+            dataVersion: legendDataVersion,
+            estimatedItemSize: LEGEND_TRANSCRIPT_ESTIMATED_ITEM_SIZE_PX,
+            extraData: props.extraData,
+            getItemType: legendGetItemType,
+            getEstimatedItemSize: legendGetEstimatedItemSize,
+            getItemSizeVersion: legendGetItemSizeVersion,
+            // Continuous tail maintenance belongs to Legend, but initial placement must respect the
+            // app-owned discrete entry intent. A released/anchored entry starts away from the tail so
+            // entry restore can consume its saved anchor before any at-end observation clears it.
+            initialScrollAtEnd: initialPlacementAtEnd,
+            initialScrollIndex: legendInitialScrollIndex,
+            keyExtractor: legendKeyExtractor,
+            // Shell header/footer are FRAME LIST-SPACE slots. On
+            // newest-first frames the shell `header` slot (data-start) appears at the VISUAL
+            // BOTTOM — that is where callers put the composer keyboard-inset spacer. This adapter
+            // re-projects data to chronological standard space, so the slots must be re-projected
+            // with it: header -> visual bottom (ListFooterComponent), footer -> visual top
+            // (ListHeaderComponent). Without this, the inset spacer renders at the top and the
+            // last row lays out under the floating composer (native occlusion, live-measured
+            // ~130pt on 2026-07-08). Oldest-first frames already are standard space: no swap.
+            ListFooterComponent: legendVisualBottomSlot,
+            ListHeaderComponent: legendListHeaderSlot,
+            // Legend evaluates `withinPhysicalThreshold || isMaintainingScrollAtEnd()` — an OR, so
+            // a false predicate cannot veto maintenance while the viewport is still near the tail.
+            // The outer gate is therefore the only thing that can withhold maintenance from a
+            // detached reader, a keyed restore or a post-jump landing: omit maintenance entirely
+            // until held-end is the live positioning owner. Inside that gate the predicate is what
+            // keeps follow library-owned on BOTH platforms after a late measurement pushes the
+            // viewport past the threshold; without it native silently dropped follow and the app
+            // had to reposition a frame later (the visible send jiggle).
+            maintainScrollAtEnd: legendMaintainScrollAtEnd,
+            maintainScrollAtEndThreshold,
+            maintainVisibleContentPosition: LEGEND_MAINTAIN_VISIBLE_CONTENT_POSITION,
+            onEndReached: props.onEndReached,
+            onEndReachedThreshold: props.onEndReachedThreshold,
+            onItemSizeChanged: handleLegendItemSizeChanged,
+            onLoad: legendOnLoad,
+            onScroll: handleLegendScroll,
+            onStartReached: handleLegendStartReached,
+            onStartReachedThreshold: props.onStartReachedThreshold,
+            onViewableItemsChanged: handleLegendViewableItemsChanged,
+            // Transcript rows still carry row-local transient UI state (hover/copy/fork affordances)
+            // in addition to keyed host expansion state. Keep remount-on-reuse semantics until a
+            // recycling-specific row-state audit proves every transient is key-safe.
+            recycleItems: false,
+            renderItem,
+            scrollEventThrottle,
+            viewabilityConfig: props.viewabilityConfig,
+        };
+    }, [
+        alignItemsAtEnd,
+        data,
+        handleLegendItemSizeChanged,
+        handleLegendMomentumScrollBegin,
+        handleLegendMomentumScrollEnd,
+        handleLegendMouseDown,
+        handleLegendPointerDown,
+        handleLegendScroll,
+        handleLegendScrollBeginDrag,
+        handleLegendScrollEndDrag,
+        handleLegendStartReached,
+        handleLegendTouchMove,
+        handleLegendTouchStart,
+        handleLegendViewableItemsChanged,
+        handleLegendWheel,
+        initialPlacementAtEnd,
+        isWebFrame,
+        keyboardDismissMode,
+        keyboardShouldPersistTaps,
+        legendContentContainerStyle,
+        legendDataVersion,
+        legendGetEstimatedItemSize,
+        legendGetItemSizeVersion,
+        legendGetItemType,
+        legendInitialScrollIndex,
+        legendKeyExtractor,
+        legendListHeaderSlot,
+        legendMaintainScrollAtEnd,
+        legendOnLoad,
+        legendVisualBottomSlot,
+        maintainScrollAtEndThreshold,
+        props.dataKey,
+        props.extraData,
+        props.onEndReached,
+        props.onEndReachedThreshold,
+        props.onStartReachedThreshold,
+        props.platformInteractionProps,
+        props.viewabilityConfig,
         renderItem,
-        scrollEventThrottle: props.frame.rendererOptions.interaction.scrollEventThrottle,
-        viewabilityConfig: props.viewabilityConfig,
-    };
+        scrollEventThrottle,
+    ]);
     const handleLayoutCommit = React.useCallback(() => {
         invalidateNativePhysicalViewportCapture();
         emitSynthesizedContentSize();

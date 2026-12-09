@@ -167,7 +167,12 @@ function LegendListBackendInner<T>(
         }}>{renderRow(info)}</div>;
     }, [keyExtractor, markItemsContainer, renderRow]);
     const renderItem = Platform.OS === 'web' ? renderWebItem : renderRow;
-    const retainedKeys = focusedItemKey ? [...(retainedItemKeys ?? []), focusedItemKey] : retainedItemKeys;
+    const alwaysRender = React.useMemo(() => {
+        if (!focusedItemKey) {
+            return retainedItemKeys ? { keys: [...retainedItemKeys] } : undefined;
+        }
+        return { keys: [...(retainedItemKeys ?? []), focusedItemKey] };
+    }, [focusedItemKey, retainedItemKeys]);
 
     // Legend's web offset prop is replayed when Activity reconnects its effects, even though
     // Chromium still has the same scroll element and position. Its load callback runs once per
@@ -189,7 +194,7 @@ function LegendListBackendInner<T>(
                 });
             },
         }),
-        alwaysRender: retainedKeys ? { keys: [...retainedKeys] } : undefined,
+        alwaysRender,
         ...platformIdentityAndKeyboardProps,
         ...nativeScrollLifecycleHandlers,
         ...webScrollHandlers,
