@@ -68,13 +68,14 @@ describe('Action arguments read by meaning', () => {
         executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
         directory: { kind: 'managed' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        configuration: { mode: { value: null, updatedAtMs: 0 }, options: {} },
+        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
       },
     });
     expect(presentation.rows.find((row) => row.path === 'configuration')).toMatchObject({ technical: true });
     expect(presentation.rows.find((row) => row.path === 'directory')).toMatchObject({ value: 'Managed' });
   });
-  it('reads connected services as one account line per service, keeping ids and selection mechanics in Technical details', () => {
+  it('keeps private connected-account selections out of Session approval review', () => {
     const presentation = describeApprovalActionFields({
       actionId: 'session.spawn_new',
       actionArgs: {
@@ -89,12 +90,9 @@ describe('Action arguments read by meaning', () => {
         },
       },
     });
-    const row = visible(presentation.rows).find((candidate) => candidate.path === 'connectedServices');
-    const readable = row?.kind === 'value' ? row.entries?.filter((entry) => entry.value !== null && !entry.technical) : [];
-    expect(readable).toEqual([{
-      label: 'Connected account', value: 'beee2181-b6ad-463c-8c96-5922f24555cd', depth: 0,
-      reference: { kind: 'connectedAccount', id: 'beee2181-b6ad-463c-8c96-5922f24555cd', service: 'happier.agent.claude/claude-subscription' },
-    }]);
+    expect(presentation.unrepresentable).toBeNull();
+    expect(presentation.rows.map((row) => row.path)).not.toContain('connectedServices');
+    expect(JSON.stringify(presentation)).not.toContain('beee2181-b6ad-463c-8c96-5922f24555cd');
   });
 
   it('reads configuration options as flat "Label  Value" lines', () => {
@@ -104,7 +102,9 @@ describe('Action arguments read by meaning', () => {
         executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
         directory: { kind: 'managed' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        configuration: { options: { reasoning_effort: { value: 'low', updatedAtMs: 1792557232467 } } },
+        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: null, updatedAtMs: 0 },
+          options: { reasoning_effort: { value: 'low', updatedAtMs: 1792557232467 } } },
       },
     });
     const row = visible(presentation.rows).find((candidate) => candidate.path === 'configuration');
