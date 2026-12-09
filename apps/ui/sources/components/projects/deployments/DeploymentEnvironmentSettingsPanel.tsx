@@ -10,6 +10,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   isDeploymentServiceRunningWithoutCheckV1,
+  type DeploymentDomainReadItemV1,
   type DeploymentEnvironmentReadDetailV1,
   type DeploymentEnvironmentSettingsSectionV1,
   type DeploymentReadControllerV1,
@@ -161,6 +162,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
   function DeploymentEnvironmentSettingsPanel(
     props: Readonly<{
       detail: DeploymentEnvironmentReadDetailV1;
+      domains?: readonly DeploymentDomainReadItemV1[] | undefined;
       phone?: boolean;
       controller: DeploymentReadControllerV1;
       demand: DeploymentReadDemandV1;
@@ -392,7 +394,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
               subtitle={t('projects.deployments.settingsSections.imageDistribution')}
               mode="info" />
           ) : null}
-          <DeploymentFleetIngress detail={detail} editing={editing} machineName={machineName} />
+          <DeploymentFleetIngress detail={detail} editing={editing} machineName={machineName} domains={props.domains} />
         </ItemGroup>
         </View>
 

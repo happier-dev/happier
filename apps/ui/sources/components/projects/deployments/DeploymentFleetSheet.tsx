@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { buildDeploymentFleetWorkflowDefinition, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { buildDeploymentFleetWorkflowDefinition, type DeploymentDomainReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { DeploymentReceiptDetailV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
@@ -31,6 +31,7 @@ export type DeploymentFleetSheetInput = Readonly<{
     runtimeLink: DeploymentTargetLinkHeaderV1 & { source: { kind: 'host'; id: string } };
     receipt: DeploymentReceiptDetailV1 | null;
     lifetime: ServerAccountScopeLifetime;
+    domains?: readonly DeploymentDomainReadItemV1[] | undefined;
 }>;
 
 /** Reviewed membership intent; the Workflow owns drain, health and all effects. */
@@ -103,7 +104,7 @@ export function DeploymentFleetSheet(props: DeploymentFleetSheetInput & CustomMo
                     serverId={lifetime.scope.serverId} machines={destinations} machineId={destinationId}
                     title={t('projects.deployments.machine')} awayMachinesChoosable
                     onSelectMachine={machine => setDestinationId(machine.id)} /> : null}
-                {change.kind === 'add' ? <DeploymentFleetIngress detail={detail} editing={null} machineName={name}
+                {change.kind === 'add' ? <DeploymentFleetIngress detail={detail} editing={null} machineName={name} domains={props.domains}
                     draft={{ serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId, value: ingress, onChange: setIngress }} /> : null}
                 {runtimeLink.members.map(member => <Item key={member.machineId}
                     testID={`project-deployments.fleet.remove.${member.machineId}`} title={name(member.machineId)}

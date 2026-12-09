@@ -1079,10 +1079,13 @@ export const DeploymentEnvironmentDetail = React.memo(
     const servingVersion = servingReceipt?.facts.source ? deploymentRevisionLabel(servingReceipt.facts.source) : null;
     const fleetLink = runtime?.targetKind === 'ownServer' && runtime.source.kind === 'host'
       ? { ...runtime, source: runtime.source } : null;
+    // A partial Domain page cannot establish whether all replayed routes have a saved Tunnel selection.
+    const fleetDomains = domains.result.status === 'ready' && !domains.hasNextPage && !domains.hasPreviousPage
+      ? domains.result.items : undefined;
     const openFleet = lifetime && detail.environment.capabilities.manageTargets && fleetLink
       ? async () => {
         const { showDeploymentFleetSheet } = await import('./DeploymentFleetSheet');
-        showDeploymentFleetSheet({ detail, runtimeLink: fleetLink, receipt: servingReceipt, lifetime });
+        showDeploymentFleetSheet({ detail, runtimeLink: fleetLink, receipt: servingReceipt, lifetime, domains: fleetDomains });
       } : null;
 
     const retainedBackup = backupSummary.result.value && servingReceipt
@@ -1931,6 +1934,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.settings.loading" />}>
             <DeploymentEnvironmentSettingsPanel
               detail={detail}
+              domains={fleetDomains}
               previewAvailability={previewAvailability}
               previewBindings={previewBindings}
               definitionDocument={definitionDocument}

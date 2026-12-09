@@ -1014,6 +1014,7 @@ describe('Environment → manager edits', () => {
   });
 
   it.each([false, true])('saves fleet ingress through the real Environment Action without saving a suggestion on mount (%s)', async hasEdgeFacts => {
+    await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
     await homes.reset();
     const serverId = await homes.addHome({ name: 'Fleet ingress', serverUrl: 'https://fleet-ingress.test',
       serverIdentityId: 'srv_fleet_ingress', accountId: scope.accountId, currentAccount: true });

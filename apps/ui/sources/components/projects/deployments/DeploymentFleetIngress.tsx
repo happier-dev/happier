@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import type { DeploymentDomainReadItemV1, DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { DeploymentIngressV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { Item } from '@/components/ui/lists/Item';
@@ -13,7 +13,7 @@ import { t } from '@/text';
 import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
-import { hasUsableCloudflareZoneForAccount, suggestFleetEdgeMachineId } from './fleetIngressSuggestion';
+import { hasActiveFleetTunnelAccounts, readFleetTunnelAccounts, suggestFleetEdgeMachineId } from './fleetIngressSuggestion';
 
 const id = 'project-deployments.environment.settings.servers-build.ingress';
 const noop = () => {};
@@ -25,12 +25,15 @@ type FleetIngressDraft = Readonly<{ serverId: string; accountId?: string; value:
 
 
 /** Author topology intent once; Domain preparation admits the real zone, edge and private network. */
-export function DeploymentFleetIngress(props: Readonly<{
+type FleetIngressProps = Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
   editing: DeploymentEnvironmentEditing | null;
   draft?: FleetIngressDraft;
+  domains?: readonly DeploymentDomainReadItemV1[] | undefined;
   machineName: (machineId: string) => string;
-}>) {
+}>;
+
+export function DeploymentFleetIngress(props: FleetIngressProps) {
   if (props.draft) return <FleetIngressChoice {...props} />;
   if (props.detail.runtimeTargetLink?.targetKind !== 'ownServer') return null;
   // One Machine behind a Tunnel (the common case) has no ingress to choose, only how many connectors it runs.
@@ -49,21 +52,17 @@ export function DeploymentFleetIngress(props: Readonly<{
     mode="info" />;
 }
 
-function FleetIngressChoice(props: Readonly<{
-  detail: DeploymentEnvironmentReadDetailV1;
-  editing: DeploymentEnvironmentEditing | null;
-  draft?: FleetIngressDraft;
-  machineName: (machineId: string) => string;
-}>) {
+function FleetIngressChoice(props: FleetIngressProps) {
   const serverId = props.draft?.serverId ?? props.editing!.serverId;
   const accountId = props.draft?.accountId ?? null;
   useOfflineMachineDaemonStateDemand(serverId);
   const machines = useMachineListForServer(serverId);
-  const hasUsableCloudflareZone = useStorage((state) => {
+  const tunnelAccounts = React.useMemo(() => readFleetTunnelAccounts(props.detail, props.domains), [props.detail, props.domains]);
+  const canSuggestTunnel = useStorage((state) => {
     if (state.profileScope && state.profileScope.serverId !== serverId) return false;
     const expectedAccountId = accountId ?? state.profileScope?.accountId ?? null;
     if (expectedAccountId === null || state.profile.id !== expectedAccountId) return false;
-    return hasUsableCloudflareZoneForAccount(state.profile.connectedAccountsV4 ?? []);
+    return hasActiveFleetTunnelAccounts(tunnelAccounts, state.profile.connectedAccountsV4 ?? []);
   }, CLOUDFLARE_PROFILE_KEYS);
   const change = useDeploymentChangePress(props.editing?.review ?? null, props.editing?.onChanged ?? noop);
   const ingress = props.draft ? props.draft.value : props.detail.content?.ingress;
@@ -74,9 +73,9 @@ function FleetIngressChoice(props: Readonly<{
     [machines, props.detail.runtimeTargetLink]);
   const suggested = suggestedMachineId && edgeMachines.some(machine => machine.id === suggestedMachineId) ? suggestedMachineId : null;
   const suggestedIngress: DeploymentIngressV1 | null = React.useMemo(
-    () => (hasUsableCloudflareZone ? { kind: 'cloudflareTunnel' }
+    () => (canSuggestTunnel ? { kind: 'cloudflareTunnel' }
       : suggested ? { kind: 'edgeCaddy', edgeMachineId: suggested } : null),
-    [hasUsableCloudflareZone, suggested],
+    [canSuggestTunnel, suggested],
   );
   const onDraftChange = useEventCallback((value: DeploymentIngressV1) => {
     props.draft?.onChange(value);

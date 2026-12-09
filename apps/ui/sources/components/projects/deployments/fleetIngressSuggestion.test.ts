@@ -6,7 +6,7 @@ import {
   type MachineReachabilityObservationV1,
 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { MachinePrivateNetworkObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { hasUsableCloudflareZoneForAccount, suggestFleetEdgeMachineId } from './fleetIngressSuggestion';
+import { hasActiveFleetTunnelAccounts, suggestFleetEdgeMachineId } from './fleetIngressSuggestion';
 
 const network = MachinePrivateNetworkObservationV1Schema.parse({
   provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'team-network', displayName: null,
@@ -96,7 +96,7 @@ describe('fleet ingress suggestion from published Machine observations', () => {
   });
 });
 
-describe('exact-Account Cloudflare zone availability', () => {
+describe('saved fleet tunnel credential availability', () => {
   const now = 1_700_000_000_000;
   const account = (overrides: Record<string, unknown> = {}) => QualifiedConnectedAccountProfileV4Schema.parse({
     ref: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'cf-work' },
@@ -110,9 +110,8 @@ describe('exact-Account Cloudflare zone availability', () => {
     ...overrides,
   });
 
-  it('returns true for an active, configured Cloudflare account with Tunnel and DNS zone scopes', () => {
-    expect(hasUsableCloudflareZoneForAccount([account()], now)).toBe(true);
-    expect(hasUsableCloudflareZoneForAccount([account({ expiresAt: now + 60_000 })], now)).toBe(true);
+  it('accepts the exact active, configured credential whose Tunnel and DNS scopes cover the intended purpose', () => {
+    expect(hasActiveFleetTunnelAccounts([account().ref], [account({ expiresAt: now + 60_000 })], now)).toBe(true);
   });
 
   it.each([
@@ -124,6 +123,6 @@ describe('exact-Account Cloudflare zone availability', () => {
     ['missing DNS scope', { scopes: ['Tunnel'] }],
     ['missing Tunnel scope', { scopes: ['DNS'] }],
   ] as const)('returns false for %s', (_reason, overrides) => {
-    expect(hasUsableCloudflareZoneForAccount([account(overrides)], now)).toBe(false);
+    expect(hasActiveFleetTunnelAccounts([account().ref], [account(overrides)], now)).toBe(false);
   });
 });

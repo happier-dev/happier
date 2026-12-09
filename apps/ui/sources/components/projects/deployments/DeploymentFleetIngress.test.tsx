@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { DeploymentDomainReadItemV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { AccountProfileSchema } from '@happier-dev/protocol';
 import { MachineReachabilityObservationV1Schema } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
@@ -162,6 +163,39 @@ function cloudflareProfileAccount(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function fleetDomain(
+  detail: { environment: { id: string }; runtimeTargetLink: { id: string } },
+  zoneHostname = 'app.example.test',
+): DeploymentDomainReadItemV1 {
+  const hostname = 'app.example.test';
+  return {
+    domain: {
+      v: 1, id: 'domain-app', environmentId: detail.environment.id, targetLinkId: detail.runtimeTargetLink.id,
+      revision: 1, state: 'active', contentArtifactId: 'content-domain-app', contentHeaderVersion: 1,
+      contentBodyVersion: 1, createdByAccountId: 'account-a', createdAtMs: 1, updatedAtMs: 1, observedAtMs: 1,
+    },
+    title: hostname,
+    content: {
+      hostname, target: { service: 'web', containerPort: 3000 },
+      ingress: {
+        provider: { kind: 'builtin', id: 'cloudflareNamed' },
+        config: { hostname: zoneHostname, controller: {
+          accountId: 'cf-vendor', zoneId: 'zone', connector: { imageRef: 'cloudflared', version: 'test' },
+          tunnel: { kind: 'create', name: zoneHostname }, owned: [], dnsOwnership: [],
+        } },
+        credentialRefs: [{ purpose: 'tunnel.manage', credentialRef: {
+          kind: 'connectedAccount', account: { service: cloudflareService, accountId: 'cf-work' },
+        } }],
+      },
+      cloudflarePreparation: {
+        tunnelId: 'prepared-tunnel',
+        owned: [{ hostname: zoneHostname, expectedService: 'http://caddy' }],
+        dnsOwnership: [{ hostname: zoneHostname, recordId: 'cloudflare-record' }],
+      },
+    },
+  };
+}
+
 it('defaults a new eligible multi-server draft to cloudflareTunnel when the exact Account has a usable Cloudflare zone', async () => {
   const scope = { serverId: 'home', accountId: 'account-a' };
   storage.setState({
@@ -174,7 +208,8 @@ it('defaults a new eligible multi-server draft to cloudflareTunnel when the exac
     <DeploymentFleetIngress
       detail={detail as never}
       editing={null}
-      draft={{ serverId: scope.serverId, accountId: scope.accountId, value: undefined, onChange } as never}
+      domains={[fleetDomain(detail)]}
+      draft={{ serverId: scope.serverId, accountId: scope.accountId, value: undefined, onChange }}
       machineName={machineId => machineId}
     />,
   );
@@ -188,6 +223,7 @@ it('preserves an explicit user selection over the usable Cloudflare zone default
     profile: AccountProfileSchema.parse({ id: scope.accountId, connectedAccountsV4: [cloudflareProfileAccount()] }),
   });
   const detail = setupEligibleEdgeFleet(scope);
+  const domains = [fleetDomain(detail)];
   const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
   let latest: DeploymentIngressV1 | undefined;
   function StatefulDraft() {
@@ -196,7 +232,8 @@ it('preserves an explicit user selection over the usable Cloudflare zone default
     return <DeploymentFleetIngress
       detail={detail as never}
       editing={null}
-      draft={{ serverId: scope.serverId, accountId: scope.accountId, value, onChange: setValue } as never}
+      domains={domains}
+      draft={{ serverId: scope.serverId, accountId: scope.accountId, value, onChange: setValue }}
       machineName={machineId => machineId}
     />;
   }
@@ -216,8 +253,29 @@ it('preserves an explicit user selection over the usable Cloudflare zone default
   expect(latest).toEqual({ kind: 'edgeCaddy', edgeMachineId: 'machine-b' });
 });
 
+it.each(['no zone', 'another hostname', 'another runtime link'] as const)(
+  'defaults to the eligible edge when the Connected Account has Tunnel and DNS but the Domain has %s', async mode => {
+    const scope = { serverId: 'home', accountId: 'account-a' };
+    storage.setState({
+      profileScope: scope,
+      profile: AccountProfileSchema.parse({ id: scope.accountId, connectedAccountsV4: [cloudflareProfileAccount()] }),
+    });
+    const detail = setupEligibleEdgeFleet(scope);
+    const zone = fleetDomain(detail, mode === 'another hostname' ? 'app.other.test' : undefined);
+    const domains = [mode === 'another runtime link' ? { ...zone, domain: { ...zone.domain, targetLinkId: 'foreign-link' } }
+      : mode === 'no zone' ? { ...zone, content: { hostname: zone.content.hostname, target: zone.content.target } } : zone];
+    const onChange = vi.fn();
+    await renderScreen(<DeploymentFleetIngress detail={detail as never} editing={null}
+      domains={domains}
+      draft={{ serverId: scope.serverId, accountId: scope.accountId, value: undefined, onChange }}
+      machineName={machineId => machineId} />);
+    expect(onChange).toHaveBeenCalledWith({ kind: 'edgeCaddy', edgeMachineId: 'machine-b' });
+  },
+);
+
 it.each([
   ['no Cloudflare account', 'account-a', []],
+  ['different Cloudflare connection', 'account-a', [cloudflareProfileAccount({ ref: { service: cloudflareService, accountId: 'cf-other' } })]],
   ['missing DNS zone scope', 'account-a', [cloudflareProfileAccount({ scopes: ['Tunnel'] })]],
   ['missing Tunnel scope', 'account-a', [cloudflareProfileAccount({ scopes: ['DNS'] })]],
   ['account needs reauth', 'account-a', [cloudflareProfileAccount({ status: 'needs_reauth' })]],
@@ -235,7 +293,8 @@ it.each([
     <DeploymentFleetIngress
       detail={detail as never}
       editing={null}
-      draft={{ serverId: scope.serverId, accountId: scope.accountId, value: undefined, onChange } as never}
+      domains={[fleetDomain(detail)]}
+      draft={{ serverId: scope.serverId, accountId: scope.accountId, value: undefined, onChange }}
       machineName={machineId => machineId}
     />,
   );
@@ -254,7 +313,7 @@ it('keeps single-Machine Environments without Tunnel ingress free of a multi-ser
   const detail = {
     ...base,
     content: { ...base.content, ingress: undefined },
-    runtimeTargetLink: { ...base.targetLinks[0]!.targetLink, targetKind: 'ownServer', machines: ['machine-a'] },
+    runtimeTargetLink: { ...base.targetLinks[0]!.targetLink, targetKind: 'ownServer' as const, machines: ['machine-a'] },
   };
   const editing = {
     actions: { updateEnvironment: vi.fn(async () => ({ ok: true as const })) },
@@ -263,7 +322,8 @@ it('keeps single-Machine Environments without Tunnel ingress free of a multi-ser
     onChanged: vi.fn(),
   };
   const screen = await renderScreen(
-    <DeploymentFleetIngress detail={detail as never} editing={editing as never} machineName={machineId => machineId} />,
+    <DeploymentFleetIngress detail={detail as never} editing={editing as never} domains={[fleetDomain(detail)]}
+      machineName={machineId => machineId} />,
   );
   expect(screen.findAllByTestId(id)).toHaveLength(0);
 });

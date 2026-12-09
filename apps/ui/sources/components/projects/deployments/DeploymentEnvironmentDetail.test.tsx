@@ -1414,13 +1414,30 @@ describe('Project deployments page', () => {
     const { resolveAbsolutePath } = await import('@/utils/path/pathUtils');
     const { createWorkflowRunRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
     const base = environmentDetailForHome();
+    const targetLinkId = base.targetLinks[0]!.targetLink.id;
+    const hostname = 'fleet.example.test';
+    const cloudflare = { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'fleet-cloudflare' };
     const { controller, detail } = controllerFor({ detail: { ...base,
       targetLinks: base.targetLinks.map(row => ({ ...row, targetLink: { ...row.targetLink,
         activeDeploymentId: 'serving-move-deployment',
         ...(operation === 'Remove server' ? { machines: [...row.targetLink.machines, 'existing-member'],
           members: [...row.targetLink.members, { machineId: 'existing-member', installationId: 'existing-install', state: 'active' as const }] } : {}),
       } })),
-    } });
+    }, ...(operation === 'Add server' ? { listDomains: async () => ({ ok: true, value: { nextCursor: null, items: [{
+      domain: { v: 1, id: 'fleet-domain', environmentId: base.environment.id, targetLinkId, revision: 1,
+        state: 'active', contentArtifactId: 'fleet-domain-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+        createdByAccountId: scope.accountId, createdAtMs: 1, updatedAtMs: 1, observedAtMs: 1 },
+      title: hostname, content: {
+        hostname, target: { service: 'app', containerPort: 3000 },
+        ingress: { provider: { kind: 'builtin', id: 'cloudflareNamed' },
+          config: { hostname, controller: { accountId: 'cloudflare-account', zoneId: 'fleet-zone',
+            tunnel: { kind: 'adopt', tunnelId: 'fleet-tunnel', name: 'fleet' },
+            connector: { imageRef: 'cloudflared', version: 'test' }, owned: [], dnsOwnership: [] } },
+          credentialRefs: [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount', account: cloudflare } }] },
+        cloudflarePreparation: { tunnelId: 'fleet-tunnel', owned: [{ hostname, expectedService: 'http://caddy' }],
+          dnsOwnership: [{ hostname, recordId: 'fleet-dns' }] },
+      },
+    }] } }) } : {}) });
     const captured = await captureLazyActionAccountContext(scope.serverId);
     const definitions = createWorkflowDefinitionActions({ artifactStore: captured.workflowArtifacts,
       encodeListCursor: captured.encodeArtifactListCursor, assertDefinitionWriteAllowed: () => { throw new Error('Run admission does not rewrite the saved definition'); } });
@@ -1454,6 +1471,17 @@ describe('Project deployments page', () => {
       createMachineFixture({ id: 'destination', installationId: 'destination-install', activeAt: Date.now() }),
       createMachineFixture({ id: 'existing-member', installationId: 'existing-install', activeAt: Date.now() }),
     ]);
+    if (operation === 'Add server') {
+      const { AccountProfileSchema } = await import('@happier-dev/protocol');
+      const { storage } = await import('@/sync/domains/state/storage');
+      storage.getState().applyProfileForScope(scope, AccountProfileSchema.parse({
+        id: scope.accountId, connectedAccountsV4: [{
+          ref: cloudflare, status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+          credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null,
+          scopes: ['Tunnel', 'DNS'],
+        }],
+      }));
+    }
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
@@ -1475,14 +1503,19 @@ describe('Project deployments page', () => {
       } else {
         await screen.pressByTestIdAsync('project-deployments.environment.tab:settings');
         await waitForContent(screen, 'project-deployments.environment.settings.servers-build.manage');
+        if (operation === 'Add server') {
+          await waitForHomeGovernance(() => expect(screen!.getTextContent()).toContain(hostname));
+        }
         await screen.pressByTestIdAsync('project-deployments.environment.settings.servers-build.manage');
         await waitForContent(screen, 'project-deployments.fleet');
         if (operation === 'Add server') {
           const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
           const destination = screen.findAllByType(SessionMachineField).find(field => field.props.testID === 'project-deployments.fleet.destination')!;
           await act(async () => { destination.props.onSelectMachine(destination.props.machines.find((machine: { id: string }) => machine.id === 'destination')); });
-          const ingress = screen.findAllByType(SessionMachineField).find(field => field.props.testID === 'project-deployments.environment.settings.servers-build.ingress')!;
-          await act(async () => { ingress.props.defaultChoice.onChoose(); });
+          await waitForHomeGovernance(() => {
+            const ingress = screen!.findAllByType(SessionMachineField).find(field => field.props.testID === 'project-deployments.environment.settings.servers-build.ingress');
+            expect(ingress?.props.defaultChoice.selected).toBe(true);
+          });
         } else await screen.pressByTestIdAsync('project-deployments.fleet.remove.existing-member');
         await screen.pressByTestIdAsync('project-deployments.fleet.confirm');
       }

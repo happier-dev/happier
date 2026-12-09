@@ -1,28 +1,54 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { relayAccessProviderDescriptorsById } from '@happier-dev/cli-common/relayAccess/catalog';
+import { hasSettledDeploymentDomainObservationV1, type DeploymentDomainReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { readDeploymentDomainTemporaryMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { MachineReachabilityObservationV1Schema } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { accessProviderRefsEqualV1, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 
-const CLOUDFLARE_SERVICE = relayAccessProviderDescriptorsById.cloudflareNamed!.homeUi!.credentialBindings![0]!.service;
+const namedTunnel = relayAccessProviderDescriptorsById.cloudflareNamed!;
+const tunnelCredential = namedTunnel.homeUi!.credentialBindings![0]!;
 
-/**
- * Passive exact-Account Cloudflare Tunnel + DNS zone availability from the loaded Account profile.
- * Domain setup still owns live zone and tunnel admission.
- */
-export function hasUsableCloudflareZoneForAccount(
+/** Membership replays saved Domain selections. Each relevant Domain needs its own settled DNS preparation. */
+export function readFleetTunnelAccounts(
+  detail: DeploymentEnvironmentReadDetailV1,
+  domains: readonly DeploymentDomainReadItemV1[] | undefined,
+): readonly QualifiedConnectedAccountRef[] {
+  const runtime = detail.runtimeTargetLink;
+  if (!runtime || !domains?.length) return [];
+  const lineage = getDeploymentTargetLinkLineageV1(runtime, detail.targetLinks.map(item => item.targetLink));
+  const accounts: QualifiedConnectedAccountRef[] = [];
+  for (const { domain, content } of domains) {
+    if (domain.environmentId !== detail.environment.id || !lineage.has(domain.targetLinkId)
+      || domain.provider || domain.deletedAtMs !== undefined || domain.state === 'removing'
+      || readDeploymentDomainTemporaryMachineIdV1(content)) continue;
+    const { ingress, hostname, cloudflarePreparation } = content;
+    if (!hasSettledDeploymentDomainObservationV1(domain) || !ingress
+      || !accessProviderRefsEqualV1(ingress.provider, namedTunnel.provider)
+      || !cloudflarePreparation?.dnsOwnership.some(record => record.hostname === hostname)) return [];
+    const ref = ingress.credentialRefs.find(binding => binding.purpose === tunnelCredential.purpose)?.credentialRef;
+    if (ref?.kind !== 'connectedAccount') return [];
+    accounts.push(ref.account);
+  }
+  return accounts;
+}
+
+/** The loaded Account profile supplies credential health. The reviewed Domain Action owns provider calls and purpose admission. */
+export function hasActiveFleetTunnelAccounts(
+  requiredAccounts: readonly QualifiedConnectedAccountRef[],
   accounts: readonly QualifiedConnectedAccountProfileV4[],
   now = Date.now(),
 ): boolean {
-  return accounts.some(account =>
-    account.ref.service.pluginId === CLOUDFLARE_SERVICE.pluginId
-    && account.ref.service.localId === CLOUDFLARE_SERVICE.localId
+  return requiredAccounts.length > 0 && requiredAccounts.every(ref => accounts.some(account =>
+    sameQualifiedConnectedAccountRef(account.ref, ref)
     && isQualifiedConnectedAccountProfileActiveV4(account, now)
     && account.configurationReady
     && account.scopes.includes('Tunnel')
     && account.scopes.includes('DNS'),
-  );
+  ));
 }
 
 // These are the published facts the native Caddy private binding consumes.
