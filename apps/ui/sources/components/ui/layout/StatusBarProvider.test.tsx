@@ -9,6 +9,7 @@ type ReactActEnvironmentGlobal = typeof globalThis & {
 
 const statusBarTestState = vi.hoisted(() => ({
     platformOS: 'android' as 'android' | 'ios',
+    renders: 0,
     lastStatusBarProps: null as Record<string, unknown> | null,
 }));
 
@@ -27,6 +28,7 @@ vi.mock('react-native', async () => {
 
 vi.mock('expo-status-bar', () => ({
     StatusBar: (props: Record<string, unknown>) => {
+        statusBarTestState.renders++;
         statusBarTestState.lastStatusBarProps = props;
         return React.createElement('StatusBar', props);
     },
@@ -42,6 +44,23 @@ describe('StatusBarProvider', () => {
         vi.resetModules();
         statusBarTestState.platformOS = 'android';
         statusBarTestState.lastStatusBarProps = null;
+    });
+
+    it('renders zero times on unrelated store commits and parent updates', async () => {
+        const { act } = await import('react-test-renderer');
+        const { storage, useStorage } = await import('@/sync/domains/state/storageStore');
+        const { StatusBarProvider } = await import('./StatusBarProvider');
+        function Shell() {
+            useStorage(state => state.socketStatus);
+            return <StatusBarProvider />;
+        }
+        const screen = await renderScreen(<Shell />);
+        const before = statusBarTestState.renders;
+        for (let i = 0; i < 10; i++) {
+            await act(async () => { storage.setState({ socketStatus: i % 2 ? 'connected' : 'disconnected' }); });
+        }
+        expect(statusBarTestState.renders - before).toBe(0);
+        await screen.unmount();
     });
 
     it('disables animated status bar updates on Android', async () => {

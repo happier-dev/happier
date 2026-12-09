@@ -62,6 +62,20 @@ async function setup() {
 }
 
 describe('Theme runtime synchronization', () => {
+    it('does no runtime render work for unrelated store commits', async () => {
+        await setup();
+        let commits = 0;
+        const screen = await renderScreen(<React.Profiler id="theme-runtime" onRender={() => { commits++; }}><ThemeProfileRuntimeSync /></React.Profiler>);
+        const before = commits;
+        for (let i = 0; i < 10; i++) {
+            await act(async () => { storage.setState({ socketStatus: i % 2 ? 'connected' : 'disconnected' }); });
+        }
+        expect(commits - before).toBe(0);
+        await act(async () => { storage.getState().applyLocalSettings({ themePreference: 'dark' }); });
+        expect(commits).toBeGreaterThan(before);
+        await screen.unmount();
+    });
+
     it('cold-loads the saved plugin theme and falls back when its Machine reports uninstall with the catalog closed', async () => {
         const fixture = await setup();
         const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
