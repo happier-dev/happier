@@ -1,3 +1,4 @@
+import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import {
     AccountArmedWorkflowGrantV1Schema,
@@ -15,6 +16,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
+import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
 import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { AutomationValidationError } from './automationValidation';
 
@@ -114,15 +116,32 @@ export type AutomationArmingRunPinV1 = Readonly<{
     controllerInstallationId: string;
 }>;
 
+type FrozenArmedWorkflowRunInputs = Readonly<{
+    runId: string;
+    automationRunId: string;
+    definitionEnvelope: string;
+    triggerEvidenceEnvelope: string | null;
+    triggerDefinitionEnvelope: string | null;
+    accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+}>;
+
 export async function readCurrentArmedWorkflowGrantForRunInTx(
     tx: Tx,
     pin: AutomationArmingRunPinV1,
-): Promise<typeof rearmRequired | Readonly<{ status: 'available'; grant: AccountArmedWorkflowGrantV1 }>> {
+): Promise<typeof rearmRequired | Readonly<{
+    status: 'available';
+    grant: AccountArmedWorkflowGrantV1;
+    frozenInputs: FrozenArmedWorkflowRunInputs;
+}>> {
     if (pin.templateVersion === undefined || pin.automationRunId !== pin.runId) return rearmRequired;
     const run = await tx.automationRun.findFirst({
         where: { id: pin.runId, accountId: pin.accountId, automationId: pin.automationId, state: 'queued', attempt: 0 },
         select: {
             admittedPresetPlacement: true,
+            executionInputEnvelope: true,
+            triggerEvidenceEnvelope: true,
+            triggerId: true,
+            causeTriggerRevision: true,
             automation: { select: {
                 enabled: true, deletedAt: true, templateVersion: true, templateCiphertext: true, armedWorkflowGrant: true,
             } },
@@ -143,5 +162,29 @@ export async function readCurrentArmedWorkflowGrantForRunInTx(
         || grant.automationId !== pin.automationId || grant.templateVersion !== pin.templateVersion
         || await readGrantCredentialEpochInTx(tx, pin.accountId, grant) !== grant.tokenEpoch
         || !await selectedResourcesAreCurrentInTx(tx, pin.accountId, grant.resources)) return rearmRequired;
-    return { status: 'available', grant };
+    if (!run.executionInputEnvelope) return rearmRequired;
+    const [accountCurrentness, trigger] = await Promise.all([
+        fetchAutomationAccountCurrentnessWitnessTx(tx, pin.accountId),
+        run.triggerId === null || run.causeTriggerRevision === null
+            ? Promise.resolve(null)
+            : tx.automationTrigger.findFirst({
+                where: {
+                    id: run.triggerId, automationId: pin.automationId, deletedAt: null, revision: run.causeTriggerRevision,
+                },
+                select: { definitionEnvelope: true },
+            }),
+    ]);
+    if (accountCurrentness?.mode !== 'e2ee' || (run.triggerId !== null && trigger === null)) return rearmRequired;
+    return {
+        status: 'available',
+        grant,
+        frozenInputs: {
+            runId: pin.runId,
+            automationRunId: pin.automationRunId,
+            definitionEnvelope: run.executionInputEnvelope,
+            triggerEvidenceEnvelope: run.triggerEvidenceEnvelope,
+            triggerDefinitionEnvelope: trigger?.definitionEnvelope ?? null,
+            accountCurrentness,
+        },
+    };
 }

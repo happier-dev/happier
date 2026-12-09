@@ -11,6 +11,7 @@ import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/manag
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -207,7 +208,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const pin = { homeId, accountId: account.accountId, automationId, presetId, templateVersion: 1,
                 runId: run.run.id, automationRunId: run.run.id, controllerMachineId: controller.id, controllerInstallationId };
             const readForRun = () => inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, pin));
-            expect(await readForRun()).toEqual({ status: 'available', grant: first });
+            expect(await readForRun()).toEqual({
+                status: 'available',
+                grant: first,
+                frozenInputs: {
+                    runId: run.run.id,
+                    automationRunId: run.run.id,
+                    definitionEnvelope: createCanonicalJsonSigningInput(input.executionRecipe.workflow),
+                    triggerEvidenceEnvelope: null,
+                    triggerDefinitionEnvelope: null,
+                    accountCurrentness: expect.objectContaining({ mode: 'e2ee' }),
+                },
+            });
             expect(await inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, { ...pin, controllerInstallationId: 'other-installation' })))
                 .toEqual({ status: 'automation_rearm_required' });
             expect(await inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, { ...pin, homeId: 'other-home' })))
