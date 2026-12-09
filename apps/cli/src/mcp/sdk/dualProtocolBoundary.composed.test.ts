@@ -298,4 +298,37 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
     expect(getMcpToolDisplayName({ name: 'raw', title: '', annotations: { title: 'Anno Title' } })).toBe('Anno Title');
     expect(getMcpToolDisplayName({ name: 'raw' })).toBe('raw');
   });
+
+  it('MCP-R1: aligns server/discover with 2026 supportedVersions and resultType and rejects arbitrary unsupported future versions', async () => {
+    // Unsupported future version strings must NOT silently negotiate to 2026-07-28.
+    expect(negotiateMcpProtocolVersion('2099-01-01')).toBe(MCP_PROTOCOL_VERSION_2025_11_25);
+
+    const handler = createStatelessMcpRequestHandler({
+      createServer: () => new McpServer({ name: 'happier-2026-wire-test', version: '1.0.0' }, { capabilities: { tools: {} } }),
+    });
+    const httpServer = createServer((req, res) => { void handler.handleRequest(req, res); });
+    httpServers.push(httpServer);
+    await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+    const address = httpServer.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+    const url = `http://127.0.0.1:${address.port}/mcp`;
+
+    const discoverRes = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'accept': 'application/json, text/event-stream',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'server/discover', params: {} }),
+    });
+    expect(discoverRes.status).toBe(200);
+    const discoverText = await discoverRes.text();
+    const discoverJson = discoverText.includes('data: ')
+      ? JSON.parse(discoverText.split('data: ').findLast(Boolean)!.trim())
+      : JSON.parse(discoverText);
+    const result = discoverJson.result as Record<string, unknown>;
+    expect(result.supportedVersions).toEqual([MCP_PROTOCOL_VERSION_2026_07_28, MCP_PROTOCOL_VERSION_2025_11_25]);
+    expect(result.resultType).toBe('server/discover');
+  });
 });

@@ -17,6 +17,20 @@ import { MachinePresenceReadResultV1Schema } from '@happier-dev/protocol/machine
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { createAutomationEventWatcherBroker, type AutomationEventWatcherBindingInput } from '../automations/automationEventWatcherBroker';
 import type { TeamCredentialWatcherTransport } from '@/providers/broker/teamCredentialWatcherClient';
+import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
+import {
+    discoverMcpAutomationEligibleEvents,
+    type ProjectMcpEventsToAutomationCatalogParams,
+} from '@/mcp/events/projectMcpEventsToAutomationCatalog';
+import {
+    createSep3415EventObserverManager,
+    type Sep3415CheckpointStore,
+    type Sep3415ClientTransport,
+    type Sep3415EventObserverManager,
+    type Sep3415EventObserverManagerOptions,
+    type Sep3415ObserverStatusEvent,
+    type Sep3415SubscriptionSpec,
+} from '@/mcp/events/sep3415EventObserver';
 
 type ConsumerLifecycle = Readonly<{
     isCurrent(): boolean;
@@ -77,8 +91,48 @@ export function assembleAutomationRuntime(input: Readonly<{
     isEagerStartupReadReady?: () => boolean;
     beforeReadStoredDefinitions?: (pluginId: string, signal?: AbortSignal) => Promise<void>;
     onStoredDefinitionsReadStart?: (pluginId: string) => (result: unknown) => void;
+    mcpEvents?: Readonly<{
+        resolveTransport: (serverId: string) => Sep3415ClientTransport | null;
+        checkpointStore?: Sep3415CheckpointStore;
+        admitOccurrence?: Sep3415EventObserverManagerOptions['admitOccurrence'];
+        onStatus?: (event: Sep3415ObserverStatusEvent) => void;
+        onCatalogRefreshed?: (serverId: string, entries: readonly AutomationEligibleEventCatalogEntryV1[]) => void;
+    }>;
 }>) {
     const watcherBroker = input.watcherTransport ? createAutomationEventWatcherBroker(input.watcherTransport) : undefined;
+    // Lazy SEP-3415 MCP Event observer: zero connections, timers, or reads until
+    // an MCP server catalog is discovered or an MCP event subscription is active.
+    const mcpEventCatalogByServerId = new Map<string, readonly AutomationEligibleEventCatalogEntryV1[]>();
+    const defaultMcpEventCursors = new Map<string, string | null>();
+    let mcpEventObserver: Sep3415EventObserverManager | null = null;
+    const ensureMcpEventObserver = (): Sep3415EventObserverManager | null => {
+        if (!input.mcpEvents) return null;
+        if (mcpEventObserver) return mcpEventObserver;
+        const mcpConfig = input.mcpEvents;
+        const checkpointStore: Sep3415CheckpointStore = mcpConfig.checkpointStore ?? {
+            async loadCursor(subscriptionId) {
+                return defaultMcpEventCursors.get(subscriptionId) ?? null;
+            },
+            async saveCursor(subscriptionId, cursor) {
+                defaultMcpEventCursors.set(subscriptionId, cursor);
+            },
+        };
+        mcpEventObserver = createSep3415EventObserverManager({
+            resolveTransport: mcpConfig.resolveTransport,
+            checkpointStore,
+            admitOccurrence: mcpConfig.admitOccurrence ?? (async () => ({ kind: 'admitted' })),
+            onStatus: mcpConfig.onStatus,
+            onCatalogRefreshed: (serverId, entries) => {
+                if (entries.length === 0) {
+                    mcpEventCatalogByServerId.delete(serverId);
+                } else {
+                    mcpEventCatalogByServerId.set(serverId, entries);
+                }
+                mcpConfig.onCatalogRefreshed?.(serverId, entries);
+            },
+        });
+        return mcpEventObserver;
+    };
     // Native controllers also consume sources assigned to another observer.
     // The existing definitions invalidation retires this same assembly's view;
     // the next admission borrows one refresh, with no idle or per-arrival scan.
@@ -399,6 +453,43 @@ export function assembleAutomationRuntime(input: Readonly<{
         refreshActivatedPlugin,
         resolveAdoptedDefinitionSet,
         resolveHistoryGapSource,
+        async discoverMcpEventCatalog(
+            params: Omit<ProjectMcpEventsToAutomationCatalogParams, 'events'> & Readonly<{ signal?: AbortSignal }>,
+        ): Promise<readonly AutomationEligibleEventCatalogEntryV1[]> {
+            const transport = input.mcpEvents?.resolveTransport(params.serverId) ?? null;
+            if (!transport) return [];
+            const entries = await discoverMcpAutomationEligibleEvents({
+                ...params,
+                transport,
+            });
+            if (entries.length === 0) {
+                mcpEventCatalogByServerId.delete(params.serverId);
+            } else {
+                mcpEventCatalogByServerId.set(params.serverId, entries);
+            }
+            input.mcpEvents?.onCatalogRefreshed?.(params.serverId, entries);
+            return entries;
+        },
+        readMcpEventCatalog(): readonly AutomationEligibleEventCatalogEntryV1[] {
+            if (mcpEventCatalogByServerId.size === 0) return [];
+            return [...mcpEventCatalogByServerId.values()].flat();
+        },
+        async reconcileMcpEventSubscriptions(specs: readonly Sep3415SubscriptionSpec[]): Promise<void> {
+            if (specs.length === 0 && mcpEventObserver === null) return;
+            const observer = ensureMcpEventObserver();
+            if (!observer) return;
+            await observer.reconcileSubscriptions(specs);
+        },
+        getMcpEventOpenConnectionCount(): number {
+            return mcpEventObserver?.getOpenConnectionCount() ?? 0;
+        },
+        async disposeMcpEventObserver(): Promise<void> {
+            const observer = mcpEventObserver;
+            mcpEventObserver = null;
+            if (observer) {
+                await observer.dispose();
+            }
+        },
     });
     return assembly;
 }

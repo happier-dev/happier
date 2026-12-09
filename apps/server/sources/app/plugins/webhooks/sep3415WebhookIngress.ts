@@ -1,32 +1,18 @@
-import { createHash } from "node:crypto";
-import {
-    evaluateAutomationEventFilterV1,
-    type AutomationEventFilterV1,
-} from "@happier-dev/protocol/automations/event";
-import {
-    buildAutomationPluginEventOccurrenceEvidenceV1,
-    deriveAutomationOccurrenceKeyV1,
-    type AutomationOccurrenceKeyV1,
-} from "@happier-dev/protocol/automations/automationOccurrenceV1";
-import { AutomationStoredContentEnvelopeV1Schema } from "@happier-dev/protocol/automations/automationStoredContentEnvelopeV1";
-import type { AutomationRunPluginEventTriggerEvidenceV1 } from "@happier-dev/protocol/automations/automationRunExecutionRecipeV1";
-import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
-import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
-import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
+import { randomBytes, randomUUID } from "node:crypto";
+import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/event";
+import type { AutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import {
     buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
     McpEventEnvelopeV1Schema,
     type McpEventEnvelopeV1,
+    type McpEventsSubscribeResult,
     type McpUntrustedExternalEventEnvelopeV1,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
-import { encodePlainAutomationOccurrenceEvidence } from "@/app/automations/automationOccurrencePersistence";
-import {
-    admitAutomationRunsTx,
-    type AutomationRunAdmissionIneligibleReason,
-} from "@/app/automations/automationRunAdmissionService";
+import { admitAutomationEventV1 } from "@/app/automations/automationEventAdmissionService";
+import type { AutomationRunAdmissionIneligibleReason } from "@/app/automations/automationRunAdmissionService";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import type { ActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
     readPluginWebhookSignedVerifierV1,
@@ -48,12 +34,6 @@ function normalizeLowercaseHeaders(headers: Readonly<Record<string, unknown>>): 
 function readSingleHeader(headers: Readonly<Record<string, unknown>>, name: string): string | null {
     const value = headers[name];
     return typeof value === "string" ? value : null;
-}
-
-function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
-    return createCanonicalJsonSigningInput(
-        AutomationStoredContentEnvelopeV1Schema.parse({ t: "plain", v: evidence }),
-    );
 }
 
 function parseEventOccurredAtMs(timestamp: string, fallback: Date): number {
@@ -118,7 +98,13 @@ export type Sep3415WebhookAdmissionResultV1 =
     }>
     | Readonly<{
         kind: "skipped";
-        reason: "filtered";
+        reason:
+            | "filtered"
+            | "outsideFreshness"
+            | "beforeObservationStart"
+            | "overlap_coalesced"
+            | "observationTargetChanged"
+            | "temporarilyUnavailable";
         untrustedEvent: McpUntrustedExternalEventEnvelopeV1;
     }>
     | Readonly<{
@@ -128,11 +114,12 @@ export type Sep3415WebhookAdmissionResultV1 =
     }>
     | Readonly<{
         kind: "rejected";
-        statusCode: 400 | 401;
+        statusCode: 400 | 401 | 503;
         code:
             | "webhook_timestamp_out_of_window"
             | "webhook_signature_invalid"
-            | "invalid_mcp_event_payload";
+            | "invalid_mcp_event_payload"
+            | "unavailable";
     }>;
 
 function parseSep3415EventPayloadV1(rawBody: Uint8Array): McpEventEnvelopeV1 | null {
@@ -146,128 +133,11 @@ function parseSep3415EventPayloadV1(rawBody: Uint8Array): McpEventEnvelopeV1 | n
     return parsedEvent.success ? parsedEvent.data : null;
 }
 
-async function admitVerifiedSep3415EventForTriggerV1(params: Readonly<{
-    event: McpEventEnvelopeV1;
-    sourceIdentity: string;
-    accountId: string;
-    automationId: string;
-    triggerId: string;
-    triggerRevision: number;
-    eventRef: Readonly<{ pluginId: string; localId: string }>;
-    sourceSelectorId: string;
-    filter?: AutomationEventFilterV1 | null;
-    now: Date;
-}>): Promise<Exclude<Sep3415WebhookAdmissionResultV1, { kind: "rejected" }>> {
-    const untrustedEvent = wrapSep3415UntrustedExternalEventV1({
-        sourceIdentity: params.sourceIdentity,
-        event: params.event,
-        receivedAtMs: params.now.getTime(),
-    });
-
-    if (params.filter && !evaluateAutomationEventFilterV1(params.filter, untrustedEvent as Record<string, unknown>)) {
-        return { kind: "skipped", reason: "filtered", untrustedEvent };
-    }
-
-    const triggerId = AutomationTriggerIdSchema.parse(params.triggerId);
-    const occurrenceId = createHash("sha256")
-        .update(createCanonicalJsonSigningInput([params.sourceIdentity, untrustedEvent.eventId]))
-        .digest("hex");
-    const occurredAt = parseEventOccurredAtMs(untrustedEvent.timestamp, params.now);
-    const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
-        eventRef: params.eventRef,
-        sourceSelectorId: params.sourceSelectorId,
-        occurrenceId,
-        occurredAt,
-        payload: untrustedEvent as Record<string, unknown>,
-    });
-    const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
-
-    const [admission] = await inTx(async (tx) => (
-        await admitAutomationRunsTx({
-            tx,
-            accountId: params.accountId,
-            admissions: [{
-                automationId: params.automationId,
-                now: params.now,
-                triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
-                executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
-                    ...evidence,
-                    sourceInstanceId: params.sourceIdentity,
-                    sourceContractVersion: 1,
-                    observationReceivedAt: params.now.getTime(),
-                    filter: { version: params.filter ? 1 : null, result: "matched" },
-                }),
-                cause: {
-                    kind: "trigger",
-                    triggerId,
-                    triggerRevision: params.triggerRevision,
-                    triggerKind: "pluginEvent",
-                    occurrenceKey,
-                    occurredAt: evidence.occurredAt,
-                    evidence: {
-                        eventRef: params.eventRef,
-                        sourceSelectorId: evidence.sourceSelectorId,
-                    },
-                },
-            }],
-        })
-    ));
-
-    if (!admission) {
-        return { kind: "ineligible", reason: "automationNotFound", untrustedEvent };
-    }
-    if (admission.kind === "admitted") {
-        return { kind: "admitted", runId: admission.run.id, occurrenceKey, untrustedEvent };
-    }
-    if (admission.kind === "rejoined") {
-        return { kind: "duplicate", runId: admission.run.id, occurrenceKey, untrustedEvent };
-    }
-    return { kind: "ineligible", reason: admission.reason, untrustedEvent };
-}
-
-function readPlainTriggerFilterV1(trigger: Readonly<{
-    id: string;
-    automationId: string;
-    revision: number;
-    eventPluginId: string;
-    eventLocalId: string;
-    sourceSelectorId: string;
-    definitionEnvelope: string | null;
-}>): AutomationEventFilterV1 | null {
-    if (!trigger.definitionEnvelope) return null;
-    let parsedEnvelope: unknown;
-    try {
-        parsedEnvelope = JSON.parse(trigger.definitionEnvelope);
-    } catch {
-        return null;
-    }
-    if (!parsedEnvelope || typeof parsedEnvelope !== "object" || (parsedEnvelope as { t?: unknown }).t !== "plain") {
-        return null;
-    }
-    const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({
-        mode: "plain",
-        envelope: parsedEnvelope,
-        binding: {
-            v: 1,
-            automationId: trigger.automationId,
-            triggerId: AutomationTriggerIdSchema.parse(trigger.id),
-            triggerRevision: trigger.revision,
-            triggerKind: "pluginEvent",
-            eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
-            sourceSelectorId: trigger.sourceSelectorId,
-        },
-    });
-    if (opened.kind !== "available" || opened.definition.v !== 1 || !("filter" in opened.definition)) {
-        return null;
-    }
-    return opened.definition.filter ?? null;
-}
-
 /**
  * Admits an already-verified `standard_webhooks_v1` HTTP delivery for a SEP-3415
- * MCP event endpoint directly into Home's canonical Automation occurrence admission
- * owner (`admitAutomationRunsTx`), sharing one occurrence identity and one
- * admission decision with `admitSep3415StandardWebhookV1`.
+ * MCP event endpoint directly through Home's canonical `automationEventAdmissionService`
+ * (`admitAutomationEventV1`), enforcing source opening, freshness, declarative filter,
+ * D.1 preflight, overlap policy, and E2EE fail-closed semantics in one place.
  */
 export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     endpoint: ActivePluginWebhookEndpointV1;
@@ -275,7 +145,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     now?: Date;
 }>): Promise<
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean }>
-    | Readonly<{ kind: "rejected"; statusCode: 400 | 404; code: "invalid_payload" | "not_found" }>
+    | Readonly<{ kind: "rejected"; statusCode: 400 | 404 | 503; code: "invalid_payload" | "not_found" | "unavailable" }>
 > {
     const now = params.now ?? new Date();
     const parsedEvent = parseSep3415EventPayloadV1(params.rawBody);
@@ -283,85 +153,54 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
     }
 
-    const triggers = await db.automationTrigger.findMany({
-        where: {
-            webhookEndpointId: params.endpoint.endpointId,
-            kind: "pluginEvent",
-            observationTransport: "durablePush",
-            enabled: true,
-            deletedAt: null,
-            automation: {
-                accountId: params.endpoint.accountId,
-                enabled: true,
-            },
-        },
-        select: {
-            id: true,
-            automationId: true,
-            revision: true,
-            eventPluginId: true,
-            eventLocalId: true,
-            sourceSelectorId: true,
-            definitionEnvelope: true,
+    const untrustedEvent = wrapSep3415UntrustedExternalEventV1({
+        sourceIdentity: params.endpoint.sourceInstanceId,
+        event: parsedEvent,
+        receivedAtMs: now.getTime(),
+    });
+    const admitted = await admitAutomationEventV1({
+        kind: "verifiedSep3415Webhook",
+        accountId: params.endpoint.accountId,
+        event: {
+            endpointId: params.endpoint.endpointId,
+            sourceIdentity: params.endpoint.sourceInstanceId,
+            eventId: untrustedEvent.eventId,
+            occurredAt: parseEventOccurredAtMs(untrustedEvent.timestamp, now),
+            observationReceivedAt: now.getTime(),
+            payload: untrustedEvent as Record<string, unknown>,
         },
     });
-    if (triggers.length === 0) {
+
+    if (admitted.kind === "noMatchingTrigger") {
         return { kind: "rejected", statusCode: 404, code: "not_found" };
     }
-
-    let firstRunId: string | null = null;
-    let anyAdmitted = false;
-    for (const trigger of triggers) {
-        const eventPluginId = trigger.eventPluginId ?? params.endpoint.pluginId;
-        const eventLocalId = trigger.eventLocalId ?? "mcp-event";
-        const sourceSelectorId = trigger.sourceSelectorId ?? params.endpoint.endpointId;
-        const filter = readPlainTriggerFilterV1({
-            id: trigger.id,
-            automationId: trigger.automationId,
-            revision: trigger.revision,
-            eventPluginId,
-            eventLocalId,
-            sourceSelectorId,
-            definitionEnvelope: trigger.definitionEnvelope,
-        });
-        const admitted = await admitVerifiedSep3415EventForTriggerV1({
-            event: parsedEvent,
-            sourceIdentity: params.endpoint.sourceInstanceId,
-            accountId: params.endpoint.accountId,
-            automationId: trigger.automationId,
-            triggerId: trigger.id,
-            triggerRevision: trigger.revision,
-            eventRef: { pluginId: eventPluginId, localId: eventLocalId },
-            sourceSelectorId,
-            filter,
-            now,
-        });
-        if (admitted.kind === "admitted") {
-            anyAdmitted = true;
-            firstRunId ??= admitted.runId;
-        } else if (admitted.kind === "duplicate") {
-            firstRunId ??= admitted.runId;
-        }
+    if (admitted.kind === "refused") {
+        return { kind: "rejected", statusCode: 503, code: "unavailable" };
     }
-
+    if (admitted.kind === "admitted" || admitted.kind === "rejoined") {
+        return {
+            kind: "accepted",
+            deliveryId: admitted.runIds[0] ?? parsedEvent.eventId,
+            duplicate: admitted.kind === "rejoined",
+        };
+    }
     return {
         kind: "accepted",
-        deliveryId: firstRunId ?? parsedEvent.eventId,
-        duplicate: !anyAdmitted,
+        deliveryId: parsedEvent.eventId,
+        duplicate: true,
     };
 }
 
 /**
  * Devices-off Always-On SEP-3415 Standard Webhooks ingress into Home's canonical
- * `durablePush` / Automation occurrence admission owner (`admitAutomationRunsTx`):
+ * `automationEventAdmissionService` (`admitAutomationEventV1`):
  * 1. Enforces Standard Webhooks 5-minute replay window + `whsec_` HMAC-SHA256 signature
  *    via `standard_webhooks_v1` (0 DB writes on refusal).
  * 2. Validates the SEP-3415 event envelope and labels it explicitly untrusted
  *    (`McpUntrustedExternalEventEnvelopeV1Schema`).
- * 3. Evaluates any declarative trigger filter before DB admission / Machine wake.
- * 4. Admits 1 canonical Automation occurrence per unique `(sourceIdentity, eventId)`
- *    even when every user Machine is offline; duplicate `webhook-id` / `eventId`
- *    replays converge idempotently with 0 new runs.
+ * 3. Delegates trigger opening, E2EE fail-closed checks, freshness, declarative filter,
+ *    D.1 preflight, overlap policy, deduplication, and run admission to
+ *    `automationEventAdmissionService`.
  */
 export async function admitSep3415StandardWebhookV1(params: Readonly<{
     headers: Readonly<Record<string, unknown>>;
@@ -407,18 +246,41 @@ export async function admitSep3415StandardWebhookV1(params: Readonly<{
         return { kind: "rejected", statusCode: 400, code: "invalid_mcp_event_payload" };
     }
 
-    return await admitVerifiedSep3415EventForTriggerV1({
-        event: parsedEvent,
+    const untrustedEvent = wrapSep3415UntrustedExternalEventV1({
         sourceIdentity: params.sourceIdentity,
-        accountId: params.accountId,
-        automationId: params.automationId,
-        triggerId: params.triggerId,
-        triggerRevision: params.triggerRevision,
-        eventRef: params.eventRef,
-        sourceSelectorId: params.sourceSelectorId,
-        filter: params.filter,
-        now,
+        event: parsedEvent,
+        receivedAtMs: now.getTime(),
     });
+    const admitted = await admitAutomationEventV1({
+        kind: "verifiedSep3415Webhook",
+        accountId: params.accountId,
+        event: {
+            triggerId: params.triggerId,
+            sourceIdentity: params.sourceIdentity,
+            eventId: untrustedEvent.eventId,
+            occurredAt: parseEventOccurredAtMs(untrustedEvent.timestamp, now),
+            observationReceivedAt: now.getTime(),
+            payload: untrustedEvent as Record<string, unknown>,
+            ...(params.filter !== undefined ? { fallbackFilter: params.filter } : {}),
+        },
+    });
+
+    if (admitted.kind === "admitted") {
+        return { kind: "admitted", runId: admitted.runIds[0]!, occurrenceKey: admitted.occurrenceKey, untrustedEvent };
+    }
+    if (admitted.kind === "rejoined") {
+        return { kind: "duplicate", runId: admitted.runIds[0]!, occurrenceKey: admitted.occurrenceKey, untrustedEvent };
+    }
+    if (admitted.kind === "skipped") {
+        return { kind: "skipped", reason: admitted.reason, untrustedEvent };
+    }
+    if (admitted.kind === "ineligible") {
+        return { kind: "ineligible", reason: admitted.reason, untrustedEvent };
+    }
+    if (admitted.kind === "noMatchingTrigger") {
+        return { kind: "ineligible", reason: "automationNotFound", untrustedEvent };
+    }
+    return { kind: "rejected", statusCode: 503, code: "unavailable" };
 }
 
 export type Sep3415WebhookSubscriptionRenewalDecisionV1 =
@@ -466,4 +328,259 @@ export function evaluateSep3415WebhookSubscriptionRenewalV1(params: Readonly<{
         subscriptionId: params.subscriptionId,
         expiresAt: params.expiresAt,
     };
+}
+
+export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{
+    v: 1;
+    subscriptionId: string;
+    eventName: string;
+    callbackUrl: string;
+    expiresAt?: string;
+    requiresMachineOnlySecret: boolean;
+    warningCode?: "mcp_webhook_subscription_expiring_machine_required";
+    renewedAt?: string;
+}>;
+
+function readStoredSubscriptionMetadata(routingPolicy: unknown): Sep3415StoredSubscriptionMetadataV1 | null {
+    if (!routingPolicy || typeof routingPolicy !== "object" || Array.isArray(routingPolicy)) {
+        return null;
+    }
+    const candidate = (routingPolicy as { sep3415Subscription?: unknown }).sep3415Subscription;
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+        return null;
+    }
+    const record = candidate as Record<string, unknown>;
+    if (
+        record.v !== 1
+        || typeof record.subscriptionId !== "string"
+        || typeof record.eventName !== "string"
+        || typeof record.callbackUrl !== "string"
+        || typeof record.requiresMachineOnlySecret !== "boolean"
+    ) {
+        return null;
+    }
+    return {
+        v: 1,
+        subscriptionId: record.subscriptionId,
+        eventName: record.eventName,
+        callbackUrl: record.callbackUrl,
+        ...(typeof record.expiresAt === "string" ? { expiresAt: record.expiresAt } : {}),
+        requiresMachineOnlySecret: record.requiresMachineOnlySecret,
+        ...(record.warningCode === "mcp_webhook_subscription_expiring_machine_required"
+            ? { warningCode: record.warningCode }
+            : {}),
+        ...(typeof record.renewedAt === "string" ? { renewedAt: record.renewedAt } : {}),
+    };
+}
+
+/**
+ * Provisions a Home `standard_webhooks_v1` endpoint + `whsec_` signing secret for a
+ * SEP-3415 MCP event source, calls the server's `events/subscribe` callback with the
+ * public callback URL and signing secret, attaches the endpoint to the trigger, and
+ * persists finite TTL renewal metadata for Home's existing maintenance sweep.
+ */
+export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
+    accountId: string;
+    triggerId: string;
+    serverId: string;
+    eventName: string;
+    inputArgs?: Readonly<Record<string, unknown>>;
+    publicBaseUrl: string;
+    requiresMachineOnlySecret: boolean;
+    ttlMs?: number;
+    targetMachineId?: string;
+    subscribe: (request: Readonly<{
+        name: string;
+        arguments?: Readonly<Record<string, unknown>>;
+        callbackUrl: string;
+        signingSecret: string;
+        ttlMs?: number;
+    }>) => Promise<McpEventsSubscribeResult>;
+}>): Promise<Readonly<{
+    endpointId: string;
+    opaqueRouteId: string;
+    callbackUrl: string;
+    subscriptionId: string;
+    expiresAt?: string;
+    sourceIdentity: string;
+}>> {
+    const sourceIdentity = buildSep3415EventSourceIdentityV1({
+        serverId: params.serverId,
+        eventName: params.eventName,
+        inputArgs: params.inputArgs,
+    });
+    const opaqueRouteId = `opaque_sep3415_${randomUUID()}`;
+    const endpointId = `wh_ep_${randomUUID()}`;
+    const signingSecret = `whsec_${randomBytes(32).toString("base64")}`;
+    const normalizedBase = params.publicBaseUrl.replace(/\/+$/u, "");
+    const callbackUrl = `${normalizedBase}/v1/plugins/webhooks/${opaqueRouteId}`;
+
+    const route = await db.pluginWebhookRoute.create({
+        data: {
+            opaqueRouteId,
+            routingKind: "accountEndpoint",
+            verifierKind: "standard_webhooks_v1",
+            enabled: true,
+            policyVersion: 1,
+        },
+        select: { id: true },
+    });
+    await db.pluginWebhookEndpoint.create({
+        data: {
+            id: endpointId,
+            accountId: params.accountId,
+            pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+            webhookContributionId: "sep3415-standard-webhook",
+            handlerActionId: "happier.mcp.events/ingest",
+            sourceInstanceId: sourceIdentity,
+            setupKind: "accountEndpointV1",
+            routeId: route.id,
+            routingKind: "accountEndpoint",
+            enabled: true,
+            revision: 1,
+            ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
+        },
+    });
+    await db.pluginWebhookRoute.update({
+        where: { id: route.id },
+        data: { accountEndpointId: endpointId },
+    });
+    await createInitialPluginWebhookCredentialV1({
+        routeId: route.id,
+        credentialVersionId: `cred_${randomUUID()}`,
+        secret: signingSecret,
+    });
+
+    const subscribed = await params.subscribe({
+        name: params.eventName,
+        ...(params.inputArgs ? { arguments: params.inputArgs } : {}),
+        callbackUrl,
+        signingSecret,
+        ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
+    });
+    const subscriptionId = subscribed.id ?? subscribed.subscriptionId ?? `sub_${randomUUID()}`;
+    const expiresAt = subscribed.refreshBefore ?? subscribed.expiresAt;
+
+    const storedMetadata: Sep3415StoredSubscriptionMetadataV1 = {
+        v: 1,
+        subscriptionId,
+        eventName: params.eventName,
+        callbackUrl,
+        ...(expiresAt ? { expiresAt } : {}),
+        requiresMachineOnlySecret: params.requiresMachineOnlySecret,
+    };
+    await db.pluginWebhookEndpoint.update({
+        where: { id: endpointId },
+        data: {
+            providerRepositoryHookId: subscriptionId,
+            routingPolicy: { sep3415Subscription: storedMetadata } as never,
+        },
+    });
+    await db.automationTrigger.update({
+        where: { id: params.triggerId },
+        data: {
+            observationTransport: "durablePush",
+            webhookEndpointId: endpointId,
+        },
+    });
+
+    return {
+        endpointId,
+        opaqueRouteId,
+        callbackUrl,
+        subscriptionId,
+        ...(expiresAt ? { expiresAt } : {}),
+        sourceIdentity,
+    };
+}
+
+/**
+ * Home maintenance sweep pass for finite-TTL SEP-3415 webhook subscriptions (`OQ-MCP-3`).
+ * Zero idle work when no `happier.mcp.events` endpoints exist.
+ */
+export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly<{
+    batchSize?: number;
+    now?: Date;
+    renewSubscription?: (input: Readonly<{
+        endpointId: string;
+        accountId: string;
+        subscriptionId: string;
+        eventName: string;
+        callbackUrl: string;
+    }>) => Promise<Readonly<{ expiresAt?: string }>>;
+}> = {}): Promise<Readonly<{ examined: number; renewed: number; warned: number }>> {
+    const now = params.now ?? new Date();
+    const take = Math.max(1, Math.min(params.batchSize ?? 100, 500));
+    const endpoints = await db.pluginWebhookEndpoint.findMany({
+        where: {
+            pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+            enabled: true,
+            revokedAt: null,
+            releasedAt: null,
+        },
+        take,
+        select: {
+            id: true,
+            accountId: true,
+            routingPolicy: true,
+        },
+    });
+    if (endpoints.length === 0) {
+        return { examined: 0, renewed: 0, warned: 0 };
+    }
+
+    let renewed = 0;
+    let warned = 0;
+    for (const endpoint of endpoints) {
+        const meta = readStoredSubscriptionMetadata(endpoint.routingPolicy);
+        if (!meta || !endpoint.accountId) continue;
+        const decision = evaluateSep3415WebhookSubscriptionRenewalV1({
+            subscriptionId: meta.subscriptionId,
+            expiresAt: meta.expiresAt,
+            requiresMachineOnlySecret: meta.requiresMachineOnlySecret,
+            now,
+        });
+        if (decision.kind === "fresh") continue;
+        if (decision.kind === "warnAndRenewOnNextMachineOnline") {
+            if (meta.warningCode !== decision.warningCode) {
+                await db.pluginWebhookEndpoint.update({
+                    where: { id: endpoint.id },
+                    data: {
+                        routingPolicy: {
+                            sep3415Subscription: {
+                                ...meta,
+                                warningCode: decision.warningCode,
+                            },
+                        } as never,
+                    },
+                });
+                warned += 1;
+            }
+            continue;
+        }
+        if (params.renewSubscription) {
+            const renewedResult = await params.renewSubscription({
+                endpointId: endpoint.id,
+                accountId: endpoint.accountId,
+                subscriptionId: decision.subscriptionId,
+                eventName: meta.eventName,
+                callbackUrl: meta.callbackUrl,
+            });
+            await db.pluginWebhookEndpoint.update({
+                where: { id: endpoint.id },
+                data: {
+                    routingPolicy: {
+                        sep3415Subscription: {
+                            ...meta,
+                            ...(renewedResult.expiresAt ? { expiresAt: renewedResult.expiresAt } : {}),
+                            warningCode: undefined,
+                            renewedAt: now.toISOString(),
+                        },
+                    } as never,
+                },
+            });
+            renewed += 1;
+        }
+    }
+    return { examined: endpoints.length, renewed, warned };
 }

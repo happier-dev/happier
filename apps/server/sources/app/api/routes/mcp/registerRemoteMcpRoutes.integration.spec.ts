@@ -81,6 +81,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
     afterEach(async () => {
         vi.restoreAllMocks();
         harness.resetEnv();
+        await db.artifact.deleteMany();
         await db.session.deleteMany();
         await db.machine.deleteMany();
         await db.account.deleteMany();

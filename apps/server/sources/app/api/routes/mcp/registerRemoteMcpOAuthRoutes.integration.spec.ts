@@ -602,4 +602,118 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             await app.close();
         }
     });
+
+    it("MCP-C3/R5: serves HTML browser consent page on GET and 302 redirects on form approve/deny while preserving PKCE and present_user binding", async () => {
+        const account = await db.account.create({
+            data: { encryptionMode: "plain" },
+            select: { id: true },
+        });
+        const userSessionToken = await auth.createToken(account.id, undefined, {
+            signIn: "new",
+            kind: "account",
+            authority: "present_user",
+        });
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+
+            // 1. Browser GET with Accept: text/html receives HTML consent page (not raw JSON)
+            const htmlGet = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "browser-state-1",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString()}`,
+                headers: { accept: "text/html,application/xhtml+xml" },
+            });
+            expect(htmlGet.statusCode).toBe(200);
+            expect(htmlGet.headers["content-type"]).toContain("text/html");
+            expect(htmlGet.headers["x-frame-options"]).toBe("DENY");
+            expect(htmlGet.body).toContain("Authorize Claude.ai");
+            expect(htmlGet.body).toContain('action="/oauth/mcp/authorize"');
+
+            // 2. Browser form POST deny returns 302 redirect with error=access_denied
+            const denyForm = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: {
+                    authorization: `Bearer ${userSessionToken}`,
+                    "content-type": "application/x-www-form-urlencoded",
+                    accept: "text/html",
+                },
+                payload: new URLSearchParams({
+                    decision: "deny",
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "browser-state-1",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(denyForm.statusCode).toBe(302);
+            const denyLoc = new URL(String(denyForm.headers.location));
+            expect(`${denyLoc.origin}${denyLoc.pathname}`).toBe(VALID_REDIRECT_URI);
+            expect(denyLoc.searchParams.get("error")).toBe("access_denied");
+            expect(denyLoc.searchParams.get("state")).toBe("browser-state-1");
+
+            // 3. Browser form POST approve returns 302 redirect with authorization code
+            const approveForm = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: {
+                    authorization: `Bearer ${userSessionToken}`,
+                    "content-type": "application/x-www-form-urlencoded",
+                    accept: "text/html",
+                },
+                payload: new URLSearchParams({
+                    decision: "approve",
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "browser-state-1",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(approveForm.statusCode).toBe(302);
+            const approveLoc = new URL(String(approveForm.headers.location));
+            expect(`${approveLoc.origin}${approveLoc.pathname}`).toBe(VALID_REDIRECT_URI);
+            const code = approveLoc.searchParams.get("code");
+            expect(typeof code).toBe("string");
+            expect(code!.length).toBeGreaterThanOrEqual(20);
+            expect(approveLoc.searchParams.get("state")).toBe("browser-state-1");
+
+            // 4. Exchange code with PKCE verifier -> valid Bearer token
+            const tokenRes = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code: code!,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID,
+                    code_verifier: codeVerifier,
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(tokenRes.statusCode).toBe(200);
+            expect(typeof tokenRes.json().access_token).toBe("string");
+        } finally {
+            await app.close();
+        }
+    });
 });

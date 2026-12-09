@@ -19,13 +19,13 @@ export type McpProtocolVersion = (typeof SUPPORTED_MCP_PROTOCOL_VERSIONS)[number
 
 export function isMcpProtocol2026OrNewer(version?: string | null): boolean {
   if (!version) return false;
-  return version.trim() >= MCP_PROTOCOL_VERSION_2026_07_28;
+  return version.trim() === MCP_PROTOCOL_VERSION_2026_07_28;
 }
 
 export function negotiateMcpProtocolVersion(requested?: string | null): McpProtocolVersion {
   const normalized = requested?.trim();
   if (!normalized) return MCP_PROTOCOL_VERSION_2025_11_25;
-  if (normalized === MCP_PROTOCOL_VERSION_2026_07_28 || isMcpProtocol2026OrNewer(normalized)) {
+  if (normalized === MCP_PROTOCOL_VERSION_2026_07_28) {
     return MCP_PROTOCOL_VERSION_2026_07_28;
   }
   return MCP_PROTOCOL_VERSION_2025_11_25;
@@ -41,7 +41,9 @@ export const McpServerDiscoverRequestSchema = z.object({
 });
 
 export const McpServerDiscoverResultSchema = z.object({
-  protocolVersion: z.string().check(z.minLength(1)),
+  resultType: z.optional(z.literal('server/discover')),
+  supportedVersions: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+  protocolVersion: z.optional(z.string().check(z.minLength(1))),
   capabilities: z.record(z.string(), z.unknown()),
   serverInfo: z.object({
     name: z.string(),
@@ -83,6 +85,7 @@ export const McpSubscriptionUpdatedNotificationSchema = z.object({
 // ---------------------------------------------------------------------------
 
 export const MCP_EVENTS_EXTENSION_ID = 'io.modelcontextprotocol/events' as const;
+export const MCP_SUBSCRIPTION_ID_META_KEY = 'io.modelcontextprotocol/subscriptionId' as const;
 
 export const McpEventDeliveryModeV1Schema = z.enum(['push', 'poll', 'webhook']);
 export type McpEventDeliveryModeV1 = z.infer<typeof McpEventDeliveryModeV1Schema>;
@@ -142,22 +145,41 @@ export const McpEventsPollResultSchema = z.object({
   cursor: z.optional(z.nullable(z.string())),
   truncated: z.optional(z.boolean()),
   hasMore: z.optional(z.boolean()),
+  nextPollMs: z.optional(z.number()),
 });
 export type McpEventsPollResult = z.infer<typeof McpEventsPollResultSchema>;
+
+export const McpEventsWebhookDeliveryConfigSchema = z.object({
+  type: z.literal('webhook'),
+  url: z.string().check(z.url()),
+  signingSecret: z.optional(z.string().check(z.minLength(1))),
+});
 
 export const McpEventsSubscribeRequestSchema = z.object({
   method: mcpMethodLiteral('events/subscribe'),
   params: z.object({
-    event: z.string().check(z.minLength(1)),
+    // Published Beta fields
+    name: z.optional(z.string().check(z.minLength(1))),
+    arguments: z.optional(z.record(z.string(), z.unknown())),
+    delivery: z.optional(McpEventsWebhookDeliveryConfigSchema),
+    ttlMs: z.optional(z.number()),
+    // Transitional fields retained for existing callers
+    event: z.optional(z.string().check(z.minLength(1))),
     input: z.optional(z.record(z.string(), z.unknown())),
-    callbackUrl: z.string().check(z.url()),
-    signingSecret: z.string().check(z.minLength(1)),
+    callbackUrl: z.optional(z.string().check(z.url())),
+    signingSecret: z.optional(z.string().check(z.minLength(1))),
     ttlSeconds: z.optional(z.number()),
   }),
 });
 
 export const McpEventsSubscribeResultSchema = z.object({
-  subscriptionId: z.string().check(z.minLength(1)),
+  // Published Beta fields
+  id: z.optional(z.string().check(z.minLength(1))),
+  refreshBefore: z.optional(z.string()),
+  cursor: z.optional(z.nullable(z.string())),
+  truncated: z.optional(z.boolean()),
+  // Transitional fields
+  subscriptionId: z.optional(z.string().check(z.minLength(1))),
   expiresAt: z.optional(z.string()),
 });
 export type McpEventsSubscribeResult = z.infer<typeof McpEventsSubscribeResultSchema>;
@@ -165,7 +187,8 @@ export type McpEventsSubscribeResult = z.infer<typeof McpEventsSubscribeResultSc
 export const McpEventsUnsubscribeRequestSchema = z.object({
   method: mcpMethodLiteral('events/unsubscribe'),
   params: z.object({
-    subscriptionId: z.string().check(z.minLength(1)),
+    id: z.optional(z.string().check(z.minLength(1))),
+    subscriptionId: z.optional(z.string().check(z.minLength(1))),
   }),
 });
 
@@ -176,6 +199,47 @@ export const McpEventsListChangedNotificationSchema = z.object({
 
 export const McpEventRequestIdV1Schema = z.union([z.string(), z.number()]);
 export type McpEventRequestIdV1 = z.infer<typeof McpEventRequestIdV1Schema>;
+
+const McpEventsCorrelationMetaParamsShape = {
+  relatedRequestId: z.optional(McpEventRequestIdV1Schema),
+  subscriptionId: z.optional(McpEventRequestIdV1Schema),
+  _meta: z.optional(z.record(z.string(), z.unknown())),
+};
+
+export const McpEventsActiveNotificationSchema = z.object({
+  method: mcpMethodLiteral('notifications/events/active'),
+  params: z.optional(z.object({
+    cursor: z.optional(z.nullable(z.string())),
+    truncated: z.optional(z.boolean()),
+    ...McpEventsCorrelationMetaParamsShape,
+  })),
+});
+
+export const McpEventsHeartbeatNotificationSchema = z.object({
+  method: mcpMethodLiteral('notifications/events/heartbeat'),
+  params: z.optional(z.object({
+    cursor: z.optional(z.nullable(z.string())),
+    ...McpEventsCorrelationMetaParamsShape,
+  })),
+});
+
+export const McpEventsErrorNotificationSchema = z.object({
+  method: mcpMethodLiteral('notifications/events/error'),
+  params: z.optional(z.object({
+    code: z.optional(z.union([z.string(), z.number()])),
+    message: z.optional(z.string()),
+    ...McpEventsCorrelationMetaParamsShape,
+  })),
+});
+
+export const McpEventsTerminatedNotificationSchema = z.object({
+  method: mcpMethodLiteral('notifications/events/terminated'),
+  params: z.optional(z.object({
+    reason: z.optional(z.string()),
+    cursor: z.optional(z.nullable(z.string())),
+    ...McpEventsCorrelationMetaParamsShape,
+  })),
+});
 
 export const McpEventsEventNotificationSchema = z.object({
   method: mcpMethodLiteral('notifications/events/event'),

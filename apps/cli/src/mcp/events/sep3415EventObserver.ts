@@ -1,14 +1,21 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
 import {
+  MCP_SUBSCRIPTION_ID_META_KEY,
   McpEventEnvelopeV1Schema,
+  McpEventsActiveNotificationSchema,
+  McpEventsErrorNotificationSchema,
   McpEventsEventNotificationSchema,
+  McpEventsHeartbeatNotificationSchema,
   McpEventsListChangedNotificationSchema,
   McpEventsListResultSchema,
   McpEventsPollResultSchema,
+  McpEventsSubscribeResultSchema,
+  McpEventsTerminatedNotificationSchema,
   type McpEventEnvelopeV1,
   type McpEventsListResult,
   type McpEventsPollResult,
+  type McpEventsSubscribeResult,
   type McpUntrustedExternalEventEnvelopeV1,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { z } from 'zod/mini';
@@ -36,6 +43,7 @@ export type Sep3415EventStreamHandlers = Readonly<{
   onHeartbeat?: () => void;
   onListChanged?: () => void;
   onTruncated?: (cursor?: string | null) => void;
+  onTerminated?: (reason?: string) => void;
   onError?: (error: unknown) => void;
 }>;
 
@@ -66,6 +74,20 @@ export type Sep3415ClientTransport = Readonly<{
     handlers: Sep3415EventStreamHandlers,
     signal: AbortSignal,
   ): Promise<Sep3415EventStreamHandle>;
+  subscribeWebhook?(
+    params: Readonly<{
+      name: string;
+      arguments?: Record<string, unknown>;
+      callbackUrl: string;
+      signingSecret: string;
+      ttlMs?: number;
+    }>,
+    signal?: AbortSignal,
+  ): Promise<McpEventsSubscribeResult>;
+  unsubscribeWebhook?(
+    params: Readonly<{ subscriptionId: string }>,
+    signal?: AbortSignal,
+  ): Promise<void>;
   onListChanged?(listener: () => void): () => void;
 }>;
 
@@ -73,13 +95,15 @@ const MCP_RELATED_REQUEST_ID_META_KEY = 'io.modelcontextprotocol/related-request
 const LONG_LIVED_STREAM_REQUEST_TIMEOUT_MS = 2_147_483_647;
 
 function readNotificationCorrelationIds(
-  params: Readonly<{
+  params?: Readonly<{
     relatedRequestId?: string | number;
     subscriptionId?: string | number;
     _meta?: Record<string, unknown>;
   }>,
 ): string[] {
+  if (!params) return [];
   const candidates: unknown[] = [
+    params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY],
     params._meta?.[MCP_RELATED_REQUEST_ID_META_KEY],
     params.relatedRequestId,
     params._meta?.relatedRequestId,
@@ -98,16 +122,45 @@ function readNotificationCorrelationIds(
   return ids;
 }
 
+type RegisteredStreamCallbacks = Readonly<{
+  onEvent: (event: McpEventEnvelopeV1) => Promise<void> | void;
+  onHeartbeat?: () => void;
+  onTruncated?: (cursor?: string | null) => void;
+  onTerminated?: (reason?: string) => void;
+  onError?: (error: unknown) => void;
+  cleanup: () => void;
+}>;
+
 /**
  * Adapts a connected `@modelcontextprotocol/sdk` `Client` into a typed
  * SEP-3415 `Sep3415ClientTransport` supporting `events/list`, `events/poll`,
- * `events/stream`, `notifications/events/event`, and `notifications/events/list_changed`.
+ * `events/stream`, and Beta event lifecycle notifications.
  */
 export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTransport {
-  const eventListenersByName = new Map<string, Set<(event: McpEventEnvelopeV1) => Promise<void> | void>>();
-  const eventListenersByRequestId = new Map<string, (event: McpEventEnvelopeV1) => Promise<void> | void>();
+  const eventListenersByName = new Map<string, Set<RegisteredStreamCallbacks>>();
+  const streamListenersById = new Map<string, RegisteredStreamCallbacks>();
   const listChangedListeners = new Set<() => void>();
   let notificationHandlersRegistered = false;
+
+  function findCorrelatedStream(
+    params?: Readonly<{
+      relatedRequestId?: string | number;
+      subscriptionId?: string | number;
+      _meta?: Record<string, unknown>;
+    }>,
+  ): { correlated: boolean; stream: RegisteredStreamCallbacks | null } {
+    const correlationIds = readNotificationCorrelationIds(params);
+    if (correlationIds.length === 0) {
+      return { correlated: false, stream: null };
+    }
+    for (const id of correlationIds) {
+      const stream = streamListenersById.get(id);
+      if (stream) {
+        return { correlated: true, stream };
+      }
+    }
+    return { correlated: true, stream: null };
+  }
 
   function ensureNotificationHandlers(): void {
     if (notificationHandlersRegistered) return;
@@ -115,21 +168,51 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
 
     client.setNotificationHandler(McpEventsEventNotificationSchema, async (notification) => {
       const event = McpEventEnvelopeV1Schema.parse(notification.params);
-      const correlationIds = readNotificationCorrelationIds(notification.params);
-      if (correlationIds.length > 0) {
-        for (const id of correlationIds) {
-          const listener = eventListenersByRequestId.get(id);
-          if (listener) {
-            await listener(event);
-            return;
-          }
+      const { correlated, stream } = findCorrelatedStream(notification.params);
+      if (correlated) {
+        if (stream) {
+          await stream.onEvent(event);
         }
         return;
       }
       const listeners = eventListenersByName.get(event.name);
       if (!listeners || listeners.size === 0) return;
       for (const listener of [...listeners]) {
-        await listener(event);
+        await listener.onEvent(event);
+      }
+    });
+
+    client.setNotificationHandler(McpEventsActiveNotificationSchema, (notification) => {
+      const { stream } = findCorrelatedStream(notification.params);
+      if (stream && notification.params?.truncated) {
+        stream.onTruncated?.(notification.params.cursor ?? null);
+      }
+    });
+
+    client.setNotificationHandler(McpEventsHeartbeatNotificationSchema, (notification) => {
+      const { stream } = findCorrelatedStream(notification.params);
+      if (stream) {
+        stream.onHeartbeat?.();
+      }
+    });
+
+    client.setNotificationHandler(McpEventsErrorNotificationSchema, (notification) => {
+      const { stream } = findCorrelatedStream(notification.params);
+      if (stream) {
+        stream.cleanup();
+        stream.onError?.(new Error(notification.params?.message ?? 'MCP event stream error'));
+      }
+    });
+
+    client.setNotificationHandler(McpEventsTerminatedNotificationSchema, (notification) => {
+      const { stream } = findCorrelatedStream(notification.params);
+      if (stream) {
+        stream.cleanup();
+        if (stream.onTerminated) {
+          stream.onTerminated(notification.params?.reason);
+        } else {
+          stream.onError?.(new Error(notification.params?.reason ?? 'MCP event stream terminated'));
+        }
       }
     });
 
@@ -172,28 +255,21 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
 
     async openEventStream(params, handlers, signal) {
       ensureNotificationHandlers();
-      let set = eventListenersByName.get(params.name);
-      if (!set) {
-        set = new Set();
-        eventListenersByName.set(params.name, set);
-      }
-      set.add(handlers.onEvent);
 
       const registeredRequestIds = new Set<string>();
-      const rawNextId = (client as unknown as { _requestMessageId?: unknown })._requestMessageId;
-      if (typeof rawNextId === 'number' || typeof rawNextId === 'string') {
-        const idKey = String(rawNextId);
-        registeredRequestIds.add(idKey);
-        eventListenersByRequestId.set(idKey, handlers.onEvent);
-      }
-
       const onListChanged = handlers.onListChanged;
-      if (onListChanged) {
-        listChangedListeners.add(onListChanged);
-      }
-
       const streamAbort = new AbortController();
       let closed = false;
+
+      const callbacks: RegisteredStreamCallbacks = {
+        onEvent: handlers.onEvent,
+        onHeartbeat: handlers.onHeartbeat,
+        onTruncated: handlers.onTruncated,
+        onTerminated: handlers.onTerminated,
+        onError: handlers.onError,
+        cleanup: () => cleanup(),
+      };
+
       const cleanup = () => {
         if (closed) return;
         closed = true;
@@ -201,13 +277,13 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         if (!streamAbort.signal.aborted) {
           streamAbort.abort();
         }
-        eventListenersByName.get(params.name)?.delete(handlers.onEvent);
+        eventListenersByName.get(params.name)?.delete(callbacks);
         if (eventListenersByName.get(params.name)?.size === 0) {
           eventListenersByName.delete(params.name);
         }
         for (const idKey of registeredRequestIds) {
-          if (eventListenersByRequestId.get(idKey) === handlers.onEvent) {
-            eventListenersByRequestId.delete(idKey);
+          if (streamListenersById.get(idKey) === callbacks) {
+            streamListenersById.delete(idKey);
           }
         }
         registeredRequestIds.clear();
@@ -216,21 +292,36 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         }
       };
 
+      let set = eventListenersByName.get(params.name);
+      if (!set) {
+        set = new Set();
+        eventListenersByName.set(params.name, set);
+      }
+      set.add(callbacks);
+
+      const rawNextId = (client as unknown as { _requestMessageId?: unknown })._requestMessageId;
+      if (typeof rawNextId === 'number' || typeof rawNextId === 'string') {
+        const idKey = String(rawNextId);
+        registeredRequestIds.add(idKey);
+        streamListenersById.set(idKey, callbacks);
+      }
+
+      if (onListChanged) {
+        listChangedListeners.add(onListChanged);
+      }
+
       signal.addEventListener('abort', cleanup, { once: true });
       if (signal.aborted) {
         cleanup();
         return { close: cleanup };
       }
 
-      // Do NOT await terminal `events/stream` RPC completion: a conforming long-lived
-      // push stream stays open until cancelled, while servers that send an immediate
-      // acknowledgement may also return a correlation `requestId` or `subscriptionId`.
       const registerCorrelationKey = (value: unknown) => {
         if (!closed && (typeof value === 'string' || typeof value === 'number')) {
           const key = String(value);
           if (key.length > 0) {
             registeredRequestIds.add(key);
-            eventListenersByRequestId.set(key, handlers.onEvent);
+            streamListenersById.set(key, callbacks);
           }
         }
       };
@@ -254,9 +345,29 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
           const meta = record?._meta as Record<string, unknown> | undefined;
           registerCorrelationKey(record?.requestId);
           registerCorrelationKey(record?.subscriptionId);
+          registerCorrelationKey(meta?.[MCP_SUBSCRIPTION_ID_META_KEY]);
           registerCorrelationKey(meta?.[MCP_RELATED_REQUEST_ID_META_KEY]);
           registerCorrelationKey(meta?.relatedRequestId);
           registerCorrelationKey(meta?.subscriptionId);
+
+          // In published Beta Events, resolving the `events/stream` RPC is the
+          // terminal signal that the stream has ended cleanly. Only keep the
+          // listener open when a legacy immediate-ack explicitly reports
+          // `{ status: 'streaming' }`.
+          if (record?.status === 'streaming') {
+            return;
+          }
+          if (!closed && !signal.aborted) {
+            if (record?.truncated === true) {
+              handlers.onTruncated?.(typeof record.cursor === 'string' ? record.cursor : null);
+            }
+            cleanup();
+            if (handlers.onTerminated) {
+              handlers.onTerminated('stream_completed');
+            } else {
+              handlers.onError?.(new Error('MCP event stream completed'));
+            }
+          }
         },
         (error) => {
           if (!closed && !signal.aborted) {
@@ -267,6 +378,41 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
       );
 
       return { close: cleanup };
+    },
+
+    async subscribeWebhook(params, signal) {
+      const raw = await client.request(
+        {
+          method: 'events/subscribe',
+          params: {
+            name: params.name,
+            ...(params.arguments ? { arguments: params.arguments } : {}),
+            delivery: {
+              type: 'webhook',
+              url: params.callbackUrl,
+              signingSecret: params.signingSecret,
+            },
+            ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
+          },
+        },
+        McpEventsSubscribeResultSchema as unknown as Parameters<Client['request']>[1],
+        signal ? { signal } : undefined,
+      );
+      return McpEventsSubscribeResultSchema.parse(raw);
+    },
+
+    async unsubscribeWebhook(params, signal) {
+      await client.request(
+        {
+          method: 'events/unsubscribe',
+          params: {
+            id: params.subscriptionId,
+            subscriptionId: params.subscriptionId,
+          },
+        },
+        McpEventsStreamAckSchema as unknown as Parameters<Client['request']>[1],
+        signal ? { signal } : undefined,
+      );
     },
 
     onListChanged(listener) {
@@ -726,6 +872,9 @@ export function createSep3415EventObserverManager(
                     cursor: cursor ?? lastCursor,
                   });
                 },
+                onTerminated: () => {
+                  endStream();
+                },
                 onError: () => {
                   endStream();
                 },
@@ -847,7 +996,9 @@ export function createSep3415EventObserverManager(
 
               const nextDelayMs = batchCheckpointSafe && result.hasMore
                 ? 0
-                : (spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS);
+                : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
+                    ? result.nextPollMs
+                    : (spec.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS));
               await abortableDelay(nextDelayMs, signal);
             } catch {
               if (signal.aborted) break;

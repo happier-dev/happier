@@ -43,7 +43,15 @@ export async function admitHeadlessAction(input: Readonly<{
         : undefined;
     const context = { surface, authority: principal.authority, externalActionCredential, actionsSettings: settings };
     const approval = resolveActionApprovalRouting({ actionId, spec, input: actionInput, context, settings });
-    if (approval.required) return { ok: false, errorCode: "approval_required" } as const;
+    if (approval.required) {
+        return {
+            ok: false,
+            errorCode: "approval_required",
+            context,
+            encryptionMode: encryption.mode,
+            approval,
+        } as const;
+    }
 
     return { ok: true, context, encryptionMode: encryption.mode } as const;
 }

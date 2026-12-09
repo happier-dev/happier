@@ -2,8 +2,15 @@ import { randomUUID } from "node:crypto";
 import { crc32, deflateRawSync } from "node:zlib";
 
 import type { FastifyReply, FastifyRequest } from "fastify";
+import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
 
+import { buildApprovalRequestArtifactHeaderV1 } from "@happier-dev/protocol/approvals/approvalArtifactHeaderV1";
+import { ApprovalRequestV1Schema } from "@happier-dev/protocol/approvals/approvalRequestV1";
+import {
+    ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    encodePlainArtifactStoredContent,
+} from "@happier-dev/protocol";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
 import {
     getActionSpec,
@@ -41,6 +48,7 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protoco
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { db } from "@/storage/db";
 
 import { admitHeadlessAction } from "../actions/headlessActionAdmission";
@@ -576,7 +584,55 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     }
 
     const admission = await admitHeadlessAction({ actionId, actionInput: parsedInput.data, principal, surface: "mcp" });
-    if (!admission.ok) return formatMcpToolError(admission.errorCode);
+    if (!admission.ok) {
+        if (admission.errorCode === "approval_required") {
+            if (admission.encryptionMode !== "plain") {
+                return formatMcpToolError("e2ee_machine_required", {
+                    message:
+                        "This action requires approval and end-to-end encrypted Machine execution and cannot be decrypted on the Home server.",
+                });
+            }
+            const nowMs = Date.now();
+            const approvalRequest = ApprovalRequestV1Schema.parse({
+                v: 1,
+                status: "open",
+                createdAtMs: nowMs,
+                updatedAtMs: nowMs,
+                createdBy: { surface: "mcp" },
+                requestedSurface: "mcp",
+                actionId,
+                actionArgs: parsedInput.data,
+                summary: spec.title || actionId,
+                requesterContext: {
+                    accountId: principal.accountId,
+                    authority: principal.authority,
+                    ...("tokenId" in principal ? { tokenId: principal.tokenId } : {}),
+                },
+            });
+            const header = buildApprovalRequestArtifactHeaderV1(approvalRequest);
+            const artifactId = randomUUID();
+            const created = await createArtifact({
+                actorUserId: principal.accountId,
+                artifactId,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent(approvalRequest)),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            });
+            if (!created.ok) {
+                return formatMcpToolError("approval_required", {
+                    error: created.error,
+                });
+            }
+            return formatMcpToolError("approval_required", {
+                details: {
+                    approvalRequestId: artifactId,
+                    artifactId,
+                    status: "open",
+                },
+            });
+        }
+        return formatMcpToolError(admission.errorCode);
+    }
 
     // Native Home handlers own their credential and content admission.
     if (placement === "account" && !homeAccountRead) {
@@ -861,6 +917,8 @@ export function registerRemoteMcpRoutes(
 
             if (message.method === "server/discover") {
                 return sendJsonRpcResult(reply, MCP_PROTOCOL_VERSION_2026_07_28, requestId, {
+                    resultType: "server/discover",
+                    supportedVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
                     protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
                     capabilities: REMOTE_MCP_CAPABILITIES,
                     serverInfo: REMOTE_MCP_SERVER_INFO,
@@ -873,8 +931,11 @@ export function registerRemoteMcpRoutes(
 
             if (message.method === "tools/list") {
                 const catalog = getStandaloneRemoteMcpCatalog();
+                const is2026 = fallbackVersion === MCP_PROTOCOL_VERSION_2026_07_28;
                 const prefixBuf = Buffer.from(
-                    `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"tools":`,
+                    is2026
+                        ? `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"resultType":"tools/list","tools":`
+                        : `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"tools":`,
                     "utf8",
                 );
                 if (clientAcceptsGzip(request)) {
@@ -935,7 +996,13 @@ export function registerRemoteMcpRoutes(
                         dispatch,
                         signal: lifetime.signal,
                     });
-                    return sendJsonRpcResult(reply, fallbackVersion, requestId, toolResult);
+                    const is2026 = fallbackVersion === MCP_PROTOCOL_VERSION_2026_07_28;
+                    return sendJsonRpcResult(
+                        reply,
+                        fallbackVersion,
+                        requestId,
+                        is2026 ? { resultType: "tools/call", ...toolResult } : toolResult,
+                    );
                 } finally {
                     lifetime.dispose();
                 }

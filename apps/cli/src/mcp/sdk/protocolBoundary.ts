@@ -7,6 +7,7 @@ import {
   MCP_PROTOCOL_VERSION_2026_07_28,
   McpServerDiscoverRequestSchema,
   negotiateMcpProtocolVersion,
+  SUPPORTED_MCP_PROTOCOL_VERSIONS,
   type McpProtocolVersion,
   type McpServerDiscoverResult,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -83,6 +84,8 @@ export function attachDualMcpProtocolBoundary(
     const info = options?.serverInfo ?? internal._serverInfo;
     const instructions = options?.instructions ?? internal._instructions;
     return {
+      resultType: 'server/discover',
+      supportedVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
       protocolVersion: MCP_PROTOCOL_VERSION_2026_07_28,
       capabilities: { ...rawCapabilities },
       serverInfo: {

@@ -5,6 +5,7 @@ import {
 } from '@/app/plugins/webhooks/claimStore';
 import { retireExpiredPluginWebhookCredentialsV1 } from '@/app/plugins/webhooks/credentialStore';
 import { purgeExpiredPluginWebhookDeliveriesV1 } from '@/app/plugins/webhooks/retention';
+import { sweepSep3415WebhookSubscriptionRenewalsV1 } from '@/app/plugins/webhooks/sep3415WebhookIngress';
 import type { RetentionRule, RetentionRuleResult } from '@/app/retention/runtime/retentionRuleRegistry';
 import { log } from '@/utils/logging/log';
 
@@ -65,6 +66,11 @@ export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] 
             const result = await purgeExpiredPluginWebhookDeliveriesV1({ batchSize });
             const changed = result.payloadsPurged + result.metadataDeleted + result.tombstonesDeleted;
             return { changed, full: changed >= batchSize };
+        }),
+        intrinsicRule('sep3415WebhookSubscriptionRenewal', async (batchSize, now) => {
+            const result = await sweepSep3415WebhookSubscriptionRenewalsV1({ batchSize, now });
+            const changed = result.renewed + result.warned;
+            return { changed, full: result.examined >= batchSize && changed > 0 };
         }),
         intrinsicRule('accountEncryptionTransitionExpiry', async () => {
             // One bounded chunk of the earliest expired transition per call; the sweep

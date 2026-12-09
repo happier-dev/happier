@@ -35,6 +35,7 @@ import {
   type Sep3415ObserverStatusEvent,
   type Sep3415SubscriptionSpec,
 } from './sep3415EventObserver';
+import { assembleAutomationRuntime } from '@/plugins/runtime/composition/automationAssembly';
 
 function createInMemoryCheckpointStore(): Sep3415CheckpointStore & {
   cursors: Map<string, string | null>;
@@ -1272,6 +1273,260 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(streamAttempts[1]!.cursor).toBe('cur-push-1');
     } finally {
       await manager.dispose();
+    }
+  });
+
+  it('MCP-R2: isolates Beta _meta["io.modelcontextprotocol/subscriptionId"] streams, handles clean stream termination without hang, and honors server nextPollMs', async () => {
+    // 1. Beta subscription correlation + clean stream termination (final RPC result)
+    let resolveStream0!: (result: Record<string, unknown>) => void;
+    const stream0Done = new Promise<Record<string, unknown>>((resolve) => { resolveStream0 = resolve; });
+    const streamRequestIds: Array<string | number> = [];
+
+    const server = new Server(
+      { name: 'beta-events-server', version: '1.0.0' },
+      { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: { listChanged: true } } } },
+    );
+    server.setRequestHandler(McpEventsListRequestSchema, async () => ({ events: [] }));
+    server.setRequestHandler(McpEventsStreamRequestSchema, async (_req, extra) => {
+      streamRequestIds.push(extra.requestId);
+      if (streamRequestIds.length === 1) {
+        return await stream0Done;
+      }
+      // Keep stream 1 open until aborted
+      return await new Promise<Record<string, unknown>>((_resolve, reject) => {
+        extra.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    });
+
+    let pollCount = 0;
+    server.setRequestHandler(McpEventsPollRequestSchema, async () => {
+      pollCount += 1;
+      return {
+        events: [],
+        cursor: `poll-cur-${pollCount}`,
+        hasMore: false,
+        nextPollMs: 25,
+      } as never;
+    });
+
+    const client = new Client({ name: 'happier-beta-test', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    try {
+      const transport = createMcpClientSep3415Transport(client);
+      const sub0Events: McpEventEnvelopeV1[] = [];
+      const sub1Events: McpEventEnvelopeV1[] = [];
+      let sub0Heartbeats = 0;
+      let sub0Terminated = 0;
+
+      const abort0 = new AbortController();
+      const abort1 = new AbortController();
+      const h0 = await transport.openEventStream!(
+        { name: 'issue.updated', arguments: { repo: 'alpha' } },
+        {
+          onEvent: (e) => { sub0Events.push(e); },
+          onHeartbeat: () => { sub0Heartbeats += 1; },
+          onError: () => { sub0Terminated += 1; },
+        },
+        abort0.signal,
+      );
+      const h1 = await transport.openEventStream!(
+        { name: 'issue.updated', arguments: { repo: 'beta' } },
+        {
+          onEvent: (e) => { sub1Events.push(e); },
+        },
+        abort1.signal,
+      );
+
+      await vi.waitFor(() => {
+        expect(streamRequestIds).toHaveLength(2);
+      });
+      const [reqId0] = streamRequestIds;
+
+      // Send a Beta-correlated event intended ONLY for subscription 0.
+      await server.notification({
+        method: 'notifications/events/event',
+        params: {
+          eventId: 'beta-evt-1',
+          name: 'issue.updated',
+          timestamp: '2026-12-09T10:00:00.000Z',
+          data: { repo: 'alpha' },
+          _meta: { 'io.modelcontextprotocol/subscriptionId': String(reqId0) },
+        },
+      });
+      // Send a Beta heartbeat notification for subscription 0.
+      await server.notification({
+        method: 'notifications/events/heartbeat',
+        params: {
+          _meta: { 'io.modelcontextprotocol/subscriptionId': String(reqId0) },
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(sub0Events).toHaveLength(1);
+      });
+      // Subscription 1 MUST NOT receive subscription 0's event!
+      expect(sub1Events).toHaveLength(0);
+      expect(sub0Heartbeats).toBe(1);
+
+      // Resolve stream 0 cleanly (Beta final result ends stream -> must fire terminal callback, zero hang).
+      resolveStream0({ cursor: 'final-cur-0', truncated: false });
+      await vi.waitFor(() => {
+        expect(sub0Terminated).toBe(1);
+      });
+
+      await h0.close();
+      await h1.close();
+
+      // 2. Poll transport preserves server's published `nextPollMs` and manager honors it.
+      const pollRes = await transport.pollEvents({ name: 'issue.updated' });
+      expect((pollRes as { nextPollMs?: number }).nextPollMs).toBe(25);
+
+      const checkpointStore = createInMemoryCheckpointStore();
+      const pollManager = createSep3415EventObserverManager({
+        resolveTransport: () => transport,
+        checkpointStore,
+        admitOccurrence: async () => ({ kind: 'admitted' }),
+      });
+      try {
+        const before = pollCount;
+        await pollManager.reconcileSubscriptions([
+          {
+            subscriptionId: 'trig-next-poll-ms',
+            serverId: 'beta-srv',
+            eventName: 'issue.updated',
+            mode: 'poll',
+            enabled: true,
+            // Long local fallback interval; server's `nextPollMs: 25` must take precedence!
+            pollIntervalMs: 60_000,
+          },
+        ]);
+        await vi.waitFor(() => {
+          expect(pollCount).toBeGreaterThanOrEqual(before + 2);
+        }, { timeout: 2_000 });
+      } finally {
+        await pollManager.dispose();
+      }
+    } finally {
+      await Promise.allSettled([client.close(), server.close()]);
+    }
+  });
+
+  it('MCP-C1/R4: wires SEP-3415 catalog discovery, lazy zero-idle observer lifecycle, and Beta events/subscribe into assembleAutomationRuntime', async () => {
+    const subscribeRequests: unknown[] = [];
+    const server = new Server(
+      { name: 'prod-wire-events-server', version: '1.0.0' },
+      { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: { listChanged: true } } } },
+    );
+    server.setRequestHandler(McpEventsListRequestSchema, async () => ({
+      events: [{ name: 'deploy.ready', description: 'Deployment ready', delivery: ['poll', 'webhook'] }],
+    }));
+    server.setRequestHandler(McpEventsPollRequestSchema, async () => ({
+      events: [{
+        eventId: 'prod-evt-1',
+        name: 'deploy.ready',
+        timestamp: '2026-12-09T10:15:00.000Z',
+        data: { env: 'prod' },
+        cursor: 'cur-prod-1',
+      }],
+      cursor: 'cur-prod-1',
+      hasMore: false,
+      nextPollMs: 10_000,
+    }));
+    server.setRequestHandler(
+      (await import('@happier-dev/protocol/mcp/protocol2026V1')).McpEventsSubscribeRequestSchema,
+      async (req) => {
+        subscribeRequests.push(req.params);
+        return { id: 'sub-beta-1', refreshBefore: '2026-12-09T12:00:00.000Z' };
+      },
+    );
+
+    const client = new Client({ name: 'happier-daemon-wire-test', version: '1.0.0' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+    const transport = createMcpClientSep3415Transport(client);
+    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    const abort = new AbortController();
+
+    const assembly = assembleAutomationRuntime({
+      credentials: null,
+      activationTargets: [],
+      activatedPluginIds: new Set(),
+      resolveCurrentMaterialization: () => null,
+      readPluginOccurrenceId: () => null,
+      readPluginSourceCustody: () => null,
+      resolveConsumerLifecycle: () => ({ isCurrent: () => true, retirementSignal: abort.signal }),
+      revalidateCallerMaterialization: async () => true,
+      revalidateCallerOccurrence: async () => true,
+      mcpEvents: {
+        resolveTransport: (serverId) => (serverId === 'linear-srv' ? transport : null),
+        admitOccurrence: async (occurrence) => {
+          admitted.push(occurrence);
+          return { kind: 'admitted' };
+        },
+      },
+    });
+
+    try {
+      // Zero idle connections or catalog entries before discovery/subscriptions.
+      expect(assembly.getMcpEventOpenConnectionCount()).toBe(0);
+      expect(assembly.readMcpEventCatalog()).toEqual([]);
+
+      // Discover catalog into the live daemon assembly.
+      const entries = await assembly.discoverMcpEventCatalog({
+        serverId: 'linear-srv',
+        serverTitle: 'Linear MCP',
+      });
+      expect(entries).toHaveLength(1);
+      expect(assembly.readMcpEventCatalog()).toHaveLength(1);
+      expect(assembly.getMcpEventOpenConnectionCount()).toBe(0);
+
+      // Reconcile one active poll subscription -> observes & admits canonical occurrence.
+      await assembly.reconcileMcpEventSubscriptions([
+        {
+          subscriptionId: 'trig-prod-wire-1',
+          serverId: 'linear-srv',
+          eventName: 'deploy.ready',
+          mode: 'poll',
+          enabled: true,
+        },
+      ]);
+      await vi.waitFor(() => {
+        expect(admitted).toHaveLength(1);
+      });
+      expect(admitted[0]!.eventId).toBe('prod-evt-1');
+      expect(admitted[0]!.payload.trust).toBe('untrustedExternalEvent');
+
+      // Disabling drops open connections back to 0.
+      await assembly.reconcileMcpEventSubscriptions([]);
+      expect(assembly.getMcpEventOpenConnectionCount()).toBe(0);
+
+      // Beta events/subscribe wire call through transport.
+      const subRes = await transport.subscribeWebhook!({
+        name: 'deploy.ready',
+        arguments: { env: 'prod' },
+        callbackUrl: 'https://home.example.test/v1/plugins/webhooks/opaque-1',
+        signingSecret: 'whsec_dGVzdA==',
+        ttlMs: 3_600_000,
+      });
+      expect(subRes.id).toBe('sub-beta-1');
+      expect(subscribeRequests).toEqual([
+        {
+          name: 'deploy.ready',
+          arguments: { env: 'prod' },
+          delivery: {
+            type: 'webhook',
+            url: 'https://home.example.test/v1/plugins/webhooks/opaque-1',
+            signingSecret: 'whsec_dGVzdA==',
+          },
+          ttlMs: 3_600_000,
+        },
+      ]);
+    } finally {
+      await assembly.disposeMcpEventObserver();
+      await Promise.allSettled([client.close(), server.close()]);
     }
   });
 });

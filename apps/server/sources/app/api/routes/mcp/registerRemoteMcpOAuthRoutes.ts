@@ -280,6 +280,90 @@ export function registerRemoteMcpOAuthRoutes(
                 return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
             }
 
+function escapeHtml(raw: string): string {
+    return raw
+        .replace(/&/gu, "&amp;")
+        .replace(/</gu, "&lt;")
+        .replace(/>/gu, "&gt;")
+        .replace(/"/gu, "&quot;")
+        .replace(/'/gu, "&#39;");
+}
+
+function prefersJsonResponse(request: FastifyRequest): boolean {
+    const accept = typeof request.headers.accept === "string" ? request.headers.accept.toLowerCase() : "";
+    if (!accept) return false;
+    const htmlIndex = accept.indexOf("text/html");
+    const jsonIndex = accept.indexOf("application/json");
+    if (jsonIndex === -1) return false;
+    if (htmlIndex === -1) return true;
+    return jsonIndex < htmlIndex;
+}
+
+function renderMcpOAuthConsentHtml(params: Readonly<{
+    clientId: string;
+    clientName: string;
+    redirectUri: string;
+    scope: string;
+    state?: string;
+    codeChallenge: string;
+    resource: string;
+    consentEndpoint: string;
+}>): string {
+    const hiddenField = (name: string, value: string | undefined) =>
+        value === undefined ? "" : `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Authorize ${escapeHtml(params.clientName)} — Happier</title>
+</head>
+<body>
+<main>
+  <h1>Authorize ${escapeHtml(params.clientName)}</h1>
+  <p>Client ID: <code>${escapeHtml(params.clientId)}</code></p>
+  <p>Requested scope: <code>${escapeHtml(params.scope)}</code></p>
+  <p>Resource: <code>${escapeHtml(params.resource)}</code></p>
+  <p>Redirect URI: <code>${escapeHtml(params.redirectUri)}</code></p>
+  <form method="post" action="${escapeHtml(params.consentEndpoint)}">
+    ${hiddenField("response_type", "code")}
+    ${hiddenField("client_id", params.clientId)}
+    ${hiddenField("redirect_uri", params.redirectUri)}
+    ${hiddenField("code_challenge", params.codeChallenge)}
+    ${hiddenField("code_challenge_method", "S256")}
+    ${hiddenField("scope", params.scope)}
+    ${hiddenField("resource", params.resource)}
+    ${hiddenField("state", params.state)}
+    <button type="submit" name="decision" value="approve">Approve</button>
+    <button type="submit" name="decision" value="deny">Deny</button>
+  </form>
+</main>
+</body>
+</html>`;
+}
+
+            if (!prefersJsonResponse(request)) {
+                const effectiveScope = query.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE;
+                const effectiveResource = resource ?? `${publicBaseUrl}/mcp`;
+                const html = renderMcpOAuthConsentHtml({
+                    clientId: query.client_id,
+                    clientName: cimd.clientName,
+                    redirectUri: query.redirect_uri,
+                    scope: effectiveScope,
+                    ...(query.state !== undefined ? { state: query.state } : {}),
+                    codeChallenge: query.code_challenge,
+                    resource: effectiveResource,
+                    consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
+                });
+                return reply
+                    .code(200)
+                    .header("cache-control", "no-store")
+                    .header("x-frame-options", "DENY")
+                    .header("content-security-policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'")
+                    .header("content-type", "text/html; charset=utf-8")
+                    .send(html);
+            }
+
             return reply
                 .code(200)
                 .header("cache-control", "no-store")
@@ -298,103 +382,144 @@ export function registerRemoteMcpOAuthRoutes(
         },
     );
 
-    app.post(
-        MCP_OAUTH_AUTHORIZE_PATH,
-        {
-            config: {
-                rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate"),
+    // Scoped plugin for POST /oauth/mcp/authorize so browser form submissions
+    // (`application/x-www-form-urlencoded`) and JSON API callers share one owner.
+    app.register(async (consentScope) => {
+        consentScope.addContentTypeParser(
+            "application/x-www-form-urlencoded",
+            { parseAs: "string" },
+            (_request, body, done) => {
+                try {
+                    const params = new URLSearchParams(body);
+                    const record: Record<string, string> = {};
+                    for (const [key, value] of params.entries()) {
+                        record[key] = value;
+                    }
+                    done(null, record);
+                } catch (error) {
+                    done(error instanceof Error ? error : new Error("Invalid form body"), undefined);
+                }
             },
-            preHandler: [app.authenticate, requireAccountSecurityMutation],
-        },
-        async (request, reply) => {
-            const parsedBody = AuthorizeConsentBodySchema.safeParse(request.body);
-            if (!parsedBody.success) {
-                return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization consent payload");
-            }
-            const body = parsedBody.data;
-            if (body.response_type !== undefined && body.response_type !== "code") {
-                return sendOAuthError(reply, 400, "unsupported_response_type", "Only response_type=code is supported");
-            }
-            if (body.code_challenge_method !== "S256") {
-                return sendOAuthError(reply, 400, "invalid_request", "PKCE code_challenge_method=S256 is required");
-            }
-            if (!PKCE_CODE_CHALLENGE_PATTERN.test(body.code_challenge)) {
-                return sendOAuthError(reply, 400, "invalid_request", "Invalid PKCE code_challenge");
-            }
+        );
 
-            const resource = normalizeOptionalResource(body.resource);
-            if (body.resource !== undefined && resource === null) {
-                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
-            }
+        consentScope.post(
+            MCP_OAUTH_AUTHORIZE_PATH,
+            {
+                config: {
+                    rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate"),
+                },
+                preHandler: [app.authenticate, requireAccountSecurityMutation],
+            },
+            async (request, reply) => {
+                const parsedBody = AuthorizeConsentBodySchema.safeParse(request.body);
+                if (!parsedBody.success) {
+                    return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization consent payload");
+                }
+                const body = parsedBody.data;
+                const isFormRedirect =
+                    (typeof request.headers["content-type"] === "string"
+                        && request.headers["content-type"].toLowerCase().includes("application/x-www-form-urlencoded"))
+                    || (typeof request.headers.accept === "string"
+                        && request.headers.accept.toLowerCase().includes("text/html")
+                        && !prefersJsonResponse(request));
+                if (body.response_type !== undefined && body.response_type !== "code") {
+                    return sendOAuthError(reply, 400, "unsupported_response_type", "Only response_type=code is supported");
+                }
+                if (body.code_challenge_method !== "S256") {
+                    return sendOAuthError(reply, 400, "invalid_request", "PKCE code_challenge_method=S256 is required");
+                }
+                if (!PKCE_CODE_CHALLENGE_PATTERN.test(body.code_challenge)) {
+                    return sendOAuthError(reply, 400, "invalid_request", "Invalid PKCE code_challenge");
+                }
 
-            const [cimd, publicBaseUrl] = await Promise.all([
-                fetchAndValidateMcpOAuthCimd(body.client_id, dependencies.fetchClientMetadata),
-                resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl),
-            ]);
-            if (!cimd.ok) {
-                return sendOAuthError(reply, 400, cimd.error, cimd.description);
-            }
-            if (!isRedirectUriRegistered(cimd.metadata, body.redirect_uri)) {
-                return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
-            }
-            if (body.resource !== undefined && !isResourceAllowedForHome(resource, publicBaseUrl)) {
-                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
-            }
+                const resource = normalizeOptionalResource(body.resource);
+                if (body.resource !== undefined && resource === null) {
+                    return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+                }
 
-            if (body.decision === "deny") {
+                const [cimd, publicBaseUrl] = await Promise.all([
+                    fetchAndValidateMcpOAuthCimd(body.client_id, dependencies.fetchClientMetadata),
+                    resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl),
+                ]);
+                if (!cimd.ok) {
+                    return sendOAuthError(reply, 400, cimd.error, cimd.description);
+                }
+                if (!isRedirectUriRegistered(cimd.metadata, body.redirect_uri)) {
+                    return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
+                }
+                if (body.resource !== undefined && !isResourceAllowedForHome(resource, publicBaseUrl)) {
+                    return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+                }
+
+                if (body.decision === "deny") {
+                    const redirectUrl = appendQueryParams(body.redirect_uri, {
+                        error: "access_denied",
+                        ...(body.state !== undefined ? { state: body.state } : {}),
+                    });
+                    if (isFormRedirect) {
+                        return reply
+                            .code(302)
+                            .header("cache-control", "no-store")
+                            .header("location", redirectUrl)
+                            .send();
+                    }
+                    return reply
+                        .code(200)
+                        .header("cache-control", "no-store")
+                        .send({
+                            ...(body.state !== undefined ? { state: body.state } : {}),
+                            redirectUrl,
+                        });
+                }
+
+                const nowMs = Date.now();
+                pruneExpiredCodes(pendingCodes, nowMs);
+
+                const code = randomBytes(32).toString("base64url");
+                const label: PrivateLabelStoredV1 = body.label ?? PrivateLabelStoredV1Schema.parse({
+                    content: { t: "plain", v: `MCP OAuth: ${cimd.clientName}`.slice(0, 120) },
+                    recipients: [],
+                });
+                pendingCodes.set(digestAuthCode(code), {
+                    accountId: request.userId,
+                    signedCredential: {
+                        tokenEpoch: request.authTokenEpoch,
+                        signInId: request.authSignInId,
+                        legacySignIn: request.authLegacySignIn,
+                    },
+                    clientId: body.client_id,
+                    clientName: cimd.clientName,
+                    redirectUri: body.redirect_uri,
+                    codeChallenge: body.code_challenge,
+                    scope: body.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE,
+                    resource,
+                    grant: body.grant ?? API_TOKEN_FULL_GRANT_V1,
+                    label,
+                    expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
+                });
+
                 const redirectUrl = appendQueryParams(body.redirect_uri, {
-                    error: "access_denied",
+                    code,
                     ...(body.state !== undefined ? { state: body.state } : {}),
                 });
+                if (isFormRedirect) {
+                    return reply
+                        .code(302)
+                        .header("cache-control", "no-store")
+                        .header("location", redirectUrl)
+                        .send();
+                }
                 return reply
                     .code(200)
                     .header("cache-control", "no-store")
                     .send({
+                        code,
                         ...(body.state !== undefined ? { state: body.state } : {}),
                         redirectUrl,
                     });
-            }
-
-            const nowMs = Date.now();
-            pruneExpiredCodes(pendingCodes, nowMs);
-
-            const code = randomBytes(32).toString("base64url");
-            const label: PrivateLabelStoredV1 = body.label ?? PrivateLabelStoredV1Schema.parse({
-                content: { t: "plain", v: `MCP OAuth: ${cimd.clientName}`.slice(0, 120) },
-                recipients: [],
-            });
-            pendingCodes.set(digestAuthCode(code), {
-                accountId: request.userId,
-                signedCredential: {
-                    tokenEpoch: request.authTokenEpoch,
-                    signInId: request.authSignInId,
-                    legacySignIn: request.authLegacySignIn,
-                },
-                clientId: body.client_id,
-                clientName: cimd.clientName,
-                redirectUri: body.redirect_uri,
-                codeChallenge: body.code_challenge,
-                scope: body.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE,
-                resource,
-                grant: body.grant ?? API_TOKEN_FULL_GRANT_V1,
-                label,
-                expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
-            });
-
-            const redirectUrl = appendQueryParams(body.redirect_uri, {
-                code,
-                ...(body.state !== undefined ? { state: body.state } : {}),
-            });
-            return reply
-                .code(200)
-                .header("cache-control", "no-store")
-                .send({
-                    code,
-                    ...(body.state !== undefined ? { state: body.state } : {}),
-                    redirectUrl,
-                });
-        },
-    );
+            },
+        );
+    });
 
     // Scoped plugin so `application/x-www-form-urlencoded` parsing applies strictly
     // to the OAuth 2.1 token endpoint without altering any other server route.
