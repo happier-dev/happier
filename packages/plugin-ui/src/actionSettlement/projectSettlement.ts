@@ -1,5 +1,5 @@
 import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
-import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
+import { readPluginActionFailureAuthorPayload, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, isPluginErrorData } from '@happier-dev/plugin-sdk/errors';
 import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
@@ -130,7 +130,10 @@ export function projectPluginActionRejectionV1<Result>(error: unknown, translate
 }
 
 /** Presents the original host settlement through the same owner as raw Action rejections. */
-export function projectPluginActionControlExecutionV1(execution: PluginUiActionControlExecution, translate: PluginTranslate): PluginActionExecution {
+export function projectPluginActionControlExecutionV1(
+  execution: PluginUiActionControlExecution | Extract<ActionExecuteResult, { ok: false }>,
+  translate: PluginTranslate,
+): PluginActionExecution {
   if (execution.ok) return { status: 'success', result: execution.result };
   const projected = projectPluginActionRejectionV1({ ...execution, code: execution.errorCode, message: execution.error }, translate);
   if (execution.requestId === undefined || (projected.status !== 'error' && projected.status !== 'outcomeUnknown')) return projected;
