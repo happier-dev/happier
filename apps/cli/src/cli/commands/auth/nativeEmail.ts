@@ -336,7 +336,7 @@ export async function authenticateExistingAccountWithLegacySecret(input: Readonl
     assertStillCaptured(captured);
     const issued = await postNative({
       path: '/v1/auth/challenge',
-      body: {},
+      body: input.expectedAccountId ? { expectedAccountId: input.expectedAccountId } : {},
       serverApiUrl: input.serverApiUrl,
       ...(input.signal ? { signal: input.signal } : {}),
     });

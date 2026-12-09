@@ -6,7 +6,7 @@ import { deriveEd25519KeyPair, verifyEd25519Signature } from '@happier-dev/proto
 import { AccountPqEnrollmentMutationRequestV1Schema, computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnrollmentV1,
     type AccountPqEnrollmentV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import {
     createMachineContentRootDirectAcknowledgementInputV1,
     MachineContentRootUpgradeOperationV1Schema,
@@ -121,16 +121,22 @@ it('acknowledges the retained 0.2 installation when authenticated Account curren
             expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();
             return { status: 200, data: { status: 'enrolled', enrollment } };
         });
+        let issuedForAccount: string | undefined;
         vi.spyOn(network, 'post').mockImplementation(async (url, body: unknown) => {
             if (!enrollment) throw new Error('Expected enrolled Account before Machine re-pair');
             const { binding } = enrollment;
-            if (url.endsWith('/auth/challenge')) return { status: 200, data: challenge };
+            if (url.endsWith('/auth/challenge')) {
+                issuedForAccount = KeyChallengeV2IssueRequestSchema.parse(body).expectedAccountId;
+                return { status: 200, data: challenge };
+            }
             if (url.endsWith('/v1/auth')) {
                 const proof = KeyChallengeV2AuthRequestSchema.parse(body);
+                // Home persists the issuance selector and demands an exact match on redemption.
+                if (proof.expectedAccountId !== issuedForAccount) return { status: 401, data: { error: 'Invalid signature' } };
                 expect(proof).toMatchObject({ expectedAccountId: accountId, requireExistingAccount: true, credentialKind: 'terminal' });
                 const signed = createKeyChallengeProofSigningInputV3({
                     proofSuite: 'ml-dsa-65', purpose: 'account', credentialKind: 'terminal', locator: accountKey.publicKey,
-                    challenge: { ...challenge, expectedAccountId: accountId, requireExistingAccount: true },
+                    challenge: { ...challenge, expectedAccountId: issuedForAccount, requireExistingAccount: true },
                 });
                 expect(await verifyAccountMlDsa65(signed, decodeBase64(proof.signature),
                     decodeBase64(binding.mlDsa65Pk, 'base64url'))).toBe(true);
