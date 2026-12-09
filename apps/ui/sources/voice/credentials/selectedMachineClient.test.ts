@@ -91,7 +91,8 @@ describe('selected Voice machine client', () => {
       .then(() => { outcome = 'resolved'; }, () => { outcome = 'retired'; });
     await entered.promise;
     expect(requests.length).toBe(1);
-    storage.setState({ profileScope: { serverId: account!.home.id, accountId: 'replacement-account' } });
+    // Retire through the canonical profile-scope producer; a raw store write only meets the passive fence.
+    storage.getState().activateProfileScope({ serverId: account!.home.id, accountId: 'replacement-account' });
     await pending;
     expect(outcome).toBe('retired');
   });

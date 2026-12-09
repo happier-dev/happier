@@ -52,6 +52,8 @@ installHomeGovernanceBoundaries(homes);
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { Modal } = await import('@/modal');
+// The present-user Ask carries a review; resolve its lazy card before per-case confirmation deadlines.
+await import('@/components/approvals/ActionConfirmationReview');
 const { AccountEmailPasswordSection } = await import('./AccountEmailPasswordSection');
 const { resetAccountSecurityProjectionStoreForTests } = await import('./accountSecurityProjectionStore');
 const enrollment = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');

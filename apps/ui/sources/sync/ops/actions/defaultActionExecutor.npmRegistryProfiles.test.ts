@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { DaemonNpmRegistryProfileMutationRequestV1Schema,
     DaemonNpmRegistryProfileMutationResponseV1Schema, DaemonNpmRegistryProfilesGetResponseV1Schema } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
@@ -28,10 +29,10 @@ describe('npm registry profiles through the registered Account Action host', () 
             serverIdentityId, accountId: 'registry-account', currentAccount: true });
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'registry-account' };
-        const machine = createMachineFixture({ id: 'registry-machine', active: true, activeAt: Date.now(), installationId: 'npm-installation' });
-        storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: 1, isDataReady: true,
-            machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] },
-            machineListStatusByServerId: { [serverId]: 'idle' } });
+        const machine = createHydratedPlainMachineFixture({ id: 'registry-machine', accountId: scope.accountId,
+            machine: { active: true, activeAt: Date.now() } });
+        storage.setState({ profileScope: scope, settingsScope: scope, settingsVersion: 1, isDataReady: true });
+        await publishMachineInventoryForTest(scope, [machine]);
         const target = { serverIdentityId, machineId: machine.id };
         const context = { surface: 'ui' as const, serverId, expectedAccountId: scope.accountId };
         const snapshot = { protocolVersion: 1 as const, revision: 8, profiles: [], pausedSources: [] };
