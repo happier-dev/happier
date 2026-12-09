@@ -612,8 +612,10 @@ describe('Machine Services exact demand cost', () => {
             expect(await preflight([15432])).toMatchObject({ kind: 'snapshot', services: [
                 { serviceId: 'instance/web' }, { serviceId: 'instance/worker' },
             ] });
-            expect(await preflight([5432])).toEqual({ kind: 'snapshot', services: [], coverage: 'managed_services' });
-            expect(await preflight([5433])).toEqual({ kind: 'snapshot', services: [], coverage: 'managed_services' });
+            // The test host can have unmanaged listeners on these ports. Neither
+            // port is published by a managed service in this fixture.
+            expect(await preflight([5432])).toMatchObject({ kind: 'snapshot', services: [], coverage: 'managed_services' });
+            expect(await preflight([5433])).toMatchObject({ kind: 'snapshot', services: [], coverage: 'managed_services' });
             expect(await preflight([])).toEqual({ kind: 'snapshot', services: [], coverage: 'managed_services' });
             expect(await preflight([], ['web'])).toMatchObject({ kind: 'snapshot', services: [
                 { serviceId: 'instance/web', name: 'web' },

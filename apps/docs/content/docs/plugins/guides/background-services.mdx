@@ -275,6 +275,7 @@ and resource identifier with the ones your adapter supports.
 
 ```ts
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedServiceNativeLifecycleV1 } from
   '@happier-dev/plugin-sdk/managed-services';
 
@@ -296,7 +297,7 @@ export const nativeServiceLifecycle: ManagedServiceNativeLifecycleV1 = {
       executable: { kind: 'systemTool', id: 'example-service' },
       args: ['status', instance.nativeResourceId],
     }, options);
-    if (result.exitCode !== 0) {
+    if (!isSuccessfulProcessResult(result)) {
       return { phase: 'unknown', readiness: 'not_reported', endpoint: null };
     }
     const state = new TextDecoder().decode(result.stdout).trim();
@@ -312,7 +313,7 @@ export const nativeServiceLifecycle: ManagedServiceNativeLifecycleV1 = {
       executable: { kind: 'systemTool', id: 'example-service' },
       args: ['start', instance.nativeResourceId],
     }, options);
-    if (result.exitCode !== 0) throw new Error('Native start failed');
+    if (!isSuccessfulProcessResult(result)) throw new Error('Native start failed');
     return nativeServiceLifecycle.inspect(instance, options, context);
   },
   async restart(instance, options, context) {
@@ -321,7 +322,7 @@ export const nativeServiceLifecycle: ManagedServiceNativeLifecycleV1 = {
       executable: { kind: 'systemTool', id: 'example-service' },
       args: ['restart', instance.nativeResourceId],
     }, options);
-    if (result.exitCode !== 0) throw new Error('Native restart failed');
+    if (!isSuccessfulProcessResult(result)) throw new Error('Native restart failed');
     return nativeServiceLifecycle.inspect(instance, options, context);
   },
   async stop(instance, options, context) {
@@ -330,7 +331,7 @@ export const nativeServiceLifecycle: ManagedServiceNativeLifecycleV1 = {
       executable: { kind: 'systemTool', id: 'example-service' },
       args: ['stop', instance.nativeResourceId],
     }, options);
-    if (result.exitCode !== 0) return { status: 'termination_incomplete' };
+    if (!isSuccessfulProcessResult(result)) return { status: 'termination_incomplete' };
     const observed = await nativeServiceLifecycle.inspect(instance, options, context);
     return { status: observed.phase === 'stopped' ? 'stopped' : 'termination_incomplete' };
   },

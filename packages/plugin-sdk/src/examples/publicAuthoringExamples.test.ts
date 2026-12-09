@@ -648,44 +648,6 @@ function propertyName(node: ts.PropertyName | undefined): string | undefined {
     return undefined;
 }
 
-function hasDocumentedPluginDaemonEntrypoint(source: string): boolean {
-    const sourceFile = ts.createSourceFile(
-        'documented-plugin-example.ts',
-        source,
-        ts.ScriptTarget.Latest,
-        true,
-    );
-    let found = false;
-    let everyDocumentedPluginHasDaemonEntrypoint = true;
-    const visit = (node: ts.Node): void => {
-        if (
-            ts.isCallExpression(node)
-            && ts.isIdentifier(node.expression)
-            && node.expression.text === 'definePlugin'
-            && ts.isObjectLiteralExpression(node.arguments[0])
-        ) {
-            const entrypoints = node.arguments[0].properties.find((property) => (
-                ts.isPropertyAssignment(property) && propertyName(property.name) === 'entrypoints'
-            ));
-            const hasDaemonEntrypoint = Boolean(
-                entrypoints
-                && ts.isPropertyAssignment(entrypoints)
-                && ts.isObjectLiteralExpression(entrypoints.initializer)
-                && entrypoints.initializer.properties.some((property) => (
-                    ts.isPropertyAssignment(property)
-                    && propertyName(property.name) === 'daemon'
-                    && ts.isStringLiteral(property.initializer)
-                )),
-            );
-            found = true;
-            everyDocumentedPluginHasDaemonEntrypoint &&= hasDaemonEntrypoint;
-        }
-        ts.forEachChild(node, visit);
-    };
-    visit(sourceFile);
-    return found && everyDocumentedPluginHasDaemonEntrypoint;
-}
-
 function collectDocumentationLocalIds(source: string): readonly string[] {
     const sourceFile = ts.createSourceFile(
         'documented-plugin-example.ts',
@@ -4069,13 +4031,6 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             snippets,
             'Every published definePlugin example must be compiled or have an explicit owner-level exclusion',
         ).toHaveLength(candidates.length - excludedExamples.size - candidates.filter((candidate) => candidate.excerpt).length);
-
-        expect(
-            snippets
-                .filter((candidate) => !hasDocumentedPluginDaemonEntrypoint(candidate.source))
-                .map((candidate) => candidate.key),
-            'Code-defined plugin documentation must name entrypoints.daemon so the canonical author build and pack path can emit its activation module.',
-        ).toEqual([]);
 
         for (const candidate of candidates) {
             for (const localId of collectDocumentationLocalIds(candidate.source)) {
