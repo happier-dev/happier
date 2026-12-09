@@ -399,6 +399,23 @@ async function projectMissingTeamCredentialReadinessSourcesInTx(
         sourceResolutionRequests.map((request, index) => [request.resourceId, resolvedSources[index]!]),
     );
 
+    type BrokerChoicesValue = NonNullable<ReturnType<typeof brokerPresentationByAccountId.get>>;
+    const brokerChoiceIndexesByAccountId = new Map<string, Readonly<{
+        targetsByMachineId: ReadonlyMap<string, BrokerChoicesValue['eligibleTargets'][number]>;
+        poolsByPoolId: ReadonlyMap<string, BrokerChoicesValue['eligiblePools'][number]>;
+    }>>();
+    const getBrokerChoiceIndexes = (custodianAccountId: string, choices: BrokerChoicesValue) => {
+        let indexed = brokerChoiceIndexesByAccountId.get(custodianAccountId);
+        if (!indexed) {
+            indexed = {
+                targetsByMachineId: new Map(choices.eligibleTargets.map(target => [target.machineId, target] as const)),
+                poolsByPoolId: new Map(choices.eligiblePools.map(pool => [pool.poolId, pool] as const)),
+            };
+            brokerChoiceIndexesByAccountId.set(custodianAccountId, indexed);
+        }
+        return indexed;
+    };
+
     for (const resource of missingForProjection) {
         const row = rowById.get(resource.id);
         if (!row) continue;
@@ -457,6 +474,7 @@ async function projectMissingTeamCredentialReadinessSourcesInTx(
             eligibleTargets: [],
             eligiblePools: [],
         };
+        const brokerIndexes = getBrokerChoiceIndexes(row.custodianAccountId, brokerChoices);
         const sourceResolution = sourceResolutionByResourceId.get(row.id) ?? null;
         const placementRead = readTeamCredentialBrokerPlacement(row);
         const placement = placementRead.ok ? placementRead.placement : null;
@@ -484,13 +502,13 @@ async function projectMissingTeamCredentialReadinessSourcesInTx(
             } else if (placementRead.placement === null) {
                 status = { readiness: { kind: "broker_unavailable" }, recoveryAction: "select_broker" };
             } else if (placementRead.placement.kind === "machine_pool") {
-                status = brokerChoices.eligiblePools.some(pool => pool.poolId === row.brokerPoolId)
+                status = row.brokerPoolId !== null && brokerIndexes.poolsByPoolId.has(row.brokerPoolId)
                     ? { readiness: { kind: "broker_unavailable", reason: "projection_unavailable" }, recoveryAction: "retry" }
                     : { readiness: { kind: "broker_unavailable" }, recoveryAction: "select_broker" };
             } else if (!row.brokerMachineId) {
                 status = { readiness: { kind: "broker_unavailable" }, recoveryAction: "select_broker" };
             } else {
-                const selected = brokerChoices.eligibleTargets.find(target => target.machineId === row.brokerMachineId);
+                const selected = brokerIndexes.targetsByMachineId.get(row.brokerMachineId);
                 if (!selected) {
                     status = { readiness: { kind: "broker_unavailable" }, recoveryAction: "select_broker" };
                 } else if (selected.availability === "update_required") {
@@ -507,10 +525,12 @@ async function projectMissingTeamCredentialReadinessSourcesInTx(
                 kind: "connected_service",
                 service: source.kind === "connected_account" ? source.target.account.service : source.target.service,
             };
-        const selectedTarget = brokerChoices.eligibleTargets.find(target => target.machineId === row.brokerMachineId) ?? null;
+        const selectedTarget = row.brokerMachineId === null
+            ? null
+            : brokerIndexes.targetsByMachineId.get(row.brokerMachineId) ?? null;
         const selectedPool = row.brokerPoolId === null
             ? null
-            : brokerChoices.eligiblePools.find(pool => pool.poolId === row.brokerPoolId) ?? null;
+            : brokerIndexes.poolsByPoolId.get(row.brokerPoolId) ?? null;
 
         projectedMissingById.set(resource.id, {
             ...resource,

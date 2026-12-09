@@ -667,14 +667,21 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
             indexedThroughRevision: true,
         },
     });
-    const allSourceRelations = await params.tx.pluginCollectionRelation.findMany({
-        where: {
-            accountId: params.accountId,
-            sourceRowDbId: { in: loaded.rows.map((row) => row.persisted.id) },
-            deletedAt: null,
-        },
-        select: { sourceRowDbId: true, sourceRevision: true },
-    });
+    const allSourceRelations: Array<{ sourceRowDbId: string; sourceRevision: number }> = [];
+    for (const chunk of portableQueryChunks({
+        values: [...new Set(loaded.rows.map((row) => row.persisted.id))],
+        bindingsPerValue: 1,
+        fixedBindings: 2,
+    })) {
+        allSourceRelations.push(...await params.tx.pluginCollectionRelation.findMany({
+            where: {
+                accountId: params.accountId,
+                sourceRowDbId: { in: [...chunk] },
+                deletedAt: null,
+            },
+            select: { sourceRowDbId: true, sourceRevision: true },
+        }));
+    }
     const relationsByRowId = new Map<string, number[]>();
     for (const relation of allSourceRelations) {
         const revisions = relationsByRowId.get(relation.sourceRowDbId) ?? [];
@@ -722,13 +729,26 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
     for (const group of groups) {
         const states = statesByGroup.get(group.key) ?? [];
         if (states.length === 0 || group.rows.length === 0) continue;
-        const entries = await params.tx.pluginCollectionIndexEntry.findMany({
-            where: {
-                indexStateId: { in: states.map((state) => state.id) },
-                rowId: { in: group.rows.map((row) => row.persisted.rowId) },
-            },
-            select: { indexStateId: true, rowId: true, rowRevision: true },
-        });
+        const stateIds = states.map((state) => state.id);
+        const groupRowIds = [...new Set(group.rows.map((row) => row.persisted.rowId))];
+        const entries: Array<{ indexStateId: string; rowId: string; rowRevision: number }> = [];
+        const stateBudget = Math.max(1, Math.min(stateIds.length, 400));
+        for (let stateOffset = 0; stateOffset < stateIds.length; stateOffset += stateBudget) {
+            const stateChunk = stateIds.slice(stateOffset, stateOffset + stateBudget);
+            for (const rowIdChunk of portableQueryChunks({
+                values: groupRowIds,
+                bindingsPerValue: 1,
+                fixedBindings: stateChunk.length + 1,
+            })) {
+                entries.push(...await params.tx.pluginCollectionIndexEntry.findMany({
+                    where: {
+                        indexStateId: { in: stateChunk },
+                        rowId: { in: [...rowIdChunk] },
+                    },
+                    select: { indexStateId: true, rowId: true, rowRevision: true },
+                }));
+            }
+        }
         if (entries.length !== states.length * group.rows.length) {
             return { status: "invalid_content" };
         }

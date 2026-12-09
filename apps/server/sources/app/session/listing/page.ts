@@ -7,6 +7,7 @@ import { decodeV2SessionListCursorV1, decodeV2SessionListCursorV2, encodeV2Sessi
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { buildSessionAccessWhere, resolveEffectiveSessionAccessWhere, type SessionCollectiveAccessSnapshot } from "@/app/session/access/sessionAccessWhere";
@@ -776,10 +777,13 @@ async function findV2SessionListRowsByEffectiveActivity(params: Readonly<{
     // The four publication/recency branches decide membership from this same
     // snapshot. Load private relations, envelopes and turns only for their
     // merged page, instead of repeating the full projection in every branch.
-    const rows = await reader.session.findMany({
-        where: { id: { in: candidates.map(row => row.id) } },
-        select: withSessionContentSelect(select),
-    }).then(decodeSessionStoredContent);
+    const rows: V2SessionListRowCompat[] = [];
+    for (const chunk of portableQueryChunks({ values: candidates.map(row => row.id), bindingsPerValue: 1, fixedBindings: 8 })) {
+        rows.push(...await reader.session.findMany({
+            where: { id: { in: [...chunk] } },
+            select: withSessionContentSelect(select),
+        }).then(decodeSessionStoredContent));
+    }
     const byId = new Map(rows.map(row => [row.id, row]));
     return candidates.map(candidate => {
         const row = byId.get(candidate.id);

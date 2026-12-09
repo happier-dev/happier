@@ -319,12 +319,24 @@ export async function readAdmittedDeploymentScopeInTx(tx: Tx,
         collectDeploymentOperands(operands, (kind, id) => { if (kind === 'artifact') requestedArtifactIds.add(id); });
         if (requestedArtifactIds.size > 0) {
             // Prune opens only demanded history documents, never the entire receipt inventory.
-            const receipts = await tx.deployment.findMany({ where: { environmentId: backup.environmentId,
-                targetLinkId: { in: receiptTargets.map(target => target.targetLinkId) },
-                contentArtifactId: { in: [...requestedArtifactIds] } },
-                select: { contentArtifactId: true } });
-            for (const receipt of receipts) {
-                if (receipt.contentArtifactId !== null) artifactIds.add(receipt.contentArtifactId);
+            const targetLinkIds = [...new Set(receiptTargets.map(target => target.targetLinkId))];
+            const artifactIdList = [...requestedArtifactIds];
+            const linkBudget = Math.max(1, Math.min(targetLinkIds.length, 400));
+            for (let offset = 0; offset < targetLinkIds.length; offset += linkBudget) {
+                const linkChunk = targetLinkIds.slice(offset, offset + linkBudget);
+                for (const artifactChunk of portableQueryChunks({
+                    values: artifactIdList,
+                    bindingsPerValue: 1,
+                    fixedBindings: 1 + linkChunk.length,
+                })) {
+                    const receipts = await tx.deployment.findMany({ where: { environmentId: backup.environmentId,
+                        targetLinkId: { in: linkChunk },
+                        contentArtifactId: { in: [...artifactChunk] } },
+                        select: { contentArtifactId: true } });
+                    for (const receipt of receipts) {
+                        if (receipt.contentArtifactId !== null) artifactIds.add(receipt.contentArtifactId);
+                    }
+                }
             }
         }
     }
@@ -503,8 +515,13 @@ export async function isDeploymentReadOperandInAdmittedScopeInTx(tx: Tx,
             : 'databaseTarget' in read && read.databaseTarget.kind === 'deployment_service' ? read.databaseTarget.deploymentId : undefined;
         if (owned.deployment.some(id => read.actionId === deploymentActionIds.DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1 || id !== deploymentId)) return false;
         if (readActionId === deploymentActionIds.DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1 && read.actionId === deploymentActionIds.DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1) {
-            return await tx.deploymentDomain.count({ where: { id: { in: owned.domain },
-                environmentId: read.environmentId, targetLinkId: read.targetLinkId, deletedAt: null } }) === new Set(owned.domain).size;
+            const uniqueDomainIds = [...new Set(owned.domain)];
+            let matchedDomains = 0;
+            for (const chunk of portableQueryChunks({ values: uniqueDomainIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                matchedDomains += await tx.deploymentDomain.count({ where: { id: { in: [...chunk] },
+                    environmentId: read.environmentId, targetLinkId: read.targetLinkId, deletedAt: null } });
+            }
+            return matchedDomains === uniqueDomainIds.length;
         }
     }
     if (scope.deploymentIds && owned.deployment.some(id => !scope.deploymentIds!.has(id))) return false;
@@ -512,17 +529,49 @@ export async function isDeploymentReadOperandInAdmittedScopeInTx(tx: Tx,
     const native = binding.deploymentNativeAdmission;
     const restoreCapture = native && 'kind' in native && native.kind === 'restore' && native.source.kind === 'repository'
         ? { id: native.deploymentId, environmentId: native.source.origin?.environmentId ?? native.environmentId } : undefined;
+    const uniqueOwnedDeployments = [...new Set(owned.deployment)];
+    const uniqueOwnedTargetLinks = [...new Set(owned.targetLink)];
+    const uniqueOwnedDomains = [...new Set(owned.domain)];
+    const deploymentOrClauses = binding.deploymentNativeAdmission && 'kind' in binding.deploymentNativeAdmission && binding.deploymentNativeAdmission.kind === 'promote'
+        ? [
+            { environmentId: binding.deploymentNativeAdmission.environmentId },
+            { environmentId: binding.deploymentNativeAdmission.sourceEnvironmentId, id: binding.deploymentNativeAdmission.sourceDeploymentId },
+        ]
+        : scope.receiptTargets
+            ? [...scope.receiptTargets, ...(restoreCapture ? [restoreCapture] : [])]
+            : undefined;
+    const deploymentExtraWhere = deploymentOrClauses ? { OR: deploymentOrClauses } : {};
+    const deploymentExtraBindings = deploymentOrClauses ? deploymentOrClauses.length * 2 + 2 : 2;
+    const countScopedIds = async (
+        ids: readonly string[],
+        extraBindings: number,
+        counter: (idChunk: readonly string[], envChunk: readonly string[]) => Promise<number>,
+    ): Promise<number> => {
+        if (ids.length === 0 || environmentIds.length === 0) return 0;
+        let total = 0;
+        const envBudget = Math.max(1, Math.min(environmentIds.length, 400));
+        for (let offset = 0; offset < environmentIds.length; offset += envBudget) {
+            const envChunk = environmentIds.slice(offset, offset + envBudget);
+            for (const idChunk of portableQueryChunks({
+                values: ids,
+                bindingsPerValue: 1,
+                fixedBindings: envChunk.length + extraBindings,
+            })) {
+                total += await counter(idChunk, envChunk);
+            }
+        }
+        return total;
+    };
     const [deployments, targetLinks, domains] = await Promise.all([
-        owned.deployment.length === 0 ? 0 : tx.deployment.count({ where: { id: { in: owned.deployment }, environmentId: { in: environmentIds },
-            ...(binding.deploymentNativeAdmission && 'kind' in binding.deploymentNativeAdmission && binding.deploymentNativeAdmission.kind === 'promote' ? { OR: [
-                { environmentId: binding.deploymentNativeAdmission.environmentId },
-                { environmentId: binding.deploymentNativeAdmission.sourceEnvironmentId, id: binding.deploymentNativeAdmission.sourceDeploymentId },
-            ] } : scope.receiptTargets ? { OR: [...scope.receiptTargets, ...(restoreCapture ? [restoreCapture] : [])] } : {}) } }),
-        owned.targetLink.length === 0 ? 0 : tx.deploymentTargetLink.count({ where: { id: { in: owned.targetLink }, environmentId: { in: environmentIds } } }),
-        owned.domain.length === 0 ? 0 : tx.deploymentDomain.count({ where: { id: { in: owned.domain }, environmentId: { in: environmentIds } } }),
+        countScopedIds(uniqueOwnedDeployments, deploymentExtraBindings, (idChunk, envChunk) =>
+            tx.deployment.count({ where: { id: { in: [...idChunk] }, environmentId: { in: [...envChunk] }, ...deploymentExtraWhere } })),
+        countScopedIds(uniqueOwnedTargetLinks, 2, (idChunk, envChunk) =>
+            tx.deploymentTargetLink.count({ where: { id: { in: [...idChunk] }, environmentId: { in: [...envChunk] } } })),
+        countScopedIds(uniqueOwnedDomains, 2, (idChunk, envChunk) =>
+            tx.deploymentDomain.count({ where: { id: { in: [...idChunk] }, environmentId: { in: [...envChunk] } } })),
     ]);
-    return deployments === new Set(owned.deployment).size && targetLinks === new Set(owned.targetLink).size
-        && domains === new Set(owned.domain).size;
+    return deployments === uniqueOwnedDeployments.length && targetLinks === uniqueOwnedTargetLinks.length
+        && domains === uniqueOwnedDomains.length;
 }
 
 /** The Project Source read transport, which the generic Account operation binder does not declare. */

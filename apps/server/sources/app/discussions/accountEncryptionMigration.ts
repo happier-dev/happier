@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
@@ -344,6 +345,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         }
     }
     const targetCustodyToConsume: Array<Readonly<{ path: string; reuseKey: string }>> = [];
+    const nonTaskEnvelopeDiscussionIds: string[] = [];
+    const replacementKeyEnvelopes: Prisma.DiscussionKeyEnvelopeCreateManyInput[] = [];
     for (const row of rows) {
         const item = items.get(row.id)!;
         await tx.discussion.update({ where: { id: row.id }, data: { encryptionMode: input.toMode,
@@ -372,17 +375,21 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             });
         }
         if (taskRowIdForDiscussion(row.id) === null) {
-            await tx.discussionKeyEnvelope.deleteMany({ where: { discussionId: row.id } });
-            for (const chunk of portableQueryChunks({ values: item.recipientKeyEnvelopes, bindingsPerValue: 6 })) {
-                await tx.discussionKeyEnvelope.createMany({
-                    data: chunk.map(envelope => ({
-                        discussionId: row.id,
-                        ...envelope,
-                        encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
-                    })),
+            nonTaskEnvelopeDiscussionIds.push(row.id);
+            for (const envelope of item.recipientKeyEnvelopes) {
+                replacementKeyEnvelopes.push({
+                    discussionId: row.id,
+                    ...envelope,
+                    encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
                 });
             }
         }
+    }
+    for (const ids of portableQueryChunks({ values: nonTaskEnvelopeDiscussionIds, bindingsPerValue: 1 })) {
+        await tx.discussionKeyEnvelope.deleteMany({ where: { discussionId: { in: [...ids] } } });
+    }
+    if (replacementKeyEnvelopes.length > 0) {
+        await tx.discussionKeyEnvelope.createMany({ data: replacementKeyEnvelopes });
     }
     await markDiscussionAudiencesChangedInTx(tx, audiences, true);
     if (targetCustodyToConsume.length > 0) {

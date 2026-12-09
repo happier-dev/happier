@@ -1,14 +1,22 @@
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-export function readStagedCollectionPreparationPluginIdsTx(input: Readonly<{
+export async function readStagedCollectionPreparationPluginIdsTx(input: Readonly<{
     tx: Tx;
     accountId: string;
     pluginIds: readonly string[];
-}>) {
-    return input.tx.pluginCollectionCandidatePreparationStage.groupBy({
-        by: ["pluginId"],
-        where: { accountId: input.accountId, pluginId: { in: [...input.pluginIds] } },
-    });
+}>): Promise<Array<{ pluginId: string }>> {
+    const uniquePluginIds = [...new Set(input.pluginIds)];
+    if (uniquePluginIds.length === 0) return [];
+    const results: Array<{ pluginId: string }> = [];
+    for (const chunk of portableQueryChunks({ values: uniquePluginIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await input.tx.pluginCollectionCandidatePreparationStage.groupBy({
+            by: ["pluginId"],
+            where: { accountId: input.accountId, pluginId: { in: [...chunk] } },
+        });
+        results.push(...rows);
+    }
+    return results;
 }
 
 /**
@@ -26,11 +34,23 @@ export async function retirePluginCollectionCandidatePreparationStagesTx(input: 
         ? [...new Set(input.sourceRowDbIds)]
         : undefined;
     if (sourceRowDbIds?.length === 0) return;
-    await input.tx.pluginCollectionCandidatePreparationStage.deleteMany({
-        where: {
-            accountId: input.accountId,
-            ...(input.pluginId ? { pluginId: input.pluginId } : {}),
-            ...(sourceRowDbIds ? { sourceRowDbId: { in: sourceRowDbIds } } : {}),
-        },
-    });
+    if (!sourceRowDbIds) {
+        await input.tx.pluginCollectionCandidatePreparationStage.deleteMany({
+            where: {
+                accountId: input.accountId,
+                ...(input.pluginId ? { pluginId: input.pluginId } : {}),
+            },
+        });
+        return;
+    }
+    const fixedBindings = input.pluginId ? 2 : 1;
+    for (const chunk of portableQueryChunks({ values: sourceRowDbIds, bindingsPerValue: 1, fixedBindings })) {
+        await input.tx.pluginCollectionCandidatePreparationStage.deleteMany({
+            where: {
+                accountId: input.accountId,
+                ...(input.pluginId ? { pluginId: input.pluginId } : {}),
+                sourceRowDbId: { in: [...chunk] },
+            },
+        });
+    }
 }

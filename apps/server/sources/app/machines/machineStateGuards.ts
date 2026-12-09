@@ -1,5 +1,6 @@
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readMachineIrohEndpointAuthorityV1, type MachineOperationProtocolCapabilityNameV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
@@ -48,10 +49,13 @@ export async function readMachineAvailabilityStates(params: Readonly<{
 }>): Promise<ReadonlyMap<string, MachineAvailabilityState>> {
     const uniqueIds = [...new Set(params.machineIds)];
     if (uniqueIds.length === 0) return new Map();
-    const machines = await db.machine.findMany({
-        where: { accountId: params.accountId, id: { in: uniqueIds } },
-        select: { id: true, revokedAt: true, replacedByMachineId: true },
-    });
+    const machines: Array<{ id: string; revokedAt: Date | null; replacedByMachineId: string | null }> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        machines.push(...await db.machine.findMany({
+            where: { accountId: params.accountId, id: { in: [...chunk] } },
+            select: { id: true, revokedAt: true, replacedByMachineId: true },
+        }));
+    }
     const byId = new Map(machines.map(machine => [machine.id, machine]));
     return new Map(uniqueIds.map(id => [id, classifyMachineAvailabilityState(byId.get(id) ?? null)]));
 }

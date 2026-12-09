@@ -165,9 +165,12 @@ export function sessionAccessGrantMutationCursorLockOptions(input: Readonly<{
                 ...(session?.grants.flatMap(grant => grant.teamId ? [grant.teamId] : grant.teamGroup ? [grant.teamGroup.teamId] : []) ?? []),
                 ...input.subjects.flatMap(subject => subject.kind === "account" ? [] : [subject.teamId]),
             ])];
-            const memberships = teamIds.length === 0 ? [] : await tx.teamMembership.findMany({
-                where: { teamId: { in: teamIds } }, select: { accountId: true },
-            });
+            const memberships: Array<{ accountId: string }> = [];
+            for (const chunk of portableQueryChunks({ values: teamIds, bindingsPerValue: 1 })) {
+                memberships.push(...await tx.teamMembership.findMany({
+                    where: { teamId: { in: [...chunk] } }, select: { accountId: true },
+                }));
+            }
             return [input.actorAccountId, ...memberships.map(member => member.accountId),
                 ...input.subjects.flatMap(subject => subject.kind === "account" ? [subject.accountId] : [])];
         },

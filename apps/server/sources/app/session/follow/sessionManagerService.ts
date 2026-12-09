@@ -292,12 +292,47 @@ export async function applySessionArchiveTransitionToManagerInTx(tx: Tx, input: 
             }).then(decodeSessionStoredContent);
             for (const row of rows) sessionsById.set(row.id, row);
         }
+        const groupedUpdates = new Map<string, {
+            data: ReturnType<typeof seedCurrentState>;
+            edges: Array<{ sourceSessionId: string; destinationSessionId: string; attachedAt: Date }>;
+        }>();
         for (const edge of sessionEdges) {
             const child = sessionsById.get(edge.sourceSessionId);
             const lead = sessionsById.get(edge.destinationSessionId);
             if (!child || !lead || child.archivedAt !== null || lead.archivedAt !== null) continue;
-            await tx.sessionFollowEdge.updateMany({ where: { relation: 'manager', sourceSessionId: edge.sourceSessionId,
-                destinationSessionId: edge.destinationSessionId, attachedAt: edge.attachedAt }, data: seedCurrentState(child) });
+            const data = seedCurrentState(child);
+            const key = JSON.stringify([
+                data.deliveredTranscriptSeq,
+                data.deliveredReadyEventSeq,
+                data.deliveredAgentStateVersion,
+                data.deliveredTurnId,
+                data.deliveredTurnStatus,
+            ]);
+            const group = groupedUpdates.get(key);
+            if (group) group.edges.push(edge);
+            else groupedUpdates.set(key, { data, edges: [edge] });
+        }
+        for (const { data, edges: groupEdges } of groupedUpdates.values()) {
+            for (const chunk of portableQueryChunks({ values: groupEdges, bindingsPerValue: 3, fixedBindings: 6 })) {
+                await tx.sessionFollowEdge.updateMany({
+                    where: chunk.length === 1
+                        ? {
+                            relation: 'manager',
+                            sourceSessionId: chunk[0]!.sourceSessionId,
+                            destinationSessionId: chunk[0]!.destinationSessionId,
+                            attachedAt: chunk[0]!.attachedAt,
+                        }
+                        : {
+                            relation: 'manager',
+                            OR: chunk.map(edge => ({
+                                sourceSessionId: edge.sourceSessionId,
+                                destinationSessionId: edge.destinationSessionId,
+                                attachedAt: edge.attachedAt,
+                            })),
+                        },
+                    data,
+                });
+            }
         }
     }
     await invalidateSessionRelationProjectionsInTx(tx, sessionEdges.flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]));

@@ -20,6 +20,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { orderAsDeclared, recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -1264,7 +1265,16 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     ? await readSessionFinishedTurnsInTx(tx,
                         finishedTurnRows && finishedTurnRows.length === ownerIds.length
                             ? finishedTurnRows
-                            : await tx.session.findMany({ where: { id: { in: ownerIds } }, select: SESSION_FINISHED_TURN_SELECT }),
+                            : await (async () => {
+                                const fetched: Array<Prisma.SessionGetPayload<{ select: typeof SESSION_FINISHED_TURN_SELECT }>> = [];
+                                for (const chunk of portableQueryChunks({ values: ownerIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                                    fetched.push(...await tx.session.findMany({
+                                        where: { id: { in: [...chunk] } },
+                                        select: SESSION_FINISHED_TURN_SELECT,
+                                    }));
+                                }
+                                return fetched;
+                            })(),
                         Date.now(), { recoverFromSnapshot: true })
                     : undefined;
                 const launchFactIds = input.runtimeSnapshot ? [] : ownerIds;

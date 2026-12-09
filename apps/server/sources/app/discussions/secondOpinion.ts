@@ -19,6 +19,7 @@ import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect,
     validateResourceGrantAccountPrincipalsInTx, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { discussionContextStorageAdapter, discussionGrantStorageAdapter, isDiscussionAccountCredentialAdmittedInTx } from './access';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 
@@ -166,16 +167,18 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         targetSessionsById.set(sourceSessionId, sourceSessionRow);
     }
     if (unloadedTargetIds.length > 0) {
-        const rows = await tx.session.findMany({
-            where: { id: { in: unloadedTargetIds }, archivedAt: null },
-            select: withSessionContentSelect({
-                id: true,
-                ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-                publicShare: { select: { expiresAt: true } },
-                account: { select: { status: true } },
-            }),
-        }).then(decodeSessionStoredContent);
-        for (const row of rows) targetSessionsById.set(row.id, row);
+        for (const chunk of portableQueryChunks({ values: unloadedTargetIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const rows = await tx.session.findMany({
+                where: { id: { in: [...chunk] }, archivedAt: null },
+                select: withSessionContentSelect({
+                    id: true,
+                    ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+                    publicShare: { select: { expiresAt: true } },
+                    account: { select: { status: true } },
+                }),
+            }).then(decodeSessionStoredContent);
+            for (const row of rows) targetSessionsById.set(row.id, row);
+        }
     }
     if (request.publisherSessionId !== undefined && !targetSessionsById.has(request.publisherSessionId)) {
         return discussionFailure('discussion_subject_ineligible');

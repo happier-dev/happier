@@ -1304,6 +1304,7 @@ export async function setHomeRoleInTx(tx: Tx, input: Readonly<{
     const target = admission.target;
     if (!target) return { status: "rejected", code: "home_account_not_found" };
 
+    let updatedRow: HomeAccountRow | null = null;
     if (target.homeRole !== input.homeRole) {
         if (input.homeRole !== "member" && !isActiveHomeAccountStatus(target.status)) {
             return { status: "rejected", code: "home_account_inactive" };
@@ -1316,9 +1317,10 @@ export async function setHomeRoleInTx(tx: Tx, input: Readonly<{
         if (ownership.status === "target_not_found") {
             return { status: "rejected", code: "home_account_not_found" };
         }
-        await tx.account.update({
+        updatedRow = await tx.account.update({
             where: { id: target.accountId },
             data: { homeRole: input.homeRole },
+            select: HOME_ACCOUNT_ROW_SELECT,
         });
         await recordHomeAdministrationEventInTx(tx, {
             actor: { kind: "account", accountId: input.actorAccountId },
@@ -1329,7 +1331,7 @@ export async function setHomeRoleInTx(tx: Tx, input: Readonly<{
         await publishHomeGovernanceChangedInTx(tx, { facet: "roster", excludeAccountIds: [target.accountId] });
     }
 
-    const row = await tx.account.findUniqueOrThrow({
+    const row = updatedRow ?? await tx.account.findUniqueOrThrow({
         where: { id: target.accountId },
         select: HOME_ACCOUNT_ROW_SELECT,
     });

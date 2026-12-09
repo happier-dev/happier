@@ -8,6 +8,7 @@ import { resolveResourceGrantMatchedContributionsFromFacts, projectResourceGrant
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { Prisma } from "@prisma/client";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
@@ -112,8 +113,15 @@ export async function readSessionAccessProjectionContextInTx(
     accountIds: readonly string[],
 ): Promise<SessionAccessProjectionContext> {
     if (accountIds.length === 0 || !isSessionCollaborationEnabled()) return {};
-    const membership = await reader.teamMembership.findFirst({ where: { accountId: { in: [...accountIds] } }, select: { id: true } });
-    return membership ? {} : { withoutTeamMemberships: true };
+    const uniqueAccountIds = [...new Set(accountIds)];
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const membership = await reader.teamMembership.findFirst({
+            where: { accountId: { in: [...chunk] } },
+            select: { id: true },
+        });
+        if (membership) return {};
+    }
+    return { withoutTeamMemberships: true };
 }
 
 export function buildSessionAccessProjectionSelectForAccounts(accountIds: readonly string[], context: SessionAccessProjectionContext = {}) {

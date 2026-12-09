@@ -1,8 +1,12 @@
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { SessionMessagePageActivityV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { PENDING_DELIVERY_BLOCKED_REASONS } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { doesPendingDeliveryOwnTranscriptV1, isPendingDeliveryProviderEffectPossibleV1, normalizePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { parseStoredSessionLatestTurnStatus } from '@/app/session/listing/rows';
+
+const PENDING_DELIVERY_BLOCKED_NO_EFFECT_REASONS = PENDING_DELIVERY_BLOCKED_REASONS.filter(reason =>
+    !isPendingDeliveryProviderEffectPossibleV1({ status: 'blocked', reason }));
 
 /** Activity and page-local crossover witnesses belong to the caller's transcript snapshot. */
 export async function readSessionMessagePageActivity(tx: Tx, input: Readonly<{
@@ -27,17 +31,25 @@ export async function readSessionMessagePageActivity(tx: Tx, input: Readonly<{
                 targetExecutionRunId: null,
                 status: 'queued',
                 deliveryState: 'blocked',
-                deliveryBlockedReason: { in: PENDING_DELIVERY_BLOCKED_REASONS.filter(reason =>
-                    !isPendingDeliveryProviderEffectPossibleV1({ status: 'blocked', reason })) },
+                deliveryBlockedReason: { in: PENDING_DELIVERY_BLOCKED_NO_EFFECT_REASONS },
             } } } },
         },
     }) : null;
-    const localIds = input.messages.flatMap(message => message.localId ? [message.localId] : []);
+    const uniqueLocalIds = [...new Set(input.messages.flatMap(message => message.localId ? [message.localId] : []))];
     // The page is the demand boundary: never read the queue inventory or its content.
-    const twins = localIds.length === 0 ? [] : await tx.sessionPendingMessage.findMany({
-        where: { sessionId: input.sessionId, targetExecutionRunId: null, localId: { in: localIds } },
-        select: { localId: true, status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
-    });
+    const twins: Array<{
+        localId: string;
+        status: string;
+        deliveryState: string | null;
+        deliveryBlockedReason: string | null;
+        discardedReason: string | null;
+    }> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueLocalIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        twins.push(...await tx.sessionPendingMessage.findMany({
+            where: { sessionId: input.sessionId, targetExecutionRunId: null, localId: { in: [...chunk] } },
+            select: { localId: true, status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true },
+        }));
+    }
     return {
         activity: session ? {
             pendingCount: session.pendingCount,

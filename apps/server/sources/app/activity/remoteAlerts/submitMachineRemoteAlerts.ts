@@ -8,7 +8,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db, getDbProviderFromEnv } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
 import { sendAccountExpoPushMessages, type AccountPushDelivery } from '../accountPushTransport';
@@ -27,10 +27,24 @@ export async function reconcileMachineRecoveryNoticeRequestsInTx(params: Readonl
     const previous = AccountRemoteAlertPolicyBindingV1Schema.safeParse(params.previousPolicy);
     const previousIds = previous.success ? previous.data.policy.machineOffline.machineIds : [];
     const previousIdSet = new Set(previousIds);
-    await params.tx.simpleCache.deleteMany({ where: { key: {
-        startsWith: recoveryRequestPrefix(params.accountId),
-        notIn: machineIds.map(machineId => recoveryRequestKey(params.accountId, machineId)),
-    } } });
+    const prefix = recoveryRequestPrefix(params.accountId);
+    const keepKeys = [...new Set(machineIds)].map(machineId => recoveryRequestKey(params.accountId, machineId));
+    if (keepKeys.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 })) {
+        await params.tx.simpleCache.deleteMany({ where: { key: {
+            startsWith: prefix,
+            notIn: keepKeys,
+        } } });
+    } else {
+        const keepKeySet = new Set(keepKeys);
+        const existingKeys = await params.tx.simpleCache.findMany({
+            where: { key: { startsWith: prefix } },
+            select: { key: true },
+        });
+        const staleKeys = existingKeys.filter(row => !keepKeySet.has(row.key)).map(row => row.key);
+        for (const chunk of portableQueryChunks({ values: staleKeys, bindingsPerValue: 1 })) {
+            await params.tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
+        }
+    }
     const addedIds = machineIds.filter(machineId => !previousIdSet.has(machineId));
     if (addedIds.length === 0) return;
     const offlineIds: string[] = [];

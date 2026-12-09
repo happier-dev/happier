@@ -1003,15 +1003,30 @@ async function validateRetainedHostRelationsInTx(input: Readonly<{
         targetRowId: edge.targetRowId,
     }] : []);
     if (hostEdges.length === 0) return;
-    const retained = await input.tx.pluginCollectionRelation.findMany({
-        where: {
-            accountId: input.accountId,
-            sourceRowDbId: { in: [...new Set(hostEdges.map(edge => edge.sourceRowDbId))] },
-            targetKind: { in: [...new Set(hostEdges.map(edge => edge.targetKind))] },
-            deletedAt: null,
-        },
-        select: { sourceRowDbId: true, sourceRevision: true, relationId: true, targetKind: true, targetRowId: true },
-    });
+    const uniqueSourceRowDbIds = [...new Set(hostEdges.map(edge => edge.sourceRowDbId))];
+    const uniqueTargetKinds = [...new Set(hostEdges.map(edge => edge.targetKind))];
+    const retained: Array<{
+        sourceRowDbId: string;
+        sourceRevision: number;
+        relationId: string;
+        targetKind: string;
+        targetRowId: string | null;
+    }> = [];
+    for (const chunk of portableQueryChunks({
+        values: uniqueSourceRowDbIds,
+        bindingsPerValue: 1,
+        fixedBindings: 2 + uniqueTargetKinds.length,
+    })) {
+        retained.push(...await input.tx.pluginCollectionRelation.findMany({
+            where: {
+                accountId: input.accountId,
+                sourceRowDbId: { in: [...chunk] },
+                targetKind: { in: uniqueTargetKinds },
+                deletedAt: null,
+            },
+            select: { sourceRowDbId: true, sourceRevision: true, relationId: true, targetKind: true, targetRowId: true },
+        }));
+    }
     const identity = (edge: typeof retained[number]) => JSON.stringify([
         edge.sourceRowDbId, edge.sourceRevision, edge.relationId, edge.targetKind, edge.targetRowId,
     ]);
