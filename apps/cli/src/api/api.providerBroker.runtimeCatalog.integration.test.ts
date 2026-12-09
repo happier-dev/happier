@@ -7,6 +7,7 @@ import {
   PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1,
   sealPrivateLabelV1,
 } from '@happier-dev/protocol';
+import { PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams';
 
 import { ApiClient } from './api';
@@ -102,7 +103,7 @@ describe('ApiClient Team credential Provider broker methods', () => {
     await expect(api.openTeamCredentialProviderBroker(request)).resolves.toEqual(response);
   });
 
-  it('admits each Provider request through the canonical typed endpoint', async () => {
+  it.each([200, 400] as const)('preserves the typed Home admission result on HTTP %i', async status => {
     const request = {
       v: 1 as const,
       authority: {
@@ -134,13 +135,35 @@ describe('ApiClient Team credential Provider broker methods', () => {
       requestId: 'request-1',
       requestFacts: { generation: false, routeKind: 'openai_responses' as const, modelId: 'gpt-5', reasoningEffort: null },
     };
-    const response = { ok: false as const, reasonCode: 'resource_changed' as const };
-    app.post(PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, async (incoming) => {
-      expect(incoming.body).toEqual(request);
+    const {
+      application: _application,
+      sourceRevision: _sourceRevision,
+      brokerPlacementFingerprint: _brokerPlacementFingerprint,
+      initiatorTokenEpoch: _initiatorTokenEpoch,
+      ...common
+    } = request.authority.payload;
+    const sent = status === 200 ? request : {
+      v: 4 as const,
+      authority: {
+        payload: {
+          ...common,
+          v: 4 as const,
+          aud: PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
+          sealedAdmission: 'YQ==',
+          consumer: { kind: 'quota_read' as const, sessionId: 'session-1' },
+        },
+        signature: request.authority.signature,
+      },
+    };
+    const response = { ok: false, reasonCode: status === 200 ? 'resource_changed' : 'invalid_request' };
+    app.post(PROVIDER_BROKER_REQUEST_ADMISSION_HTTP_PATH_V1, async (incoming, reply) => {
+      expect(incoming.body).toEqual(sent);
       expect(incoming.headers.authorization).toBe('Bearer account-token');
-      return response;
+      return reply.code(status).send(response);
     });
 
-    await expect(api.admitTeamCredentialProviderBrokerRequest(request)).resolves.toEqual(response);
+    const result = sent.v === 4 ? api.admitTeamCredentialProviderBrokerRequest(sent)
+      : api.admitTeamCredentialProviderBrokerRequest(sent);
+    await expect(result).resolves.toEqual(response);
   });
 });

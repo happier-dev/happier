@@ -1471,6 +1471,8 @@ export class ApiClient {
       requestSchema.parse(request),
       {
         headers: { Authorization: `Bearer ${this.credential.token}`, 'Content-Type': 'application/json' },
+        // Home returns its typed invalid_request result with HTTP 400.
+        validateStatus: status => (status >= 200 && status < 300) || status === 400,
         // The native Provider request owns this admission's lifetime. An
         // independent HTTP cutoff can abandon a Home transaction that still
         // commits usage, and must not pre-empt the containing request.
