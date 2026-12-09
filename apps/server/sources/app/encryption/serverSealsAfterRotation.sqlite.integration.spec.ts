@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { AccountNoticeArtifactBodyV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
@@ -6,9 +7,10 @@ import { decodeBase64, encodeBase64 } from "@happier-dev/protocol/crypto/base64"
 import { openBoxBundle } from "@happier-dev/protocol/crypto/boxBundle";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { openXWingBoxV1 } from "@happier-dev/protocol/crypto/xWingBoxV1";
-import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { PluginWebhookDeliveryContentV1Schema } from "@happier-dev/protocol/plugins/webhooks/deliveryV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
+import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from "@happier-dev/protocol/workflows/workflowRunDataKeyV1";
 import { projectVerifiedOtherResourceRecipientV1, resolveVerifiedResourceRecipientV1,
     sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
@@ -27,7 +29,7 @@ import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientCensus
     validateResourceAccountEncryptionMigrationKeysInTx, validateResourceRecipientKeyEnvelopes } from "@/app/teams/resourceGrantAccess";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
-import { ResourceRecipientCensusRowV1Schema } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
+import { ResourceCurrentAccountRecipientV1Schema, ResourceRecipientCensusRowV1Schema } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
 import { writeAccountNotice } from "@/app/activity/writeAccountNotice";
 import { createPluginWebhookStoredEnvelopeV1 } from "@/app/plugins/webhooks/storedEnvelope";
 import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -49,6 +51,41 @@ describe("Home-written seals after Account recovery key rotation", () => {
         } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it("projects the independent signing pin only for the exact current Machine installation", async () => {
+        const seed = 63;
+        const { accountId } = await createRotatedE2eeAccount({ seed });
+        const accountBinding = await inReadSnapshot(tx => readCurrentAccountPqBindingInTx(tx, accountId));
+        if (!accountBinding) throw new Error("Expected an enrolled Account");
+        const { homeId, mlDsa65Pk } = accountBinding.binding;
+        const scope = { accountId, machineId: randomUUID(), installationId: randomUUID() };
+        const installationPublicKey = tweetnacl.sign.keyPair().publicKey;
+        const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
+        const installationXWingPublicKey = installationRecipient.publicKey;
+        installationRecipient.secretKey.fill(0);
+        const installationEd25519Pk = encodeBase64(installationPublicKey, "base64url");
+        const installationXWingPk = encodeBase64(installationXWingPublicKey, "base64url");
+        const binding = await signMachineInstallationBindingV1({
+            payload: { v: 1, homeId, ...scope, installationEd25519Pk, installationXWingPk },
+            recoverySecret: new Uint8Array(32).fill(seed + 12), accountMlDsa65Pk: mlDsa65Pk, randomBytes,
+        });
+        if (!binding) throw new Error("Expected a signed installation binding");
+        await db.machine.create({ data: { id: scope.machineId, accountId, installationId: scope.installationId,
+            metadata: "", installationPublicKey, installationXWingPublicKey, installationBinding: binding } });
+        const read = (installation?: typeof scope) => inReadSnapshot(async tx =>
+            (await readCurrentAccountResourceRecipientsInTx(tx, [accountId], installation)).get(accountId));
+        const current = await read(scope);
+        if (!current) throw new Error("Expected the Account recipient");
+        const { recipient: _recipient, ...record } = current;
+        expect(ResourceCurrentAccountRecipientV1Schema.parse(record).installation).toEqual(binding);
+        expect(current.recipientEd25519Pk).not.toBe(installationEd25519Pk);
+        expect((await read())?.installation).toBeUndefined();
+        expect((await read({ ...scope, installationId: randomUUID() }))?.installation).toBeUndefined();
+        expect((await read({ ...scope, accountId: randomUUID() }))?.installation).toBeUndefined();
+
+        await db.machine.update({ where: { id: scope.machineId }, data: { installationPublicKey: tweetnacl.sign.keyPair().publicKey } });
+        expect((await read(scope))?.installation).toBeUndefined();
+    });
 
     it("publishes the signed recipient for the admitted audience and admits only its current envelope", async () => {
         const { accountId, currentRecipient, retiredContent } = await createRotatedE2eeAccount({ seed: 39 });

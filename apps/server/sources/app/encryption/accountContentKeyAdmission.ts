@@ -29,6 +29,11 @@ import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/te
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineInstallationRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { Tx } from "@/storage/inTx";
@@ -278,9 +283,13 @@ export type CurrentAccountResourceRecipient = Readonly<ResourceCurrentAccountRec
     recipient: VerifiedOtherResourceRecipientV1;
 }>;
 
-/** Account IDs come from a qualified resource audience or the authenticated self/custodian. */
+/**
+ * Account IDs come from a qualified resource audience or the authenticated self/custodian.
+ * The installation scope, when needed, comes from the caller's exact Machine admission.
+ */
 export async function readCurrentAccountResourceRecipientsInTx(
     tx: Tx, accountIds: readonly string[],
+    installationScope?: Pick<MachineInstallationRecipientV1, "accountId" | "machineId" | "installationId">,
 ): Promise<ReadonlyMap<string, CurrentAccountResourceRecipient>> {
     const recipients = new Map<string, CurrentAccountResourceRecipient>();
     if (!accountIds.length) return recipients;
@@ -295,11 +304,59 @@ export async function readCurrentAccountResourceRecipientsInTx(
             const state = await readAccountPqEnrollmentState({ account, homeId, accountId: account.id });
             const proof = await readAccountPqBindingProof(state);
             if (!state || !proof) continue;
+            let installation: ResourceCurrentAccountRecipientV1["installation"] | null = null;
+            if (installationScope?.accountId === account.id) {
+                const current = await readBoundMachineInstallationRecipientInTx(tx, installationScope.machineId);
+                if (current.status === "available"
+                    && current.recipient.homeId === homeId && current.recipient.accountId === account.id
+                    && current.recipient.installationId === installationScope.installationId) {
+                    const { accountSignature: _signature, ...expected } = current.binding;
+                    installation = await verifyMachineInstallationBindingV1({ binding: current.binding, expected,
+                        accountMlDsa65Pk: proof.binding.mlDsa65Pk });
+                }
+            }
             recipients.set(account.id, { signedXWingRecipient: proof, recipientEd25519Pk: state.expected.ed25519Pk,
-                recipient: projectVerifiedOtherResourceRecipientV1(proof.binding) });
+                recipient: projectVerifiedOtherResourceRecipientV1(proof.binding), ...(installation ? { installation } : {}) });
         }
     }
     return recipients;
+}
+
+export type MachineInstallationRecipientReadiness =
+    | Readonly<{ status: "available"; recipient: MachineInstallationRecipientV1;
+        binding: MachineInstallationBindingV1; installationXWingPublicKey: Uint8Array }>
+    | Readonly<{ status: "unavailable"; reason: "machine_unavailable" | "installation_unbound" | "switch_off" }>;
+
+/** Machine arm of the recipient owner. Registration verifies the signed binding and replacement clears it. */
+export async function readMachineInstallationRecipientInTx(
+    tx: Tx,
+    input: Readonly<{ machineId: string }>,
+): Promise<MachineInstallationRecipientReadiness> {
+    if (!pqcWriterActivationEnabled) return { status: "unavailable", reason: "switch_off" };
+    return readBoundMachineInstallationRecipientInTx(tx, input.machineId);
+}
+
+async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: string): Promise<MachineInstallationRecipientReadiness> {
+    const machine = await tx.machine.findUnique({
+        where: { id: machineId },
+        select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true,
+            installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+    });
+    if (!machine || classifyMachineAvailabilityState(machine) !== "available") {
+        return { status: "unavailable", reason: "machine_unavailable" };
+    }
+    const binding = MachineInstallationBindingV1Schema.safeParse(machine.installationBinding);
+    const { installationPublicKey, installationXWingPublicKey } = machine;
+    if (!binding.success || !installationPublicKey || !installationXWingPublicKey
+        || binding.data.machineId !== machine.id || binding.data.accountId !== machine.accountId
+        || binding.data.installationId !== machine.installationId
+        || binding.data.installationEd25519Pk !== encodeCanonicalBase64Url(installationPublicKey)
+        || binding.data.installationXWingPk !== encodeCanonicalBase64Url(installationXWingPublicKey)) {
+        return { status: "unavailable", reason: "installation_unbound" };
+    }
+    const { homeId, accountId, installationId } = binding.data;
+    return { status: "available", recipient: { homeId, accountId, machineId, installationId },
+        binding: binding.data, installationXWingPublicKey: new Uint8Array(installationXWingPublicKey) };
 }
 
 /** Verify the target under the conversion's Account fence while source mode is still Plain. */

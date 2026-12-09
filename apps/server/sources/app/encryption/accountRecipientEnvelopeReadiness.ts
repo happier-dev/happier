@@ -11,10 +11,6 @@ import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceReci
 import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
-import { MachineInstallationBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import type { MachineInstallationRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
 import type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/protocol/account/encryptionMode';
 export type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/protocol/account/encryptionMode';
@@ -26,6 +22,7 @@ export type { AccountRecipientEnvelopeUnavailableReason } from '@happier-dev/pro
  * existing key-free readiness contract.
  */
 export { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
+export { readMachineInstallationRecipientInTx, type MachineInstallationRecipientReadiness } from "@/app/encryption/accountContentKeyAdmission";
 
 export type AccountRecipientEnvelopeReadiness =
     | Readonly<{
@@ -223,40 +220,4 @@ export async function readClassicalRecipientsForEnvelopeWriteBatchInTx(
         }
     }
     return result;
-}
-
-export type MachineInstallationRecipientReadiness =
-    | Readonly<{ status: "available"; recipient: MachineInstallationRecipientV1; installationXWingPublicKey: Uint8Array }>
-    | Readonly<{ status: "unavailable"; reason: "switch_off" | "machine_unavailable" | "installation_unbound" }>;
-
-/**
- * The Machine-installation arm of the recipient owner: a Session or Machine
- * data key may be sealed to a Machine's own installation only while that
- * Machine is current and holds an Account-signed binding of exactly its
- * stored installation keys. Registration verified the signature; a replaced
- * installation clears the binding, so the stored binding is the current one.
- */
-export async function readMachineInstallationRecipientInTx(
-    tx: Tx,
-    input: Readonly<{ machineId: string }>,
-): Promise<MachineInstallationRecipientReadiness> {
-    if (!pqcWriterActivationEnabled) return { status: "unavailable", reason: "switch_off" };
-    const machine = await tx.machine.findUnique({
-        where: { id: input.machineId },
-        select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true,
-            installationId: true, installationXWingPublicKey: true, installationBinding: true },
-    });
-    if (!machine || classifyMachineAvailabilityState(machine) !== "available") {
-        return { status: "unavailable", reason: "machine_unavailable" };
-    }
-    const binding = MachineInstallationBindingV1Schema.safeParse(machine.installationBinding);
-    const xWing = machine.installationXWingPublicKey;
-    if (!binding.success || !xWing || binding.data.machineId !== machine.id || binding.data.accountId !== machine.accountId
-        || binding.data.installationId !== machine.installationId
-        || binding.data.installationXWingPk !== encodeCanonicalBase64Url(xWing)) {
-        return { status: "unavailable", reason: "installation_unbound" };
-    }
-    const { homeId, accountId, machineId, installationId } = binding.data;
-    return { status: "available", recipient: { homeId, accountId, machineId, installationId },
-        installationXWingPublicKey: new Uint8Array(xWing) };
 }

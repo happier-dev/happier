@@ -7,6 +7,7 @@ import { SessionDataKeyEnvelopeBytesV1Schema, SessionDataKeyRecipientContentKeyV
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import { AccountPqEnrollmentFactsV1Schema } from '../crypto/accountPqEnrollment.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
+import { MachineInstallationBindingV1Schema } from '../machines/identity/installationKeySchemas.js';
 
 /** Shared grant/envelope vocabulary. Resource addresses and mutations stay resource-owned. */
 export const ResourceAccessLevelV1Schema = lazyZodSchema(() => z.enum(['view', 'edit', 'admin']));
@@ -59,6 +60,7 @@ export type ResourceRecipientKeyEnvelopeCommitInputV1 = z.infer<typeof ResourceR
 export const ResourceCurrentAccountRecipientV1Schema = lazyZodSchema(() => z.strictObject({
   signedXWingRecipient: AccountPqCurrentBindingProofSchema,
   recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
+  installation: z.optional(MachineInstallationBindingV1Schema),
 }));
 export type ResourceCurrentAccountRecipientV1 = z.infer<typeof ResourceCurrentAccountRecipientV1Schema>;
 
