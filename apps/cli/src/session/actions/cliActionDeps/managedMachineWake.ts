@@ -22,7 +22,8 @@ export function prepareCliManagedMachineWake(
         localMachineId: params.localMachineId,
         readSelectedProvisioners: pluginId => readCliManagedProvisioners(pluginId, params.provisionerAccount, request.context.signal),
         readSessionMachineId: params.readSessionMachineId,
-        readMachineTarget: (machineId, context) => readCliManagedMachineTarget(machineId, context, params.provisionerAccount),
+        readMachineTarget: (machineId, context) => readCliManagedMachineTarget(machineId, context, params.provisionerAccount,
+            request.actionId === 'session.handoff' ? request : undefined),
         readManagedMachine: async (input, context, runtime) => {
             if (!params.managedMachineAction) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
             const result = await params.managedMachineAction({ actionId: 'machines.managed.get', input, context, signal: context.signal });

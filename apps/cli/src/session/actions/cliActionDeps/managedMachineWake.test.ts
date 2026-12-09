@@ -2,6 +2,8 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createRequesterEncryptionResolver, requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { prepareCliManagedMachineWake } from './managedMachineWake';
 
 // Socket.IO is the external push boundary; shared preparation and readiness stay real.
@@ -161,4 +163,59 @@ it("returns Home's typed signed refusal of the target presence read unchanged (#
     });
     expect(plan).toMatchObject({ ok: false, errorCode: 'action_forbidden',
         error: 'action_forbidden (home_signed_authorization_rejected:verification_purpose)' });
+});
+
+it.each(['current', 'retired during read', 'different Machine', 'missing custody'] as const)(
+    'uses the admitted Handoff requester for the exact target (%s)', async outcome => {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-handoff', binding: {
+        accountId: 'requester', custodianAccountId: 'host-account', serverIdentityId: 'home',
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+        machineId: 'source', installationId: 'source-installation', actionId: 'session.handoff',
+        requestId: 'handoff-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'source' },
+        handoffAdmission: { sessionId: 'session', sourceMachineId: 'source', sourceInstallationId: 'source-installation',
+            targetMachineId: 'guest', targetInstallationId: 'guest-installation' },
+    } });
+    const credentials = { token: 'requester-token', encryption: null };
+    let current = true;
+    const isCurrent = async () => current;
+    const requester = { authorization: root, credentials, isCurrent, serverHttpBaseUrl: 'https://requester-home.test',
+        resolveEncryption: createRequesterEncryptionResolver(credentials, 'home', isCurrent),
+    } satisfies RequesterAccountActionTransportContext;
+    const authorization = { ...root, requesterHttpProjection: { accountId: 'requester', serverId: 'home',
+        serverIdentityId: 'home', serverHttpBaseUrl: 'https://host-home.test',
+        isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-signed-handoff': 'signed' }),
+    } };
+    if (outcome !== 'missing custody') {
+        Object.defineProperty(authorization, 'requesterAccountProjection', { value: { [requesterActionContext]: requester } });
+    }
+    const { SignedHomeAuthorizationHttpError } = await import('@/api/client/homeAuthorizationHttpFailure');
+    const signedRefusal = new SignedHomeAuthorizationHttpError(401, {
+        ok: false, errorCode: 'action_forbidden', error: 'action_forbidden',
+    }, 'verification_purpose');
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
+        if (config?.headers?.Authorization !== 'Bearer requester-token') throw signedRefusal;
+        if (outcome === 'retired during read') current = false;
+        return { status: 200, data: { machine: { id: 'guest', kind: 'persistent', active: true,
+            revokedAt: null, replacedByMachineId: null } } };
+    });
+    const context = { surface: 'cli' as const, externalActionExecutionAuthorization: authorization };
+    const targetMachineId = outcome === 'different Machine' ? 'other' : 'guest';
+    const plan = await prepareCliManagedMachineWake({ actionId: 'session.handoff', input: { sessionId: 'session', targetMachineId },
+        context, machineRuntimeDemand: { target: { kind: 'machine', machineId: targetMachineId } } }, {
+        provisionerAccount: { token: 'host-token', serverUrl: 'https://host-home.test' },
+        readSessionMachineId: async () => { throw new Error('Expected the authored destination'); },
+        managedMachineAction: async () => { throw new Error('Expected an unmanaged destination'); },
+    });
+    if (outcome === 'current') {
+        expect(plan).toMatchObject({ children: [], executeAdmittedAction: expect.any(Function) });
+    } else {
+        expect(plan).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    }
+    if (outcome === 'different Machine' || outcome === 'missing custody') {
+        expect(get).not.toHaveBeenCalled();
+    } else {
+        expect(get).toHaveBeenCalledTimes(1);
+        expect(get).toHaveBeenCalledWith('https://requester-home.test/v1/machines/guest',
+            expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer requester-token' }) }));
+    }
 });

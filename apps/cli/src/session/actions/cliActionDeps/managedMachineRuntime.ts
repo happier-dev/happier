@@ -5,8 +5,10 @@ import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/proto
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { projectExternalActionHandoffAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { executeManagedMachineWakeThenRun, ManagedMachineControllerError, type ManagedMachineRuntimeDemandExecution, type ManagedWakePreparationReads } from '@happier-dev/cli-common/machines/managed';
 import { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
+import type { RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import { waitForChange } from '@/utils/async/waitForChange';
 import type { StoredCredentials } from '@/persistence';
@@ -15,13 +17,39 @@ export type CliManagedMachineRuntimeAccount = Readonly<{ token: string; credenti
 
 /** Exact Home presence is the same fact used by ordinary CLI Machine selection. */
 export async function readCliManagedMachineTarget(machineId: string, context: ActionExecutorContext,
-    account: CliManagedMachineRuntimeAccount): ReturnType<ManagedWakePreparationReads['readMachineTarget']> {
+    account: CliManagedMachineRuntimeAccount, handoffRequest?: Readonly<{ actionId: string; input: unknown }>,
+): ReturnType<ManagedWakePreparationReads['readMachineTarget']> {
     try {
-        const [machine] = await listCurrentAccountMachines({ token: account.token,
-            ...(account.credentials ? { credentials: account.credentials } : {}),
-            ...(context.externalActionExecutionAuthorization ? { authorization: context.externalActionExecutionAuthorization } : {}),
-            serverHttpBaseUrl: account.serverUrl, projection: 'hostFacts', machineIds: [machineId], signal: context.signal });
-        if (!machine) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } as const;
+        const authorization = context.externalActionExecutionAuthorization;
+        let requester: RequesterAccountActionTransportContext | null = null;
+        if (handoffRequest && authorization) {
+            const { readOriginalAccountHandoffRoot } = await import('@/session/handoff/cliActionDeps');
+            const handoff = readOriginalAccountHandoffRoot(context);
+            if (handoff) {
+                const requested = projectExternalActionHandoffAdmissionV1({
+                    ...handoffRequest, sourceMachineId: handoff.admission.sourceMachineId,
+                });
+                if (!requested || requested.sessionId !== handoff.admission.sessionId
+                    || requested.targetMachineId !== machineId || machineId !== handoff.admission.targetMachineId) return unavailable;
+                const { readRequesterAccountActionTransportContext } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+                requester = readRequesterAccountActionTransportContext(handoff.root);
+                const current = await requester?.isCurrent();
+                context.signal?.throwIfAborted();
+                if (!current) return unavailable;
+            }
+        }
+        // The exact destination fact belongs to the requester Account. The
+        // signed Handoff effect still runs under its original authorization.
+        const transport = requester
+            ? { token: requester.credentials.token, credentials: requester.credentials, serverHttpBaseUrl: requester.serverHttpBaseUrl }
+            : { token: account.token, credentials: account.credentials ?? undefined, serverHttpBaseUrl: account.serverUrl, authorization };
+        const [machine] = await listCurrentAccountMachines({
+            ...transport, projection: 'hostFacts', machineIds: [machineId], signal: context.signal,
+        });
+        const current = !requester || await requester.isCurrent();
+        context.signal?.throwIfAborted();
+        if (!machine || !current) return unavailable;
         return { reachable: isMachineReachableV1({ machine }), managedMachineRef: machine.managedMachineRef };
     } catch (error) {
         // Home's typed refusal (for example a signed-purpose refusal) reaches the caller unchanged.

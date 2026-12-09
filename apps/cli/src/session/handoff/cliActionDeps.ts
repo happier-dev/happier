@@ -15,7 +15,7 @@ import { isOriginalAccountActionCustody } from '@/daemon/sessionEncryption/reque
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
-function readOriginalAccountHandoffRoot(context?: ActionExecutorContext) {
+export function readOriginalAccountHandoffRoot(context?: ActionExecutorContext) {
   const root = context?.externalActionExecutionAuthorization;
   const admission = root?.binding.handoffAdmission;
   return root && root.binding.actionId === 'session.handoff' && admission

@@ -2823,6 +2823,11 @@ binds its retained Agent bundle and managed seed to the grant. Same-Account
 handoff can use V1 Machine relay when Iroh acquisition is unavailable and Home
 allows the relay. Cross-Account handoff requires Iroh.
 
+For an original Account Handoff, managed wake preparation and readiness read the
+exact admitted destination's Machine presence through the current requester
+Account on its Home. The signed Handoff admission still authorizes the effect
+and binds the Session and both installations.
+
 Session handoff with a workspace copy or new Sync link uses the same capture
 owner (owner ruling 2026-11-15). Before any workspace effect, the SOURCE
 coordinator calls `daemon.sessionHandoff.workspaceCapture.v3` on the TARGET.
