@@ -12,6 +12,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/ar
 import { mountedRenderMethodV1, MountedRenderRequestV1Schema, type MountedRenderResponseV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, runDesignRenderAction } from '@happier-dev/plugins-design';
+import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../../../../../packages/plugins/design/src/artifacts/designPackageV1';
 import { createDaemonRuntimeActionExecutor } from '../../runtimeActionExecutor';
 import { createMountedRenderReverseDispatcher } from '../automation/reverseDispatch';
@@ -58,6 +59,7 @@ const fixture = () => ({
     reverse: vi.fn(async (): Promise<MountedRenderResponseV1> => stale),
     open: vi.fn(async () => ({ artifact: { artifactId: 'pricing', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
         revision: input.revision, body: JSON.stringify(work) } })),
+    openRepo: vi.fn(async () => { throw new Error('Artifact styles use the Artifact store'); }),
     render: vi.fn(async () => ({ ok: true as const, observations: [{ kind: 'styles' as const, observation }] })),
     persist: vi.fn(async () => { throw new Error('Styles must not write an image'); }),
 });
@@ -111,8 +113,8 @@ it('executes a source-admitted Design render against the canonical mount when CL
     const profileId = localTarget.ref.serverId;
     const canonicalHome = 'srv_design_render';
     const serverUrl = 'https://design-render.example.test';
-    const readSettings = persistence.readSettings;
-    const settings = vi.spyOn(persistence, 'readSettings').mockImplementation(async () => {
+    const readSettings = persistence.readSettingsWithServerProfileObservations;
+    const settings = vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockImplementation(async () => {
         const base = await readSettings();
         return { ...base, servers: { ...base.servers, [profileId]: { id: profileId, name: 'Design render', serverUrl,
             webappUrl: serverUrl, createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
@@ -122,20 +124,46 @@ it('executes a source-admitted Design render against the canonical mount when CL
     });
     const target = { ...localTarget, ref: { ...localTarget.ref, serverId: canonicalHome } };
     const viewport = { width: 390, height: 844 };
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2QAAAAASUVORK5CYII=', 'base64');
+    let upload: { bytes: Buffer; id: string } | undefined;
+    const home = createServer(async (request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/v1/account/encryption') {
+            response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+        } else if (request.method === 'POST' && request.url === ARTIFACT_UPLOAD_PATH_V1) {
+            const chunks: Buffer[] = [];
+            for await (const chunk of request) chunks.push(Buffer.from(chunk));
+            const frame = Buffer.concat(chunks);
+            const newline = frame.indexOf(10);
+            const metadata = decodeArtifactUploadMetadataV1(frame.subarray(0, newline));
+            upload = { bytes: frame.subarray(newline + 1), id: metadata.artifactId };
+            response.end(JSON.stringify({ id: upload.id, headerVersion: 1, bodyVersion: 1 }));
+        } else {
+            response.writeHead(404).end();
+        }
+    }).listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Artifact fixture did not listen.');
     const reverse = createMountedRenderReverseDispatcher({ getMachineClient: () => ({
         async callConnectedClientRpc(method, request, options) {
             if (method !== mountedRenderMethodV1({ requesterAccountId: owner, target })) {
                 return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
             }
-            expect(MountedRenderRequestV1Schema.parse(request).target).toEqual(target);
+            const renderRequest = MountedRenderRequestV1Schema.parse(request);
+            expect(renderRequest.target).toEqual(target);
             expect(options.principalAccountId).toBe(owner);
+            const rendered = renderRequest.operation.kind === 'lint/geometry'
+                ? { kind: 'lint/geometry', nodes: [] } as const
+                : renderRequest.operation.kind === 'screenshot' ? { kind: 'screenshot', pngBase64: png.toString('base64') } as const
+                : { kind: 'styles', observation } as const;
             return { ok: true, result: { v: 1, status: 'rendered', target, requesterAccountId: owner,
-                viewport, engine: 'webkit', observation: { kind: 'styles', observation } } };
+                viewport, engine: 'webkit', observation: rendered } };
         },
     }) });
     const route = createDaemonDesignRenderRoute({
         credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`, encryption: null },
-        serverId: profileId, serverHttpBaseUrl: serverUrl, reverse,
+        serverId: profileId, serverHttpBaseUrl: `http://127.0.0.1:${address.port}`, reverse,
         sessionImages: createSessionImageMediaWriter({ workingDirectory: directory, storage: 'daemon',
             pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
         readSessionAccountId: () => owner,
@@ -161,10 +189,44 @@ it('executes a source-admitted Design render against the canonical mount when CL
         const result = await invoke(profileId);
         expect(result, JSON.stringify(result)).toMatchObject({ ...expected, value: { ...expected.value, ref: localTarget.ref } });
         expect(await invoke('srv_other_home')).toMatchObject({ status: 'failed', code: 'design_home_mismatch' });
+        const lint = await runtime.registry.targetActionInvocations.invoke({
+            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.lint,
+            input: { ...localTarget, clientId: 'selected-client' }, surface: 'cli',
+            approvalContext: { surface: 'cli', authority: 'account_automation', runtimeAccountId: owner },
+        });
+        expect(lint, JSON.stringify(lint)).toMatchObject({ status: 'executed', value: {
+            ref: localTarget.ref, placement: 'mounted', summary: { errors: 0, warnings: 0 }, issues: [],
+        } });
+        const screenshot = (surface: 'agent' | 'ui', destination?: 'artifact') => runtime!.registry.targetActionInvocations.invoke({
+            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.screenshot, surface, sessionId: 'design-session',
+            invocationAuthority: surface === 'ui' ? 'present_user' : 'account_automation',
+            input: { ...localTarget, clientId: 'selected-client', ...(destination ? { destination } : {}) },
+            approvalContext: { surface, authority: surface === 'ui' ? 'present_user' : 'account_automation',
+                runtimeAccountId: owner, defaultSessionId: 'design-session',
+                ...(surface === 'agent' ? { actionCaller: { kind: 'session', sessionId: 'design-session', starterDepth: 0, turnDepth: 0 } } : {}) },
+        });
+        const unattended = await screenshot('agent', 'artifact');
+        expect(unattended, JSON.stringify(unattended)).toMatchObject({ status: 'unavailable',
+            code: 'plugin_action_current_intent_unavailable', actionHandlerInvocation: 'notStarted',
+        });
+        expect(upload).toBeUndefined();
+        const sessionCapture = await screenshot('ui');
+        expect(sessionCapture, JSON.stringify(sessionCapture)).toMatchObject({ status: 'executed', value: {
+            imageRef: { file: { sessionId: 'design-session', mimeType: 'image/png' } },
+        } });
+        const saved = await screenshot('ui', 'artifact');
+        expect(saved, JSON.stringify(saved)).toMatchObject({ status: 'executed', value: {
+            artifactRef: { artifactId: upload?.id, revision: { headerVersion: 1, bodyVersion: 1 } },
+            mime: 'image/png', digest: createHash('sha256').update(png).digest('hex'), byteSize: png.byteLength,
+        } });
+        expect(upload?.bytes).toEqual(png);
     } finally {
         settings.mockRestore();
         try { await runtime?.dispose(); }
-        finally { await rm(directory, { recursive: true, force: true }); }
+        finally {
+            await new Promise<void>(resolve => home.close(() => resolve()));
+            await rm(directory, { recursive: true, force: true });
+        }
     }
 });
 

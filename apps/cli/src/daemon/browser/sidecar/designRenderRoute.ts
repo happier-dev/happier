@@ -1,4 +1,6 @@
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, runDesignRenderAction, type DesignRenderEffects } from '@happier-dev/plugins-design/render-actions';
+import { createHash } from 'node:crypto';
+
+import { DESIGN_PLUGIN_ID, isDesignRenderAction, openRepoWorkOnDaemon, runDesignRenderAction, type DesignRenderEffects } from '@happier-dev/plugins-design/render-actions';
 import type { JsonValue, PluginInvocationContext, PluginSourceCustodyV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -32,8 +34,7 @@ export function bindDaemonDesignRenderAction(route: DaemonDesignRenderRoute, ide
     pluginId: string; localId: string; sourceCustody: PluginSourceCustodyV1;
 }>) {
     const { pluginId, localId, sourceCustody } = identity;
-    if (pluginId !== DESIGN_PLUGIN_ID
-        || (localId !== DESIGN_ACTION_IDS.screenshot && localId !== DESIGN_ACTION_IDS.stylesRead)) return undefined;
+    if (pluginId !== DESIGN_PLUGIN_ID || !isDesignRenderAction(localId)) return undefined;
     const isBundled = sourceCustody.kind === 'bundled_first_party'
         || (sourceCustody.kind === 'development'
             && readBundledDevelopmentPluginIdAtRoot(sourceCustody.registeredRootId) === pluginId);
@@ -91,19 +92,23 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
             return runWithServerHttpBaseUrl(custody.serverHttpBaseUrl, () =>
                 use(createCredentialedAccountArtifactStore(custody.credentials), custody.authorizationHeaders));
         };
+        let renderHome: Promise<string | null | undefined> | undefined;
+        const requireRenderHome = async (target: Parameters<DesignRenderEffects['open']>[0]) => {
+            const serverId = await (renderHome ??= resolveAdmittedServerProfileHomeIdentityId(input.serverId, target.ref.serverId));
+            if (!serverId) failure('design_home_mismatch', 'The Design Artifact belongs to a different Home.');
+            return serverId;
+        };
         return runDesignRenderAction(action, value, {
             requesterAccountId, signal,
             async reverse(request, clientId) {
                 const { target } = request;
-                const serverId = await resolveAdmittedServerProfileHomeIdentityId(input.serverId, target.ref.serverId);
-                if (!serverId) {
-                    return failure('design_home_mismatch', 'The Design Artifact belongs to a different Home.');
-                }
+                const serverId = await requireRenderHome(target);
                 const routed = serverId === target.ref.serverId ? request
                     : { ...request, target: { ...target, ref: { ...target.ref, serverId } } };
                 return input.reverse({ request: routed, principalAccountId: requesterAccountId, clientId, signal });
             },
             async open(target) {
+                await requireRenderHome(target);
                 try {
                     return await withArtifacts((store, authorizationHeaders) => store.readRevisionContent(
                         target.ref.artifactId, { ...target.revision, signal, authorizationHeaders }));
@@ -116,12 +121,13 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
                         'The exact Design snapshot is unavailable to this requester.');
                 }
             },
+            openRepo: (ref, basis) => openRepoWorkOnDaemon(invocation, ref, basis),
             render: frames => input.render(frames, signal),
-            async persist(pngBase64, ref) {
+            async persist(pngBase64, ref, destination) {
                 const png = decodeSessionMediaBase64(pngBase64, configuration.filesUploadMaxFileBytes);
                 if (!png.success) failure(png.code, 'The rendered PNG could not be saved.');
                 const sessionId = invocation.session?.id;
-                if (sessionId) {
+                if (sessionId && destination !== 'artifact') {
                     if (!invocation.invocationId || input.readSessionAccountId(sessionId) !== requesterAccountId) {
                         failure('design_screenshot_output_unavailable', 'This requester has no owned Session for the screenshot.');
                     }
@@ -135,7 +141,9 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
                     binary: { bytes: png.bytes, mime: 'image/png' }, signal, authorizationHeaders,
                 }));
                 if (!artifact) failure('design_screenshot_output_unavailable', 'The requester cannot save the screenshot as an Artifact.');
-                return { artifactRef: { serverId: ref.serverId, artifactId: artifact.artifactId, revision: artifact.revision } };
+                return { artifactRef: { serverId: 'serverId' in ref ? ref.serverId : admitted?.serverId ?? input.serverId,
+                    artifactId: artifact.artifactId, revision: artifact.revision },
+                    digest: createHash('sha256').update(png.bytes).digest('hex'), byteSize: png.bytes.byteLength, mime: 'image/png' };
             },
         });
     };
