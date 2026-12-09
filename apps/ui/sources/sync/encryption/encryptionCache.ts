@@ -164,7 +164,7 @@ export class EncryptionCache {
         }
         const bytes = typeof estimatedBytes === 'number' && Number.isFinite(estimatedBytes) && estimatedBytes > 0
             ? Math.trunc(estimatedBytes)
-            : estimateDecryptedMessageBytes(data);
+            : estimateDecryptedMessageBytes(data, messageId, fingerprint);
         const normalizedSessionId = normalizeSessionCacheId(sessionId);
         this.messageCache.delete(messageId);
         this.messageCache.set(messageId, {
@@ -333,47 +333,114 @@ function normalizeSessionCacheId(sessionId: string | null | undefined): string |
     return normalized || null;
 }
 
-const MAX_ESTIMATE_DEPTH = 12;
+const ENTRY_WRAPPER_BYTES = 64;
+const STRING_HEADER_BYTES = 24;
+const OBJECT_HEADER_BYTES = 32;
+const ARRAY_HEADER_BYTES = 32;
+const PROPERTY_SLOT_BYTES = 16;
+const ELEMENT_SLOT_BYTES = 8;
+const PRIMITIVE_SLOT_BYTES = 8;
+const BIGINT_BYTES = 24;
+const DATE_BYTES = 32;
+const ARRAY_BUFFER_HEADER_BYTES = 32;
+const TYPED_ARRAY_HEADER_BYTES = 48;
+const COLLECTION_HEADER_BYTES = 48;
+const MAP_ENTRY_SLOT_BYTES = 24;
+const SET_ENTRY_SLOT_BYTES = 16;
 
-function estimateValueBytes(value: unknown, depth: number, seen: Set<object>): number {
-    if (value === null || value === undefined) return 4;
-    switch (typeof value) {
-        case 'string':
-            return value.length + 2;
-        case 'number':
-        case 'boolean':
-            return 4;
-        case 'bigint':
-            return 16;
-        case 'object': {
-            if (depth >= MAX_ESTIMATE_DEPTH) return 64;
-            if (seen.has(value)) return 4;
-            seen.add(value);
-            if (Array.isArray(value)) {
-                let sum = 2;
-                for (let i = 0; i < value.length; i += 1) {
-                    sum += 1 + estimateValueBytes(value[i], depth + 1, seen);
-                }
-                return sum;
-            }
-            if (ArrayBuffer.isView(value)) {
-                return value.byteLength;
-            }
-            let sum = 2;
-            const record = value as Record<string, unknown>;
-            for (const key in record) {
-                if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
-                const entry = record[key];
-                if (entry === undefined) continue;
-                sum += key.length + 3 + estimateValueBytes(entry, depth + 1, seen);
-            }
-            return sum;
+/**
+ * Iterative (no depth cutoff, no recursion stack limit, no `JSON.stringify`) heap-byte
+ * estimator for decrypted JS values. Accounts for UTF-16 string storage (2 bytes per code
+ * unit + string header), V8/Hermes object/array/property-slot headers, binary buffers,
+ * collections, and shared/cyclic references so `maxMessageBytes` reflects real memory.
+ */
+function estimateValueBytes(root: unknown): number {
+    const seen = new Set<object>();
+    const stack: unknown[] = [root];
+    let totalBytes = 0;
+
+    while (stack.length > 0) {
+        const value = stack.pop();
+        if (value === null || value === undefined) {
+            totalBytes += PRIMITIVE_SLOT_BYTES;
+            continue;
         }
-        default:
-            return 4;
+        switch (typeof value) {
+            case 'string':
+                totalBytes += STRING_HEADER_BYTES + value.length * 2;
+                break;
+            case 'number':
+            case 'boolean':
+                totalBytes += PRIMITIVE_SLOT_BYTES;
+                break;
+            case 'bigint':
+                totalBytes += BIGINT_BYTES;
+                break;
+            case 'object': {
+                if (seen.has(value)) {
+                    totalBytes += ELEMENT_SLOT_BYTES;
+                    break;
+                }
+                seen.add(value);
+                if (Array.isArray(value)) {
+                    totalBytes += ARRAY_HEADER_BYTES + value.length * ELEMENT_SLOT_BYTES;
+                    for (let i = value.length - 1; i >= 0; i -= 1) {
+                        stack.push(value[i]);
+                    }
+                    break;
+                }
+                if (ArrayBuffer.isView(value)) {
+                    totalBytes += TYPED_ARRAY_HEADER_BYTES + value.byteLength;
+                    break;
+                }
+                if (value instanceof ArrayBuffer) {
+                    totalBytes += ARRAY_BUFFER_HEADER_BYTES + value.byteLength;
+                    break;
+                }
+                if (value instanceof Date) {
+                    totalBytes += DATE_BYTES;
+                    break;
+                }
+                if (value instanceof Map) {
+                    totalBytes += COLLECTION_HEADER_BYTES + value.size * MAP_ENTRY_SLOT_BYTES;
+                    value.forEach((entryValue, entryKey) => {
+                        stack.push(entryValue, entryKey);
+                    });
+                    break;
+                }
+                if (value instanceof Set) {
+                    totalBytes += COLLECTION_HEADER_BYTES + value.size * SET_ENTRY_SLOT_BYTES;
+                    value.forEach((entryValue) => {
+                        stack.push(entryValue);
+                    });
+                    break;
+                }
+                totalBytes += OBJECT_HEADER_BYTES;
+                const record = value as Record<string, unknown>;
+                const keys = Object.keys(record);
+                for (let i = keys.length - 1; i >= 0; i -= 1) {
+                    const key = keys[i]!;
+                    const entry = record[key];
+                    if (entry === undefined) continue;
+                    totalBytes += PROPERTY_SLOT_BYTES + key.length * 2;
+                    stack.push(entry);
+                }
+                break;
+            }
+            default:
+                totalBytes += PRIMITIVE_SLOT_BYTES;
+                break;
+        }
     }
+
+    return totalBytes;
 }
 
-function estimateDecryptedMessageBytes(message: DecryptedMessage): number {
-    return Math.max(1, estimateValueBytes(message, 0, new Set()));
+function estimateDecryptedMessageBytes(
+    message: DecryptedMessage,
+    messageId: string,
+    fingerprint: string,
+): number {
+    const keyOverhead = ENTRY_WRAPPER_BYTES + messageId.length * 2 + fingerprint.length * 2;
+    return Math.max(1, keyOverhead + estimateValueBytes(message));
 }

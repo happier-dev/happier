@@ -26,3 +26,10 @@ export function loadMermaidWebViewRuntime(): Promise<string> {
         .finally(() => { pending = null; });
     return pending;
 }
+
+/** Releases the cached 2.74 MB runtime script string; a later Mermaid mount reloads it from the packaged asset. */
+export function clearLoadedMermaidWebViewRuntime(): boolean {
+    if (loaded === undefined) return false;
+    loaded = undefined;
+    return true;
+}

@@ -23,6 +23,40 @@
  * re-open runs the first-open load pipeline.
  */
 
+import { loadSyncTuning } from '@/sync/runtime/syncTuning';
+import { readHiddenRetainedSessionTranscriptConsumerSessionIds } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
+
+const EMPTY_LAYER_KEYS: ReadonlySet<never> = new Set();
+
+/**
+ * Canonical hidden Session layer keep count, owned by transcript retention so mounted hidden
+ * layers and unmounted transcript retention share one budget rather than stacking two limits.
+ */
+export function readRetainedSessionLayerKeepCount(): number {
+    return loadSyncTuning().sessionTranscriptRetentionRecentKeepCount;
+}
+
+/**
+ * Selects hidden Session layers to unmount: every hidden layer except the `keepCount` most
+ * recently presented. A layer that was never presented has no order and is not mounted, so it
+ * is never selected. A revisit remounts from the persisted draft and viewport.
+ */
+export function selectUnmountedHiddenSessionLayers<K>(
+    hiddenKeys: Iterable<K>,
+    presentedOrder: ReadonlyMap<K, number>,
+    keepCount: number,
+): ReadonlySet<K> {
+    const presented: Array<Readonly<{ key: K; order: number }>> = [];
+    for (const key of hiddenKeys) {
+        const order = presentedOrder.get(key);
+        if (order !== undefined) presented.push({ key, order });
+    }
+    const keep = Math.max(0, Math.trunc(keepCount));
+    if (presented.length <= keep) return EMPTY_LAYER_KEYS as ReadonlySet<K>;
+    presented.sort((left, right) => right.order - left.order);
+    return new Set(presented.slice(keep).map(entry => entry.key));
+}
+
 export type SessionTranscriptRetentionTuning = Readonly<{
     recentKeepCount: number;
     graceMs: number;
@@ -39,6 +73,13 @@ export type SessionTranscriptEvictionPlan = Readonly<{
 export function planSessionTranscriptEviction(params: Readonly<{
     hydratedSessionIds: readonly string[];
     protectedSessionIds: ReadonlySet<string>;
+    /**
+     * Protected hydrated sessions that already occupy `recentKeepCount` slots (for example,
+     * hidden-but-mounted retained Session layers). They remain protected from eviction while
+     * mounted, and count against `recentKeepCount` so mounted hidden layers and unmounted
+     * recent transcripts share one budget instead of double-stacking.
+     */
+    budgetConsumingProtectedSessionIds?: ReadonlySet<string>;
     lastViewedAtBySessionId: Readonly<Record<string, number>>;
     /** Controller-stamped "unprotected since" timestamps (grace anchor). */
     idleSinceAtBySessionId: ReadonlyMap<string, number>;
@@ -48,24 +89,31 @@ export function planSessionTranscriptEviction(params: Readonly<{
 }>): SessionTranscriptEvictionPlan {
     const candidates: Array<{ sessionId: string; lastViewedAt: number; idleSinceAt: number }> = [];
     const seen = new Set<string>();
+    let consumedKeepSlots = 0;
     for (const sessionId of params.hydratedSessionIds) {
         if (!sessionId || seen.has(sessionId)) continue;
         seen.add(sessionId);
-        if (params.protectedSessionIds.has(sessionId)) continue;
+        if (params.protectedSessionIds.has(sessionId)) {
+            if (params.budgetConsumingProtectedSessionIds?.has(sessionId)) {
+                consumedKeepSlots += 1;
+            }
+            continue;
+        }
         const lastViewedAt = readFiniteTimestamp(params.lastViewedAtBySessionId[sessionId]);
         // A candidate without a stamp was first observed unprotected right now.
         const idleSinceAt = params.idleSinceAtBySessionId.get(sessionId) ?? params.nowMs;
         candidates.push({ sessionId, lastViewedAt, idleSinceAt });
     }
 
-    // Most recently viewed first; protected sessions never consume keep slots.
+    // Most recently viewed first; active/live protected sessions never consume keep slots,
+    // while hidden retained layers consume their share of the single recentKeepCount budget.
     candidates.sort((a, b) => (
         b.lastViewedAt - a.lastViewedAt
         || b.idleSinceAt - a.idleSinceAt
         || a.sessionId.localeCompare(b.sessionId)
     ));
 
-    const keepCount = Math.max(0, Math.trunc(params.recentKeepCount));
+    const keepCount = Math.max(0, Math.trunc(params.recentKeepCount) - consumedKeepSlots);
     const evictSessionIds: string[] = [];
     const deferredSessionIds: string[] = [];
     let nextSweepDelayMs: number | null = null;
@@ -111,6 +159,7 @@ export type SessionTranscriptRetentionController = Readonly<{
 export function createSessionTranscriptRetentionController(deps: Readonly<{
     readHydratedSessionIds: () => readonly string[];
     readProtectedSessionIds: () => ReadonlySet<string>;
+    readBudgetConsumingProtectedSessionIds?: () => ReadonlySet<string>;
     readLastViewedAtBySessionId: () => Readonly<Record<string, number>>;
     evictSessionTranscript: (sessionId: string) => void;
     tuning: SessionTranscriptRetentionTuning;
@@ -143,6 +192,7 @@ export function createSessionTranscriptRetentionController(deps: Readonly<{
 
     const registerSource = (content: HydratedContentSource, transcript?: Readonly<{
         readProtectedIds: () => ReadonlySet<string>;
+        readBudgetConsumingProtectedIds?: () => ReadonlySet<string>;
         readLastViewedAtById: () => Readonly<Record<string, number>>;
     }>): HydratedContentRetention => {
         const idleSince = new Map<string, number>();
@@ -171,6 +221,7 @@ export function createSessionTranscriptRetentionController(deps: Readonly<{
                 const plan = planSessionTranscriptEviction({
                     hydratedSessionIds: [...hydrated],
                     protectedSessionIds: protectedIds,
+                    budgetConsumingProtectedSessionIds: transcript?.readBudgetConsumingProtectedIds?.(),
                     lastViewedAtBySessionId: transcript?.readLastViewedAtById() ?? Object.fromEntries(lastViewed),
                     idleSinceAtBySessionId: idleSince,
                     nowMs,
@@ -232,6 +283,7 @@ export function createSessionTranscriptRetentionController(deps: Readonly<{
         evict: ids => { for (const id of ids) deps.evictSessionTranscript(id); },
     }, {
         readProtectedIds: deps.readProtectedSessionIds,
+        readBudgetConsumingProtectedIds: deps.readBudgetConsumingProtectedSessionIds ?? readHiddenRetainedSessionTranscriptConsumerSessionIds,
         readLastViewedAtById: deps.readLastViewedAtBySessionId,
     });
 

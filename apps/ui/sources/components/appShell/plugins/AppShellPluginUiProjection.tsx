@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { registerNativeMemoryPressureShedder } from '@/sync/runtime/memoryPressureCoordinator';
 import { AppState } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates } from './committedPluginUiProjection';
@@ -626,11 +627,11 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
     }, []);
     // Retained plugin Artifacts (bytes + compiled programs) are re-creatable; the platform's
     // memory-pressure signal (iOS) releases those no mounted scope declares.
-    React.useEffect(() => {
-        const subscription = AppState.addEventListener('memoryWarning', releaseRetainedInstalledPluginUiReactNativeArtifacts);
-        // react-native-web accepts 'memoryWarning' but returns no subscription (only 'change' is wired on web).
-        return () => (subscription as typeof subscription | undefined)?.remove();
-    }, []);
+    React.useEffect(() => registerNativeMemoryPressureShedder({
+        id: 'plugin-ui-rn-artifacts',
+        triggers: ['memory_warning'],
+        shed: releaseRetainedInstalledPluginUiReactNativeArtifacts,
+    }), []);
     const hasEstablishingMembers = projectionUnion.hasEstablishingMembers;
     const hasCurrentAccountUi = accountUiProjection !== null && isCurrentAccountLifetime(accountLifetime);
     const { interactionEnabled, phase, unavailableReasonCode } = projectPluginUiProjectionAvailability(

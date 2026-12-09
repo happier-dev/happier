@@ -55,3 +55,32 @@ export function writeTranscriptDerivedItemsCacheEntry(
         ...patch,
     });
 }
+
+/**
+ * Clears recomputable transcript list/turn view-model caches (never touches store
+ * messages, drafts, or scroll state). Optionally preserves entries for currently
+ * visible sessions so routine background/foreground cycles stay instant.
+ */
+export function clearTranscriptDerivedItemsCache(options?: Readonly<{
+    keepSessionIds?: ReadonlySet<string>;
+}>): number {
+    const beforeSize = transcriptDerivedItemsCacheBySessionId.size;
+    if (beforeSize === 0) return 0;
+
+    const keepSessionIds = options?.keepSessionIds;
+    if (!keepSessionIds || keepSessionIds.size === 0) {
+        transcriptDerivedItemsCacheBySessionId.clear();
+        return beforeSize;
+    }
+
+    const keptEntries: Array<readonly [string, TranscriptDerivedItemsCacheEntry]> = [];
+    for (const sessionId of keepSessionIds) {
+        const entry = transcriptDerivedItemsCacheBySessionId.get(sessionId);
+        if (entry) keptEntries.push([sessionId, entry]);
+    }
+    transcriptDerivedItemsCacheBySessionId.clear();
+    for (const [sessionId, entry] of keptEntries) {
+        transcriptDerivedItemsCacheBySessionId.set(sessionId, entry);
+    }
+    return Math.max(0, beforeSize - keptEntries.length);
+}

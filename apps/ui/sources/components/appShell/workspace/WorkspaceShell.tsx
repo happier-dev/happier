@@ -34,7 +34,7 @@ import { resolveWorkspaceTopRowGroupIds, WorkspaceBarGeometryContext } from './t
 // The body selector shares Expo's already-loaded context, not a second lazy graph.
 import { WorkspaceDestinationBody as DestinationBody } from './WorkspaceDestinationBody';
 import { getDeviceType } from '@/utils/platform/responsive';
-import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/components/sessions/shell/retainedSessionLayers';
+import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/sync/engine/sessions/sessionTranscriptRetention';
 import { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 
 const SessionBody = retryableLazy(async () => ({
@@ -214,7 +214,7 @@ function WorkspaceCanvas(props: Readonly<{
         previousMembers.current = nextMembers;
         for (const tabId of presentedOrder.current.keys()) if (!nextMembers.has(tabId)) presentedOrder.current.delete(tabId);
         // A mounted Session layer keeps its transcript protected from retention eviction, so only the most
-        // recently presented hidden Session layers stay mounted (`retainedSessionLayers.ts`).
+        // recently presented hidden Session layers stay mounted (`sessionTranscriptRetention.ts`).
         const unmounted = selectUnmountedHiddenSessionLayers(
             members.filter(member => !member.isActive && member.target.kind === 'session').map(member => member.id),
             presentedOrder.current, sessionLayerKeepCount.current ?? 0);

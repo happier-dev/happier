@@ -60,6 +60,11 @@ const IosActivitySurfacesRuntimeMount = createDeferredRuntimeMount(
     () => Platform.OS === 'ios',
 );
 
+const NativeMemoryPressureRuntimeMount = createDeferredRuntimeMount(
+    () => import('./NativeMemoryPressureRuntime').then((module) => module.NativeMemoryPressureRuntime),
+    () => Platform.OS !== 'web',
+);
+
 const DeferredActivityBadgeRuntime = createDeferredRuntimeMount(
     () => import('@/activity/badges/ActivityBadgeRuntime').then((module) => module.ActivityBadgeRuntime),
 );
@@ -236,6 +241,7 @@ function AppWideRuntimeMounts(props: Readonly<{ isAuthenticated: boolean; isDesk
             {props.isAuthenticated ? <DeferredSessionAttentionReminderRuntime /> : null}
             {props.isAuthenticated ? <DeferredRequesterMachineNoticeRuntime /> : null}
             <IosActivitySurfacesRuntimeMount />
+            <NativeMemoryPressureRuntimeMount />
             <DeferredActivityLocalNotificationRuntime />
             <DeferredOnboardingShowcaseAutoShowMount />
             {props.isAuthenticated ? <DeferredPushNotificationPermissionPrimingRuntime /> : null}

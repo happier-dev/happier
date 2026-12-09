@@ -19,6 +19,7 @@
 
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { isSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 
 let nextConsumerId = 1;
 const mountedTranscriptConsumerIdentitiesByConsumerId = new Map<number, Readonly<{
@@ -168,6 +169,35 @@ export function readMountedSessionTranscriptConsumerSessionIdsForRetention(): st
     }
     return Array.from(sessionIds);
 }
+
+/**
+ * Mounted sessions held ONLY by hidden retention layers (no realtime full-content consumer
+ * and not currently visible). These sessions remain protected from eviction while mounted,
+ * and consume slots from the single `recentKeepCount` budget so hidden mounted layers and
+ * unmounted recent transcripts never double-stack.
+ */
+export function readHiddenRetainedSessionTranscriptConsumerSessionIds(): ReadonlySet<string> {
+    if (mountedTranscriptConsumerIdentitiesByConsumerId.size === 0) return EMPTY_SESSION_ID_SET;
+    const retentionOnlyIds = new Set<string>();
+    const realtimeIds = new Set<string>();
+    for (const entry of mountedTranscriptConsumerIdentitiesByConsumerId.values()) {
+        if (entry.retentionOnly) {
+            retentionOnlyIds.add(entry.sessionId);
+        } else {
+            realtimeIds.add(entry.sessionId);
+        }
+    }
+    if (retentionOnlyIds.size === 0) return EMPTY_SESSION_ID_SET;
+    const hiddenRetainedIds = new Set<string>();
+    for (const sessionId of retentionOnlyIds) {
+        if (realtimeIds.has(sessionId)) continue;
+        if (isSessionSurfaceVisible(sessionId)) continue;
+        hiddenRetainedIds.add(sessionId);
+    }
+    return hiddenRetainedIds.size === 0 ? EMPTY_SESSION_ID_SET : hiddenRetainedIds;
+}
+
+const EMPTY_SESSION_ID_SET: ReadonlySet<string> = new Set();
 
 /**
  * Notifies when a mounted transcript consumer unregisters (a transcript surface
