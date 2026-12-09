@@ -1,6 +1,6 @@
 import { createDeleteManyRetentionRule } from './createDeleteManyRetentionRule';
 
-/** This Home's administration audit trail (plan §3.9): kept forever unless the owner sets an age. */
+/** This Home's audit trail: Cloud retains 365 days; self-hosted Homes retain it unless configured. */
 export function createHomeAdministrationEventRetentionRule() {
     return createDeleteManyRetentionRule({
         id: 'homeAdministrationEvents',

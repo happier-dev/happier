@@ -1,6 +1,7 @@
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { type ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 import { INACTIVE_SESSION_RETENTION_MODES } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 
 import type {
     DeleteOlderThanRetentionPolicy,
@@ -11,6 +12,7 @@ import type {
 } from './retentionPolicyTypes';
 import { readRetentionDomainDefinitions } from '@/app/retention/config/retentionDomains';
 import { RETENTION_SERVER_CONFIG as CONFIG } from '@/app/retention/config/retentionServerConfig';
+import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 
 import { readRetentionStartsAt } from "../retentionNotice";
 
@@ -101,8 +103,20 @@ function readDomainPolicies(env: NodeJS.ProcessEnv): RetentionDomainPolicies {
     return Object.freeze(Object.fromEntries(entries)) as RetentionDomainPolicies;
 }
 
+/** Cloud's audit-retention ceiling is shared by the sweep and Home's settings projection. */
+export function withCloudAdministrationRetentionPolicy(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    if (!isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '')) return env;
+    return {
+        ...env,
+        HAPPIER_SERVER_RETENTION__HOME_ADMINISTRATION_EVENTS__MODE: 'delete_older_than',
+        HAPPIER_SERVER_RETENTION__HOME_ADMINISTRATION_EVENTS__DAYS: '365',
+        HAPPIER_SERVER_RETENTION__DRY_RUN: env.HAPPIER_SERVER_RETENTION__DRY_RUN ?? 'false',
+    };
+}
+
 export function readRetentionPolicyFromEnv(env: NodeJS.ProcessEnv): RetentionPolicy {
-    const safeEnv = env ?? EMPTY_ENV;
+    const safeEnv = withCloudAdministrationRetentionPolicy(env ?? EMPTY_ENV);
+    const cloud = isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(safeEnv) ?? '');
 
     const startsAt = readRetentionStartsAt(safeEnv);
     const noticeDays = readPositiveIntConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__NOTICE_DAYS);
@@ -110,6 +124,7 @@ export function readRetentionPolicyFromEnv(env: NodeJS.ProcessEnv): RetentionPol
         ...(startsAt === undefined ? {} : { startsAt }),
         noticeDays,
         enabled: readServerConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__ENABLED),
+        ...(cloud ? { cloudAdministrationAuditRetention: true as const } : {}),
         intervalMs: readPositiveIntConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__INTERVAL_MS),
         batchSize: readPositiveIntConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__BATCH_SIZE),
         dryRun: readServerConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__DRY_RUN),

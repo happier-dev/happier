@@ -40,6 +40,7 @@ export type RetentionDomainPolicies = Readonly<{
 
 export type RetentionPolicy = Readonly<{
     enabled: boolean;
+    cloudAdministrationAuditRetention?: true;
     intervalMs: number;
     batchSize: number;
     dryRun: boolean;

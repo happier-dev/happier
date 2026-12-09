@@ -23,7 +23,8 @@ export function resolveEffectiveRetentionDomains(policy: RetentionPolicy): Reten
     return Object.freeze(Object.fromEntries(
         readRetentionDomainDefinitions().map((definition) => [
             definition.id,
-            definition.runsWhenGlobalPolicyIsDisabled ? policy.domains[definition.id] : KEEP_FOREVER_POLICY,
+            definition.runsWhenGlobalPolicyIsDisabled || (definition.id === 'homeAdministrationEvents' && policy.cloudAdministrationAuditRetention)
+                ? policy.domains[definition.id] : KEEP_FOREVER_POLICY,
         ]),
     )) as RetentionDomainPolicies;
 }

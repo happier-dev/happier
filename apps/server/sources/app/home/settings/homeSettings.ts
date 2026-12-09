@@ -10,7 +10,7 @@ import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { recordHomeAdministrationEventInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
-import { findRetentionPolicyEnvProblem } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
@@ -148,7 +148,9 @@ export function buildHomeConfigEnvFromRecord(
     for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry)))) {
         if (typeof secret === "string") opened[key] = secret;
     }
-    return composeLiveHomeConfigEnv({ base, settingsValues: record.values, policyValues, openedSecrets: opened }, registry);
+    return composeLiveHomeConfigEnv({
+        base: withCloudAdministrationRetentionPolicy(base), settingsValues: record.values, policyValues, openedSecrets: opened,
+    }, registry);
 }
 
 function composeLiveHomeConfigEnv(origin: HomeConfigEnvOrigin, registry: ServerConfigRegistry): ServerConfigEnv {
@@ -327,7 +329,7 @@ async function projectRecordInTx(
     const runtimeEnv = buildHomeConfigEnvFromRecord(process.env, record, registry, policyValues);
     const entries: HomeSettingEntryV1[] = projectHomeSettings({
         registry,
-        env: readHomeDeploymentEnv(),
+        env: withCloudAdministrationRetentionPolicy(readHomeDeploymentEnv()),
         runtimeEnv,
         persisted: { ...record.values, ...policyValues },
         persistedSecretKeys: Object.keys(record.sealedSecrets),

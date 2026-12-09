@@ -4,8 +4,29 @@ import { readRetentionPolicyFromEnv } from './readRetentionPolicyFromEnv';
 import { RETENTION_DOMAIN_SERVER_CONFIG } from './retentionServerConfig';
 import { retentionPolicyToPublicPolicy } from './retentionPolicyToPublicPolicy';
 import { retentionPolicyToCapabilities } from './retentionPolicyToCapabilities';
+import { resolveEffectiveRetentionDomains } from './retentionPolicyState';
 
 describe('retention/readRetentionPolicyFromEnv', () => {
+    it('applies Cloud audit retention without enabling other domains or changing self-hosted defaults', () => {
+        const cloud = readRetentionPolicyFromEnv({ HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' });
+        expect(cloud.enabled).toBe(false);
+        expect(cloud.dryRun).toBe(false);
+        expect(resolveEffectiveRetentionDomains(cloud).homeAdministrationEvents)
+            .toEqual({ mode: 'delete_older_than', days: 365 });
+        expect(resolveEffectiveRetentionDomains(cloud).reviews).toEqual({ mode: 'keep_forever' });
+        const cloudWithOlderSetting = readRetentionPolicyFromEnv({
+            HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev',
+            HAPPIER_SERVER_RETENTION__HOME_ADMINISTRATION_EVENTS__MODE: 'keep_forever',
+            HAPPIER_SERVER_RETENTION__HOME_ADMINISTRATION_EVENTS__DAYS: '900',
+        });
+        expect(resolveEffectiveRetentionDomains(cloudWithOlderSetting).homeAdministrationEvents)
+            .toEqual({ mode: 'delete_older_than', days: 365 });
+
+        const selfHosted = readRetentionPolicyFromEnv({ HAPPIER_CANONICAL_SERVER_URL: 'https://example.test' });
+        expect(selfHosted.dryRun).toBe(true);
+        expect(resolveEffectiveRetentionDomains(selfHosted).homeAdministrationEvents).toEqual({ mode: 'keep_forever' });
+    });
+
     it('defaults to previewing session retention without a scheduled start', () => {
         expect(readRetentionPolicyFromEnv({})).toMatchObject({
             dryRun: true,

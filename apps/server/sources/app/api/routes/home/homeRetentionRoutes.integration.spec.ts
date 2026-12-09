@@ -75,6 +75,23 @@ afterEach(async () => {
 });
 
 describe("Home retention routes", () => {
+    it("shows Cloud audit retention as a fixed 365-day setting", async () => {
+        const previousUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
+        process.env.HAPPIER_CANONICAL_SERVER_URL = "https://api.happier.dev";
+        try {
+            const app = createTestApp();
+            const owner = await createAccount("owner");
+            const response = await post(app, "/v1/home/settings/get", owner.token, {});
+            expect(response.statusCode).toBe(200);
+            const entries = response.json().entries as Array<{ key: string; value: unknown; fixed: boolean }>;
+            expect(entries.find((entry) => entry.key === EVENTS_MODE)).toMatchObject({ value: "delete_older_than", fixed: true });
+            expect(entries.find((entry) => entry.key === EVENTS_DAYS)).toMatchObject({ value: 365, fixed: true });
+        } finally {
+            if (previousUrl === undefined) delete process.env.HAPPIER_CANONICAL_SERVER_URL;
+            else process.env.HAPPIER_CANONICAL_SERVER_URL = previousUrl;
+        }
+    });
+
     it("serves the stored rules on /v2/retention-policy and dry-runs them for the owner only", async () => {
         const app = createTestApp();
         const owner = await createAccount("owner");

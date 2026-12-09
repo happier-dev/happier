@@ -90,6 +90,40 @@ afterEach(async () => {
 });
 
 describe("Home retention", () => {
+    it("purges Cloud administration events older than 12 months while keeping newer events", async () => {
+        setDeploymentEnv("HAPPIER_CANONICAL_SERVER_URL", "https://api.happier.dev");
+        await seedEvents(366, 1);
+        await seedEvents(364, 1);
+
+        const effectiveEnv = await readHomeConfigEnv(process.env);
+        expect(effectiveEnv[EVENTS_MODE]).toBe("delete_older_than");
+        expect(effectiveEnv[EVENTS_DAYS]).toBe("365");
+
+        const worker = startRetentionWorker({ readEnv: () => readHomeConfigEnv(process.env) });
+        try {
+            await waitFor(async () => (await db.homeAdministrationEvent.count({
+                where: { at: { lt: new Date(Date.now() - 365 * DAY_MS) } },
+            })) === 0);
+            expect(await db.homeAdministrationEvent.count()).toBe(1);
+        } finally {
+            worker.stop();
+        }
+    });
+
+    it("keeps administration events by default on a self-hosted Home", async () => {
+        setDeploymentEnv("HAPPIER_CANONICAL_SERVER_URL", "https://self-hosted.example.test");
+        await seedEvents(366, 1);
+        const effectiveEnv = await readHomeConfigEnv(process.env);
+        expect(effectiveEnv[EVENTS_MODE]).toBeUndefined();
+        const worker = startRetentionWorker({ readEnv: () => readHomeConfigEnv(process.env) });
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            expect(await db.homeAdministrationEvent.count()).toBe(1);
+        } finally {
+            worker.stop();
+        }
+    });
+
     it("dry-runs the Home's rules: per-domain would-delete counts, and nothing is deleted", async () => {
         const owner = await createAccount("owner");
         await storeRules(owner, { [ENABLED]: true, [EVENTS_MODE]: "delete_older_than", [EVENTS_DAYS]: 30 });
