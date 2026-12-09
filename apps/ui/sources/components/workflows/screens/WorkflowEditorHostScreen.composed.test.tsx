@@ -6291,3 +6291,113 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         await screen.unmount();
     });
 });
+
+describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
+    it('persists a disabled daily schedule trigger on Save even when personal placement memory fails, and reads back both rename and trigger', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const project = { machineId: 'machine-a', directory: '/owned/fixture-fa29' };
+        setEditorMachines([createMachineFixture({ id: project.machineId, activeAt: Date.now() })]);
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
+
+        // Rename the workflow and pick the owned Project directory.
+        await act(async () => {
+            readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Surface QA disposable workflow' });
+            readBodyProps()!.onChangeProjectTarget!(project);
+        });
+
+        // Add a disabled daily schedule trigger through When it runs.
+        const section = readBodyProps()!.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) {
+            throw new Error('Expected WorkflowTriggerSection');
+        }
+        const dailySchedule = {
+            kind: 'schedule' as const,
+            enabled: false,
+            schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' },
+        };
+        await act(async () => {
+            section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+                kind: 'add',
+                clientId: 'daily-disabled-1',
+                trigger: dailySchedule,
+            }));
+        });
+
+        // Hold/fail personal placement memory on the first Save: the authoritative trigger delta
+        // must still be dispatched and persisted rather than blocked behind personal memory.
+        rejectProjectMemoryWrite = true;
+        let firstSave: unknown;
+        await act(async () => {
+            firstSave = await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {});
+        });
+        await memoryWriteRejected.promise;
+        expect(firstSave).toMatchObject({ status: 'refused' });
+        expect(boundary.updates).toHaveLength(1);
+        expect(boundary.automationCreates).toHaveLength(1);
+        expect(boundary.automationCreates[0]).toMatchObject({
+            workflowDefinitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            triggers: [expect.objectContaining({
+                trigger: expect.objectContaining({ kind: 'schedule', enabled: false }),
+            })],
+        });
+
+        // Readback confirms both the renamed definition and the disabled daily schedule trigger.
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const readDefinition = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
+        expect(readDefinition.metadata.title).toBe('Surface QA disposable workflow');
+        const readTriggers = await listWorkflowTriggerSets({ workflow: SAVED_TRIGGER_WORKFLOW_ID });
+        expect(readTriggers).toHaveLength(1);
+        expect(readTriggers[0]?.triggers).toMatchObject([{ kind: 'schedule', enabled: false }]);
+
+        // Retrying Save finishes personal placement memory cleanly.
+        rejectProjectMemoryWrite = false;
+        let secondSave: unknown;
+        await act(async () => {
+            secondSave = await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {});
+        });
+        expect(secondSave).toMatchObject({ status: 'applied' });
+        expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' });
+    });
+
+    it('surfaces a typed failure rather than claiming saved when workflow.trigger.add fails', async () => {
+        await serveMountedDraftActionHome();
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
+
+        // Clear Where so workflow.trigger.add cannot run without a Machine/project target.
+        await act(async () => {
+            const snapshot = readBodyProps()!.mountedDraftActions!.getSnapshot()!;
+            await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.edit', {
+                scope: snapshot.scope,
+                draftId: snapshot.draftId,
+                expectedDraftRevision: snapshot.draftRevision,
+                settings: { projectTarget: null },
+            });
+        });
+        const section = readBodyProps()!.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) {
+            throw new Error('Expected WorkflowTriggerSection');
+        }
+        await act(async () => {
+            section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
+                kind: 'add',
+                clientId: 'daily-disabled-fail',
+                trigger: {
+                    kind: 'schedule',
+                    enabled: false,
+                    schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' },
+                },
+            }));
+        });
+
+        let result: unknown;
+        await act(async () => {
+            result = await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {});
+        });
+        expect(result).toMatchObject({ status: 'refused' });
+        expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'failed' });
+        expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.dirty).toBe(true);
+    });
+});

@@ -135,7 +135,7 @@ export const en = {
     },
     section: {
         add: 'Add a trigger',
-        loadFailed: "Could not load this session's triggers.",
+        loadFailed: 'Could not load triggers.',
         accountLoadFailed: 'Some workflows couldn’t load.',
         automationsLoadFailed: "Couldn’t load automations.",
         automationsSubjectUnreachable: 'Its Machine isn’t answering.',

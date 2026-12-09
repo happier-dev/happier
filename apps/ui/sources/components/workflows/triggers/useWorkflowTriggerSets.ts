@@ -6,7 +6,7 @@ import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/
 import { applyWorkflowTriggerSnapshotReceipt, createWorkflowTriggerChangeSelector, createWorkflowTriggerSetSelector, EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL, type AutomationsDomain } from '@/sync/store/domains/automations';
 import { listWorkflowTriggerPage } from '@/sync/domains/workflows/workflowTriggerActions';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
-import { workflowTriggerQueryKey, workflowTriggerRequestForQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
+import { workflowTriggerQueryKey, workflowTriggerRequestForQueryKey, matchesWorkflowTriggerQuery } from '@/sync/domains/workflows/workflowTriggerQuery';
 import { readHomeAccountReadRevision, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
@@ -192,7 +192,16 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     }> | null>(null);
     const pendingRead = React.useRef<Readonly<{ identity: object; controller: AbortController }> | null>(null);
     const acknowledge = React.useCallback((written: WorkflowTriggerSetV1) => {
-        if (!addressed || queryKey === '' || committedIdentity.current !== identity || !lifetime?.isCurrent()) return;
+        if (queryKey === '' || committedIdentity.current !== identity || !lifetime?.isCurrent()) return;
+        if (!addressed) {
+            // A workflow has at most one trigger set per Account (U1): an acknowledged write
+            // for this exact workflow supersedes a prior failed or in-flight read.
+            if (workflow === null || matchesWorkflowTriggerQuery(queryKey, written) === false) return;
+            if (pendingRead.current?.identity === identity) pendingRead.current.controller.abort();
+            setState(current => current.identity === identity && current.status === 'ready'
+                ? current : { identity, status: 'ready' });
+            return;
+        }
         const previous = snapshot.current?.identity === identity ? snapshot.current.sets : EMPTY_SETS;
         const next = applyWorkflowTriggerSnapshotReceipt(previous, queryKey, written);
         if (next === null) return;
@@ -202,7 +211,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         snapshot.current = { identity, sets: next };
         setState(current => next === previous && current.identity === identity && current.status === 'ready'
             ? current : { identity, status: 'ready' });
-    }, [addressed, identity, lifetime, queryKey]);
+    }, [addressed, identity, lifetime, queryKey, workflow]);
     React.useLayoutEffect(() => {
         // When focus moves, retain this Account's last committed projection, including
         // local write receipts. The earlier HTTP answer must not replace that view.

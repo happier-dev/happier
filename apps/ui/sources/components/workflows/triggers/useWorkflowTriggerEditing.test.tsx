@@ -1508,4 +1508,27 @@ describe('workflow trigger editing lifetime', () => {
         await act(async () => hook.getCurrent().retry());
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
     });
+
+    it('clears a stale failed read status on the focused Account once a workflow trigger save is acknowledged', async () => {
+        storage.setState({ endpointStatus: 'offline' });
+        listReply = async () => { throw new Error('offline'); };
+        const hook = await renderHook(useWorkflowTriggerEditing, { initialProps: { definitionId, sourceKey: 'saved-failed-ack', projectTarget } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('failed'));
+
+        await act(async () => {
+            hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft, {
+                kind: 'add',
+                clientId: 'disabled-daily',
+                trigger: { ...trigger, enabled: false },
+            }));
+        });
+        listReply = undefined;
+        let outcome: unknown;
+        await act(async () => {
+            outcome = await hook.getCurrent().save(definitionId, () => true);
+        });
+        expect(outcome).toBe('saved');
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        expect(hook.getCurrent().set?.triggers).toMatchObject([{ kind: 'schedule', enabled: false }]);
+    });
 });

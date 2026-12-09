@@ -609,7 +609,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const uniqueRefs = [...new Set(refs)];
             const artifactIds = [...new Set(uniqueRefs.flatMap(ref => {
                 const parsed = parseWorkflowDefinitionRefV1(ref);
-                return parsed?.kind === 'artifact' ? [parsed.definitionId] : [];
+                return parsed?.kind === 'artifact' ? [parsed.artifactId] : [];
             }))];
             if (artifactIds.length > 0 && account.workflowArtifacts.readMany) {
                 const results = await account.workflowArtifacts.readMany(artifactIds);

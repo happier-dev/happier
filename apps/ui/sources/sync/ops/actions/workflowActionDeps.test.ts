@@ -3342,4 +3342,48 @@ describe('UI Workflow Action front door', () => {
             h.account.dispose();
         }
     });
+
+    it('batches valid artifactIds from parseWorkflowDefinitionRefV1 in resolveWorkflows when listing nonempty workflow trigger sets', async () => {
+        const h = await createHarness('plain');
+        try {
+            const definitionId = '00000000-0000-4000-8000-000000000048';
+            const project = { machineId: 'machine-a', directory: '/repo' };
+            const created = await h.execute('workflow.definition.create', { definitionId, definition, metadata: { title: 'Nonempty trigger workflow' } }, h.context);
+            expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
+            const added = await h.execute('workflow.trigger.add', {
+                workflow: definitionId,
+                project,
+                trigger: { ...scheduleTrigger, enabled: false },
+            }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+
+            const batchedReadBodies: unknown[] = [];
+            const request = runtimeFetch.getMockImplementation()!;
+            runtimeFetch.mockImplementation(async (url, init) => {
+                const target = new URL(String(url));
+                if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                    const body = JSON.parse(String(init.body));
+                    batchedReadBodies.push(body);
+                    // Real server rejects non-string/null artifactIds in batch read requests.
+                    if (!Array.isArray(body?.artifactIds) || body.artifactIds.some((id: unknown) => typeof id !== 'string' || id.length === 0)) {
+                        return Response.json({ error: 'invalid_request' }, { status: 400 });
+                    }
+                }
+                return request(url, init);
+            });
+
+            const listed = await h.execute('workflow.trigger.list', { workflow: definitionId }, h.context);
+            expect(listed, JSON.stringify(listed)).toMatchObject({
+                ok: true,
+                result: {
+                    sets: [expect.objectContaining({
+                        triggers: [expect.objectContaining({ kind: 'schedule', enabled: false })],
+                    })],
+                },
+            });
+            expect(batchedReadBodies).toEqual([expect.objectContaining({ artifactIds: [definitionId] })]);
+        } finally {
+            h.account.dispose();
+        }
+    });
 });

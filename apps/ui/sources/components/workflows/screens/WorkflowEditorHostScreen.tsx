@@ -1487,25 +1487,48 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
                 if (persisted === null || !isCurrent()) return { status: 'refused', reason: 'draft_retired' };
                 const persistedRemembered = persisted.definitionId === rememberedDefinitionId ? rememberedProject : null;
-                if (!pluginJsonValuesEqual(project, persistedRemembered)) {
-                    await rememberAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [persisted.definitionId]: project } });
-                    if (!sourceIsCurrent()) return { status: 'refused', reason: 'draft_retired' };
+                const shouldRememberProject = !pluginJsonValuesEqual(project, persistedRemembered);
+                if (copying) {
+                    if (shouldRememberProject) {
+                        await rememberAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [persisted.definitionId]: project } });
+                        if (!sourceIsCurrent()) return { status: 'refused', reason: 'draft_retired' };
+                        if (!lifetime.isCurrent()) throw new Error('Workflow Account retired while saving its project target');
+                        savedProjectTargetRef.current = project;
+                        setSavedAtMs(Date.now());
+                    }
+                    // Copy saves the portable definition and personal placement;
+                    // it does not duplicate or retarget the original trigger set.
+                    return { status: 'applied' };
+                }
+                // Write personal placement memory and the authoritative trigger delta concurrently so a
+                // placement-memory round trip (or failure) never delays or skips saving triggers (07 S4).
+                const memoryTask = shouldRememberProject
+                    ? rememberAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [persisted.definitionId]: project } })
+                    : null;
+                const triggerTask = triggers.save(persisted.definitionId, isCurrent, caller, operation, preparedDraft);
+                const [memoryResult, triggerResult] = await Promise.allSettled([
+                    memoryTask ?? Promise.resolve(undefined),
+                    triggerTask,
+                ]);
+                if (!sourceIsCurrent()) return { status: 'refused', reason: 'draft_retired' };
+                if (memoryResult.status === 'fulfilled' && shouldRememberProject) {
                     if (!lifetime.isCurrent()) throw new Error('Workflow Account retired while saving its project target');
                     savedProjectTargetRef.current = project;
                     setSavedAtMs(Date.now());
                 }
-                // Copy saves the portable definition and personal placement;
-                // it does not duplicate or retarget the original trigger set.
-                if (copying) return { status: 'applied' };
-                // Then the trigger delta; a failure here reads "Workflow saved · Triggers not
-                // updated" and keeps the pending trigger edits for Try again (07 S4).
-                const triggerOutcome = await triggers.save(persisted.definitionId, isCurrent, caller, operation, preparedDraft);
                 if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
                 if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };
+                if (triggerResult.status === 'rejected') throw triggerResult.reason;
+                const triggerOutcome = triggerResult.value;
+                if (triggerOutcome === 'stale') {
+                    setSaveFailure(t('workflows.save.failedBody'));
+                    return { status: 'refused', reason: 'draft_retired' };
+                }
                 if (typeof triggerOutcome === 'object') {
                     setSaveFailure(triggerOutcome.message);
                     if (triggerOutcome.approval) return triggerOutcome.approval;
                 }
+                if (memoryResult.status === 'rejected') throw memoryResult.reason;
                 // Save as workflow: point the originating trigger at this workflow (04 §5.4). Until
                 // that write lands the trigger keeps its own steps and the status says so.
                 const retarget = pendingRetargetRef.current;
