@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useGlyphClock } from './useMomentClock';
 
@@ -122,4 +123,47 @@ it('holds digit time outside the planet viewport while the backdrop continues', 
     expect(vi.getTimerCount()).toBe(1);
     await screen.unmount();
     expect(vi.getTimerCount()).toBe(0);
+});
+
+it('retypes settled digits without React commits and stops firing when the visible window loses focus', async () => {
+    const browser = await installBrowserRuntimeForTests({ url: 'https://glyph.test/home' });
+    let focused = true;
+    const focus = vi.spyOn(browser.document, 'hasFocus').mockImplementation(() => focused);
+    const paint = vi.fn();
+    let commits = 0;
+    function Clock({ digits }: { digits: boolean }) {
+        React.useLayoutEffect(() => { commits++; });
+        useGlyphClock(null, 'ready', paint, false, undefined, digits);
+        return null;
+    }
+    const screen = await renderScreen(<Clock digits />);
+    try {
+        paint.mockClear();
+        await act(async () => { vi.advanceTimersByTime(6000); });
+        expect(paint).toHaveBeenCalledTimes(3);
+        expect(commits).toBe(1);
+
+        focused = false;
+        browser.window.dispatchEvent(new browser.window.Event('blur'));
+        paint.mockClear();
+        await act(async () => { vi.advanceTimersByTime(60_000); });
+        expect(paint).not.toHaveBeenCalled();
+        expect(commits).toBe(1);
+
+        focused = true;
+        browser.window.dispatchEvent(new browser.window.Event('focus'));
+        paint.mockClear();
+        await act(async () => { vi.advanceTimersByTime(6000); });
+        expect(paint).toHaveBeenCalledTimes(3);
+        expect(commits).toBe(1);
+
+        await screen.update(<Clock digits={false} />);
+        paint.mockClear();
+        await act(async () => { vi.advanceTimersByTime(60_000); });
+        expect(paint).not.toHaveBeenCalled();
+    } finally {
+        await screen.unmount();
+        focus.mockRestore();
+        browser.restore();
+    }
 });

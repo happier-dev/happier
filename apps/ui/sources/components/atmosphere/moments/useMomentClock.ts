@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { glyphDigitStepS } from '@happier-dev/brand/glyph-scene';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { readHostActivelyFocused, readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
+import { isHostWindowFocused } from '@/utils/runtime/readHostWindowFocus';
+import { readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import type { GlyphMotion, GlyphSurfaceReadiness, GlyphViewport } from '../glyph/glyphSurfaceTypes';
 
 const digitStepMs = glyphDigitStepS * 1000;
@@ -54,14 +56,15 @@ export function useGlyphClock(
         };
         const digitsAtRest = (seconds: number) => {
             if (digitStart === undefined) return;
+            const paintRestingDigits = () => draw(seconds);
             const rest = () => {
-                const interval = setInterval(() => draw(seconds), digitStepMs);
+                const interval = setInterval(paintRestingDigits, digitStepMs);
                 scheduled = () => clearInterval(interval);
             };
             const untilStep = Math.ceil(digitStepMs - digitTimeAt(performance.now()) % digitStepMs);
             if (untilStep === digitStepMs) rest();
             else {
-                const timer = setTimeout(() => { draw(seconds); rest(); }, untilStep);
+                const timer = setTimeout(() => { paintRestingDigits(); rest(); }, untilStep);
                 scheduled = () => clearTimeout(timer);
             }
         };
@@ -76,7 +79,7 @@ export function useGlyphClock(
         const resume = (force = false) => {
             const presented = readHostActivelyViewed() && presentation.get();
             const inViewport = viewport?.get();
-            const hostFocused = effectiveDigitCadence ? readHostActivelyFocused() : false;
+            const hostFocused = effectiveDigitCadence && isHostWindowFocused();
             const nextResumeStateKey = `${presented ? 1 : 0}|${inViewport ?? ''}|${hostFocused ? 1 : 0}`;
             if (!force && lastResumeStateKey === nextResumeStateKey) return;
             lastResumeStateKey = nextResumeStateKey;
@@ -154,7 +157,16 @@ export function useGlyphClock(
         resume(true);
         const unsubscribePresentation = presentation.subscribe(onEnvironmentChange);
         const unsubscribeHost = subscribeToHostActivelyViewed(onEnvironmentChange);
+        const unsubscribeFocus = effectiveDigitCadence
+            ? subscribeToRuntimeActiveChange(onEnvironmentChange, { includeWindowFocus: true })
+            : undefined;
         const unsubscribeViewport = viewport?.subscribe(onEnvironmentChange);
-        return () => { stop(); unsubscribePresentation(); unsubscribeHost(); unsubscribeViewport?.(); };
+        return () => {
+            stop();
+            unsubscribePresentation();
+            unsubscribeHost();
+            unsubscribeFocus?.();
+            unsubscribeViewport?.();
+        };
     }, [motion, readiness, paint, presentation, warmWhenHidden, viewport, effectiveDigitCadence]);
 }
