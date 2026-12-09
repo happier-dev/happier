@@ -91,6 +91,46 @@ export function serializeTeamCredentialAudience(value: TeamCredentialAudience) {
     };
 }
 
+type StoredAutomationScope = Readonly<{ deliveryMode: string; allowTeamAutomations: boolean }>;
+
+function retainsAutomationScope(
+    previous: StoredAutomationScope | undefined,
+    next: TeamCredentialAllowedRoutesV1 | null,
+): boolean {
+    if (!previous?.allowTeamAutomations || next === null) return false;
+    const previousRoutes = readTeamCredentialAllowedRoutes(previous.deliveryMode);
+    return previousRoutes.success && next.every(route => previousRoutes.data.includes(route));
+}
+
+/** Keep assent on a retained grant only within its previously authorized routes. */
+export function serializeTeamCredentialAudienceWithAutomationScopes(value: TeamCredentialAudience, previous: Readonly<{
+    allMembersDeliveryMode: string | null;
+    allMembersAllowTeamAutomations: boolean;
+    groupGrants: readonly (StoredAutomationScope & { teamGroupId: string })[];
+    memberGrants: readonly (StoredAutomationScope & { teamMembershipId: string })[];
+}>) {
+    const groupGrants = new Map(previous.groupGrants.map(grant => [grant.teamGroupId, grant]));
+    const memberGrants = new Map(previous.memberGrants.map(grant => [grant.teamMembershipId, grant]));
+    const allMembers = previous.allMembersDeliveryMode === null ? undefined : {
+        deliveryMode: previous.allMembersDeliveryMode,
+        allowTeamAutomations: previous.allMembersAllowTeamAutomations,
+    };
+    return {
+        allMembersDeliveryMode: value.allMembersAllowedRoutes === null ? null : serializeTeamCredentialAllowedRoutes(value.allMembersAllowedRoutes),
+        allMembersAllowTeamAutomations: retainsAutomationScope(allMembers, value.allMembersAllowedRoutes),
+        groupGrants: value.groupGrants.map(grant => ({
+            teamGroupId: grant.teamGroupId,
+            deliveryMode: serializeTeamCredentialAllowedRoutes(grant.allowedRoutes),
+            allowTeamAutomations: retainsAutomationScope(groupGrants.get(grant.teamGroupId), grant.allowedRoutes),
+        })),
+        memberGrants: value.memberGrants.map(grant => ({
+            teamMembershipId: grant.teamMembershipId,
+            deliveryMode: serializeTeamCredentialAllowedRoutes(grant.allowedRoutes),
+            allowTeamAutomations: retainsAutomationScope(memberGrants.get(grant.teamMembershipId), grant.allowedRoutes),
+        })),
+    };
+}
+
 /** Narrowing withdraws only removed routes, never grants another route. */
 export function narrowTeamCredentialAudience(value: TeamCredentialAudience, allowed: readonly string[]): TeamCredentialAudience {
     const narrow = (routes: TeamCredentialAllowedRoutesV1) => routes.filter(route => allowed.includes(route));

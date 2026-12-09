@@ -54,6 +54,7 @@ import {
     type TeamCredentialPreparationOutputV1,
     TeamCredentialTestActionOutputV1Schema,
     type TeamCredentialTestActionOutputV1,
+    type TeamCredentialAutomationScopeV1,
     TeamCredentialRequestPolicySupportOutputV1Schema,
     type TeamCredentialRequestPolicySupportInputV1,
     type TeamCredentialRequestPolicySupportOutputV1,
@@ -165,12 +166,13 @@ export function listTeamCredentialResources(params: Readonly<{
 export function getTeamCredentialResource(params: Readonly<{
     scope: ServerAccountScope;
     resourceId: string;
+    includeAutomationScopes?: true;
     signal?: AbortSignal;
 }>): Promise<TeamCredentialOutcome<TeamCredentialResourceSummaryV1>> {
     return runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.get',
-        input: { resourceId: params.resourceId },
+        input: { resourceId: params.resourceId, ...(params.includeAutomationScopes ? { includeAutomationScopes: true } : {}) },
         parse: (value) => TeamCredentialResourceSummaryV1Schema.parse(value),
         ...(params.signal ? { signal: params.signal } : {}),
     });
@@ -523,6 +525,7 @@ export function setTeamCredentialAudience(params: Readonly<{
     allMembersAllowedRoutes: readonly TeamCredentialRouteV1[] | null;
     groupGrants: readonly TeamCredentialResourceAudienceGrantV1[];
     memberGrants: readonly TeamCredentialResourceMemberGrantV1[];
+    automationScope?: TeamCredentialAutomationScopeV1;
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialResourceMutationResultV1>;
 }>): Promise<TeamCredentialOutcome<TeamCredentialResourceMutationResultV1>> {
     return resourceMutation({
@@ -538,6 +541,7 @@ export function setTeamCredentialAudience(params: Readonly<{
             allMembersAllowedRoutes: params.allMembersAllowedRoutes,
             groupGrants: [...params.groupGrants],
             memberGrants: [...params.memberGrants],
+            ...(params.automationScope ? { automationScope: params.automationScope } : {}),
         },
     });
 }

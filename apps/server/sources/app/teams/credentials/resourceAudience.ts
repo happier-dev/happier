@@ -1,5 +1,5 @@
-import { TeamCredentialAllowedRoutesV1Schema, type TeamCredentialBrokerPlacementV1, type TeamCredentialDeliveryPolicyV1, type TeamCredentialAllowedRoutesV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
+import { TeamCredentialAllowedRoutesV1Schema, type TeamCredentialAutomationScopeV1, type TeamCredentialBrokerPlacementV1, type TeamCredentialDeliveryPolicyV1, type TeamCredentialAllowedRoutesV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudienceWithAutomationScopes } from './resourceDeliveryRead';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
@@ -22,6 +22,7 @@ import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
 export type TeamCredentialAudienceInput = Readonly<{
     resourceId: string;
     expectedRevision: number;
+    automationScope?: TeamCredentialAutomationScopeV1;
     allMembersAllowedRoutes: TeamCredentialAllowedRoutesV1 | null;
     groupGrants: readonly Readonly<{ teamGroupId: string; allowedRoutes: TeamCredentialAllowedRoutesV1 }>[];
     memberGrants: readonly Readonly<{ teamMembershipId: string; allowedRoutes: TeamCredentialAllowedRoutesV1 }>[];
@@ -276,6 +277,7 @@ export async function setTeamCredentialAudienceInTx(
             disclosureCeiling: true,
             sourceBindingJson: true,
             allMembersDeliveryMode: true,
+            allMembersAllowTeamAutomations: true,
             brokerMachineId: true,
             brokerPoolId: true,
         },
@@ -307,6 +309,37 @@ export async function setTeamCredentialAudienceInTx(
     if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
     const displayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
     if (displayName === null) return { ok: false, error: 'resource_corrupt' };
+    if (input.automationScope) {
+        if (input.allMembersAllowedRoutes !== null || input.groupGrants.length !== 0 || input.memberGrants.length !== 0) {
+            return { ok: false, error: 'invalid_audience' };
+        }
+        const { grant, allowed } = input.automationScope;
+        const resourceId = resource.id;
+        const scopeData = { allowTeamAutomations: allowed };
+        const scopeWhere = { resourceId, allowTeamAutomations: { not: allowed } };
+        const changed = grant.kind === 'team'
+            ? await tx.teamCredentialResource.updateMany({
+                where: { id: resourceId, allMembersDeliveryMode: { not: null }, allMembersAllowTeamAutomations: { not: allowed } },
+                data: { allMembersAllowTeamAutomations: allowed },
+            })
+            : grant.kind === 'team_group'
+                ? await tx.teamCredentialGroupGrant.updateMany({ where: { ...scopeWhere, teamGroupId: grant.teamGroupId }, data: scopeData })
+                : await tx.teamCredentialMemberGrant.updateMany({ where: { ...scopeWhere, teamMembershipId: grant.teamMembershipId }, data: scopeData });
+        if (changed.count === 0) {
+            const exists = grant.kind === 'team' ? resource.allMembersDeliveryMode !== null
+                : grant.kind === 'team_group'
+                    ? (await tx.teamCredentialGroupGrant.count({ where: { resourceId, teamGroupId: grant.teamGroupId } })) > 0
+                    : (await tx.teamCredentialMemberGrant.count({ where: { resourceId, teamMembershipId: grant.teamMembershipId } })) > 0;
+            if (!exists) return { ok: false, error: 'invalid_audience' };
+            return { ok: true, resourceId, revision: resource.revision };
+        }
+        await recordTeamCredentialResourceActivityInTx(tx, {
+            teamId: resource.teamId, resourceId, kind: 'audience_changed',
+            actor: { kind: 'account', accountId: params.actorAccountId }, subjectDisplayName: displayName,
+        });
+        await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId], discussions: 'unchanged' });
+        return { ok: true, resourceId, revision: resource.revision };
+    }
     const ceiling = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
     if (!ceiling.success) return { ok: false, error: "resource_corrupt" };
     const modes = [
@@ -331,17 +364,17 @@ export async function setTeamCredentialAudienceInTx(
             return { ok: false, error: currentSource.directExportFailure.code, message: currentSource.directExportFailure.message };
         }
     }
+    const [currentGroupGrants, currentMemberGrants] = await Promise.all([
+        tx.teamCredentialGroupGrant.findMany({
+            where: { resourceId: resource.id },
+            select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true },
+        }),
+        tx.teamCredentialMemberGrant.findMany({
+            where: { resourceId: resource.id },
+            select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true },
+        }),
+    ]);
     if (!canManage) {
-        const [currentGroupGrants, currentMemberGrants] = await Promise.all([
-            tx.teamCredentialGroupGrant.findMany({
-                where: { resourceId: resource.id },
-                select: { teamGroupId: true, deliveryMode: true },
-            }),
-            tx.teamCredentialMemberGrant.findMany({
-                where: { resourceId: resource.id },
-                select: { teamMembershipId: true, deliveryMode: true },
-            }),
-        ]);
         const current = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
             groupGrants: currentGroupGrants, memberGrants: currentMemberGrants });
         if (!current.success) return { ok: false, error: 'resource_corrupt' };
@@ -377,11 +410,15 @@ export async function setTeamCredentialAudienceInTx(
         });
         if (!placement.ok) return placement;
     }
-    const storedAudience = serializeTeamCredentialAudience({ allMembersAllowedRoutes: input.allMembersAllowedRoutes,
-        groupGrants: [...input.groupGrants], memberGrants: [...input.memberGrants] });
+    const storedAudience = serializeTeamCredentialAudienceWithAutomationScopes({
+        allMembersAllowedRoutes: input.allMembersAllowedRoutes,
+        groupGrants: [...input.groupGrants],
+        memberGrants: [...input.memberGrants],
+    }, { ...resource, groupGrants: currentGroupGrants, memberGrants: currentMemberGrants });
     const updated = await tx.teamCredentialResource.updateMany({
         where: { id: resource.id, revision: input.expectedRevision },
         data: { allMembersDeliveryMode: storedAudience.allMembersDeliveryMode,
+            allMembersAllowTeamAutomations: storedAudience.allMembersAllowTeamAutomations,
             disclosureCeiling: JSON.stringify(ceiling.data), revision: { increment: 1 } },
     });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };

@@ -270,11 +270,22 @@ export const TeamCredentialResourceMemberGrantV1Schema = lazyZodSchema(() => z.s
   allowedRoutes: TeamCredentialAllowedRoutesV1Schema,
 }));
 
+const TeamCredentialAutomationScopeV1Schema = lazyZodSchema(() => z.strictObject({
+  grant: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('team') }),
+    z.strictObject({ kind: z.literal('team_group'), teamGroupId: z.string().check(z.minLength(1)) }),
+    z.strictObject({ kind: z.literal('team_member'), teamMembershipId: z.string().check(z.minLength(1)) }),
+  ]),
+  allowed: z.boolean(),
+}));
+export type TeamCredentialAutomationScopeV1 = z.infer<typeof TeamCredentialAutomationScopeV1Schema>;
+
 export const TeamCredentialResourceAudienceInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()),
   allMembersAllowedRoutes: z.nullable(TeamCredentialAllowedRoutesV1Schema),
   groupGrants: z.array(TeamCredentialResourceAudienceGrantV1Schema),
   memberGrants: z.array(TeamCredentialResourceMemberGrantV1Schema),
+  automationScope: z.optional(TeamCredentialAutomationScopeV1Schema),
 }));
 
 export const TeamCredentialResourceDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -423,6 +434,7 @@ export function decodeTeamCredentialResourcesCursorV1(
 
 export const TeamCredentialResourceGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
+  includeAutomationScopes: z.optional(z.literal(true)),
 }));
 
 export const TeamCredentialResourceSourcePresentationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -523,6 +535,7 @@ export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.stric
    */
   groupGrants: z.array(TeamCredentialResourceAudienceGrantV1Schema),
   memberGrants: z.array(TeamCredentialResourceMemberGrantV1Schema),
+  automationScopes: z.optional(z.array(TeamCredentialAutomationScopeV1Schema)),
   readiness: TeamCredentialResourceReadinessV1Schema,
   recoveryAction: z.nullable(z.enum([
     'retry',

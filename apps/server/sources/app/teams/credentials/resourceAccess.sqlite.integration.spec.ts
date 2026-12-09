@@ -4,7 +4,8 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { resolveTeamCredentialEntitlementInTx } from "./resourceAccess";
-import { countTeamCredentialResourcesInTx, readTeamCredentialCatalogInTx } from './resourceRead';
+import { setTeamCredentialAudienceInTx } from "./resourceAudience";
+import { countTeamCredentialResourcesInTx, readTeamCredentialCatalogInTx, readTeamCredentialResourceAdministrationInTx } from './resourceRead';
 import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from '@/storage/prisma';
 import { readTeamCredentialResourceCandidatesInTx } from './resourceCandidateRead';
 
@@ -45,14 +46,76 @@ describe("Team credential transactional entitlement", () => {
         await db.teamGroupMembership.create({ data: {
             teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true,
         } });
+        const broker = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: custodian.id, metadata: '{}', kind: 'persistent',
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id, custodianAccountId: custodian.id, displayName: "Shared connection",
+            brokerMachineId: broker.id,
             disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "pc_source", connectionSecurityFingerprint: "connection-security:v1:source", credentialSlotId: "apiKey" }),
             groupGrants: { create: { teamGroupId: group.id, deliveryMode: "brokered" } },
         } });
         const resolve = () => inTx(tx => resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: recipient.id }));
         await expect(resolve()).resolves.toMatchObject({ ok: true, mayBroker: true, mayReceiveDirect: false });
+        const resolveForAutomation = () => inTx(tx => resolveTeamCredentialEntitlementInTx(tx, {
+            resourceId: resource.id, accountId: recipient.id, purpose: 'armed_automation',
+        }));
+        await expect(resolveForAutomation()).resolves.toEqual({ ok: false, reason: 'access_removed' });
+
+        const setAutomationScope = (actorAccountId: string, expectedRevision: number, allowed: boolean) => inTx(tx =>
+            setTeamCredentialAudienceInTx(tx, {
+                actorAccountId, authentication: { authenticationAuthority: 'present_user' },
+                input: { resourceId: resource.id, expectedRevision, allMembersAllowedRoutes: null,
+                    groupGrants: [], memberGrants: [],
+                    automationScope: { grant: { kind: 'team_group', teamGroupId: group.id }, allowed },
+                },
+            }));
+        await expect(setAutomationScope(recipient.id, resource.revision, true)).resolves.toEqual({ ok: false, error: 'resource_forbidden' });
+        const admin = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: admin.id, role: 'admin' } });
+        const optedIn = await setAutomationScope(admin.id, resource.revision, true);
+        expect(optedIn.ok).toBe(true);
+        if (!optedIn.ok) throw new Error(optedIn.error);
+        const readAdministration = (actorAccountId: string, includeAutomationScopes?: true) => inTx(tx =>
+            readTeamCredentialResourceAdministrationInTx(tx, {
+                resourceId: resource.id, actorAccountId, authentication: { authenticationAuthority: 'present_user' },
+                includeAutomationScopes,
+            }));
+        const adminView = { ok: true, resource: {
+            automationScopes: [{ grant: { kind: 'team_group', teamGroupId: group.id }, allowed: true }],
+        } };
+        await expect(readAdministration(admin.id, true)).resolves.toMatchObject(adminView);
+        await expect(readAdministration(custodian.id, true)).resolves.toMatchObject(adminView);
+        await expect(readAdministration(recipient.id, true)).resolves.toMatchObject({ ok: false, error: 'not_found_or_not_visible' });
+        await expect(readAdministration(admin.id)).resolves.not.toMatchObject(adminView);
+        await expect(resolveForAutomation()).resolves.toMatchObject({ ok: true, allowedRoutes: ['brokered'], mayReceiveDirect: false });
+        const editAudience = (expectedRevision: number, includeGroup: boolean) => inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: admin.id, authentication: { authenticationAuthority: 'present_user' },
+            input: {
+                resourceId: resource.id, expectedRevision, allMembersAllowedRoutes: null,
+                groupGrants: includeGroup ? [{ teamGroupId: group.id, allowedRoutes: ['brokered'] }] : [],
+                memberGrants: [],
+            },
+        }));
+        const retained = await editAudience(optedIn.revision, true);
+        expect(retained).toMatchObject({ ok: true });
+        if (!retained.ok) throw new Error(retained.error);
+        await expect(resolveForAutomation()).resolves.toMatchObject({ ok: true, allowedRoutes: ['brokered'], mayReceiveDirect: false });
+        const withdrawn = await editAudience(retained.revision, false);
+        expect(withdrawn).toMatchObject({ ok: true });
+        if (!withdrawn.ok) throw new Error(withdrawn.error);
+        const restored = await editAudience(withdrawn.revision, true);
+        expect(restored).toMatchObject({ ok: true });
+        if (!restored.ok) throw new Error(restored.error);
+        await expect(resolveForAutomation()).resolves.toEqual({ ok: false, reason: 'access_removed' });
+        await expect(setAutomationScope(admin.id, restored.revision, true)).resolves.toMatchObject({ ok: true });
+        await expect(setAutomationScope(custodian.id, restored.revision, false)).resolves.toMatchObject({ ok: true });
+        await expect(resolveForAutomation()).resolves.toEqual({ ok: false, reason: 'access_removed' });
+        await expect(resolve()).resolves.toMatchObject({ ok: true, mayBroker: true, mayReceiveDirect: false });
+
         await db.teamGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
         await expect(resolve()).resolves.toEqual({ ok: false, reason: "access_removed" });
         await db.teamGroup.update({ where: { id: group.id }, data: { archivedAt: null } });

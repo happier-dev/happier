@@ -1,8 +1,12 @@
 import * as React from 'react';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import type { TeamCredentialRouteV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialAutomationScopeV1, TeamCredentialRouteV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { Switch } from '@/components/ui/forms/Switch';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { getTeamCredentialResource, setTeamCredentialAudience } from '@/sync/ops/teams/teamCredentialOperations';
+import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
@@ -12,7 +16,7 @@ import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDi
 import { t } from '@/text';
 
 import type { TeamSectionContext } from '../teamSectionContext';
-import { credentialDirectExportFailureMessage, deliveryModeLabel } from './teamCredentialPresentation';
+import { credentialApprovalFailureMessage, credentialDirectExportFailureMessage, credentialFailureMessage, deliveryModeLabel } from './teamCredentialPresentation';
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
 import {
     offeredDeliveryModes,
@@ -27,9 +31,31 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     resource: TeamCredentialResourceSummaryV1;
     draft: TeamCredentialResourceDraft;
     busy: boolean;
+    automationScopesDisabled: boolean;
     onRequestDraftChange: (nextDraft: TeamCredentialResourceDraft) => void;
 }>) {
     const { context, resource, draft, busy, onRequestDraftChange } = props;
+    const [scopes, setScopes] = React.useState<TeamCredentialResourceSummaryV1['automationScopes']>();
+    const [scopeSaving, setScopeSaving] = React.useState(false);
+    const [scopeFailure, setScopeFailure] = React.useState<string | null>(null);
+    const scopeSavingRef = React.useRef(false);
+    const scopeLifetime = React.useRef<AbortController | null>(null);
+    const { serverId, accountId } = context.scope;
+    const { id: resourceId, revision, teamId } = resource;
+    React.useEffect(() => {
+        const abort = new AbortController();
+        scopeLifetime.current = abort;
+        setScopes(undefined);
+        setScopeFailure(null);
+        void getTeamCredentialResource({ scope: { serverId, accountId }, resourceId,
+            includeAutomationScopes: true, signal: abort.signal }).then(outcome => {
+            if (!abort.signal.aborted && outcome.kind === 'succeeded' && outcome.value.revision === revision
+                && outcome.value.id === resourceId && outcome.value.teamId === teamId) setScopes(outcome.value.automationScopes);
+        }, () => {
+            // The optional projection can be unavailable on older Homes.
+        });
+        return () => abort.abort();
+    }, [accountId, resourceId, revision, serverId, teamId]);
     const [expanded, setExpanded] = React.useState<string | null>(null);
     const [pickedNames, setPickedNames] = React.useState<ReadonlyMap<string, string>>(() => new Map());
     const targetKey = `${context.scope.serverId}:${context.scope.accountId}:${context.address.teamId}:${resource.id}`;
@@ -116,8 +142,61 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         />
     );
 
+    const automationScopeKey = (grant: TeamCredentialAutomationScopeV1['grant']) => grant.kind === 'team'
+        ? 'everyone' : grant.kind === 'team_group' ? `group:${grant.teamGroupId}` : `member:${grant.teamMembershipId}`;
+    const updateAutomationScope = async (automationScope: TeamCredentialAutomationScopeV1) => {
+        const lifetime = scopeLifetime.current;
+        if (!lifetime || lifetime.signal.aborted || scopeSavingRef.current || busy || props.automationScopesDisabled) return;
+        scopeSavingRef.current = true;
+        setScopeSaving(true);
+        setScopeFailure(null);
+        const finish = () => {
+            if (lifetime.signal.aborted) return;
+            const key = automationScopeKey(automationScope.grant);
+            setScopes(current => current?.map(scope => automationScopeKey(scope.grant) === key ? automationScope : scope));
+        };
+        try {
+            const result = await setTeamCredentialAudience({
+                scope: context.scope, address: context.address, resourceId, expectedRevision: revision,
+                allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], automationScope,
+                handlers: {
+                    onApprovalSucceeded: finish,
+                    onApprovalFailed: code => { if (!lifetime.signal.aborted) setScopeFailure(credentialApprovalFailureMessage(code)); },
+                },
+            });
+            if (lifetime.signal.aborted) return;
+            if (result.kind === 'succeeded') finish();
+            else setScopeFailure(credentialFailureMessage(result.failure));
+        } catch (cause) {
+            if (lifetime.signal.aborted) return;
+            if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration);
+            else setScopeFailure(t('teams.errors.generic'));
+        } finally {
+            scopeSavingRef.current = false;
+            if (!lifetime.signal.aborted) setScopeSaving(false);
+        }
+    };
     return (
         <>
+            {scopes && scopes.length > 0 ? (
+                <ItemGroup title={t('secrets.catalog.allowTeamAutomations')}>
+                    {scopes.map(({ grant, allowed }) => {
+                        const key = automationScopeKey(grant);
+                        const group = grant.kind === 'team_group' ? groups.rows.find(row => row.id === grant.teamGroupId) : undefined;
+                        const member = grant.kind === 'team_member' ? members.rows.find(row => row.id === grant.teamMembershipId) : undefined;
+                        const name = grant.kind === 'team' ? t('teams.credentials.audience.everyone')
+                            : (group ? groupDisplayNames.get(group.id) : member ? formatAccountDisplayName(member.account) : null)
+                                ?? t('teams.credentials.limits.unknownSubject');
+                        return <Item key={key} title={name} rightElement={
+                            <Switch value={allowed} testID={`team-credential-automation-scope-${key}`}
+                                disabled={busy || scopeSaving || props.automationScopesDisabled}
+                                onValueChange={next => { void updateAutomationScope({ grant, allowed: next }); }} />
+                        } />;
+                    })}
+                    {scopeFailure ? <SurfaceStateCard size="line" kind="error" title={scopeFailure} accessibilitySemantics="alert" /> : null}
+                </ItemGroup>
+            ) : null}
+            {resource.capabilities.manageAudience ? <>
             <ItemGroup
                 title={t('teams.credentials.audience.title')}
                 description={credentialDirectExportFailureMessage(resource.directExportFailure, resource.directExportSupport) ?? (draft.deliveryPolicy.preferredAllowedModes.length === 1 && draft.deliveryPolicy.preferredAllowedModes[0] === 'brokered'
@@ -223,6 +302,7 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                     }}
                 />
             </ItemGroup>
+            </> : null}
         </>
     );
 });

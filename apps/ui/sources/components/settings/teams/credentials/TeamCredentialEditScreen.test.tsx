@@ -174,6 +174,7 @@ async function renderEditor(params?: Readonly<{
     limitsRefusal?: Readonly<{ status: number; error: string }>;
     requestPolicySupportUnavailable?: boolean;
     resourceOverrides?: Parameters<typeof teamCredentialResourceFixture>[0];
+    automationScopeBoundary?: Readonly<{ current: () => boolean; allow: () => void }>;
 }>) {
     const serverId = await harness.addHome({
         name: 'Home A',
@@ -244,7 +245,19 @@ async function renderEditor(params?: Readonly<{
             viewer: teamCredentialViewerFixture({ manageCredentials: true }),
         },
     });
-    harness.answer(serverId, CREDENTIAL_GET_PATH, { body: resource });
+    if (params?.automationScopeBoundary) {
+        const boundary = params.automationScopeBoundary;
+        const { TEAM_CREDENTIAL_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/teams/credentials/actionsV1');
+        harness.answer(serverId, CREDENTIAL_GET_PATH, { select: input => ({
+            body: (input as { includeAutomationScopes?: boolean } | null)?.includeAutomationScopes
+                ? { ...resource, automationScopes: [{ grant: { kind: 'team' }, allowed: boundary.current() }] } : resource,
+        }) });
+        harness.answer(serverId, TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.audience.set'], { select: () => {
+            boundary.allow();
+            return { body: { resourceId: resource.id, revision: resource.revision } };
+        } });
+        await harness.setActionPolicy(serverId, 'teams.credentials.audience.set', 'ui', 'allowed');
+    } else harness.answer(serverId, CREDENTIAL_GET_PATH, { body: resource });
     harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { body: { resourceId: resource.id, revision: resource.revision + 1 } });
     if (params?.requestPolicySupportUnavailable) {
         harness.answer(serverId, REQUEST_POLICY_SUPPORT_PATH, {
@@ -928,6 +941,31 @@ describe('TeamCredentialEditScreen broker placement', () => {
         }
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-broker:machine_pool:retry')).toBeNull());
         expect(screen.findByTestId('team-credential-edit-name')?.props.value).toBe('Draft name');
+    });
+
+    it('updates automation consent for the existing brokered Team audience', async () => {
+        let allowed = false;
+        const { screen, resource } = await renderEditor({
+            section: 'access', resourceOverrides: { allMembersAllowedRoutes: ['brokered'] },
+            automationScopeBoundary: { current: () => allowed, allow: () => { allowed = true; } },
+        });
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const { invokeTestInstanceHandler } = await import('@/dev/testkit/render/renderScreen');
+        const { TEAM_CREDENTIAL_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/teams/credentials/actionsV1');
+        const audiencePath = TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.audience.set'];
+        const grant = { kind: 'team' };
+        await waitForHomeGovernance(() => expect(harness.requestsFor(CREDENTIAL_GET_PATH).map(request => request.input))
+            .toContainEqual({ resourceId: resource.id, includeAutomationScopes: true }));
+        const toggle = () => screen.findAllByType(Switch)
+            .find(node => node.props.testID === 'team-credential-automation-scope-everyone');
+        await vi.waitFor(() => expect(toggle()?.props).toMatchObject({ value: false, disabled: false }));
+        await act(async () => { invokeTestInstanceHandler(toggle()!, 'onValueChange', true); });
+        await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
+        expect(harness.requestsFor(audiencePath)).toMatchObject([{ input: {
+            resourceId: resource.id, expectedRevision: resource.revision,
+            allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
+            automationScope: { grant, allowed: true },
+        } }]);
     });
 
     it('shows a focused Access save refusal, which the full editor’s name group could never render', async () => {

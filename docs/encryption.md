@@ -689,6 +689,13 @@ hosted-worker permissions still govern whether Home can read a secret. The Saved
 this permission per existing share. Changing the switch updates that grant
 without reading the secret or replacing its audience.
 
+A Team Credential's existing all-members, group, or member share can also
+allow unattended automations through its brokered route. The Automation pins
+both the exact Team Credential resource revision and its connected Account
+credential revision. Arming and the next start require the same current pin
+and sharing scope. An opted-in sibling resource or a direct delivery route
+cannot satisfy the permission.
+
 Imported software passkeys use one `SavedSecretResource` per key, through the
 same `secrets.create` writer and envelope. Their `v: 2` source contains the RP id,
 credential id, user handle, PKCS#8 private key, ES256 algorithm, source signature
@@ -4467,10 +4474,9 @@ For the first cold Run, the user's Full controller verifies the guest's installa
 keys over its pinned native provider connection and opens the grant with its existing
 Account custody. It re-seals only that selection to the installation and signs the
 exact Run, arm and delivered ciphertext. The Home-managed provider worker has no role
-in this alpha handoff. Arming accepts only resources the Automation Account owns.
-Selecting a resource from another Account returns `automation_resource_owner_not_supported`,
-even when the other Account has shared it with a Team. Team-owned credentials are
-outside the alpha grant.
+in this alpha handoff. For a selected resource shared by another Account, arming
+requires automation consent on the applicable Saved Secret share or the pinned
+brokered Team Credential share. Home rechecks that consent before the next start.
 
 Terminal pairings that advertise support in the authenticated installation candidate can
 receive an Account ML-DSA-65 public key inside the sealed terminal provisioning response.

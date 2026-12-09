@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from 'zod/mini';
 import { TeamCredentialSessionUsePolicyV1Schema, TeamCredentialRequestPolicyV1Schema, TeamCredentialResourceReplacementV1Schema, TeamCredentialResourceUpdateInputV1Schema, type TeamCredentialDeliveryPolicyV1, type TeamCredentialResourceUpdateInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
-import { narrowTeamCredentialAudience, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
+import { narrowTeamCredentialAudience, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience, serializeTeamCredentialAudienceWithAutomationScopes } from './resourceDeliveryRead';
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
@@ -427,6 +427,9 @@ async function applyResourceReplacementInTx(
         || requestPolicyChanged
         || nextAudienceChanged;
     const nextRevision = authorityChanged ? input.expectedRevision + 1 : input.expectedRevision;
+    const scopedNextAudience = serializeTeamCredentialAudienceWithAutomationScopes(nextAudience, {
+        ...resource, groupGrants: currentGroups, memberGrants: currentMembers,
+    });
     const updated = await tx.teamCredentialResource.updateMany({
         where: { id: resource.id, revision: input.expectedRevision },
         data: {
@@ -440,7 +443,8 @@ async function applyResourceReplacementInTx(
                 : nextRequestPolicy === null ? null : JSON.stringify(nextRequestPolicy),
             brokerMachineId: nextPlacement?.kind === "machine" ? nextPlacement.machineId : null,
             brokerPoolId: nextPlacement?.kind === "machine_pool" ? nextPlacement.poolId : null,
-            allMembersDeliveryMode: storedNextAudience.allMembersDeliveryMode,
+            allMembersDeliveryMode: scopedNextAudience.allMembersDeliveryMode,
+            allMembersAllowTeamAutomations: scopedNextAudience.allMembersAllowTeamAutomations,
             ...(directAuthorityChanged ? { directSourceVersionsJson: null } : {}),
             revision: nextRevision,
         },
@@ -451,15 +455,15 @@ async function applyResourceReplacementInTx(
             tx.teamCredentialGroupGrant.deleteMany({ where: { resourceId: resource.id } }),
             tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } }),
         ]);
-        if (storedNextAudience.groupGrants.length > 0) {
-            const rows = storedNextAudience.groupGrants.map((grant) => ({ resourceId: resource.id, ...grant }));
-            for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 4 })) {
+        if (scopedNextAudience.groupGrants.length > 0) {
+            const rows = scopedNextAudience.groupGrants.map((grant) => ({ resourceId: resource.id, ...grant }));
+            for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 5 })) {
                 await tx.teamCredentialGroupGrant.createMany({ data: [...chunk] });
             }
         }
-        if (storedNextAudience.memberGrants.length > 0) {
-            const rows = storedNextAudience.memberGrants.map((grant) => ({ resourceId: resource.id, ...grant }));
-            for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 4 })) {
+        if (scopedNextAudience.memberGrants.length > 0) {
+            const rows = scopedNextAudience.memberGrants.map((grant) => ({ resourceId: resource.id, ...grant }));
+            for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 5 })) {
                 await tx.teamCredentialMemberGrant.createMany({ data: [...chunk] });
             }
         }
@@ -647,8 +651,8 @@ export async function updateTeamCredentialResourceInTx(
         if (!consent.ok) return consent;
     }
     const [currentGroups, currentMembers] = await Promise.all([
-        tx.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id }, select: { teamGroupId: true, deliveryMode: true } }),
-        tx.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id }, select: { teamMembershipId: true, deliveryMode: true } }),
+        tx.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id }, select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true } }),
+        tx.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id }, select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true } }),
     ]);
     const currentAudience = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
         groupGrants: currentGroups, memberGrants: currentMembers });
@@ -707,7 +711,9 @@ export async function updateTeamCredentialResourceInTx(
     const nextAudience = isLoweringDisclosure
         ? narrowTeamCredentialAudience(currentAudience.data, nextDeliveryPolicy.preferredAllowedModes)
         : currentAudience.data;
-    const storedNextAudience = serializeTeamCredentialAudience(nextAudience);
+    const storedNextAudience = serializeTeamCredentialAudienceWithAutomationScopes(nextAudience, {
+        ...resource, groupGrants: currentGroups, memberGrants: currentMembers,
+    });
     const storedPlacement = readTeamCredentialBrokerPlacement(resource);
     if (!storedPlacement.ok) return { ok: false, error: "resource_corrupt" };
     const nextPlacement = patch.brokerPlacement === undefined ? storedPlacement.placement : patch.brokerPlacement;
@@ -769,6 +775,7 @@ export async function updateTeamCredentialResourceInTx(
         requestPolicyJson: nextRequestPolicy === null ? null : JSON.stringify(nextRequestPolicy),
         brokerMachineId, brokerPoolId, revision: nextRevision,
         allMembersDeliveryMode: storedNextAudience.allMembersDeliveryMode,
+        allMembersAllowTeamAutomations: storedNextAudience.allMembersAllowTeamAutomations,
         ...(clearsDirectMaterial ? { directSourceVersionsJson: null } : {}),
     } });
     if (updated.count !== 1) return { ok: false, error: "resource_changed" };

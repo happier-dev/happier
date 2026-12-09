@@ -499,12 +499,14 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                 /> : null}
             </ItemGroup> : null}
 
-            {(props.section === undefined || props.section === 'access') && resource.capabilities.manageAudience ? (
+            {(props.section === undefined || props.section === 'access') && (resource.capabilities.manageAudience || sourceCustodian) ? (
                 <TeamCredentialAudienceEditorSection
+                    key={JSON.stringify([targetKey, resource.revision])}
                     context={context}
                     resource={resource}
                     draft={resourceDraft.draft}
                     busy={busy}
+                    automationScopesDisabled={movedUnderEditor || resourceDraft.hasAudienceChanges()}
                     onRequestDraftChange={(nextDraft) => {
                         if (resourceDraft.isDisclosureAcceptedForDraft(nextDraft)) {
                             resourceDraft.setDraft(nextDraft);

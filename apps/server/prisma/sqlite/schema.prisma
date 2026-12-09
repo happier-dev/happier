@@ -786,6 +786,7 @@ model TeamCredentialResource {
     brokerMachineId        String?
     brokerPoolId           String?
     allMembersDeliveryMode String?
+    allMembersAllowTeamAutomations Boolean @default(false)
     quotaVisible           Boolean  @default(true)
     createdAt              DateTime @default(now())
     updatedAt              DateTime @updatedAt
@@ -881,6 +882,7 @@ model TeamCredentialActivityEvent {
 }
 
 model TeamCredentialGroupGrant {
+    allowTeamAutomations Boolean @default(false)
     resourceId   String
     teamGroupId  String
     deliveryMode String
@@ -895,6 +897,7 @@ model TeamCredentialGroupGrant {
 }
 
 model TeamCredentialMemberGrant {
+    allowTeamAutomations Boolean @default(false)
     resourceId       String
     teamMembershipId String
     deliveryMode     String

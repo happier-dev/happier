@@ -1,5 +1,6 @@
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
     AccountArmedWorkflowGrantV1Schema,
@@ -15,6 +16,9 @@ import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/s
 import { allowSavedSecretAutomationUsesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, resolveTeamCredentialEntitlementForResourceInTx } from '@/app/teams/credentials/resourceAccess';
+import { resolveTeamCredentialResourceSourceInTx } from '@/app/teams/credentials/resourceSourceResolver';
+import { readTeamCredentialSourceBinding } from '@/app/teams/credentials/sourceBindingRead';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { persistentMachineWhere } from '@/app/machines/machineSelection';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -59,12 +63,40 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
     }
 
     const connected = selected.filter(resource => resource.kind === 'connectedService');
-    if (connected.some(resource => resource.ownerAccountId !== accountId)) return 'automation_resource_consent_required';
-    const identities = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, connected.map(resource => ({
+    const owned = connected.filter(resource => resource.teamCredentialResource === undefined);
+    if (owned.some(resource => resource.ownerAccountId !== accountId)) return 'automation_resource_consent_required';
+    const identities = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, owned.map(resource => ({
         accountId, ref: resource.ref,
     })));
-    return identities.every((identity, index) => identity?.status === 'connected'
-        && identity.credentialRevision === connected[index]?.credentialRevision) ? null : 'automation_rearm_required';
+    if (!identities.every((identity, index) => identity?.status === 'connected'
+        && identity.credentialRevision === owned[index]?.credentialRevision)) return 'automation_rearm_required';
+
+    for (const resource of connected) {
+        const pin = resource.teamCredentialResource;
+        if (!pin) continue;
+        const credential = await tx.teamCredentialResource.findUnique({
+            where: { id: pin.resourceId, teamId: pin.teamId, custodianAccountId: resource.ownerAccountId },
+            select: { ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, sourceBindingJson: true },
+        });
+        if (!credential) return 'automation_resource_consent_required';
+        if (credential.revision !== pin.resourceRevision) return 'automation_rearm_required';
+        const entitlement = await resolveTeamCredentialEntitlementForResourceInTx(tx, {
+            resource: credential, accountId, purpose: 'armed_automation',
+        });
+        if (!entitlement.ok || !entitlement.mayBroker) return 'automation_resource_consent_required';
+
+        const binding = readTeamCredentialSourceBinding(credential.sourceBindingJson);
+        if (!binding.success || binding.data.kind !== 'connected_account'
+            || !sameQualifiedConnectedAccountRef(binding.data.target.account, resource.ref)) return 'automation_rearm_required';
+        const source = binding.data;
+        const current = await resolveTeamCredentialResourceSourceInTx(tx, {
+            custodianAccountId: credential.custodianAccountId, source,
+        });
+        if (current.status !== 'current' || current.requestPolicyCurrentness.kind !== 'connected_account'
+            || current.requestPolicyCurrentness.identity.status !== 'connected'
+            || current.requestPolicyCurrentness.identity.credentialRevision !== resource.credentialRevision) return 'automation_rearm_required';
+    }
+    return null;
 }
 
 export async function hasFullControllerInTx(

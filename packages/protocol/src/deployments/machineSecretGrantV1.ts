@@ -19,6 +19,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { MachineInstallationBindingPayloadV1Schema, MachineInstallationBindingV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../machines/peer/mediation/strictBase64Url.js';
+import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { openXWingBoxV1, sealXWingBoxV1 } from '../crypto/xWingBoxV1.js';
@@ -212,6 +213,9 @@ export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discrimina
         ownerAccountId: armingResourceId(),
         ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
         credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+        teamCredentialResource: z.optional(z.extend(TeamCredentialResourceRefV1Schema, {
+            resourceRevision: z.number().check(z.int(), z.nonnegative()),
+        })),
     }),
 ]));
 

@@ -1263,6 +1263,7 @@ export function registerTeamCredentialResourceRoutes(
         if (!body.success) return fail(reply, "invalid_resource_input");
         const result = await inReadSnapshot(tx => readTeamCredentialResourceAdministrationInTx(tx, {
             resourceId: body.data.resourceId,
+            includeAutomationScopes: body.data.includeAutomationScopes,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
         }));

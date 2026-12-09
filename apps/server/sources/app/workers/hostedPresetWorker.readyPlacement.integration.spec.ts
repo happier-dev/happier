@@ -26,6 +26,8 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readCurrentArmedWorkflowGrantForRunInTx } from '@/app/automations/automationArmingGrant';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { setTeamCredentialAudienceInTx } from '@/app/teams/credentials/resourceAudience';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { resolveAutomationWorkflowAcceptedSnapshot } from '@/app/workflows/workflowRunService';
 import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -216,6 +218,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
     it.each(['restricted', 'full'] as const)('checks current armed resource consent before %s placement', async (cloudMachineDefaultAccess) => {
         writerSelection.enabled = true;
         process.env.HAPPIER_FEATURE_TEAMS__ENABLED = '1';
+        process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = '1';
         const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         const controllerInstallationId = randomUUID();
@@ -314,18 +317,18 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const foreignArmed = await armWithForeignResource();
             expect(foreignArmed.statusCode, foreignArmed.body).toBe(200);
             await db.account.update({ where: { id: account.accountId }, data: { cloudMachineDefaultAccess } });
-            const queueForeignRun = async (tx: Tx, runTargetMachineId?: string) => {
+            const queueForeignRun = async (tx: Tx, runTargetMachineId?: string, targetAutomationId = foreignAutomationId) => {
                 const now = new Date();
                 const admission = await admitAutomationRunTx({
-                    tx, accountId: account.accountId, automationId: foreignAutomationId, runTargetMachineId,
+                    tx, accountId: account.accountId, automationId: targetAutomationId, runTargetMachineId,
                     cause: { kind: 'manual', invokedAt: now.getTime() }, triggerEvidenceEnvelope: null,
                     manualIdempotencyKey: randomUUID(), now, recipeFeaturePolicy: { workflowsEnabled: true },
                 });
                 if (admission.kind !== 'admitted') throw new Error('Expected admitted Workflow Run');
                 return admission.run.id;
             };
-            const queueColdStart = async () => inTx(async tx => {
-                const requestId = await queueForeignRun(tx);
+            const queueColdStart = async (targetAutomationId?: string) => inTx(async tx => {
+                const requestId = await queueForeignRun(tx, undefined, targetAutomationId);
                 const row = await tx.managedMachine.create({ data: {
                     homeId, presetId, custodianAccountId: account.accountId, controllerMachineId: controller.id,
                     controllerInstallationId, admittedActionRequestId: requestId, admittedInput: {},
@@ -380,6 +383,54 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     select: { attempt: true, state: true, errorCode: true } }))
                     .toMatchObject({ attempt: 0, state: 'failed', errorCode: 'automation_rearm_required' });
             }
+            const ref = { service: { pluginId: 'example.connected-accounts', localId: 'armed-pinned' }, accountId: 'shared-source' };
+            const connected = await mutateQualifiedConnectedServiceCredential({
+                accountId: foreignOwner.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                content: { t: 'plain', v: { token: 'fixture' } }, metadata: { scopes: [] },
+            });
+            if (connected.status !== 'written') throw new Error('Expected connected service fixture');
+            const source = await inTx(tx => readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId: foreignOwner.id, ref }));
+            if (!source) throw new Error('Expected a connected source identity');
+            const broker = await db.machine.create({ data: {
+                id: randomUUID(), accountId: foreignOwner.id, metadata: '{}', kind: 'persistent',
+                operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            const share = {
+                teamId: team.id, custodianAccountId: foreignOwner.id, displayName: 'Workflow connected service',
+                brokerMachineId: broker.id, disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+                sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account', target: { kind: 'account', account: ref },
+                    credentialIncarnation: source.incarnation }),
+                allMembersDeliveryMode: 'brokered',
+            };
+            const credentialResource = await db.teamCredentialResource.create({ data: share });
+            const sibling = await db.teamCredentialResource.create({ data: { ...share, allMembersAllowTeamAutomations: true } });
+            const credentialAutomationId = randomUUID();
+            const credentialArm = await sealArm(1, credentialAutomationId);
+            const armConnected = (resourceId: string, revision: number) => app.inject({
+                method: 'POST', url: '/v3/automations', headers, payload: { ...input, automationId: credentialAutomationId,
+                    restrictedArmingGrant: { ...credentialArm, resources: [{
+                        kind: 'connectedService', ownerAccountId: foreignOwner.id, ref, credentialRevision: connected.credentialRevision,
+                        teamCredentialResource: { teamId: team.id, resourceId, resourceRevision: revision },
+                    }] } },
+            });
+            const setCredentialScope = (actorAccountId: string, allowed: boolean) => inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId, authentication: { authenticationAuthority: 'present_user' },
+                input: { resourceId: credentialResource.id, expectedRevision: credentialResource.revision,
+                    allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], automationScope: { grant: { kind: 'team' }, allowed } },
+            }));
+            const denied = await armConnected(credentialResource.id, credentialResource.revision);
+            expect(denied.json()).toEqual({ error: 'automation_resource_consent_required' });
+            await expect(setCredentialScope(account.accountId, true)).resolves.toMatchObject({ ok: false });
+            await expect(setCredentialScope(admin.id, true)).resolves.toMatchObject({ ok: true });
+            const connectedArm = await armConnected(credentialResource.id, credentialResource.revision);
+            expect(connectedArm.statusCode, connectedArm.body).toBe(200);
+            const startConnected = await queueColdStart(credentialAutomationId);
+            await expect(startConnected()).resolves.toMatchObject({ kind: cloudMachineDefaultAccess });
+            const startConnectedAfterRevocation = await queueColdStart(credentialAutomationId);
+            await expect(setCredentialScope(foreignOwner.id, false)).resolves.toMatchObject({ ok: true });
+            await expect(startConnectedAfterRevocation()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            expect((await db.teamCredentialResource.findUniqueOrThrow({ where: { id: sibling.id } })).allMembersAllowTeamAutomations).toBe(true);
             await db.account.update({ where: { id: account.accountId }, data: { cloudMachineDefaultAccess: 'restricted' } });
 
             const armed = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: input });

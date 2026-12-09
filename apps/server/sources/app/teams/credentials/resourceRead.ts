@@ -12,7 +12,7 @@ import type { MachinePoolPrivateLabelProjectionV1 } from '@happier-dev/protocol/
 
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import type { TeamCredentialErrorCodeV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialAutomationScopeV1, TeamCredentialErrorCodeV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import {
     qualifyTeamOperationAuthenticationInTx,
@@ -63,8 +63,8 @@ import {
 } from './teamCredentialUsageLimits';
 
 type ResourceAudience = Readonly<{
-    groupGrants: readonly { teamGroupId: string; deliveryMode: string }[];
-    memberGrants: readonly { teamMembershipId: string; deliveryMode: string }[];
+    groupGrants: readonly { teamGroupId: string; deliveryMode: string; allowTeamAutomations?: boolean }[];
+    memberGrants: readonly { teamMembershipId: string; deliveryMode: string; allowTeamAutomations?: boolean }[];
 }>;
 
 const NO_AUDIENCE: ResourceAudience = { groupGrants: [], memberGrants: [] };
@@ -80,29 +80,36 @@ const NO_AUDIENCE: ResourceAudience = { groupGrants: [], memberGrants: [] };
  */
 const EXTERNAL_API_CANDIDATE_WINDOW = 100;
 
-async function readAudiencesInTx(tx: Tx, resourceIds: readonly string[]): Promise<Map<string, ResourceAudience>> {
-    const audiences = new Map<string, { groupGrants: { teamGroupId: string; deliveryMode: string }[]; memberGrants: { teamMembershipId: string; deliveryMode: string }[] }>();
+async function readAudiencesInTx(
+    tx: Tx, resourceIds: readonly string[], includeAutomationScopes = false,
+): Promise<Map<string, ResourceAudience>> {
+    const audiences = new Map<string, {
+        groupGrants: ResourceAudience['groupGrants'][number][];
+        memberGrants: ResourceAudience['memberGrants'][number][];
+    }>();
     if (resourceIds.length === 0) return audiences;
     for (const id of resourceIds) audiences.set(id, { groupGrants: [], memberGrants: [] });
     const [groups, members] = await Promise.all([
         tx.teamCredentialGroupGrant.findMany({
             where: { resourceId: { in: [...resourceIds] } },
-            select: { resourceId: true, teamGroupId: true, deliveryMode: true },
+            select: { resourceId: true, teamGroupId: true, deliveryMode: true, allowTeamAutomations: includeAutomationScopes },
             orderBy: { teamGroupId: "asc" },
         }),
         tx.teamCredentialMemberGrant.findMany({
             where: { resourceId: { in: [...resourceIds] } },
-            select: { resourceId: true, teamMembershipId: true, deliveryMode: true },
+            select: { resourceId: true, teamMembershipId: true, deliveryMode: true, allowTeamAutomations: includeAutomationScopes },
             orderBy: { teamMembershipId: "asc" },
         }),
     ]);
     for (const grant of groups) audiences.get(grant.resourceId)?.groupGrants.push({
         teamGroupId: grant.teamGroupId,
         deliveryMode: grant.deliveryMode,
+        ...(includeAutomationScopes ? { allowTeamAutomations: grant.allowTeamAutomations } : {}),
     });
     for (const grant of members) audiences.get(grant.resourceId)?.memberGrants.push({
         teamMembershipId: grant.teamMembershipId,
         deliveryMode: grant.deliveryMode,
+        ...(includeAutomationScopes ? { allowTeamAutomations: grant.allowTeamAutomations } : {}),
     });
     return audiences;
 }
@@ -1508,6 +1515,7 @@ export async function readTeamCredentialResourceAdministrationInTx(tx: Tx, input
     resourceId: string;
     actorAccountId: string;
     authentication: TeamOperationAuthenticationContext;
+    includeAutomationScopes?: true;
 }>) {
     const row = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId } });
     if (!row) return { ok: false as const, error: "not_found_or_not_visible" as const };
@@ -1531,16 +1539,39 @@ export async function readTeamCredentialResourceAdministrationInTx(tx: Tx, input
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
     if (!qualification.ok) return qualification;
     const [audiences, brokerPresentation] = await Promise.all([
-        readAudiencesInTx(tx, [row.id]),
+        readAudiencesInTx(tx, [row.id], input.includeAutomationScopes),
         projectTeamCredentialBrokerPresentationInTx(tx, row.custodianAccountId),
     ]);
-    const projected = await projectSummary(tx, row, audiences.get(row.id) ?? NO_AUDIENCE, input.actorAccountId, {
+    const audience = audiences.get(row.id) ?? NO_AUDIENCE;
+    const projected = await projectSummary(tx, row, audience, input.actorAccountId, {
         isQualifiedTeamManager: viewer.manageCredentials,
         isQualifiedTeamMember: true,
     }, { brokerPresentation });
     if (!projected.ok) return { ok: false as const, error: "resource_corrupt" as const };
     const source = readTeamCredentialSourceBinding(row.sourceBindingJson);
-    return { ...projected, readinessResource: projectPrivateBrokerReadinessResource(row, projected.resource,
+    const resource = projected.resource;
+    if (input.includeAutomationScopes) {
+        const automationScopes: TeamCredentialAutomationScopeV1[] = [];
+        const allMembers = row.allMembersDeliveryMode === null ? null : readTeamCredentialAllowedRoutes(row.allMembersDeliveryMode);
+        if (allMembers?.success && allMembers.data.includes('brokered')) {
+            automationScopes.push({ grant: { kind: 'team' }, allowed: row.allMembersAllowTeamAutomations });
+        }
+        for (const grant of audience.groupGrants) {
+            const routes = readTeamCredentialAllowedRoutes(grant.deliveryMode);
+            if (routes.success && routes.data.includes('brokered')) automationScopes.push({
+                grant: { kind: 'team_group', teamGroupId: grant.teamGroupId }, allowed: grant.allowTeamAutomations === true,
+            });
+        }
+        for (const grant of audience.memberGrants) {
+            const routes = readTeamCredentialAllowedRoutes(grant.deliveryMode);
+            if (routes.success && routes.data.includes('brokered')) automationScopes.push({
+                grant: { kind: 'team_member', teamMembershipId: grant.teamMembershipId }, allowed: grant.allowTeamAutomations === true,
+            });
+        }
+        return { ...projected, resource: { ...resource, automationScopes },
+            readinessResource: projectPrivateBrokerReadinessResource(row, resource, source.success ? source.data : null, brokerPresentation) };
+    }
+    return { ...projected, readinessResource: projectPrivateBrokerReadinessResource(row, resource,
         source.success ? source.data : null, brokerPresentation) };
 }
 

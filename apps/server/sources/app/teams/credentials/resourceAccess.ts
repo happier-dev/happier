@@ -35,6 +35,8 @@ export function isTeamCredentialResourceOutsider(input: Readonly<{
     return input.custodianAccountId !== input.actorAccountId && !input.actor?.membership;
 }
 
+type TeamCredentialUse = 'armed_automation';
+
 export type TeamCredentialEntitlementInput = Readonly<{
     resource: Readonly<{
         id: string;
@@ -44,13 +46,15 @@ export type TeamCredentialEntitlementInput = Readonly<{
         enabled: boolean;
         disclosureCeiling: string;
         allMembersDeliveryMode: string | null;
-        groupGrants: readonly Readonly<{ teamGroupId: string; deliveryMode: string }>[];
-        memberGrants: readonly Readonly<{ teamMembershipId: string; deliveryMode: string }>[];
+        allMembersAllowTeamAutomations?: boolean;
+        groupGrants: readonly Readonly<{ teamGroupId: string; deliveryMode: string; allowTeamAutomations?: boolean }>[];
+        memberGrants: readonly Readonly<{ teamMembershipId: string; deliveryMode: string; allowTeamAutomations?: boolean }>[];
         team: Readonly<{ paidSeats: number; planEndsAt: Date | null }>;
     }>;
     membership: TeamMembershipLifetimeContext | null;
     custodianMembership: TeamMembershipLifetimeContext | null;
     groupMemberships: readonly TeamGroupMembershipLifetimeContext[];
+    purpose?: TeamCredentialUse;
 }>;
 
 export type TeamCredentialEntitlementDecision =
@@ -140,19 +144,19 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
 
 export const TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT = {
     id: true, teamId: true, custodianAccountId: true, revision: true, enabled: true,
-    disclosureCeiling: true, allMembersDeliveryMode: true,
+    disclosureCeiling: true, allMembersDeliveryMode: true, allMembersAllowTeamAutomations: true,
     team: { select: { paidSeats: true, planEndsAt: true } },
-    groupGrants: { select: { teamGroupId: true, deliveryMode: true } },
-    memberGrants: { select: { teamMembershipId: true, deliveryMode: true } },
+    groupGrants: { select: { teamGroupId: true, deliveryMode: true, allowTeamAutomations: true } },
+    memberGrants: { select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true } },
 } as const;
 
 /** Resolve current database authority using an already-loaded resource row in the same transaction. */
 export async function resolveTeamCredentialEntitlementForResourceInTx(
     tx: Tx,
-    input: Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string }>,
+    input: Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string; purpose?: TeamCredentialUse }>,
 ): Promise<TeamCredentialEntitlementDecision> {
     const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
-        resource: input.resource, accountIds: [input.accountId],
+        resource: input.resource, accountIds: [input.accountId], purpose: input.purpose,
     });
     return entitlements.get(input.accountId)!;
 }
@@ -160,7 +164,7 @@ export async function resolveTeamCredentialEntitlementForResourceInTx(
 /** One current resource and membership fact set, with the existing decision per recipient. */
 export async function resolveTeamCredentialEntitlementsForResourceInTx(
     tx: Tx,
-    input: Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountIds: readonly string[] }>,
+    input: Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountIds: readonly string[]; purpose?: TeamCredentialUse }>,
 ): Promise<Map<string, TeamCredentialEntitlementDecision>> {
     const accountIds = [...new Set(input.accountIds)];
     if (accountIds.length === 0) return new Map();
@@ -189,6 +193,7 @@ export async function resolveTeamCredentialEntitlementsForResourceInTx(
         membership: membershipsByAccount.get(accountId) ?? null,
         custodianMembership: membershipsByAccount.get(resource.custodianAccountId) ?? null,
         groupMemberships: groupsByAccount.get(accountId) ?? [],
+        purpose: input.purpose,
     })]));
 }
 
@@ -245,10 +250,10 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
 /** Resolve current database authority in the transaction that admits resource use. */
 export async function resolveTeamCredentialEntitlementInTx(
     tx: Tx,
-    input: Readonly<{ resourceId: string; accountId: string }>,
+    input: Readonly<{ resourceId: string; accountId: string; purpose?: TeamCredentialUse }>,
 ): Promise<TeamCredentialEntitlementDecision> {
     const entitlements = await resolveTeamCredentialEntitlementsInTx(tx, {
-        resourceId: input.resourceId, accountIds: [input.accountId],
+        resourceId: input.resourceId, accountIds: [input.accountId], purpose: input.purpose,
     });
     return entitlements.get(input.accountId)!;
 }
@@ -256,7 +261,7 @@ export async function resolveTeamCredentialEntitlementInTx(
 /** One current resource and membership fact set, with the existing decision per recipient. */
 export async function resolveTeamCredentialEntitlementsInTx(
     tx: Tx,
-    input: Readonly<{ resourceId: string; accountIds: readonly string[] }>,
+    input: Readonly<{ resourceId: string; accountIds: readonly string[]; purpose?: TeamCredentialUse }>,
 ): Promise<Map<string, TeamCredentialEntitlementDecision>> {
     const accountIds = [...new Set(input.accountIds)];
     if (accountIds.length === 0) return new Map();
@@ -265,7 +270,7 @@ export async function resolveTeamCredentialEntitlementsInTx(
         select: TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
     });
     if (!resource) return new Map(accountIds.map(accountId => [accountId, { ok: false, reason: "access_removed" }]));
-    return resolveTeamCredentialEntitlementsForResourceInTx(tx, { resource, accountIds });
+    return resolveTeamCredentialEntitlementsForResourceInTx(tx, { resource, accountIds, purpose: input.purpose });
 }
 
 /** Current audience entitlement only; source readiness and Session policy remain required. */
@@ -278,19 +283,24 @@ export function projectTeamCredentialEntitlement(
         ...(resource.allMembersDeliveryMode === null ? [] : [{
             source: { kind: "team" } as const,
             mode: resource.allMembersDeliveryMode,
+            allowTeamAutomations: resource.allMembersAllowTeamAutomations,
         }]),
         ...resource.groupGrants.map(grant => ({
             source: { kind: "team_group", teamGroupId: grant.teamGroupId } as const,
             mode: grant.deliveryMode,
+            allowTeamAutomations: grant.allowTeamAutomations,
         })),
         ...resource.memberGrants.map(grant => ({
             source: { kind: "team_member", teamMembershipId: grant.teamMembershipId } as const,
             mode: grant.deliveryMode,
+            allowTeamAutomations: grant.allowTeamAutomations,
         })),
     ];
     const matched = new Set(resolveTeamResourceGrantMatchedContributionsFromFacts({
         teamId: resource.teamId, membership: input.membership, groupMemberships: input.groupMemberships,
-        grants: candidates.map(candidate => ({ principal: candidate.source, contribution: candidate })),
+        grants: candidates
+            .filter(candidate => input.purpose !== 'armed_automation' || candidate.allowTeamAutomations === true)
+            .map(candidate => ({ principal: candidate.source, contribution: candidate })),
     }));
     // Custodian standing, enablement and the source owner's ceiling are the
     // audience's business. A same-Team caller who matches no grant learns only
