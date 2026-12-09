@@ -59,7 +59,7 @@ describe('Qwen plugin manifest', () => {
           capabilities: {
             surfaces: ['externalSessions'],
             sessions: {
-              open: ['create', 'resume'],
+              open: ['create', 'resume', 'fork'],
               delivery: ['newTurn', 'followUp'],
               cancel: true,
               configuration: true,

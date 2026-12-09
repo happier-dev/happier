@@ -40,7 +40,7 @@ describe('Kilo plugin manifest', () => {
                 project: [['.agents', 'skills'], ['.claude', 'skills'], ['.kilo', 'skills'], ['.kilocode', 'skills']],
               },
             },
-            sessions: { open: ['create', 'resume'], delivery: ['newTurn', 'followUp'], cancel: true },
+            sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn', 'followUp'], cancel: true },
           },
         }],
         systemTools: [{ id: 'kilo-cli', executableNames: ['kilo'] }],

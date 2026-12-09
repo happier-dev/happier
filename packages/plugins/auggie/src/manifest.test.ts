@@ -30,7 +30,7 @@ describe('Auggie plugin manifest', () => {
           runtime: { kind: 'custom' },
           capabilities: {
             sessions: {
-              open: ['create', 'resume'],
+              open: ['create', 'resume', 'fork'],
               delivery: ['newTurn', 'followUp'],
               cancel: true,
             },
