@@ -12,22 +12,36 @@ import {
 } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 
 type Scope = Readonly<{ token: string; serverHttpBaseUrl: string }>;
-const connected = new Map<string, () => AccountActivityDeliveryPresenceV1 | undefined>();
-const keyFor = (scope: Scope) => JSON.stringify([scope.token, normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl)]);
+type PresenceReader = () => AccountActivityDeliveryPresenceV1 | undefined;
+const connectedByToken = new Map<string, Map<string, PresenceReader>>();
 
 export function readAccountDeliveryPresence(scope: Scope): AccountActivityDeliveryPresenceV1 | undefined {
-  return connected.get(keyFor(scope))?.();
+  if (connectedByToken.size === 0) return undefined;
+  const byServerUrl = connectedByToken.get(scope.token);
+  if (!byServerUrl) return undefined;
+  return byServerUrl.get(normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl))?.();
 }
 
 export function hasAccountDeliveryPresenceBinding(scope: Scope): boolean {
-  return connected.has(keyFor(scope));
+  if (connectedByToken.size === 0) return false;
+  const byServerUrl = connectedByToken.get(scope.token);
+  if (!byServerUrl) return false;
+  return byServerUrl.has(normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl));
 }
 
-export function bindAccountDeliveryPresence(scope: Scope, read: () => AccountActivityDeliveryPresenceV1 | undefined): () => void {
-  const key = keyFor(scope);
-  connected.set(key, read);
+export function bindAccountDeliveryPresence(scope: Scope, read: PresenceReader): () => void {
+  const normalizedUrl = normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl);
+  let byServerUrl = connectedByToken.get(scope.token);
+  if (!byServerUrl) {
+    byServerUrl = new Map<string, PresenceReader>();
+    connectedByToken.set(scope.token, byServerUrl);
+  }
+  byServerUrl.set(normalizedUrl, read);
   return () => {
-    if (connected.get(key) === read) connected.delete(key);
+    const current = connectedByToken.get(scope.token);
+    if (!current || current.get(normalizedUrl) !== read) return;
+    current.delete(normalizedUrl);
+    if (current.size === 0) connectedByToken.delete(scope.token);
   };
 }
 

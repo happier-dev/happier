@@ -5,6 +5,18 @@ import { areAccountSettingsJsonValuesEqual } from '../../domains/settings/accoun
 
 const FEED_ITEMS_MAX_ENTRIES = loadSyncTuning().feedItemsMaxEntries;
 
+function parseFeedCursorCounter(cursor: string | null): number {
+  return cursor ? parseInt(cursor.substring(2), 10) : Number.NaN;
+}
+
+function areFeedItemScalarsEqual(previous: FeedItem, next: FeedItem): boolean {
+  return previous.id === next.id
+    && previous.counter === next.counter
+    && previous.createdAt === next.createdAt
+    && previous.cursor === next.cursor
+    && previous.repeatKey === next.repeatKey;
+}
+
 export type FeedDomain = {
   feedItems: FeedItem[];
   feedHead: string | null;
@@ -34,20 +46,80 @@ export function createFeedDomain<S extends FeedDomain & { friendsLoaded: boolean
           return state.feedLoaded ? state : { ...state, feedLoaded: true };
         }
 
+        // Fast path for single-item live pushes and unchanged echoes: avoid rebuilding
+        // two full-inventory Maps and running an O(N log N) sort over FEED_ITEMS_MAX_ENTRIES.
+        if (items.length === 1 && state.feedItems.length > 0) {
+          const newItem = items[0]!;
+          const currentItems = state.feedItems;
+          let head = state.feedHead;
+          let headCounter = parseFeedCursorCounter(head);
+          if (!head || newItem.counter > headCounter) {
+            head = newItem.cursor;
+            headCounter = newItem.counter;
+          }
+
+          let existingIndex = -1;
+          let repeatIndex = -1;
+          for (let i = 0; i < currentItems.length; i += 1) {
+            const existing = currentItems[i]!;
+            if (existing.id === newItem.id) existingIndex = i;
+            if (newItem.repeatKey && existing.repeatKey === newItem.repeatKey && existing.id !== newItem.id) {
+              repeatIndex = i;
+            }
+          }
+
+          if (existingIndex !== -1 && repeatIndex === -1) {
+            const previous = currentItems[existingIndex]!;
+            const bodyEqual = areAccountSettingsJsonValuesEqual(previous.body, newItem.body);
+            if (bodyEqual && areFeedItemScalarsEqual(previous, newItem)) {
+              if (head === state.feedHead && state.feedLoaded) return state;
+              return { ...state, feedHead: head, feedLoaded: true };
+            }
+            if (previous.counter === newItem.counter) {
+              const nextItems = currentItems.slice();
+              nextItems[existingIndex] = bodyEqual ? { ...newItem, body: previous.body } : newItem;
+              const tail = nextItems[nextItems.length - 1]!.cursor;
+              return {
+                ...state,
+                feedItems: nextItems,
+                feedHead: head,
+                feedTail: tail,
+                feedLoaded: true,
+              };
+            }
+          } else if (existingIndex === -1 && repeatIndex === -1 && newItem.counter > currentItems[0]!.counter) {
+            const nextItems = currentItems.length >= FEED_ITEMS_MAX_ENTRIES
+              ? [newItem, ...currentItems.slice(0, FEED_ITEMS_MAX_ENTRIES - 1)]
+              : [newItem, ...currentItems];
+            const tail = nextItems[nextItems.length - 1]!.cursor;
+            return {
+              ...state,
+              feedItems: nextItems,
+              feedHead: head,
+              feedTail: tail,
+              feedLoaded: true,
+            };
+          }
+        }
+
         // Create a map of existing items for quick lookup
         const existingMap = new Map<string, FeedItem>();
         const idByRepeatKey = new Map<string, string>();
-        state.feedItems.forEach((item) => {
+        for (let i = 0; i < state.feedItems.length; i += 1) {
+          const item = state.feedItems[i]!;
           existingMap.set(item.id, item);
           if (item.repeatKey) idByRepeatKey.set(item.repeatKey, item.id);
-        });
+        }
 
         // Process new items
         let changed = false;
         let head = state.feedHead;
+        let headCounter = parseFeedCursorCounter(head);
         let tail = state.feedTail;
+        let tailCounter = parseFeedCursorCounter(tail);
 
-        items.forEach((newItem) => {
+        for (let i = 0; i < items.length; i += 1) {
+          const newItem = items[i]!;
           // An echo of the same row is not a repeat-key replacement.
           if (newItem.repeatKey) {
             const repeatedId = idByRepeatKey.get(newItem.repeatKey);
@@ -58,9 +130,10 @@ export function createFeedDomain<S extends FeedDomain & { friendsLoaded: boolean
           }
 
           const previous = existingMap.get(newItem.id);
-          if (!areAccountSettingsJsonValuesEqual(previous, newItem)) {
+          const bodyEqual = previous !== undefined && areAccountSettingsJsonValuesEqual(previous.body, newItem.body);
+          if (!previous || !bodyEqual || !areFeedItemScalarsEqual(previous, newItem)) {
             if (previous?.repeatKey) idByRepeatKey.delete(previous.repeatKey);
-            existingMap.set(newItem.id, previous && areAccountSettingsJsonValuesEqual(previous.body, newItem.body)
+            existingMap.set(newItem.id, previous && bodyEqual
               ? { ...newItem, body: previous.body }
               : newItem);
             changed = true;
@@ -68,13 +141,15 @@ export function createFeedDomain<S extends FeedDomain & { friendsLoaded: boolean
           if (newItem.repeatKey) idByRepeatKey.set(newItem.repeatKey, newItem.id);
 
           // Update head/tail cursors
-          if (!head || newItem.counter > parseInt(head.substring(2), 10)) {
+          if (!head || newItem.counter > headCounter) {
             head = newItem.cursor;
+            headCounter = newItem.counter;
           }
-          if (!tail || newItem.counter < parseInt(tail.substring(2), 10)) {
+          if (!tail || newItem.counter < tailCounter) {
             tail = newItem.cursor;
+            tailCounter = newItem.counter;
           }
-        });
+        }
 
         // Sort by counter (desc - newest first)
         const updatedItems = changed

@@ -29,6 +29,12 @@ export type ActivityStoreChangeScope =
 
 const COMPLETE: ActivityStoreChangeScope = Object.freeze({ complete: true });
 const NO_MEMBERSHIP_CHANGES: readonly OrdinarySessionMembershipChange[] = Object.freeze([]);
+const EMPTY_SESSION_IDS: ReadonlySet<string> = new Set<string>();
+const EMPTY_CHANGE_SCOPE: ActivityStoreChangeScope = Object.freeze({
+    complete: false,
+    sessionIds: EMPTY_SESSION_IDS,
+    ordinaryMembershipChanges: NO_MEMBERSHIP_CHANGES,
+});
 
 export function observeActivityStore(
     collections: ActivityStoreRowCollections,
@@ -61,7 +67,7 @@ export function readActivityStoreChangeScope(
         && previous.sessionListRowsByServerId === next.sessionListRowsByServerId
         && membershipUnchanged
     ) {
-        return { complete: false, sessionIds: new Set(), ordinaryMembershipChanges: NO_MEMBERSHIP_CHANGES };
+        return EMPTY_CHANGE_SCOPE;
     }
     if (!delta || previous.revision === null || revision !== previous.revision + 1) return COMPLETE;
     if (!membershipUnchanged && delta.ordinaryMembershipChanges === undefined) return COMPLETE;
@@ -161,6 +167,7 @@ export type ActivityStoreMovedCollections = Readonly<{
  */
 export function createActivityStoreSigner(options: ActivityStoreSignerOptions) {
     const fixedRowSets = options.fixedRowMemberships.map(toMembershipSets);
+    const fixedRowServerIds = [...new Set(fixedRowSets.flatMap((sets) => [...sets.keys()]))];
     const fixedTranscriptSets = (options.transcripts?.fixedMemberships ?? []).map(toMembershipSets);
     const ordinary = createOrdinaryMembershipSets();
     const sessionTable = createActivitySignatureTable<Session>();
@@ -235,7 +242,9 @@ export function createActivityStoreSigner(options: ActivityStoreSignerOptions) {
 
     function signRowsOf(state: StorageState, sessionIds: ReadonlySet<string>): boolean {
         let moved = false;
-        const servers = new Set([...ordinary.servers(), ...fixedRowSets.flatMap(sets => [...sets.keys()])]);
+        const servers = fixedRowServerIds.length === 0
+            ? ordinary.servers()
+            : new Set([...ordinary.servers(), ...fixedRowServerIds]);
         for (const sessionId of sessionIds) {
             for (const serverId of servers) {
                 const key = sessionAddressKey({ serverId, sessionId });
@@ -281,9 +290,13 @@ export function createActivityStoreSigner(options: ActivityStoreSignerOptions) {
             if (isTranscriptMember(state, id) ? writeMessages(state, id) : dropMessages(id)) moved = true;
         }
         if (transcriptsMoved) {
-            // Linear in loaded transcripts, not in Sessions.
-            for (const id of new Set([...Object.keys(state.sessionMessages), ...transcriptIds])) {
+            // Linear in loaded transcripts, not in Sessions; iterate directly without Object.keys/Set allocations.
+            const sessionMessages = state.sessionMessages;
+            for (const id in sessionMessages) {
                 if (!sessionIds.has(id) && messageTable.has(id) && writeMessages(state, id)) moved = true;
+            }
+            for (const id of transcriptIds) {
+                if (!(id in sessionMessages) && !sessionIds.has(id) && messageTable.has(id) && writeMessages(state, id)) moved = true;
             }
         }
         return moved;
@@ -337,11 +350,13 @@ function buildTranscriptSignature(sessionMessages: StoredSessionMessages | null)
     const messageCount = Array.isArray(stateLike.messageIdsOldestFirst)
         ? stateLike.messageIdsOldestFirst.length
         : Array.isArray(stateLike.messages) ? stateLike.messages.length : 0;
-    return [
-        sessionMessages.isLoaded === true ? 1 : 0,
-        readSignatureNumber(sessionMessages.messagesVersion) ?? '',
-        readSignatureNumber(sessionMessages.latestReadyEventSeq) ?? '',
-        readSignatureNumber(sessionMessages.latestReadyEventAt) ?? '',
-        messageCount,
-    ].map(part => `${String(part).length}:${String(part)}`).join('');
+    const isLoaded = sessionMessages.isLoaded === true ? '1' : '0';
+    const messagesVersion = readSignatureNumber(sessionMessages.messagesVersion);
+    const mv = messagesVersion === null ? '' : String(messagesVersion);
+    const latestReadySeq = readSignatureNumber(sessionMessages.latestReadyEventSeq);
+    const lrs = latestReadySeq === null ? '' : String(latestReadySeq);
+    const latestReadyAt = readSignatureNumber(sessionMessages.latestReadyEventAt);
+    const lra = latestReadyAt === null ? '' : String(latestReadyAt);
+    const mc = String(messageCount);
+    return `1:${isLoaded}${mv.length}:${mv}${lrs.length}:${lrs}${lra.length}:${lra}${mc.length}:${mc}`;
 }

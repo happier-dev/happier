@@ -37,6 +37,33 @@ export type LiveActivityPushTokenSubscription = Readonly<{
 
 const DEFAULT_LIVE_ACTIVITY_APNS_ENVIRONMENT: LiveActivityRemoteClientMetadata['environment'] = 'sandbox';
 
+type LiveActivityRemotePolicy = ReturnType<typeof accountSettingsParse>['attentionDeliveryPolicyV1']['liveActivityRemoteUpdates'];
+type LiveActivityDeviceOverrides = ReturnType<typeof AttentionDeviceOverridesV1Schema.parse>['liveActivities'];
+
+// Account and device settings revisions are immutable objects. Reuse their
+// parsed Live Activity remote-update slices across reconciliations.
+const liveActivityRemotePolicyByAccountSettings = new WeakMap<object, LiveActivityRemotePolicy>();
+const liveActivityDeviceOverridesByRaw = new WeakMap<object, LiveActivityDeviceOverrides>();
+
+function readLiveActivityRemotePolicy(accountSettings: ExactHomeAccountSettings): LiveActivityRemotePolicy {
+    const cached = liveActivityRemotePolicyByAccountSettings.get(accountSettings);
+    if (cached) return cached;
+    const parsed = accountSettingsParse(accountSettings).attentionDeliveryPolicyV1.liveActivityRemoteUpdates;
+    liveActivityRemotePolicyByAccountSettings.set(accountSettings, parsed);
+    return parsed;
+}
+
+function readLiveActivityDeviceOverrides(rawOverrides: unknown): LiveActivityDeviceOverrides {
+    if (rawOverrides && typeof rawOverrides === 'object') {
+        const cached = liveActivityDeviceOverridesByRaw.get(rawOverrides);
+        if (cached) return cached;
+        const parsed = AttentionDeviceOverridesV1Schema.parse(rawOverrides).liveActivities;
+        liveActivityDeviceOverridesByRaw.set(rawOverrides, parsed);
+        return parsed;
+    }
+    return AttentionDeviceOverridesV1Schema.parse(rawOverrides).liveActivities;
+}
+
 function isLiveActivityRemoteTransportMode(
     mode: LiveActivityRemoteUpdateMode,
 ): mode is LiveActivityRemoteTransportMode {
@@ -72,12 +99,10 @@ export function resolveLiveActivityRemoteRegistrationPlan(params: Readonly<{
     if (!params.accountSettings) {
         return { mode: 'disabled', status: 'disabled', reasons: [] };
     }
-    const attentionPolicy = accountSettingsParse(params.accountSettings).attentionDeliveryPolicyV1;
-    const remotePolicy = attentionPolicy.liveActivityRemoteUpdates;
-    const deviceOverrides = AttentionDeviceOverridesV1Schema.parse(
+    const remotePolicy = readLiveActivityRemotePolicy(params.accountSettings);
+    const deviceLiveActivityOverrides = readLiveActivityDeviceOverrides(
         params.localSettings.attentionDeviceOverridesV1,
     );
-    const deviceLiveActivityOverrides = deviceOverrides.liveActivities;
 
     if (!remotePolicy.enabled || !deviceLiveActivityOverrides.registerRemoteUpdateTargets) {
         return { mode: 'disabled', status: 'disabled', reasons: [] };

@@ -68,10 +68,13 @@ function readObjectRecord(value: unknown): Readonly<Record<string, unknown>> | n
 }
 
 function joinSignatureParts(parts: readonly unknown[]): string {
-    return parts.map((part) => {
+    let result = '';
+    for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i];
         const value = part == null ? '' : String(part);
-        return `${value.length}:${value}`;
-    }).join('');
+        result += `${value.length}:${value}`;
+    }
+    return result;
 }
 
 function buildWorkspaceDisplaySettingsSignature(state: StorageState, includeFollowRuleFacts: boolean): string {
@@ -401,6 +404,20 @@ export function createActivityAttentionStoreSourceSelector(
     let observation: ActivityStoreObservation | null = null;
     let previousSource: StoreActivityAttentionSource | null = null;
     let previousInputs: StoreActivityAttentionSource | null = null;
+    let previousRaw: Readonly<{
+        isDataReady: StorageState['isDataReady'];
+        sessions: StorageState['sessions'];
+        sessionListRowsByServerId: StorageState['sessionListRowsByServerId'];
+        ordinarySessionListMembershipByServerId: StorageState['ordinarySessionListMembershipByServerId'];
+        sessionListIndexByServerId: StorageState['sessionListIndexByServerId'];
+        concurrentSessionListCacheByServerId: StorageState['concurrentSessionListCacheByServerId'];
+        sessionMessages: StorageState['sessionMessages'];
+        projectAccountRows: StorageState['projectAccountRows'];
+        profileScope: StorageState['profileScope'];
+        tagAssignments: StorageState['sessionOrganizationTagAssignmentsBySessionKey'];
+        folderAssignments: StorageState['sessionOrganizationFolderAssignmentsBySessionKey'];
+        deltaRevision: number | null;
+    }> | null = null;
     const replaceSignature = (key: keyof typeof signatures, next: string) => {
         if (signatures[key] === next) return false;
         signatures[key] = next;
@@ -408,6 +425,43 @@ export function createActivityAttentionStoreSourceSelector(
     };
 
     return (state) => {
+        const deltaRevision = state.sessionListRenderableDelta?.revision ?? null;
+        if (
+            previousSource !== null
+            && previousRaw !== null
+            && previousRaw.isDataReady === state.isDataReady
+            && previousRaw.sessions === state.sessions
+            && previousRaw.sessionListRowsByServerId === state.sessionListRowsByServerId
+            && previousRaw.ordinarySessionListMembershipByServerId === state.ordinarySessionListMembershipByServerId
+            && previousRaw.sessionListIndexByServerId === state.sessionListIndexByServerId
+            && previousRaw.concurrentSessionListCacheByServerId === state.concurrentSessionListCacheByServerId
+            && previousRaw.projectAccountRows === state.projectAccountRows
+            && previousRaw.profileScope === state.profileScope
+            && previousRaw.deltaRevision === deltaRevision
+            && (!includeSessionMessages || previousRaw.sessionMessages === state.sessionMessages)
+            && (!includeFollowRuleFacts || (
+                previousRaw.tagAssignments === state.sessionOrganizationTagAssignmentsBySessionKey
+                && previousRaw.folderAssignments === state.sessionOrganizationFolderAssignmentsBySessionKey
+            ))
+        ) {
+            return previousSource;
+        }
+
+        previousRaw = {
+            isDataReady: state.isDataReady,
+            sessions: state.sessions,
+            sessionListRowsByServerId: state.sessionListRowsByServerId,
+            ordinarySessionListMembershipByServerId: state.ordinarySessionListMembershipByServerId,
+            sessionListIndexByServerId: state.sessionListIndexByServerId,
+            concurrentSessionListCacheByServerId: state.concurrentSessionListCacheByServerId,
+            sessionMessages: state.sessionMessages,
+            projectAccountRows: state.projectAccountRows,
+            profileScope: state.profileScope,
+            tagAssignments: state.sessionOrganizationTagAssignmentsBySessionKey,
+            folderAssignments: state.sessionOrganizationFolderAssignmentsBySessionKey,
+            deltaRevision,
+        };
+
         const inputs = readActivityAttentionStoreSource(state, includeSessionMessages, includeFollowRuleFacts);
         const sessionsChanged = !previousInputs || previousInputs.sessionsById !== inputs.sessionsById;
         const membershipChanged = !previousInputs

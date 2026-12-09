@@ -14,6 +14,19 @@ import { resolveConnectedServiceNotificationDisplayName } from './connectedServi
 type NotificationDeliveryContext = Pick<Parameters<typeof dispatchActivityNotificationAsync>[0],
   'notificationChannelCatalog' | 'savedSecretMaterializer' | 'operationContext' | 'secretSources' | 'isCurrent' | 'pluginNotifications' | 'usageNoticeArtifactStore' | 'signal'>;
 
+const usageQuotaNotificationsPreferencesCache = new WeakMap<object, UsageQuotaNotificationsV1>();
+
+function readUsageQuotaNotificationsPreferences(settings: AccountSettings | null | undefined): UsageQuotaNotificationsV1 {
+  if (!settings || typeof settings !== 'object') {
+    return accountSettingsParse({}).usageQuotaNotificationsV1;
+  }
+  const cached = usageQuotaNotificationsPreferencesCache.get(settings);
+  if (cached) return cached;
+  const parsed = accountSettingsParse(settings).usageQuotaNotificationsV1;
+  usageQuotaNotificationsPreferencesCache.set(settings, parsed);
+  return parsed;
+}
+
 /** Live accepted B observations supply both sides; absent history is hydration, never a crossing. */
 function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTransition & Readonly<{ preferences: UsageQuotaNotificationsV1 }>, nowMs: number): ConnectedServiceUsageNotificationV1[] {
   const { snapshot, previous } = transition;
@@ -66,22 +79,32 @@ function deriveUsageNotifications(transition: ConnectedServiceUsageSnapshotTrans
   }
   const creditExpiryBeforeMs = transition.preferences.creditExpiryBeforeMs;
   if (creditExpiryBeforeMs !== null) {
-    for (const credit of snapshot.recoveryCredits?.credits ?? []) {
-      if (!credit.id || credit.kind === 'unknown' || credit.expiresAtMs == null || credit.redeemedAtMs != null || credit.redeemStartedAtMs != null) continue;
-      const prior = previous.recoveryCredits?.credits.find(value => value.id === credit.id);
-      if (!prior || prior.status !== 'available' || prior.expiresAtMs !== credit.expiresAtMs || prior.kind !== credit.kind
-        || prior.redeemedAtMs != null || prior.redeemStartedAtMs != null
-        || prior.providerResetType !== credit.providerResetType || prior.appliesToProviderLimitId !== credit.appliesToProviderLimitId
-        || prior.grantedAtMs !== credit.grantedAtMs) continue;
-      const availableLead = credit.status === 'available' && credit.expiresAtMs > snapshot.observedAtMs;
-      const witnessedExpiry = credit.status === 'expired' && previous.observedAtMs < credit.expiresAtMs && snapshot.observedAtMs >= credit.expiresAtMs;
-      if (!availableLead && !witnessedExpiry) continue;
-      if (credit.expiresAtMs - previous.observedAtMs <= creditExpiryBeforeMs || credit.expiresAtMs - snapshot.observedAtMs > creditExpiryBeforeMs) continue;
-      events.push(ConnectedServiceUsageNotificationV1Schema.parse({ topic: 'connected_service_usage', kind: 'credit_expiry',
-        serviceId: transition.serviceId, profileId: transition.profileId,
-        issueFingerprint: JSON.stringify([snapshot.recordId, credit.id, credit.expiresAtMs, 'credit_expiry']),
-        evidence: { recordId: snapshot.recordId, creditId: credit.id, expiresAtMs: credit.expiresAtMs,
-          observedAtMs: snapshot.observedAtMs, previousObservedAtMs: previous.observedAtMs } }));
+    const currentCredits = snapshot.recoveryCredits?.credits ?? [];
+    const previousCredits = previous.recoveryCredits?.credits;
+    if (currentCredits.length > 0 && previousCredits && previousCredits.length > 0) {
+      const priorCreditsById = new Map<string, (typeof previousCredits)[number]>();
+      for (const priorCredit of previousCredits) {
+        if (priorCredit.id && !priorCreditsById.has(priorCredit.id)) {
+          priorCreditsById.set(priorCredit.id, priorCredit);
+        }
+      }
+      for (const credit of currentCredits) {
+        if (!credit.id || credit.kind === 'unknown' || credit.expiresAtMs == null || credit.redeemedAtMs != null || credit.redeemStartedAtMs != null) continue;
+        const prior = priorCreditsById.get(credit.id);
+        if (!prior || prior.status !== 'available' || prior.expiresAtMs !== credit.expiresAtMs || prior.kind !== credit.kind
+          || prior.redeemedAtMs != null || prior.redeemStartedAtMs != null
+          || prior.providerResetType !== credit.providerResetType || prior.appliesToProviderLimitId !== credit.appliesToProviderLimitId
+          || prior.grantedAtMs !== credit.grantedAtMs) continue;
+        const availableLead = credit.status === 'available' && credit.expiresAtMs > snapshot.observedAtMs;
+        const witnessedExpiry = credit.status === 'expired' && previous.observedAtMs < credit.expiresAtMs && snapshot.observedAtMs >= credit.expiresAtMs;
+        if (!availableLead && !witnessedExpiry) continue;
+        if (credit.expiresAtMs - previous.observedAtMs <= creditExpiryBeforeMs || credit.expiresAtMs - snapshot.observedAtMs > creditExpiryBeforeMs) continue;
+        events.push(ConnectedServiceUsageNotificationV1Schema.parse({ topic: 'connected_service_usage', kind: 'credit_expiry',
+          serviceId: transition.serviceId, profileId: transition.profileId,
+          issueFingerprint: JSON.stringify([snapshot.recordId, credit.id, credit.expiresAtMs, 'credit_expiry']),
+          evidence: { recordId: snapshot.recordId, creditId: credit.id, expiresAtMs: credit.expiresAtMs,
+            observedAtMs: snapshot.observedAtMs, previousObservedAtMs: previous.observedAtMs } }));
+      }
     }
   }
   return events;
@@ -120,9 +143,18 @@ export async function dispatchConnectedServiceQuotaLifecycleNotificationAsync(pa
   dedupeWindowMs?: number;
 }> & NotificationDeliveryContext): Promise<void> {
   const transition = params.transition;
-  const preferences = accountSettingsParse(params.settings ?? {}).usageQuotaNotificationsV1;
   if (transition.phase === 'observed') {
-    for (const event of deriveUsageNotifications({ ...transition, preferences }, (params.nowMs ?? Date.now)())) {
+    const { snapshot, previous } = transition;
+    if (!previous || previous.recordId !== snapshot.recordId || previous.observedAtMs >= snapshot.observedAtMs
+      || snapshot.state !== 'loaded_data' || previous.state !== 'loaded_data') {
+      return;
+    }
+    const nowMs = (params.nowMs ?? Date.now)();
+    if (!isConnectedServiceQuotaObservationFresh({ observedAtMs: snapshot.observedAtMs, nowMs, maxAgeMs: snapshot.staleAfterMs })) {
+      return;
+    }
+    const preferences = readUsageQuotaNotificationsPreferences(params.settings);
+    for (const event of deriveUsageNotifications({ ...transition, preferences }, nowMs)) {
       if (isUsageQuotaNotificationEnabled(preferences, event.kind)) await dispatchActivityNotificationAsync({ ...params, event });
     }
     return;
@@ -135,33 +167,38 @@ export async function dispatchConnectedServiceQuotaLifecycleNotificationAsync(pa
     typeof transition.resetAtMs === 'number' && Number.isFinite(transition.resetAtMs) && transition.resetAtMs > nowMs
       ? Math.trunc(transition.resetAtMs - nowMs)
       : null;
+  const serviceDisplayName = resolveConnectedServiceNotificationDisplayName(transition.serviceId);
 
-  for (const sessionId of transition.sessionIds) {
-    await dispatchActivityNotificationAsync({
-      signal: params.signal,
-      notificationChannelCatalog: params.notificationChannelCatalog,
-      savedSecretMaterializer: params.savedSecretMaterializer,
-      operationContext: params.operationContext,
-      secretSources: params.secretSources,
-      isCurrent: params.isCurrent,
-      pluginNotifications: params.pluginNotifications,
-      settings: params.settings,
-      settingsSecretsReadKeys: params.settingsSecretsReadKeys,
-      expoPushSender: params.expoPushSender,
-      event: {
-        topic,
-        sessionId,
-        serviceId: transition.serviceId,
-        serviceDisplayName:
-          resolveConnectedServiceNotificationDisplayName(transition.serviceId),
-        issueFingerprint: transition.issueFingerprint,
-        groupId: transition.groupId,
-        profileId: transition.activeProfileId,
-        limitCategory: 'usage_limit',
-        retryAfterMs,
-      },
-      nowMs: params.nowMs,
-      dedupeWindowMs: params.dedupeWindowMs,
-    });
+  const dispatchForSession = (sessionId: string) => dispatchActivityNotificationAsync({
+    signal: params.signal,
+    notificationChannelCatalog: params.notificationChannelCatalog,
+    savedSecretMaterializer: params.savedSecretMaterializer,
+    operationContext: params.operationContext,
+    secretSources: params.secretSources,
+    isCurrent: params.isCurrent,
+    pluginNotifications: params.pluginNotifications,
+    settings: params.settings,
+    settingsSecretsReadKeys: params.settingsSecretsReadKeys,
+    expoPushSender: params.expoPushSender,
+    event: {
+      topic,
+      sessionId,
+      serviceId: transition.serviceId,
+      serviceDisplayName,
+      issueFingerprint: transition.issueFingerprint,
+      groupId: transition.groupId,
+      profileId: transition.activeProfileId,
+      limitCategory: 'usage_limit',
+      retryAfterMs,
+    },
+    nowMs: params.nowMs,
+    dedupeWindowMs: params.dedupeWindowMs,
+  });
+
+  if (transition.sessionIds.length <= 1) {
+    const onlySessionId = transition.sessionIds[0];
+    if (onlySessionId !== undefined) await dispatchForSession(onlySessionId);
+    return;
   }
+  await Promise.all(transition.sessionIds.map(dispatchForSession));
 }

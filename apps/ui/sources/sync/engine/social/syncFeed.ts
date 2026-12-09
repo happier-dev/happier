@@ -118,6 +118,7 @@ export async function fetchAndApplyFeed(params: {
     try {
         log.log('📰 Fetching feed...');
         const existingItems = getFeedItems();
+        const existingIds = existingItems.length > 0 ? new Set(existingItems.map((existing) => existing.id)) : null;
         const head = getFeedHead();
 
         // Load feed items - if we have a head, load newer items
@@ -138,7 +139,7 @@ export async function fetchAndApplyFeed(params: {
             if (!shouldContinue()) return;
 
             // Check if we reached known items
-            const foundKnown = response.items.some((item) => existingItems.some((existing) => existing.id === item.id));
+            const foundKnown = existingIds !== null && response.items.some((item) => existingIds.has(item.id));
 
             allItems.push(...response.items);
             loadedCount += response.items.length;

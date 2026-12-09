@@ -6,6 +6,19 @@ import type { ExpoPushMessage } from 'expo-server-sdk';
 // conversion is service-owned and can still return MessageTooBig.
 const MAX_EXPO_MESSAGE_BYTES = 4096;
 
+/** Exact UTF-8 byte length added when `JSON.stringify` encodes one Unicode code point inside a string. */
+function jsonStringCodePointUtf8Bytes(codePoint: number): number {
+    if (codePoint === 0x22 || codePoint === 0x5c || codePoint === 0x08 || codePoint === 0x0c || codePoint === 0x0a || codePoint === 0x0d || codePoint === 0x09) {
+        return 2;
+    }
+    if (codePoint < 0x20) return 6;
+    if (codePoint < 0x80) return 1;
+    if (codePoint < 0x800) return 2;
+    if (codePoint >= 0xd800 && codePoint <= 0xdfff) return 6;
+    if (codePoint < 0x10000) return 3;
+    return 4;
+}
+
 export function boundExpoPushMessage(message: ExpoPushMessage): ExpoPushMessage {
     const byteLength = (value: ExpoPushMessage) => Buffer.byteLength(JSON.stringify(value), 'utf8');
     if (byteLength(message) <= MAX_EXPO_MESSAGE_BYTES) return message;
@@ -24,19 +37,23 @@ export function boundExpoPushMessage(message: ExpoPushMessage): ExpoPushMessage 
     for (const field of ['body', 'subtitle', 'title'] as const) {
         const original = bounded[field];
         if (!original) continue;
-        const points = Array.from(original);
         bounded[field] = '…';
-        if (byteLength(bounded) > MAX_EXPO_MESSAGE_BYTES) continue;
+        const ellipsisBytes = byteLength(bounded);
+        if (ellipsisBytes > MAX_EXPO_MESSAGE_BYTES) continue;
 
-        let low = 0;
-        let high = points.length;
-        while (low < high) {
-            const middle = Math.ceil((low + high) / 2);
-            bounded[field] = points.slice(0, middle).join('') + '…';
-            if (byteLength(bounded) <= MAX_EXPO_MESSAGE_BYTES) low = middle;
-            else high = middle - 1;
+        const remainingBytes = MAX_EXPO_MESSAGE_BYTES - ellipsisBytes;
+        let usedBytes = 0;
+        let fitEnd = 0;
+        let offset = 0;
+        while (offset < original.length) {
+            const codePoint = original.codePointAt(offset)!;
+            const charBytes = jsonStringCodePointUtf8Bytes(codePoint);
+            if (usedBytes + charBytes > remainingBytes) break;
+            usedBytes += charBytes;
+            offset += codePoint > 0xffff ? 2 : 1;
+            fitEnd = offset;
         }
-        bounded[field] = points.slice(0, low).join('') + '…';
+        bounded[field] = original.slice(0, fitEnd) + '…';
         return bounded;
     }
 

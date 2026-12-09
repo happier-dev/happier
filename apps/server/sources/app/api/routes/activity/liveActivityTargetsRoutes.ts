@@ -11,6 +11,29 @@ import {
 } from "./liveActivityTargetRegistration";
 import { redactLiveActivityTarget } from "./redactLiveActivityTarget";
 
+const LIVE_ACTIVITY_TARGET_REDACT_SELECT = {
+    id: true,
+    deviceId: true,
+    serverId: true,
+    sessionId: true,
+    activityInstanceKey: true,
+    activityId: true,
+    activityName: true,
+    transportMode: true,
+    bundleId: true,
+    environment: true,
+    tokenKind: true,
+    rawTokenEncrypted: true,
+    expoPushToken: true,
+    clientServerUrl: true,
+    createdAt: true,
+    updatedAt: true,
+    endedAt: true,
+    lastPushedAt: true,
+    failureCount: true,
+    lastFailureCode: true,
+} as const;
+
 async function assertSessionBelongsToAccount(accountId: string, sessionId: string): Promise<boolean> {
     const session = await db.session.findFirst({
         where: {
@@ -278,6 +301,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
                 clientServerUrl: input.clientServerUrl ?? null,
                 previewCeiling: input.previewCeiling ?? null,
             },
+            select: LIVE_ACTIVITY_TARGET_REDACT_SELECT,
         });
 
         return reply.send({ success: true, target: redactLiveActivityTarget(target) });
@@ -289,6 +313,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
         const targets = await db.accountLiveActivityTarget.findMany({
             where: { accountId: request.userId },
             orderBy: { updatedAt: "desc" },
+            select: LIVE_ACTIVITY_TARGET_REDACT_SELECT,
         });
         return reply.send({ targets: targets.map(redactLiveActivityTarget) });
     });

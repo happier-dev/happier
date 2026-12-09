@@ -259,18 +259,25 @@ export async function submitSessionActivityRemoteAlerts(
 
     const policyEvent = ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1[alertEvent.type];
     const now = params.now ?? new Date();
-    const serverId = await getOrCreateServerIdentityId(process.env);
-    const accounts = [];
-    for (const chunk of portableQueryChunks({ values: [...new Set(candidates)], bindingsPerValue: 1, fixedBindings: 1 })) {
-        accounts.push(...await db.account.findMany({
-            where: { id: { in: [...chunk] } },
-            select: { id: true, settingsVersion: true, remoteAlertPolicy: true },
-        }));
-    }
-    const candidateSet = new Set(candidates);
-    const tokens = narrowed.devices
-        ? narrowed.devices.filter(device => candidateSet.has(device.accountId))
-        : await readDevices(candidates);
+    const uniqueCandidates = [...new Set(candidates)];
+    const candidateSet = new Set(uniqueCandidates);
+    const readAccounts = async (accountIds: readonly string[]) => {
+        const rows = [];
+        for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await db.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, settingsVersion: true, remoteAlertPolicy: true },
+            }));
+        }
+        return rows;
+    };
+    const [serverId, accounts, tokens] = await Promise.all([
+        getOrCreateServerIdentityId(process.env),
+        readAccounts(uniqueCandidates),
+        narrowed.devices
+            ? Promise.resolve(narrowed.devices.filter(device => candidateSet.has(device.accountId)))
+            : readDevices(uniqueCandidates),
+    ]);
 
     const deliveries: AccountPushDelivery[] = [];
     const alerted = new Set<string>();
@@ -288,12 +295,23 @@ export async function submitSessionActivityRemoteAlerts(
         const devices = tokensByAccount.get(account.id);
         return current.status === 'current' && devices ? [{ account, policy: current.policy, devices }] : [];
     });
-    const focused = await eventRouter.hasFocusedComputerUiForAccounts(policies
-        .filter(({ policy }) => policy.mutePhoneWhenComputerFocused === true).map(({ account }) => account.id));
+    const focusAccountIds = policies
+        .filter(({ policy }) => policy.mutePhoneWhenComputerFocused === true)
+        .map(({ account }) => account.id);
+    const focused = focusAccountIds.length > 0
+        ? await eventRouter.hasFocusedComputerUiForAccounts(focusAccountIds)
+        : new Set<string>();
+    const fallbackBody = resolveRemoteAlertFallbackBody(alertEvent, params.assignmentAutoFollowed);
+    const androidChannelKind = resolvePushNotificationAndroidChannelKind(policyEvent);
+    const inboxItemType = params.event === 'discussion_mention' ? 'mention'
+        : params.event === 'source_unavailable' ? 'update' : undefined;
+    let validatedAlertTemplate: ReturnType<typeof ActivityRemoteAlertV2Schema.parse> | null = null;
     for (const { account, policy, devices } of policies) {
         const muteMobileAlerts = shouldMuteMobileAlertsForComputerFocus({
             mutePhoneWhenComputerFocused: policy.mutePhoneWhenComputerFocused, computerFocused: focused.has(account.id),
         });
+        const follow = followByAccountId.get(account.id);
+        const trimmedAccountId = account.id.trim();
         for (const token of devices) {
             if (muteMobileAlerts) {
                 mutedTokens.add(token.token);
@@ -304,29 +322,42 @@ export async function submitSessionActivityRemoteAlerts(
                 devicePolicy: token.remoteAlerts,
                 event: policyEvent,
                 now,
-                follow: followByAccountId.get(account.id),
-                inboxItemType: params.event === 'discussion_mention' ? 'mention'
-                    : params.event === 'source_unavailable' ? 'update' : undefined,
+                follow,
+                inboxItemType,
             });
             if (!decision || decision.delivery === "suppress") continue;
             const soundId = resolveAttentionPushSoundId(decision);
             const sound = resolveExpoNotificationSoundName(soundId);
-            const data = ActivityRemoteAlertV2Schema.parse({
-                type: "activity_alert", v: 2,
-                serverId, sessionId: params.sessionId, accountId: account.id,
-                event: alertEvent,
-                previewBehavior: decision.previewBehavior,
-            });
+            let data: ReturnType<typeof ActivityRemoteAlertV2Schema.parse>;
+            if (validatedAlertTemplate && trimmedAccountId.length > 0) {
+                data = {
+                    type: "activity_alert",
+                    v: 2,
+                    serverId: validatedAlertTemplate.serverId,
+                    sessionId: validatedAlertTemplate.sessionId,
+                    accountId: trimmedAccountId,
+                    event: validatedAlertTemplate.event,
+                    previewBehavior: decision.previewBehavior,
+                };
+            } else {
+                data = ActivityRemoteAlertV2Schema.parse({
+                    type: "activity_alert", v: 2,
+                    serverId, sessionId: params.sessionId, accountId: account.id,
+                    event: alertEvent,
+                    previewBehavior: decision.previewBehavior,
+                });
+                validatedAlertTemplate = data;
+            }
             deliveries.push({
                 accountId: account.id,
                 token: token.token,
                 message: {
                     to: token.token,
                     title: "Happier",
-                    body: resolveRemoteAlertFallbackBody(alertEvent, params.assignmentAutoFollowed),
+                    body: fallbackBody,
                     ...(sound === null ? {} : { sound }),
                     channelId: resolvePushNotificationAndroidChannelId({
-                        kind: resolvePushNotificationAndroidChannelKind(policyEvent),
+                        kind: androidChannelKind,
                         soundId,
                     }),
                     priority: decision.delivery === "silent" ? "normal" : "high",

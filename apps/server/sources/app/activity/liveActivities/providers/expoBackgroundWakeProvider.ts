@@ -42,6 +42,7 @@ function buildExpoBackgroundWakeMessage(params: SendExpoBackgroundWakeLiveActivi
 }
 
 const expo = new Expo();
+const EXPO_PUSH_CHUNK_CONCURRENCY = 4;
 
 function hasExpoTicketError(value: unknown): boolean {
     if (!value || typeof value !== "object") return false;
@@ -58,6 +59,7 @@ export async function sendExpoBackgroundWakeLiveActivityUpdates(
     if (items.length === 0) return [];
     const results: Array<ExpoBackgroundWakeLiveActivityDeliveryResult | undefined> = new Array(items.length);
     const pending: Array<Readonly<{ index: number; message: ReturnType<typeof buildExpoBackgroundWakeMessage> }>> = [];
+    const requestTemplateBaseBytes = new Map<LiveActivityRemoteUpdateRequestV1, number>();
 
     for (let index = 0; index < items.length; index += 1) {
         const params = items[index]!;
@@ -66,7 +68,16 @@ export async function sendExpoBackgroundWakeLiveActivityUpdates(
             continue;
         }
         const message = buildExpoBackgroundWakeMessage(params);
-        if (countJsonBytes(message) > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
+        let baseBytes = requestTemplateBaseBytes.get(params.request);
+        if (baseBytes === undefined) {
+            baseBytes = countJsonBytes(buildExpoBackgroundWakeMessage({
+                expoPushToken: "",
+                request: params.request,
+            })) - 2;
+            requestTemplateBaseBytes.set(params.request, baseBytes);
+        }
+        const messageBytes = baseBytes + Buffer.byteLength(JSON.stringify(params.expoPushToken), "utf8");
+        if (messageBytes > LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES) {
             results[index] = { status: "failed", reason: "expo_background_wake_payload_too_large" };
             continue;
         }
@@ -74,25 +85,42 @@ export async function sendExpoBackgroundWakeLiveActivityUpdates(
     }
 
     if (pending.length > 0) {
+        const chunks: Array<Readonly<{
+            chunk: ReturnType<typeof buildExpoBackgroundWakeMessage>[];
+            chunkEntries: Array<Readonly<{ index: number; message: ReturnType<typeof buildExpoBackgroundWakeMessage> }>>;
+        }>> = [];
         let offset = 0;
         for (const chunk of expo.chunkPushNotifications(pending.map((entry) => entry.message))) {
             const chunkEntries = pending.slice(offset, offset + chunk.length);
             offset += chunk.length;
-            try {
-                const tickets = await expo.sendPushNotificationsAsync(chunk);
-                for (let i = 0; i < chunkEntries.length; i += 1) {
-                    const entry = chunkEntries[i]!;
-                    const ticket = tickets[i];
-                    results[entry.index] = hasExpoTicketError(ticket)
-                        ? { status: "failed", reason: "expo_background_wake_ticket_error" }
-                        : { status: "sent_best_effort" };
-                }
-            } catch {
-                for (const entry of chunkEntries) {
-                    results[entry.index] = { status: "failed", reason: "expo_background_wake_transport_error" };
+            chunks.push({
+                chunk: chunk as ReturnType<typeof buildExpoBackgroundWakeMessage>[],
+                chunkEntries,
+            });
+        }
+
+        let nextChunkIndex = 0;
+        const workerCount = Math.min(EXPO_PUSH_CHUNK_CONCURRENCY, chunks.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (nextChunkIndex < chunks.length) {
+                const { chunk, chunkEntries } = chunks[nextChunkIndex]!;
+                nextChunkIndex += 1;
+                try {
+                    const tickets = await expo.sendPushNotificationsAsync(chunk);
+                    for (let i = 0; i < chunkEntries.length; i += 1) {
+                        const entry = chunkEntries[i]!;
+                        const ticket = tickets[i];
+                        results[entry.index] = hasExpoTicketError(ticket)
+                            ? { status: "failed", reason: "expo_background_wake_ticket_error" }
+                            : { status: "sent_best_effort" };
+                    }
+                } catch {
+                    for (const entry of chunkEntries) {
+                        results[entry.index] = { status: "failed", reason: "expo_background_wake_transport_error" };
+                    }
                 }
             }
-        }
+        }));
     }
 
     return results.map((result) => result ?? { status: "failed", reason: "expo_background_wake_transport_error" });

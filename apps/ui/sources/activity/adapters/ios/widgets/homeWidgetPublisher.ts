@@ -14,9 +14,43 @@ export type HomeWidgetStorage = Readonly<{
     reload: (kinds: ReadonlySet<HomeWidgetKind>) => void;
 }>;
 
+type PublishedEntityEntry = Readonly<{
+    subject: HomeWidgetSubject;
+    quietUntil: number | undefined;
+}>;
+
+type PublishedPinInput = Readonly<{
+    subject: HomeWidgetSubject | undefined;
+    showSensitive: boolean;
+    quietUntil: number | undefined;
+    pendingAction: HomeWidgetPendingAction | undefined;
+}>;
+
+function arePublishedEntityEntriesEqual(
+    previous: readonly PublishedEntityEntry[] | undefined,
+    entries: ReadonlyMap<string, HomeWidgetSubject>,
+    quietBySubject: ReadonlyMap<string, number | undefined>,
+): boolean {
+    if (!previous || previous.length !== entries.size) return false;
+    let index = 0;
+    for (const subject of entries.values()) {
+        const entry = previous[index]!;
+        if (entry.subject !== subject || entry.quietUntil !== quietBySubject.get(subject.id)) {
+            return false;
+        }
+        index += 1;
+    }
+    return true;
+}
+
 export function createHomeWidgetPublisher(storage: HomeWidgetStorage) {
     const written = new Map<string, string>();
     const fingerprints = new Map<string, string>();
+    const publishedEntitiesByKind = new Map<HomeWidgetKind, readonly PublishedEntityEntry[]>();
+    const publishedPinInputs = new Map<string, PublishedPinInput>();
+    let hasCachedPlacements = false;
+    let lastPlacementsRaw: string | null = null;
+    let lastPlacementsParsed: readonly HomeWidgetPlacement[] = [];
     let pending = Promise.resolve();
 
     async function replace(name: string, json: string) {
@@ -25,14 +59,25 @@ export function createHomeWidgetPublisher(storage: HomeWidgetStorage) {
         written.set(name, json);
     }
 
+    async function readPlacements(shouldRead: boolean): Promise<readonly HomeWidgetPlacement[]> {
+        if (!shouldRead) return [];
+        const raw = await storage.read('placements.json');
+        if (hasCachedPlacements && raw === lastPlacementsRaw) {
+            return lastPlacementsParsed;
+        }
+        const parsed = parseHomeWidgetConfigurations(raw) ?? [];
+        hasCachedPlacements = true;
+        lastPlacementsRaw = raw;
+        lastPlacementsParsed = parsed;
+        return parsed;
+    }
+
     async function reconcile(subjects: readonly HomeWidgetSubject[], periodic: boolean,
         observePins?: (placements: readonly HomeWidgetPlacement[]) => void,
         pendingActions?: ReadonlyMap<string, HomeWidgetPendingAction>) {
         const subjectsByKind = new Map(homeWidgetKinds.map(kind => [kind, new Map<string, HomeWidgetSubject>()]));
         for (const subject of subjects) subjectsByKind.get(subject.kind)?.set(subject.id, subject);
-        const placements = (subjects.length > 0 || observePins || pendingActions?.size)
-            ? parseHomeWidgetConfigurations(await storage.read('placements.json')) ?? []
-            : [];
+        const placements = await readPlacements(Boolean(subjects.length > 0 || observePins || pendingActions?.size));
         observePins?.(placements);
         const reload = new Set<HomeWidgetKind>();
         const pins = placements.flatMap(placement => {
@@ -45,8 +90,11 @@ export function createHomeWidgetPublisher(storage: HomeWidgetStorage) {
         });
         const retained = new Set(pins.map(pin => pin.name));
         const now = Date.now();
-        const quietBySubject = new Map(await Promise.all([...new Set(pins.map(pin => pin.placement.entityId))]
-            .map(async subject => [subject, readHomeWidgetQuietUntil(await storage.read(`quiet-${subject}.json`), subject, now)] as const)));
+        const uniquePinEntityIds = [...new Set(pins.map(pin => pin.placement.entityId))];
+        const quietBySubject = uniquePinEntityIds.length > 0
+            ? new Map(await Promise.all(uniquePinEntityIds
+                .map(async subject => [subject, readHomeWidgetQuietUntil(await storage.read(`quiet-${subject}.json`), subject, now)] as const)))
+            : new Map<string, number | undefined>();
         try {
             for (const name of storage.list()) {
                 const kind = homeWidgetKinds.find(kind => name.startsWith(`snapshot-${kind}-`) && name.endsWith('.json'));
@@ -54,16 +102,39 @@ export function createHomeWidgetPublisher(storage: HomeWidgetStorage) {
                 storage.remove(name);
                 written.delete(name);
                 fingerprints.delete(name);
+                publishedPinInputs.delete(name);
                 reload.add(kind);
             }
             for (const [kind, entries] of subjectsByKind) {
-                const entities = [...entries.values()].map(subject => projectHomeWidgetEntity(subject, quietBySubject.get(subject.id)))
-                    .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.recency - a.recency || a.id.localeCompare(b.id));
-                await replace(`entities-${kind}.json`, JSON.stringify({ v: 1, entities }));
+                if (arePublishedEntityEntriesEqual(publishedEntitiesByKind.get(kind), entries, quietBySubject)) {
+                    continue;
+                }
+                const nextSnapshot: PublishedEntityEntry[] = [];
+                const projected = [];
+                for (const subject of entries.values()) {
+                    const quietUntil = quietBySubject.get(subject.id);
+                    nextSnapshot.push({ subject, quietUntil });
+                    projected.push(projectHomeWidgetEntity(subject, quietUntil));
+                }
+                projected.sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || b.recency - a.recency || a.id.localeCompare(b.id));
+                await replace(`entities-${kind}.json`, JSON.stringify({ v: 1, entities: projected }));
+                publishedEntitiesByKind.set(kind, nextSnapshot);
             }
             for (const { placement, subject, pendingAction, name } of pins) {
+                const quietUntil = subject ? quietBySubject.get(subject.id) : undefined;
+                const previousPin = publishedPinInputs.get(name);
+                if (
+                    !periodic
+                    && previousPin
+                    && previousPin.subject === subject
+                    && previousPin.showSensitive === placement.showSensitive
+                    && previousPin.quietUntil === quietUntil
+                    && previousPin.pendingAction === pendingAction
+                ) {
+                    continue;
+                }
                 const snapshot = subject
-                    ? { ...projectHomeWidgetSnapshot(subject, placement.showSensitive, quietBySubject.get(subject.id),
+                    ? { ...projectHomeWidgetSnapshot(subject, placement.showSensitive, quietUntil,
                         pendingAction), showSensitive: placement.showSensitive }
                     : { ...projectMissingHomeWidgetSnapshot(pendingAction!, placement.showSensitive), asOf: undefined };
                 const { asOf: _asOf, ...material } = snapshot;
@@ -74,6 +145,12 @@ export function createHomeWidgetPublisher(storage: HomeWidgetStorage) {
                     fingerprints.set(name, fingerprint);
                     reload.add(placement.kind);
                 }
+                publishedPinInputs.set(name, {
+                    subject,
+                    showSensitive: placement.showSensitive,
+                    quietUntil,
+                    pendingAction,
+                });
             }
         } finally {
             if (reload.size > 0) storage.reload(reload);
