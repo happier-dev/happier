@@ -21,15 +21,85 @@ const day = 24 * hour;
 const durationByGranularity: Record<AnalyticsViewSeriesMappingV1['granularity'], number> = { hour, day, week: 7 * day };
 const mondayAtEpoch = 4 * day;
 
+function isLeapYear(year: number): boolean {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+    if (month === 2) return isLeapYear(year) ? 29 : 28;
+    return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function parseDigits(text: string, start: number, length: number): number {
+    let value = 0;
+    for (let i = start; i < start + length; i += 1) {
+        const code = text.charCodeAt(i) - 48;
+        if (code < 0 || code > 9) return -1;
+        value = value * 10 + code;
+    }
+    return value;
+}
+
 function readAlignedTimestamp(cell: DatabaseCellV1 | undefined): number {
     if (cell?.type !== 'temporal') return NaN;
     // PostgreSQL returns a space separator and can report an hour-only offset.
     // Offset-less TIMESTAMP and DATE values represent UTC period starts here.
-    const parts = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2})(?:\.(0+))?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i.exec(cell.value);
-    if (!parts) return NaN;
-    const [, date, time = '00:00:00', , offset = 'Z'] = parts;
-    const zone = offset.length === 3 ? offset + ':00' : offset;
-    return Date.parse(date + 'T' + time + zone);
+    const raw = cell.value;
+    const len = raw.length;
+    if (len < 10 || raw.charCodeAt(4) !== 45 || raw.charCodeAt(7) !== 45) return NaN;
+    const year = parseDigits(raw, 0, 4);
+    const month = parseDigits(raw, 5, 2);
+    const day = parseDigits(raw, 8, 2);
+    if (year < 0 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return NaN;
+    if (len === 10) return Date.UTC(year, month - 1, day);
+
+    const sep = raw.charCodeAt(10);
+    if ((sep !== 32 && sep !== 84 && sep !== 116) || len < 19 || raw.charCodeAt(13) !== 58 || raw.charCodeAt(16) !== 58) {
+        return NaN;
+    }
+    const hours = parseDigits(raw, 11, 2);
+    const minutes = parseDigits(raw, 14, 2);
+    const seconds = parseDigits(raw, 17, 2);
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) return NaN;
+
+    let pos = 19;
+    if (pos < len && raw.charCodeAt(pos) === 46) {
+        pos += 1;
+        const fracStart = pos;
+        while (pos < len && raw.charCodeAt(pos) === 48) pos += 1;
+        if (pos === fracStart) return NaN;
+    }
+
+    let offsetMs = 0;
+    if (pos < len) {
+        const tz = raw.charCodeAt(pos);
+        if (tz === 90 || tz === 122) {
+            if (pos + 1 !== len) return NaN;
+        } else if (tz === 43 || tz === 45) {
+            const sign = tz === 43 ? 1 : -1;
+            const rem = len - pos;
+            if (rem === 3) {
+                const offH = parseDigits(raw, pos + 1, 2);
+                if (offH < 0 || offH > 23) return NaN;
+                offsetMs = sign * offH * hour;
+            } else if (rem === 5) {
+                const offH = parseDigits(raw, pos + 1, 2);
+                const offM = parseDigits(raw, pos + 3, 2);
+                if (offH < 0 || offH > 23 || offM < 0 || offM > 59) return NaN;
+                offsetMs = sign * (offH * 60 + offM) * 60_000;
+            } else if (rem === 6 && raw.charCodeAt(pos + 3) === 58) {
+                const offH = parseDigits(raw, pos + 1, 2);
+                const offM = parseDigits(raw, pos + 4, 2);
+                if (offH < 0 || offH > 23 || offM < 0 || offM > 59) return NaN;
+                offsetMs = sign * (offH * 60 + offM) * 60_000;
+            } else {
+                return NaN;
+            }
+        } else {
+            return NaN;
+        }
+    }
+    return Date.UTC(year, month - 1, day, hours, minutes, seconds) - offsetMs;
 }
 
 function readMeasure(cell: DatabaseCellV1 | undefined): number {
@@ -58,20 +128,37 @@ export function projectAnalyticsViewSeries({ queryRef, mapping, range, observedA
     const start = range.from === floor(range.from) ? range.from : floor(range.from) + duration;
     const end = Math.min(range.to, observedAtMs);
     const completeEnd = floor(end);
-    const measured = new Map<number, number>();
-    for (const { cells } of result.rows) {
+
+    const periods: Array<{ period: Period; value: number }> = [];
+    let lastFrom = -Infinity;
+    let ordered = true;
+    let seen: Set<number> | null = null;
+    for (let i = 0; i < result.rows.length; i += 1) {
+        const cells = result.rows[i]!.cells;
         const from = readAlignedTimestamp(cells[periodIndex]);
-        if (!Number.isFinite(from) || from !== floor(from) || measured.has(from)) {
+        if (!Number.isFinite(from) || from !== floor(from)) {
             return { unavailable: 'period_start_unaligned', provenance } as const;
         }
         if (from < start || from >= completeEnd) continue;
+        if (ordered) {
+            if (from === lastFrom) return { unavailable: 'period_start_unaligned', provenance } as const;
+            if (from < lastFrom) {
+                ordered = false;
+                seen = new Set<number>();
+                for (let j = 0; j < periods.length; j += 1) seen.add(periods[j]!.period.from);
+                if (seen.has(from)) return { unavailable: 'period_start_unaligned', provenance } as const;
+            }
+        } else if (seen!.has(from)) {
+            return { unavailable: 'period_start_unaligned', provenance } as const;
+        }
         const value = readMeasure(cells[measureIndex]);
         if (!Number.isFinite(value)) return { unavailable: 'measure_not_numeric', provenance } as const;
-        measured.set(from, value);
+        if (ordered) lastFrom = from;
+        else seen!.add(from);
+        periods.push({ period: { from, to: from + duration }, value });
     }
 
-    const periods = Array.from(measured.entries()).sort(([left], [right]) => left - right)
-        .map(([from, value]) => ({ period: { from, to: from + duration }, value }));
+    if (!ordered) periods.sort((left, right) => left.period.from - right.period.from);
     const missingPeriods: Period[] = [];
     let next = start;
     for (const { period } of periods) {

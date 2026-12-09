@@ -50,35 +50,44 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
   const access = await request.readBoardAccess(request.boardId);
   if (!access) return { kind: 'failure', errorCode: 'board_not_found' };
 
-  const widgets: ReportSnapshotV1['widgets'] = [];
-  for (const placement of access.board.widgets ?? []) {
-    const definition = await readDefinition(placement.instance, request.readWidgetDefinition);
-    const installedSurface = placement.instance.definition.kind === 'installed' ? placement.instance.definition.surface
-      : definition?.body.kind === 'installed' ? definition.body.surface : null;
-    const installed = installedSurface ? await request.readInstalledWidget?.({ ref: placement.ref, surface: installedSurface }) : null;
-    const availableInstalled = installed && !('ok' in installed) ? installed : null;
-    const title = placement.instance.displayName ?? definition?.name ?? availableInstalled?.title ?? 'Widget';
-    if (installed && 'ok' in installed && installed.ok === false) {
-      widgets.push({ kind: 'failure', ref: placement.ref, title, errorCode: installed.errorCode });
-      continue;
+  const definitionsByArtifactId = new Map<string, Promise<WidgetDefinitionV1 | null>>();
+  const readArtifactDefinition = (artifactId: string) => {
+    let pending = definitionsByArtifactId.get(artifactId);
+    if (!pending) {
+      pending = request.readWidgetDefinition(artifactId);
+      definitionsByArtifactId.set(artifactId, pending);
     }
-    if (installedSurface && (!availableInstalled || availableInstalled.availability !== 'available' || !availableInstalled.documentSource)
-      || !installedSurface && !definition) {
-      widgets.push({ kind: 'failure', ref: placement.ref, title, errorCode: 'widget_definition_unavailable' });
-      continue;
-    }
-    const captureDefinition = installedSurface && availableInstalled ? {
-      body: { kind: 'installed' as const, surface: installedSurface },
-      inputs: availableInstalled.inputs ?? { fields: [] }, inputSchema: availableInstalled.inputSchema ?? { type: 'object' as const, properties: {}, additionalProperties: false },
-    } : definition!;
-    const captured = await captureWidgetDeclarativeSnapshotV1({ definition: captureDefinition,
-      ...(installedSurface && availableInstalled?.documentSource ? { installedDocumentSource: availableInstalled.documentSource } : {}),
-      instance: placement.instance, surface: placement.ref.surface,
-      groupBindings: access.board.context, asOf: request.asOf, provenance: [{ label: 'Machine digest' }], readResource: request.readResource });
-    widgets.push(captured.kind === 'snapshot'
-      ? { kind: 'snapshot', ref: placement.ref, title, preview: captured.preview }
-      : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode });
-  }
+    return pending;
+  };
+
+  const widgets: ReportSnapshotV1['widgets'] = await Promise.all(
+    (access.board.widgets ?? []).map(async (placement): Promise<ReportSnapshotV1['widgets'][number]> => {
+      const definition = await readDefinition(placement.instance, readArtifactDefinition);
+      const installedSurface = placement.instance.definition.kind === 'installed' ? placement.instance.definition.surface
+        : definition?.body.kind === 'installed' ? definition.body.surface : null;
+      const installed = installedSurface ? await request.readInstalledWidget?.({ ref: placement.ref, surface: installedSurface }) : null;
+      const availableInstalled = installed && !('ok' in installed) ? installed : null;
+      const title = placement.instance.displayName ?? definition?.name ?? availableInstalled?.title ?? 'Widget';
+      if (installed && 'ok' in installed && installed.ok === false) {
+        return { kind: 'failure', ref: placement.ref, title, errorCode: installed.errorCode };
+      }
+      if (installedSurface && (!availableInstalled || availableInstalled.availability !== 'available' || !availableInstalled.documentSource)
+        || !installedSurface && !definition) {
+        return { kind: 'failure', ref: placement.ref, title, errorCode: 'widget_definition_unavailable' };
+      }
+      const captureDefinition = installedSurface && availableInstalled ? {
+        body: { kind: 'installed' as const, surface: installedSurface },
+        inputs: availableInstalled.inputs ?? { fields: [] }, inputSchema: availableInstalled.inputSchema ?? { type: 'object' as const, properties: {}, additionalProperties: false },
+      } : definition!;
+      const captured = await captureWidgetDeclarativeSnapshotV1({ definition: captureDefinition,
+        ...(installedSurface && availableInstalled?.documentSource ? { installedDocumentSource: availableInstalled.documentSource } : {}),
+        instance: placement.instance, surface: placement.ref.surface,
+        groupBindings: access.board.context, asOf: request.asOf, provenance: [{ label: 'Machine digest' }], readResource: request.readResource });
+      return captured.kind === 'snapshot'
+        ? { kind: 'snapshot', ref: placement.ref, title, preview: captured.preview }
+        : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode };
+    }),
+  );
   const snapshot = ReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision }, asOf: request.asOf, widgets });
   const persisted = await request.persistSnapshot(snapshot);
   if (persisted.kind === 'failure') return persisted;

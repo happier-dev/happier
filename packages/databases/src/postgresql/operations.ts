@@ -107,9 +107,8 @@ function postgresqlBytea(value: string): Buffer {
     }
     return Buffer.from(decoded);
 }
-export function decodePostgresqlValue(value: string | null, oid: number, nativeType?: string): DatabaseValueV1 {
+function decodePostgresqlValueWithType(value: string | null, native: string, semantic: DatabaseSemanticTypeV1): DatabaseValueV1 {
     if (value === null) return { type: 'null' };
-    const [native, semantic] = builtinTypes[oid] ?? [nativeType ?? `oid:${oid}`, 'unknown'];
     switch (semantic) {
         case 'integer': return { type: 'integer', value };
         case 'decimal': return value === 'NaN' || value === 'Infinity' || value === '-Infinity'
@@ -118,16 +117,45 @@ export function decodePostgresqlValue(value: string | null, oid: number, nativeT
         case 'boolean': return { type: 'boolean', value: value === 't' };
         case 'json': return { type: 'json', value };
         case 'binary': return { type: 'binary', encoding: 'base64', value: postgresqlBytea(value).toString('base64') };
-        case 'temporal': return { type: 'temporal', nativeType: nativeType ?? native, value };
+        case 'temporal': return { type: 'temporal', nativeType: native, value };
         default: return { type: 'text', value };
     }
 }
+export function decodePostgresqlValue(value: string | null, oid: number, nativeType?: string): DatabaseValueV1 {
+    if (value === null) return { type: 'null' };
+    const builtin = builtinTypes[oid];
+    const native = nativeType ?? builtin?.[0] ?? `oid:${oid}`;
+    const semantic = builtin?.[1] ?? 'unknown';
+    return decodePostgresqlValueWithType(value, native, semantic);
+}
 export function decodePostgresqlResult(result: PostgresqlNativeResult): DatabaseStatementResultV1 {
+    const colCount = result.fields.length;
+    const columns = new Array<DatabaseStatementResultV1['columns'][number]>(colCount);
+    const natives = new Array<string>(colCount);
+    const semantics = new Array<DatabaseSemanticTypeV1>(colCount);
+    for (let c = 0; c < colCount; c += 1) {
+        const field = result.fields[c]!;
+        const oid = field.dataTypeID;
+        const builtin = builtinTypes[oid];
+        const native = builtin ? builtin[0] : `oid:${oid}`;
+        const semantic: DatabaseSemanticTypeV1 = builtin ? builtin[1] : 'unknown';
+        natives[c] = native;
+        semantics[c] = semantic;
+        columns[c] = { name: field.name, nativeType: native, semanticType: semantic };
+    }
+    const rowCount = result.rows.length;
+    const rows = new Array<DatabaseStatementResultV1['rows'][number]>(rowCount);
+    for (let r = 0; r < rowCount; r += 1) {
+        const nativeRow = result.rows[r]!;
+        const cells = new Array<DatabaseValueV1>(nativeRow.length);
+        for (let c = 0; c < nativeRow.length; c += 1) {
+            cells[c] = decodePostgresqlValueWithType(nativeRow[c]!, natives[c]!, semantics[c]!);
+        }
+        rows[r] = { cells };
+    }
     return {
-        columns: result.fields.map(field => ({ name: field.name,
-            nativeType: builtinTypes[field.dataTypeID]?.[0] ?? `oid:${field.dataTypeID}`,
-            semanticType: postgresqlSemanticType(field.dataTypeID) })),
-        rows: result.rows.map(row => ({ cells: row.map((value, index) => decodePostgresqlValue(value, result.fields[index]!.dataTypeID)) })),
+        columns,
+        rows,
         command: result.command,
         ...(result.rowCount === null ? {} : { affectedRows: String(result.rowCount) }),
         completeness: { complete: true },
@@ -294,13 +322,25 @@ function keysetPredicate(order: readonly DatabaseOrderV1[], values: readonly Dat
 }
 async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1): Promise<DatabaseOperationResultV1> {
     const metadata = await readRelationMetadata(query, input.relation);
+    const columnByName = new Map(metadata.columns.map(column => [column.name, column] as const));
     const selected = input.columns.length ? input.columns : metadata.columns.map(column => column.name);
     const order = [...input.order];
-    for (const column of metadata.primaryKey) if (!order.some(item => item.column === column)) order.push({ column, direction: 'asc' });
+    const orderColumns = new Set(order.map(item => item.column));
+    for (const column of metadata.primaryKey) {
+        if (!orderColumns.has(column)) {
+            order.push({ column, direction: 'asc' });
+            orderColumns.add(column);
+        }
+    }
     const output = [...selected];
-    for (const column of [...metadata.primaryKey, ...order.map(item => item.column)]) if (!output.includes(column)) output.push(column);
-    const known = new Set(metadata.columns.map(column => column.name));
-    if (output.some(column => !known.has(column))) invalid('unknown_column');
+    const outputSet = new Set(output);
+    for (const column of metadata.primaryKey) {
+        if (!outputSet.has(column)) { output.push(column); outputSet.add(column); }
+    }
+    for (const item of order) {
+        if (!outputSet.has(item.column)) { output.push(item.column); outputSet.add(item.column); }
+    }
+    for (const column of output) if (!columnByName.has(column)) invalid('unknown_column');
     const statement: PostgresqlCompiledStatement = { text: '', values: [] };
     const where: string[] = input.filter ? [compilePostgresqlFilter(input.filter, statement)] : [];
     const continuation = input.page.continuation;
@@ -314,7 +354,7 @@ async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1):
     const native = await query(statement);
     const decoded = decodePostgresqlResult(native);
     return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey: metadata.primaryKey, order: order.map(item => item.column), backward,
-        columns: selected.map(column => metadata.columns.find(item => item.name === column)!),
+        columns: selected.map(column => columnByName.get(column)!),
     });
 }
 
@@ -349,8 +389,9 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
         if (!metadata.primaryKey.length) unavailable('primary_key_required');
         if (change.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
     }
+    const columnByName = new Map(metadata.columns.map(item => [item.name, item] as const));
     const write = (column: string, value: Extract<DatabaseEditV1, { kind: 'insert' }>['values'][number]['value']) => {
-        const definition = metadata.columns.find(item => item.name === column);
+        const definition = columnByName.get(column);
         if (!definition || definition.generated) invalid('column_not_writable');
         return value.kind === 'default' ? 'DEFAULT' : bind(statement, value.cell);
     };
@@ -359,10 +400,11 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
     } else {
         const predicates = change.key.map(item => matchKey(statement, item));
         if (change.kind === 'update') {
+            const originalByColumn = new Map(change.original.map(value => [value.column, value] as const));
             for (const item of change.values) {
-                const original = change.original.find(value => value.column === item.column);
+                const original = originalByColumn.get(item.column);
                 if (!original) invalid('missing_original_value');
-                const definition = metadata.columns.find(value => value.name === item.column);
+                const definition = columnByName.get(item.column);
                 const column = quotePostgresqlIdentifier(item.column);
                 // JSON and unsupported native types (for example XML) may lack equality; compare their original native text.
                 const cast = definition?.nativeType === 'json' || definition?.semanticType === 'unknown' ? '::text' : '';

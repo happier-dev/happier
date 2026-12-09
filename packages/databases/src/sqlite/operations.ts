@@ -78,10 +78,15 @@ export function sqliteSemanticType(nativeType: string | null): DatabaseSemanticT
     // SQLite NUMERIC affinity can store INTEGER, REAL or TEXT, with no fixed decimal precision.
     return 'unknown';
 }
-export function decodeSqliteValue(value: SqliteNativeValue, nativeType: string | null): DatabaseValueV1 {
+function decodeSqliteValueWithSemantic(
+    value: SqliteNativeValue,
+    nativeType: string | null,
+    semantic: DatabaseSemanticTypeV1,
+): DatabaseValueV1 {
     if (value === null) return { type: 'null' };
-    if (value instanceof Uint8Array) return { type: 'binary', encoding: 'base64', value: Buffer.from(value).toString('base64') };
-    const semantic = sqliteSemanticType(nativeType);
+    if (value instanceof Uint8Array) {
+        return { type: 'binary', encoding: 'base64', value: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64') };
+    }
     if (semantic === 'boolean' && (value === 0n || value === 1n)) return { type: 'boolean', value: value === 1n };
     if (typeof value === 'bigint') return { type: 'integer', value: String(value) };
     if (typeof value === 'number') return { type: 'float', value: Number.isFinite(value) ? value : value === Infinity ? 'Infinity' : value === -Infinity ? '-Infinity' : 'NaN' };
@@ -89,10 +94,36 @@ export function decodeSqliteValue(value: SqliteNativeValue, nativeType: string |
     if (semantic === 'temporal') return { type: 'temporal', nativeType: nativeType!, value };
     return { type: 'text', value };
 }
+export function decodeSqliteValue(value: SqliteNativeValue, nativeType: string | null): DatabaseValueV1 {
+    if (value === null) return { type: 'null' };
+    if (value instanceof Uint8Array) {
+        return { type: 'binary', encoding: 'base64', value: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64') };
+    }
+    return decodeSqliteValueWithSemantic(value, nativeType, sqliteSemanticType(nativeType));
+}
 export function decodeSqliteResult(result: SqliteNativeResult): DatabaseStatementResultV1 {
-    return { columns: result.columns.map(column => ({ name: column.name, nativeType: column.type || 'unknown', semanticType: sqliteSemanticType(column.type) })),
-        rows: result.rows.map(row => ({ cells: row.map((value, index) => decodeSqliteValue(value, result.columns[index]!.type)) })),
-        ...(result.changes === null ? {} : { affectedRows: String(result.changes) }), completeness: { complete: true } };
+    const colCount = result.columns.length;
+    const columns = new Array<DatabaseStatementResultV1['columns'][number]>(colCount);
+    const rawTypes = new Array<string | null>(colCount);
+    const semantics = new Array<DatabaseSemanticTypeV1>(colCount);
+    for (let c = 0; c < colCount; c += 1) {
+        const col = result.columns[c]!;
+        const semantic = sqliteSemanticType(col.type);
+        rawTypes[c] = col.type;
+        semantics[c] = semantic;
+        columns[c] = { name: col.name, nativeType: col.type || 'unknown', semanticType: semantic };
+    }
+    const rowCount = result.rows.length;
+    const rows = new Array<DatabaseStatementResultV1['rows'][number]>(rowCount);
+    for (let r = 0; r < rowCount; r += 1) {
+        const nativeRow = result.rows[r]!;
+        const cells = new Array<DatabaseValueV1>(nativeRow.length);
+        for (let c = 0; c < nativeRow.length; c += 1) {
+            cells[c] = decodeSqliteValueWithSemantic(nativeRow[c]!, rawTypes[c]!, semantics[c]!);
+        }
+        rows[r] = { cells };
+    }
+    return { columns, rows, ...(result.changes === null ? {} : { affectedRows: String(result.changes) }), completeness: { complete: true } };
 }
 function bind(statement: SqliteCompiledStatement, value: DatabaseValueV1): string {
     statement.values.push(sqliteParameter(value)); return `?${statement.values.length}`;
@@ -250,15 +281,28 @@ function keyset(order: readonly DatabaseOrderV1[], values: readonly DatabaseName
 }
 function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseOperationResultV1 {
     const metadata = readRelationMetadata(query, input.relation, true);
+    const columnByName = new Map(metadata.columns.map(column => [column.name, column] as const));
     // Ordinary SQLite composite PRIMARY KEYs permit duplicate NULLs. Catalog
     // nullability, including rowid aliases, comes from the relation metadata.
-    const primaryKey = metadata.primaryKey.every(name => metadata.columns.find(column => column.name === name)?.nullable === false) ? metadata.primaryKey : [];
+    const primaryKey = metadata.primaryKey.every(name => columnByName.get(name)?.nullable === false) ? metadata.primaryKey : [];
     const selected = input.columns.length ? input.columns : metadata.columns.map(column => column.name);
     const order = [...input.order];
-    for (const column of primaryKey) if (!order.some(item => item.column === column)) order.push({ column, direction: 'asc' });
+    const orderColumns = new Set(order.map(item => item.column));
+    for (const column of primaryKey) {
+        if (!orderColumns.has(column)) {
+            order.push({ column, direction: 'asc' });
+            orderColumns.add(column);
+        }
+    }
     const output = [...selected];
-    for (const column of [...primaryKey, ...order.map(item => item.column)]) if (!output.includes(column)) output.push(column);
-    if (output.some(column => !metadata.columns.some(item => item.name === column))) invalid('unknown_column');
+    const outputSet = new Set(output);
+    for (const column of primaryKey) {
+        if (!outputSet.has(column)) { output.push(column); outputSet.add(column); }
+    }
+    for (const item of order) {
+        if (!outputSet.has(item.column)) { output.push(item.column); outputSet.add(item.column); }
+    }
+    for (const column of output) if (!columnByName.has(column)) invalid('unknown_column');
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     const where = input.filter ? [compileSqliteFilter(input.filter, statement)] : [];
     const continuation = input.page.continuation;
@@ -272,7 +316,7 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
     if (continuation?.kind === 'offset') { statement.values.push(continuation.offset); statement.text += ` OFFSET ?${statement.values.length}`; }
     const decoded = decodeSqliteResult(query(statement));
     return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey, order: order.map(item => item.column), backward,
-        columns: selected.map(column => metadata.columns.find(item => item.name === column)!),
+        columns: selected.map(column => columnByName.get(column)!),
     });
 }
 function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): SqliteCompiledStatement {
@@ -281,8 +325,9 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
         if (!metadata.primaryKey.length) unavailable('primary_key_required');
         if (change.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
     }
+    const columnByName = new Map(metadata.columns.map(item => [item.name, item] as const));
     const expression = (column: string, value: Extract<DatabaseEditV1, { kind: 'insert' }>['values'][number]['value']) => {
-        const definition = metadata.columns.find(item => item.name === column);
+        const definition = columnByName.get(column);
         if (!definition || definition.generated) invalid('column_not_writable');
         return value.kind === 'default' ? definition.defaultExpression ?? 'NULL' : bind(statement, value.cell);
     };
@@ -294,8 +339,9 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
     } else {
         const predicates = change.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
         if (change.kind === 'update') {
+            const originalByColumn = new Map(change.original.map(value => [value.column, value] as const));
             for (const item of change.values) {
-                const original = change.original.find(value => value.column === item.column);
+                const original = originalByColumn.get(item.column);
                 if (!original) invalid('missing_original_value');
                 const column = quoteSqliteIdentifier(item.column); const value = bind(statement, original.value);
                 predicates.push(original.value.type === 'text' || original.value.type === 'json' || original.value.type === 'temporal'

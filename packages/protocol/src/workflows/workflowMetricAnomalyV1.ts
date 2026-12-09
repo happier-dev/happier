@@ -54,22 +54,93 @@ export function deriveMetricSeriesRange(
   return { from: anchorMs - 30 * DAY_MS - 6 * Math.max(periodMs, recurrenceMs), to: anchorMs };
 }
 
-function median(values: readonly number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
+function medianFromSorted(sorted: readonly number[]): number {
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
 }
 
+/**
+ * Computes MAD directly from a sorted array in O(log K) without allocating or sorting a second array:
+ * distances from `center` decrease toward `leftLen - 1` on the left and increase from `leftLen` on the right,
+ * forming two non-decreasing sequences whose combined k-th smallest element is found by binary search.
+ */
+function medianAbsoluteDeviationFromSorted(sorted: readonly number[], center: number): number {
+  const n = sorted.length;
+  const leftLen = Math.floor(n / 2);
+  const rightLen = n - leftLen;
+  const leftDist = (i: number) => center - sorted[leftLen - 1 - i]!;
+  const rightDist = (j: number) => sorted[leftLen + j]! - center;
+  const kthSmallest = (k: number): number => {
+    const count = k + 1;
+    let lo = Math.max(0, count - rightLen);
+    let hi = Math.min(leftLen, count);
+    while (lo < hi) {
+      const i = (lo + hi) >>> 1;
+      const j = count - i;
+      if (i < leftLen && j > 0 && leftDist(i) < rightDist(j - 1)) lo = i + 1;
+      else hi = i;
+    }
+    const i = lo;
+    const j = count - i;
+    const leftVal = i > 0 ? leftDist(i - 1) : -Infinity;
+    const rightVal = j > 0 ? rightDist(j - 1) : -Infinity;
+    return leftVal >= rightVal ? leftVal : rightVal;
+  };
+  const middle = Math.floor(n / 2);
+  return n % 2 === 0 ? (kthSmallest(middle - 1) + kthSmallest(middle)) / 2 : kthSmallest(middle);
+}
+
+/** O(1) arithmetic UTC bucket key matching Date#getUTCDay / Date#getUTCHours with zero Date allocations. */
 function seasonalityBucketKey(fromMs: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
   if (seasonality === 'none') return 0;
-  const date = new Date(fromMs);
-  if (seasonality === 'weekday') return date.getUTCDay();
-  if (seasonality === 'hour') return date.getUTCHours();
-  return date.getUTCDay() * 24 + date.getUTCHours();
+  if (seasonality === 'hour') {
+    const hours = Math.floor(fromMs / HOUR_MS);
+    return ((hours % 24) + 24) % 24;
+  }
+  const days = Math.floor(fromMs / DAY_MS);
+  const weekday = (((days + 4) % 7) + 7) % 7;
+  if (seasonality === 'weekday') return weekday;
+  const hours = Math.floor(fromMs / HOUR_MS);
+  return weekday * 24 + (((hours % 24) + 24) % 24);
+}
+
+function insertSorted(sorted: number[], value: number): void {
+  const len = sorted.length;
+  if (len === 0 || value >= sorted[len - 1]!) {
+    sorted.push(value);
+    return;
+  }
+  let lo = 0;
+  let hi = len;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid]! < value) lo = mid + 1;
+    else hi = mid;
+  }
+  sorted.splice(lo, 0, value);
 }
 
 function passesMinimumChange(absolute: number, percent: number, policy: MetricPolicy): boolean {
   return absolute > 0 && absolute >= policy.minAbsoluteChange && percent >= policy.minPercentChange;
+}
+
+function evaluateFromSorted(
+  sorted: readonly number[],
+  currentValue: number,
+  policy: MetricAnomalyPolicy,
+): MetricAnomalyEvaluation {
+  if (sorted.length < 6) return { kind: 'insufficient_history', comparableSamples: sorted.length };
+  const center = medianFromSorted(sorted);
+  const deviation = currentValue - center;
+  const absolute = Math.abs(deviation);
+  const percent = center === 0 ? (absolute === 0 ? 0 : Infinity) : absolute / Math.abs(center) * 100;
+  const mad = medianAbsoluteDeviationFromSorted(sorted, center);
+  const score = mad === 0 ? (deviation === 0 ? 0 : Infinity) : Math.abs(0.6745 * deviation / mad);
+  return {
+    kind: passesMinimumChange(absolute, percent, policy) && score >= policy.robustScoreThreshold ? 'anomaly' : 'normal',
+    score: Number.isFinite(score) ? score : 'infinite',
+    comparableSamples: sorted.length,
+  };
 }
 
 function comparablePeriodKey(period: CompleteMetricPeriod['period'], policy: MetricPercentChangePolicy): string {
@@ -111,19 +182,18 @@ export function evaluateMetricAnomaly(
     }
     return { kind: 'no_comparable_baseline' };
   }
-  const key = seasonalityBucketKey(current.period.from, policy.seasonality);
-  const samples = periods.slice(0, -1)
-    .filter(period => seasonalityBucketKey(period.period.from, policy.seasonality) === key)
-    .map(period => period.value);
+  const seasonality = policy.seasonality;
+  const targetKey = seasonalityBucketKey(current.period.from, seasonality);
+  const samples: number[] = [];
+  for (let i = 0; i < lastIndex; i += 1) {
+    const item = periods[i]!;
+    if (seasonality === 'none' || seasonalityBucketKey(item.period.from, seasonality) === targetKey) {
+      samples.push(item.value);
+    }
+  }
   if (samples.length < 6) return { kind: 'insufficient_history', comparableSamples: samples.length };
-  const center = median(samples);
-  const deviation = current.value - center;
-  const absolute = Math.abs(deviation);
-  const percent = center === 0 ? (absolute === 0 ? 0 : Infinity) : absolute / Math.abs(center) * 100;
-  const mad = median(samples.map(sample => Math.abs(sample - center)));
-  const score = mad === 0 ? (deviation === 0 ? 0 : Infinity) : Math.abs(0.6745 * deviation / mad);
-  return { kind: passesMinimumChange(absolute, percent, policy) && score >= policy.robustScoreThreshold ? 'anomaly' : 'normal',
-    score: Number.isFinite(score) ? score : 'infinite', comparableSamples: samples.length };
+  samples.sort((a, b) => a - b);
+  return evaluateFromSorted(samples, current.value, policy);
 }
 
 /** Preview a selected range against earlier complete periods in the supplied series. */
@@ -146,7 +216,35 @@ export function backtestMetricAnomaly(
     }
     return results;
   }
-  return periods.flatMap((point, index) => point.period.from >= previewRange.from && point.period.to <= previewRange.to
-    ? [{ period: point.period, evaluation: evaluateMetricAnomaly(periods.slice(0, index + 1), policy) }]
-    : []);
+  const seasonality = policy.seasonality;
+  const buckets = seasonality === 'none' ? null : new Map<number, number[]>();
+  const singleBucket: number[] = [];
+
+  for (let index = 0; index < periods.length; index += 1) {
+    const point = periods[index]!;
+    const from = point.period.from;
+    let bucket: number[] | undefined;
+    let key = 0;
+    if (buckets === null) {
+      bucket = singleBucket;
+    } else {
+      key = seasonalityBucketKey(from, seasonality);
+      bucket = buckets.get(key);
+    }
+    if (from >= previewRange.from && point.period.to <= previewRange.to) {
+      results.push({
+        period: point.period,
+        evaluation: bucket
+          ? evaluateFromSorted(bucket, point.value, policy)
+          : { kind: 'insufficient_history', comparableSamples: 0 },
+      });
+    }
+    if (!bucket) {
+      bucket = [point.value];
+      buckets!.set(key, bucket);
+    } else {
+      insertSorted(bucket, point.value);
+    }
+  }
+  return results;
 }

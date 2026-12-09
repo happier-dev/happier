@@ -15,6 +15,17 @@ import { AnalyticsViewReadInputV1Schema } from './viewActions.js';
 const columnKey = (index: number) => `c${index}`;
 const readAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
 
+/** Exact UTF-8 byte length of JSON.stringify(value) with a zero-allocation fast path for plain ASCII strings. */
+function jsonStringUtf8Bytes(value: string): number {
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code < 0x20 || code === 0x22 || code === 0x5c || code >= 0x80) {
+            return Buffer.byteLength(JSON.stringify(value));
+        }
+    }
+    return value.length + 2;
+}
+
 function displayCell(cell: DatabaseCellV1): string {
     if (cell.type === 'null') return 'NULL';
     if (cell.type === 'binary' || (cell.type === 'partial' && cell.valueType === 'binary')) return 'Binary value';
@@ -86,12 +97,21 @@ const runtime: PluginDynamicResourceRuntime = {
             throw new PluginError({ code: 'analytics_view_widget_document_limit' });
         }
         for (const { table, rows, statement } of displayed) {
+            const keys = Array.from({ length: statement.columns.length }, (_, index) => columnKey(index));
             for (const row of statement.rows) {
+                const cellCount = row.cells.length;
                 // Each added row contributes one object and one scalar per cell.
-                const values = 1 + row.cells.length;
+                const values = 1 + cellCount;
                 if (values > valuesRemaining) break;
-                const cells = Object.fromEntries(row.cells.map((cell, index) => [columnKey(index), displayCell(cell)]));
-                const bytes = Buffer.byteLength(JSON.stringify(cells)) + Number(rows.length !== 0);
+                const cells: Record<string, string> = {};
+                let bytes = 2 + Number(rows.length !== 0);
+                for (let index = 0; index < cellCount; index += 1) {
+                    const key = index < keys.length ? keys[index]! : columnKey(index);
+                    const text = displayCell(row.cells[index]!);
+                    cells[key] = text;
+                    // "key":<json-text> plus a comma before every entry after the first.
+                    bytes += (index > 0 ? 1 : 0) + key.length + 3 + jsonStringUtf8Bytes(text);
+                }
                 if (bytes > bytesRemaining) break;
                 bytesRemaining -= bytes;
                 valuesRemaining -= values;

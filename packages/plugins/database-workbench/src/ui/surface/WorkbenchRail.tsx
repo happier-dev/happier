@@ -215,18 +215,24 @@ function DatabaseIdentityLines(props: Readonly<{ name: string; facts: string; na
  * keyboard focus where it was (2b9c9ee3e74 rail traversal). Only an open schema reads its relations: an unopened schema
  * reads nothing and shows no count (no catalogue-count query, DBW-UILOGIC 23:39Z).
  */
-function SchemaGroup(
+const SchemaGroup = React.memo(function SchemaGroup(
   props: Readonly<{
     targetKey: string;
     schema: string;
     open: boolean;
-    onExpandedChange: (expanded: boolean) => void;
+    onToggle: (schema: string, expanded: boolean) => void;
     translate: PluginTranslate;
-    selected: DatabaseRelationV1 | undefined;
+    selectedName: string | undefined;
+    selectedDatabase: string | undefined;
+    openMode: 'data' | 'structure';
     onOpen: (intent: RailIntent) => void;
-    mode: RailIntent['mode'] | undefined;
   }>,
 ) {
+  const { schema, onToggle } = props;
+  const onExpandedChange = React.useCallback(
+    (expanded: boolean) => onToggle(schema, expanded),
+    [onToggle, schema],
+  );
   // The count is the relations the open schema's first page read, said only when that page is the whole schema.
   const view = useDatabaseSchemaRelations(props.targetKey, props.schema, { expanded: props.open });
   const { relations, nextPageAfter, previousPage, status } = view;
@@ -237,19 +243,76 @@ function SchemaGroup(
       title={props.schema}
       {...(props.open && count !== undefined ? { count } : {})}
       expanded={props.open}
-      onExpandedChange={props.onExpandedChange}
+      onExpandedChange={onExpandedChange}
     >
-      {props.open ? renderSchemaRelations(props, view) : null}
+      {props.open ? renderRelationCatalogue(view, () => (
+        <>
+          {view.relations.map((relation) => (
+            <SchemaRelationRow
+              key={relation.name}
+              schema={relation.schema}
+              name={relation.name}
+              kind={relation.kind}
+              approxRows={relation.approxRows}
+              selected={props.selectedName === relation.name}
+              openMode={props.openMode}
+              database={props.selectedDatabase}
+              translate={props.translate}
+              onOpen={props.onOpen}
+            />
+          ))}
+        </>
+      )) : null}
     </NavigationList.Group>
   );
-}
+});
 
 type RelationPage = ReturnType<typeof useDatabaseSchemaRelations>;
-type RelationNavigation = Pick<Parameters<typeof SchemaGroup>[0], 'selected' | 'onOpen' | 'translate' | 'mode'>;
+type RelationNavigation = Readonly<{
+  selected: DatabaseRelationV1 | undefined;
+  onOpen: (intent: RailIntent) => void;
+  translate: PluginTranslate;
+  mode: RailIntent['mode'] | undefined;
+}>;
 
-function renderSchemaRelations(props: RelationNavigation, view: RelationPage) {
-  return renderRelationCatalogue(view, () => renderRelationRows(props, view.relations));
-}
+const SchemaRelationRow = React.memo(function SchemaRelationRow(
+  props: Readonly<{
+    schema: string;
+    name: string;
+    kind: RelationPage['relations'][number]['kind'];
+    approxRows: string | null | undefined;
+    selected: boolean;
+    openMode: 'data' | 'structure';
+    database: string | undefined;
+    translate: PluginTranslate;
+    onOpen: (intent: RailIntent) => void;
+  }>,
+) {
+  const { schema, name, kind, approxRows, selected, openMode, database, translate, onOpen } = props;
+  const onPress = React.useCallback(() => {
+    const relation: DatabaseRelationV1 = {
+      ...(database ? { database } : {}),
+      schema,
+      name,
+    };
+    onOpen({ relation, mode: openMode });
+  }, [database, schema, name, openMode, onOpen]);
+  const rows = approxRowsLabel(approxRows);
+  return (
+    <NavigationList.Row
+      title={name}
+      // A table or view says what it is by its mark; the estimate is the row's one quiet fact.
+      icon={kind === 'table' ? 'table' : 'view'}
+      selected={selected}
+      {...(rows ? { detail: rows } : {})}
+      accessibilityLabel={kind === 'table' ? name : `${name}, ${
+        kind === 'view'
+          ? translate('plugins.database.rail.view', 'view')
+          : translate('plugins.database.rail.matview', 'materialized view')}`}
+      onPress={onPress}
+    />
+  );
+});
 
 function renderRelationCatalogue(
   { relations, status, error, refresh, nextPage, previousPage }: RelationPage,
@@ -273,36 +336,26 @@ function renderRelationCatalogue(
 
 function renderRelationRows(props: RelationNavigation, relations: RelationPage['relations']) {
   const relationIsCurrent = props.mode === 'data' || props.mode === 'structure';
-  return relations.map((relation) => {
-    const value: DatabaseRelationV1 = {
-      ...(props.selected?.database
-        ? { database: props.selected.database }
-        : {}),
-      schema: relation.schema,
-      name: relation.name,
-    };
-    const rows = approxRowsLabel(relation.approxRows);
-    return (
-      <NavigationList.Row
-        key={relation.name}
-        title={relation.name}
-        // A table or view says what it is by its mark; the estimate is the row's one quiet fact.
-        icon={relation.kind === 'table' ? 'table' : 'view'}
-        selected={relationIsCurrent && sameRelation(props.selected, value)}
-        {...(rows ? { detail: rows } : {})}
-        accessibilityLabel={relation.kind === 'table' ? relation.name : `${relation.name}, ${
-          relation.kind === 'view'
-            ? props.translate('plugins.database.rail.view', 'view')
-            : props.translate('plugins.database.rail.matview', 'materialized view')}`}
-        onPress={() =>
-          props.onOpen({
-            relation: value,
-            mode: props.mode === 'structure' ? 'structure' : 'data',
-          })
-        }
-      />
-    );
-  });
+  const openMode = props.mode === 'structure' ? 'structure' : 'data';
+  const database = props.selected?.database;
+  return relations.map((relation) => (
+    <SchemaRelationRow
+      key={relation.name}
+      schema={relation.schema}
+      name={relation.name}
+      kind={relation.kind}
+      approxRows={relation.approxRows}
+      selected={relationIsCurrent && sameRelation(props.selected, {
+        ...(database ? { database } : {}),
+        schema: relation.schema,
+        name: relation.name,
+      })}
+      openMode={openMode}
+      database={database}
+      translate={props.translate}
+      onOpen={props.onOpen}
+    />
+  ));
 }
 
 function RelationSearchResults(props: RelationNavigation & { targetKey: string; search: string }) {
@@ -475,10 +528,23 @@ export function WorkbenchRailList(
         ) : null}
         {schemas.map((schema) => {
           const open = expanded.has(schema.name);
-          const onExpandedChange = (next: boolean) => setSchemaOpen(schema.name, next);
+          const relationIsCurrent = mode === 'data' || mode === 'structure';
+          const selectedName = relationIsCurrent && props.selected?.relation?.schema === schema.name
+            ? props.selected.relation.name
+            : undefined;
           return (
-            <SchemaGroup key={schema.name} targetKey={props.targetKey} schema={schema.name} open={open} onExpandedChange={onExpandedChange}
-              translate={translate} selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
+            <SchemaGroup
+              key={schema.name}
+              targetKey={props.targetKey}
+              schema={schema.name}
+              open={open}
+              onToggle={setSchemaOpen}
+              translate={translate}
+              selectedName={selectedName}
+              selectedDatabase={props.selected?.relation?.database}
+              openMode={mode === 'structure' ? 'structure' : 'data'}
+              onOpen={props.onOpen}
+            />
           );
         })}
         <CataloguePagination kind="schemas" nextPage={nextPage} previousPage={previousPage} />

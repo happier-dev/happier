@@ -42,6 +42,8 @@ import { useWorkbenchReadRecovery } from './readRecovery.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_PARAMETERS: readonly never[] = Object.freeze([]);
+const NOOP = () => {};
+const historyClock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
 const ResultRows = React.memo(function ResultRows(
   props: Readonly<{
@@ -67,12 +69,13 @@ const ResultRows = React.memo(function ResultRows(
     ),
     [props.translate],
   );
-  const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, { rows }, 'database-result-row');
+  const widthSource = React.useMemo(() => ({ rows }), [rows]);
+  const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, widthSource, 'database-result-row');
   const model = useHappierCollection({
     items: rows,
     keyOf: gridRowKey,
     openKey: null,
-    onOpenChange: () => {},
+    onOpenChange: NOOP,
   });
   return (
     <Collection
@@ -161,7 +164,7 @@ function ConsoleResult(
   return <ResultRows result={last} translate={props.translate} />;
 }
 
-function HistoryMenu(
+const HistoryMenu = React.memo(function HistoryMenu(
   props: Readonly<{
     history: readonly ConsoleHistoryEntry[];
     onPick: (sql: string) => void;
@@ -174,7 +177,7 @@ function HistoryMenu(
   if (props.history.length === 0) return null;
   const label = translate('plugins.database.console.history', 'History');
   const describe = ({ finishedAt, rowCount, failed }: ConsoleHistoryEntry) => [
-    finishedAt === undefined ? undefined : new Date(finishedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+    finishedAt === undefined ? undefined : historyClock.format(finishedAt),
     failed ? translate('plugins.database.console.historyFailed', 'Failed') : undefined,
     rowCount === undefined ? undefined : rowCount === '1'
       ? translate('plugins.database.console.historyOneRow', '1 row')
@@ -193,49 +196,53 @@ function HistoryMenu(
       triggerSize="small"
       triggerDisclosure
     >
-      <ItemGroup surface="none">
-        {props.history.map((entry, index) => (
-          // A statement is code: the row's title in the code face, two lines at most (lab dbConsole/history).
-          <Item
-            key={`${index}:${entry.sql}`}
-            title={entry.sql}
-            subtitle={describe(entry)}
-            titleNumberOfLines={2}
-            identifier
-            onPress={() => {
-              props.onPick(entry.sql);
-              setOpen(false);
-            }}
-          />
-        ))}
-      </ItemGroup>
-      {mountId ? (
-        <Action.Control
-          action={databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1)}
-          variant="plain"
-          title={translate('plugins.database.console.clearHistory', 'Clear history')}
-          controller={{
-            prepare: () => ({ input: { address: { mountId } } }),
-            onSettled(result) {
-              const settled = projectPluginActionControlExecutionV1(result, translate);
-              if (isPluginActionConfirmationDeclined(settled)) return;
-              if (settled.status === 'success' && settled.result && typeof settled.result === 'object'
-                && 'status' in settled.result && settled.result.status === 'cleared') {
-                setOpen(false);
-                return;
-              }
-              setExecution(settled);
-            },
-          }}
-        />
+      {open ? (
+        <>
+          <ItemGroup surface="none">
+            {props.history.map((entry, index) => (
+              // A statement is code: the row's title in the code face, two lines at most (lab dbConsole/history).
+              <Item
+                key={`${index}:${entry.sql}`}
+                title={entry.sql}
+                subtitle={describe(entry)}
+                titleNumberOfLines={2}
+                identifier
+                onPress={() => {
+                  props.onPick(entry.sql);
+                  setOpen(false);
+                }}
+              />
+            ))}
+          </ItemGroup>
+          {mountId ? (
+            <Action.Control
+              action={databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1)}
+              variant="plain"
+              title={translate('plugins.database.console.clearHistory', 'Clear history')}
+              controller={{
+                prepare: () => ({ input: { address: { mountId } } }),
+                onSettled(result) {
+                  const settled = projectPluginActionControlExecutionV1(result, translate);
+                  if (isPluginActionConfirmationDeclined(settled)) return;
+                  if (settled.status === 'success' && settled.result && typeof settled.result === 'object'
+                    && 'status' in settled.result && settled.result.status === 'cleared') {
+                    setOpen(false);
+                    return;
+                  }
+                  setExecution(settled);
+                },
+              }}
+            />
+          ) : null}
+          {execution.status === 'success' ? <Text tone="secondary" value={translate(
+            'plugins.database.console.clearHistoryUnavailable', 'History could not be cleared.',
+          )} /> : null}
+          <Action.Failure execution={execution} />
+        </>
       ) : null}
-      {execution.status === 'success' ? <Text tone="secondary" value={translate(
-        'plugins.database.console.clearHistoryUnavailable', 'History could not be cleared.',
-      )} /> : null}
-      <Action.Failure execution={execution} />
     </Popover>
   );
-}
+});
 
 function editorPosition(document: string, offset: number) {
   const lines = document.slice(0, offset).split(/\r\n|\r|\n/);

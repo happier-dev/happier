@@ -79,11 +79,11 @@ export function statementTitle(
 }
 
 /** Four facts lead when the comparison covers rows; otherwise the list stands alone (no invented totals). */
-function SinceLastLook(
+const SinceLastLook = React.memo(function SinceLastLook(
   props: Readonly<{ views: readonly StatementView[]; complete: boolean }>,
 ) {
   const translate = usePluginTranslation();
-  const summary = summarizeChanges(props.views);
+  const summary = React.useMemo(() => summarizeChanges(props.views), [props.views]);
   const top = props.views[0];
   if (!summary || !top) return null;
   const scope = translate(
@@ -134,18 +134,18 @@ function SinceLastLook(
       </Row>
     </ContentInset>
   );
-}
+});
 
 /**
  * The summary leads the list. Where an opened statement is the page (a phone's push), the statement stands alone:
  * a list's lead above a pushed detail would stack the two (ui-craft "lists push details").
  */
-function StatementsLead(
+const StatementsLead = React.memo(function StatementsLead(
   props: Readonly<{ views: readonly StatementView[]; complete: boolean }>,
 ) {
   if (useHappierCollectionLayout()?.composition === 'detail') return null;
   return <SinceLastLook views={props.views} complete={props.complete} />;
-}
+});
 
 /** The statement's share of the time shown as a bar; the share's words are its accessible name. */
 function ShareBar(props: Readonly<{ view: StatementView }>) {
@@ -285,9 +285,19 @@ export function StatementsView(
       },
     };
   }, [translate]);
-  const open = openKey
-    ? props.views.find((view) => statementKey(view) === openKey)
-    : undefined;
+  const viewsByKey = React.useMemo(() => {
+    const map = new Map<string, StatementView>();
+    for (let i = 0; i < props.views.length; i += 1) {
+      const view = props.views[i]!;
+      map.set(statementKey(view), view);
+    }
+    return map;
+  }, [props.views]);
+  const open = openKey ? viewsByKey.get(openKey) : undefined;
+  const header = React.useMemo(
+    () => <StatementsLead views={props.views} complete={props.complete} />,
+    [props.views, props.complete],
+  );
   const { descriptor, onOpenConsole } = props;
   // Collection also renders while its panes lay out. Only a new statement or its inputs rebuild the detail.
   const detail = React.useMemo(() => open === undefined ? null : (
@@ -300,7 +310,7 @@ export function StatementsView(
     <Stack gap="large" grow>
       <Collection
         testID="database-insights-statements"
-        header={<StatementsLead views={props.views} complete={props.complete} />}
+        header={header}
         accessibilityLabel={translate(
           'plugins.database.insights.statements',
           'Statements',

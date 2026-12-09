@@ -72,8 +72,12 @@ export async function captureWidgetDeclarativeSnapshotV1(
     document = parsed.data;
   } else return { kind: 'unavailable', errorCode: 'widget_declarative_snapshot_unavailable' };
 
-  const frozenByPath = new Map<string, ReturnType<typeof freezePluginDeclarativeDataNodeV1>>();
-  const readNode = async (node: unknown, path: string): Promise<WidgetDeclarativeSnapshotCaptureResultV1 | null> => {
+  const targets: Array<{
+    path: string;
+    record: Parameters<typeof freezePluginDeclarativeDataNodeV1>[0];
+    resource: PluginContributionIdentityV1;
+  }> = [];
+  const collectNodes = (node: unknown, path: string): WidgetDeclarativeSnapshotCaptureResultV1 | null => {
     if (!node || typeof node !== 'object' || Array.isArray(node)) return null;
     const record = node as Readonly<{ kind: string; children?: readonly unknown[] }>;
     if (isPluginDeclarativeDataNodeV1(record) && record.data.kind === 'resource') {
@@ -85,8 +89,33 @@ export async function captureWidgetDeclarativeSnapshotV1(
       } catch {
         return { kind: 'unavailable', errorCode: 'widget_resource_input_unavailable' };
       }
-      const read = await request.readResource({ path, ref: { surface: request.surface, instanceId: request.instance.id },
-        resource: record.data.resource, input: resolved.input });
+      targets.push({ path, record, resource: record.data.resource });
+    }
+    const children = 'children' in record && Array.isArray(record.children) ? record.children : [];
+    for (let index = 0; index < children.length; index += 1) {
+      const failure = collectNodes(children[index], `${path}.children[${index}]`);
+      if (failure) return failure;
+    }
+    return null;
+  };
+
+  const validationFailure = collectNodes(document.root, 'root');
+  if (validationFailure) return validationFailure;
+
+  const frozenByPath = new Map<string, ReturnType<typeof freezePluginDeclarativeDataNodeV1>>();
+  if (targets.length > 0) {
+    const ref: WidgetInstanceRefV1 = { surface: request.surface, instanceId: request.instance.id };
+    const reads = await Promise.all(
+      targets.map(({ path, resource }) => request.readResource({
+        path,
+        ref,
+        resource,
+        input: resolved.input,
+      })),
+    );
+    for (let index = 0; index < targets.length; index += 1) {
+      const { path, record } = targets[index]!;
+      const read = reads[index]!;
       if (read.kind === 'failure') return { kind: 'unavailable', errorCode: read.errorCode };
       try {
         frozenByPath.set(path, freezePluginDeclarativeDataNodeV1(record, read.output));
@@ -94,16 +123,7 @@ export async function captureWidgetDeclarativeSnapshotV1(
         return { kind: 'unavailable', errorCode: 'declarative_data_output_invalid' };
       }
     }
-    const children = 'children' in record && Array.isArray(record.children) ? record.children : [];
-    for (const [index, child] of children.entries()) {
-      const failure = await readNode(child, `${path}.children[${index}]`);
-      if (failure) return failure;
-    }
-    return null;
-  };
-
-  const failure = await readNode(document.root, 'root');
-  if (failure) return failure;
+  }
   const preview = projectWidgetSnapshotPreviewV1({ document, frozenByPath,
     asOf: request.asOf, provenance: request.provenance });
   return preview ? { kind: 'snapshot', preview } : { kind: 'unavailable', errorCode: 'widget_snapshot_projection_unavailable' };

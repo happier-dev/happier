@@ -31,10 +31,15 @@ type Sized = DirectoryRow &
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /** Biggest first (D27 #1); a table the producer could not size keeps its catalogue order after the sized ones. */
-function bySize(left: Sized, right: Sized): number {
-  const a = left.size ? BigInt(left.size.bytes) : -1n;
-  const b = right.size ? BigInt(right.size.bytes) : -1n;
-  return a === b ? 0 : a > b ? -1 : 1;
+function sortBySize(relations: readonly Sized[]): Sized[] {
+  const keyed: Array<{ row: Sized; bytes: bigint }> = [];
+  for (let i = 0; i < relations.length; i += 1) {
+    const row = relations[i]!;
+    if (row.kind === 'view') continue;
+    keyed.push({ row, bytes: row.size ? BigInt(row.size.bytes) : -1n });
+  }
+  keyed.sort((left, right) => (left.bytes === right.bytes ? 0 : left.bytes > right.bytes ? -1 : 1));
+  return keyed.map((entry) => entry.row);
 }
 
 /**
@@ -76,23 +81,27 @@ function SchemaDirectory(
   const translate = usePluginTranslation();
   const page = useDatabaseSchemaRelations(props.targetKey, props.schema);
   const rows = React.useMemo(
-    () =>
-      (page.relations as readonly Sized[])
-        .filter((row) => row.kind !== 'view')
-        .slice()
-        .sort(bySize),
+    () => sortBySize(page.relations as readonly Sized[]),
     [page.relations],
   );
   // A database that keeps no row estimates or table sizes (SQLite) has nothing to say beside a name: its rows are names
   // alone, and the header says so instead of promising an order by size (lab p7AddNow/directory).
-  const measured = rows.some((row) => approxRowsLabel(row.approxRows) !== undefined || row.size !== undefined);
+  const measured = React.useMemo(
+    () => rows.some((row) => (row.approxRows !== undefined && row.approxRows !== null) || row.size !== undefined),
+    [rows],
+  );
+  const { onOpen } = props;
+  const onOpenChange = React.useCallback(
+    (key: string | null) => {
+      if (key) onOpen(String(key));
+    },
+    [onOpen],
+  );
   const model = useHappierCollection({
     items: rows,
     keyOf: directoryRowKey,
     openKey: null,
-    onOpenChange: (key) => {
-      if (key) props.onOpen(String(key));
-    },
+    onOpenChange,
   });
   const anatomy = React.useMemo<CollectionAnatomy<Sized>>(() => {
     const figure = (
@@ -118,16 +127,17 @@ function SchemaDirectory(
       title: (row) => row.name,
       titleIdentifier: true,
       // Narrow (phone): the figures drop, so the row says its estimate and total under the name (lab directoryp).
-      byline: measured ? (row, layout) =>
-        layout?.fieldColumns
-          ? null
-          : [
-              approxRowsLabel(row.approxRows) &&
-                translate('plugins.database.directory.rowsLine', '{rows} rows', { rows: approxRowsLabel(row.approxRows)! }),
-              bytesLabel(row.size?.bytes),
-            ]
-              .filter(Boolean)
-              .join(' · ') || null : undefined,
+      byline: measured ? (row, layout) => {
+        if (layout?.fieldColumns) return null;
+        const approx = approxRowsLabel(row.approxRows);
+        return [
+          approx &&
+            translate('plugins.database.directory.rowsLine', '{rows} rows', { rows: approx }),
+          bytesLabel(row.size?.bytes),
+        ]
+          .filter(Boolean)
+          .join(' · ') || null;
+      } : undefined,
       fields: measured ? [
         figure(
           'rows',
