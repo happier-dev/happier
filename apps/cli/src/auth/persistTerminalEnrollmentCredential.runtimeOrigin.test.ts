@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { registerTerminalEnrollmentMachine } from './persistTerminalEnrollmentCredential';
+import { prepareTerminalEnrollmentCredential, registerTerminalEnrollmentMachine } from './persistTerminalEnrollmentCredential';
 
 const {
   apiCreate,
@@ -36,6 +36,15 @@ vi.mock('@/persistence', () => ({
 vi.mock('@/daemon/machine/metadata', () => ({
   initialMachineMetadata: {},
 }));
+
+describe('prepareTerminalEnrollmentCredential', () => {
+  it('refuses Restricted provisioning material until the installation claim has been verified', async () => {
+    await expect(prepareTerminalEnrollmentCredential({
+      token: 'restricted-terminal-token',
+      opened: { type: 'restricted', accountPqBindingDigest: new Uint8Array(32).fill(7), authenticated: true },
+    })).rejects.toMatchObject({ code: 'restricted_machine_claim_unverified' });
+  });
+});
 
 describe('registerTerminalEnrollmentMachine', () => {
   beforeEach(() => {

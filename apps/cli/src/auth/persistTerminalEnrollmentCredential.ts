@@ -99,6 +99,12 @@ function createTerminalEnrollmentCredential(params: TerminalEnrollmentCredential
     };
   }
 
+  if (params.opened.type === 'restricted') {
+    throw Object.assign(new Error('The Restricted Machine sign-in requires a verified installation binding.'), {
+      code: 'restricted_machine_claim_unverified',
+    });
+  }
+
   return {
     credentials: { token: params.token, encryption: null },
     encryptionType: 'tokenOnly',
