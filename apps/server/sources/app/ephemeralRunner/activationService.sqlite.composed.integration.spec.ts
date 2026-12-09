@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import Fastify from 'fastify';
 import rateLimit from '@fastify/rate-limit';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1Sync } from '@happier-dev/protocol';
@@ -247,8 +248,7 @@ async function activationFixture(encryptionMode: 'plain' | 'e2ee' = 'plain', rec
 async function activationRouteApp(env: NodeJS.ProcessEnv = process.env) {
     const app = Fastify({ logger: false });
     app.register(rateLimit, { global: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>();
     enableAuthentication(typed);
     enableErrorHandlers(typed);
@@ -2404,14 +2404,18 @@ describe('Runner activation and draft lifecycle', () => {
                     launchManifestCommitment: review.launchManifestCommitment, creatorTokenEpoch: account.tokenEpoch,
                 }, activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
                 const endpointProjectionUrl = `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/projection`;
+                const signInsBeforeProjection = await db.accountSignIn.count({ where: { accountId: account.id } });
                 const endpointProjection = await app.inject({ method: 'POST', url: endpointProjectionUrl, payload: projectionProof });
                 expect(endpointProjection.statusCode).toBe(200);
                 expect(endpointProjection.json()).toMatchObject({ status: 'materialized', sealedBootstrap: materialization.sealedBootstrap });
-                await expect(auth.verifyToken(endpointProjection.json().runtimeToken)).resolves.toMatchObject({
+                const runtimeCredential = await auth.verifyToken(endpointProjection.json().runtimeToken);
+                expect(runtimeCredential).toMatchObject({
                     authTokenKind: 'ephemeral_session_runner', authority: 'session_runtime',
                     ephemeralSessionRunnerPrincipal: { activationId: request.activationId, sessionId: created.activation.sessionId,
                         machineId: created.activation.machineId, installationId: claim.payload.installation.installationId },
                 });
+                expect(runtimeCredential?.signIn).toBeUndefined();
+                expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(signInsBeforeProjection);
                 expect((await app.inject({ method: 'POST', url: endpointProjectionUrl,
                     payload: { ...projectionProof, installationSignature: projectionProof.activationSignature } })).json())
                     .toEqual({ status: 'conflict', reason: 'proof_mismatch' });
