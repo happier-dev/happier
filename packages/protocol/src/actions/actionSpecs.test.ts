@@ -4537,6 +4537,19 @@ describe('Action Spec Registry', () => {
     expect(spec.surfaces.ui).toBe(true);
     expect(spec.surfaces.rpc).toBe(true);
     expect(spec.placements).toEqual([]);
+
+    const target = { type: 'before_user_message', userMessageSeq: 12 };
+    const legacy = { ok: true, target };
+    const partial = { ...legacy, effects: {
+      restoredScopes: ['conversation'],
+      failedScopes: [{ scope: 'workspace', code: 'vendor_workspace_restore_failed' }],
+    } };
+    expect(spec.outputSchema?.parse(legacy)).toEqual(legacy);
+    expect(spec.outputSchema?.parse(partial)).toEqual(partial);
+    expect(spec.outputSchema?.safeParse({ ...legacy, effects: { restoredScopes: ['unknown'] } }).success).toBe(false);
+    expect(serializeActionSpec(spec).outputSchema).toEqual(expect.objectContaining({ anyOf: expect.arrayContaining([
+      expect.objectContaining({ properties: expect.objectContaining({ effects: expect.any(Object) }) }),
+    ]) }));
   });
 
   it('exposes checkpoint code rollback through RPC without raw menu placement', () => {

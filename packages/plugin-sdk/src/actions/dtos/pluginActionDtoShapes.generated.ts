@@ -21746,6 +21746,12 @@ export type ActionDtoShape_5d8b43444951c53e = [
         machineId: string;
     }
 ][0];
+export type ActionDtoShape_5d97d95ca68a192a = [
+    {
+        type: 'before_user_message';
+        userMessageSeq: number;
+    }
+][0];
 export type ActionDtoShape_5d9e34c70276d072 = [
     ActionDtoShape_a46a0d002faa5cc6 | ActionDtoShape_4d06889a453ab3ab | ActionDtoShape_87cc0e53d34cdcb9 | ActionDtoShape_503fabe361705d92
 ][0];
