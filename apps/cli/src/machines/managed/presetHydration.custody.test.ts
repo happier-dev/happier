@@ -41,7 +41,7 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
             v: 1, name: 'Kept image', launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' },
                 schemaVersion: 1, name: 'Kept image', choices: {} },
         } } });
-    const sealed = mode === 'e2ee' ? transitionManagedMachinePresetContentEncryptionModeV1({ presetId: plain.id,
+    const sealed = mode === 'e2ee' ? await transitionManagedMachinePresetContentEncryptionModeV1({ presetId: plain.id,
         fromMode: 'plain', toMode: 'e2ee', source: projectManagedMachinePresetForRecipientV1({ ...plain, recipientAccountId: accountId }),
         accountId, targetContentPublicKey: libsodiumPublicKeyFromSecretKey(resolveAccountContentSecretKey(crypto.material)), randomBytes }) : null;
     if (mode === 'e2ee' && !sealed) throw new Error('Expected encrypted preset fixture');
@@ -69,7 +69,7 @@ it('opens saved revisions from the held Account observation and checks currentne
         for (let count = 0; count < 3; count++) {
             expect(await hydrator.withPresetDefinition(preset, async content => content.name)).toBe('Kept image');
         }
-        await expect(hydrator.withE2eeAccountKey(async ({ accountId }) => accountId)).resolves.toBe('preset-owner');
+        await expect(hydrator.withE2eePreparationCustody(async ({ accountId }) => accountId)).resolves.toBe('preset-owner');
         expect(currentnessReads() - before).toBe(1);
     });
 });

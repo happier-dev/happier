@@ -1042,6 +1042,38 @@ describe('managed machine preset content envelope', () => {
     })).toThrow('managed_preset_author_native_control_result_forbidden');
   });
 
+  it('seals each private override with an admitted DEK and no classical Account key', async () => {
+    const presetId = 'preset-current-overrides';
+    const ownerSecret = new Uint8Array(32).fill(74);
+    const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content,
+      recipientCensus: [recipientCensus('owner', ownerSecret)], randomBytes: randomBytesFactory(247) });
+    const projection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: 'owner' });
+    const envelope = projection.recipientEnvelope?.encryptedDataKey;
+    if (!envelope) throw new Error('Expected the projected recipient envelope');
+    const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), recipientSecretKeyOrSeed: ownerSecret });
+    if (!dataKey) throw new Error('Expected admitted fixture DEK');
+    try {
+      const current = { presetId, mode: 'e2ee' as const, projection, dataKey, randomBytes: randomBytesFactory(249) };
+      const launchName = 'Private machine';
+      const enrollmentIdentity = { kind: 'guestProcess' as const, role: 'sandbox' as const };
+      const setup = { scripts: [{ body: 'echo private setup', affects: 'none' as const }] };
+      const size = { cpuCores: 8, memoryBytes: 34_359_738_368 };
+      const overrides = [
+        createManagedMachinePresetAcquireOverrideV1({ ...current, launchName, enrollmentIdentity }),
+        createManagedMachinePresetLaunchNameOverrideV1({ ...current, launchName }),
+        createManagedMachinePresetSetupOverrideV1({ ...current, setup }),
+        createManagedMachinePresetResizeOverrideV1({ ...current, size }),
+      ];
+      const opened = await Promise.all(overrides.map(override => override && openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+        presetId, projection: { ...projection, content: override.content },
+        openDataKey: async selected => selected === envelope ? dataKey.slice() : null,
+      })));
+      expect(opened).toMatchObject([
+        { launch: { name: launchName }, enrollmentIdentity }, { launch: { name: launchName } }, { setup }, { resize: size },
+      ]);
+    } finally { dataKey.fill(0); }
+  });
+
   it('seals a setup-only acquire override under the existing DEK and rejects every other private drift', () => {
     const ownerSecret = new Uint8Array(32).fill(74);
     const sealed = sealManagedMachinePresetContentV1({

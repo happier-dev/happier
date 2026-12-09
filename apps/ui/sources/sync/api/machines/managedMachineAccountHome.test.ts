@@ -4,7 +4,16 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-de
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedMachineV1Schema, ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineV1Schema, ManagedMachineFullV1Schema, ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { createManagedMachinePresetResizeOverrideV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1,
+    sealManagedMachinePresetContentV1, withManagedMachinePresetRecipientDataKeyV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { prepareManagedOpaquePresetAcquireV1 } from '@happier-dev/cli-common/machines/managed';
+import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -45,6 +54,83 @@ function accountResponding(body: unknown): Pick<LazyActionAccountContext, 'reque
 }
 
 describe('Account managed admission boundary', () => {
+    it('reseals a private native report through the rotated recipient without a classical Account key', async () => {
+        const { hydrateUiManagedOpaquePreset } = await import('./managedMachineAccountAcquire');
+        const accountId = machine.custodianAccountId;
+        const presetId = 'preset';
+        const seed = new Uint8Array(32).fill(71);
+        const publicKey = deriveBoxPublicKeyFromSeed(seed);
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(99));
+        const kem = await loadXWingDraft11();
+        const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const sealed = sealManagedMachinePresetContentV1({
+            mode: 'e2ee', presetId, randomBytes,
+            content: { v: 1, name: 'Private preset', launch },
+            recipientCensus: [{ account: { kind: 'account', accountId, name: 'Owner', firstName: 'Owner',
+                lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing' }],
+        });
+        const { content } = sealed;
+        const accountKey = deriveBoxSecretKeyFromSeed(seed);
+        const dataKey = openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(sealed.recipients[0]!.envelope.encryptedDataKey), recipientSecretKeyOrSeed: accountKey,
+        });
+        accountKey.fill(0);
+        if (!dataKey) throw new Error('Expected predecessor fixture key');
+        const currentEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine-preset',
+            recipientPublicKey: recipient.publicKey, dataKey, kem, randomBytes }));
+        dataKey.fill(0);
+        const recipients = [{ accountId, envelope: { encryptedDataKey: currentEnvelope,
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey) } }];
+        const openCurrentDataKey = async (envelope: string) => openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(envelope), recipient, kem, purpose: 'machine-preset',
+        });
+        const open = (stored: unknown) => openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+            presetId, projection: projectManagedMachinePresetForRecipientV1({ content: stored, recipients, recipientAccountId: accountId }),
+            openDataKey: openCurrentDataKey,
+        });
+        await expect(open(content)).resolves.toMatchObject({ launch });
+        const { launch: _privateLaunch, ...structural } = machine;
+        const opaque = ManagedOpaquePresetMachineV1Schema.parse({ ...structural,
+            preset: { id: presetId, revision: 7, contentEncryptionMode: 'e2ee' } });
+        const account: Pick<LazyActionAccountContext, 'accountId' | 'assertCurrent'> = { accountId, assertCurrent: () => {} };
+        const hydration = await hydrateUiManagedOpaquePreset({
+            account: account as LazyActionAccountContext,
+            carrier: { machine: opaque, presetContent: { content, recipients } },
+            preparation: {
+                custody: { mode: 'e2ee', accountId, open: ({ projection }) =>
+                    openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey: openCurrentDataKey }),
+                openDataKey: openCurrentDataKey, openCurrentDataKey, withAccountKey: () => null, dispose: () => {} },
+                provisioner, open,
+                prepare: async () => {
+                    const prepared = await prepareManagedOpaquePresetAcquireV1({ content, provisioner, open });
+                    if (!prepared) throw new Error('Expected the current recipient to open the admitted snapshot');
+                    return prepared;
+                },
+            },
+        });
+        try {
+            const result = AcquireResultV1Schema.parse({ kind: 'pending', nativeOperationRef: { contributionRef: launch.provider, schemaVersion: 1,
+                value: { privateOperation: 'provider-operation' } } });
+            const report = await hydration.normalizer.prepareHomeRequest?.('report', {
+                homeId: opaque.homeId, managedId: opaque.id, expectedIntentRevision: opaque.intentRevision, requestId: 'request', result,
+            });
+            expect(report).toMatchObject({ result: { kind: 'pending' }, presetContent: { t: 'encrypted' } });
+            expect(JSON.stringify(report)).not.toContain('provider-operation');
+            if (!report || typeof report !== 'object' || !('presetContent' in report)) throw new Error('Expected the sealed report');
+            await expect(open(report.presetContent)).resolves.toMatchObject({ nativeResult: result });
+            const projection = projectManagedMachinePresetForRecipientV1({ content: report.presetContent, recipients, recipientAccountId: accountId });
+            const size = { cpuCores: 4, memoryBytes: 8_589_934_592 };
+            const resize = await withManagedMachinePresetRecipientDataKeyV1({ projection, openDataKey: openCurrentDataKey },
+                dataKey => createManagedMachinePresetResizeOverrideV1({ presetId, mode: 'e2ee', projection, size, dataKey, randomBytes }));
+            await expect(hydration.prepareResize(resize)).resolves.toMatchObject({ size });
+        } finally {
+            hydration.dispose();
+            recipient.secretKey.fill(0);
+        }
+    });
+
     it('refuses a schema-valid one-off downgrade for a signed preset selection', async () => {
         const fullWire = {
             machine: {
@@ -167,10 +253,11 @@ it.each([false, true])('uses the original admitted continuation to configure a d
         return Response.json({ v: 1, actionId, requestId: body.envelope.requestId, execution: { ok: true, result } });
     };
     const account: Pick<LazyActionAccountContext, 'accountId' | 'serverIdentityId' | 'credentialAuthorityKind' | 'credentials'
-        | 'assertCurrent' | 'resolveAccountEncryption' | 'request' | 'requestEffectReceipt'> = {
+        | 'assertCurrent' | 'resolveAccountMode' | 'resolveAccountEncryption' | 'request' | 'requestEffectReceipt'> = {
         accountId: enrolled.custodianAccountId, serverIdentityId: enrolled.homeId, credentialAuthorityKind: 'account',
         credentials: { token: createAccountTokenForTests(enrolled.custodianAccountId, { currentAccount: true }) },
-        assertCurrent: () => {}, resolveAccountEncryption: async () => ({ accountMode: 'plain', encryption: null }),
+        assertCurrent: () => {}, resolveAccountMode: async () => 'plain',
+        resolveAccountEncryption: async () => ({ accountMode: 'plain', encryption: null }),
         request, requestEffectReceipt: async (path, init, options, open) => open(await request(path, init, options)),
     };
     await expect(completeUiManagedAccountGuest({ account: account as LazyActionAccountContext, context: { surface: 'ui' },

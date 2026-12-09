@@ -1022,23 +1022,9 @@ export function replaceManagedMachinePresetLaunchNameV1(
 }
 
 /** Daemon-only private setup overlay; it cannot replace launch, review, or any other private field. */
-export type ManagedMachinePresetSetupReplacementParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      content: unknown;
-      setup: MachineSetupV1;
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      content: unknown;
-      recipients: readonly unknown[];
-      accountId: string;
-      accountKey: Uint8Array;
-      setup: MachineSetupV1;
-      randomBytes: (length: number) => Uint8Array;
-    }>;
+export type ManagedMachinePresetSetupReplacementParamsV1 = ManagedMachinePresetExistingContentV1 & Readonly<{
+  setup: MachineSetupV1;
+}>;
 
 export function replaceManagedMachinePresetSetupV1(
   params: ManagedMachinePresetSetupReplacementParamsV1,
@@ -1046,22 +1032,8 @@ export function replaceManagedMachinePresetSetupV1(
   try {
     const setup = MachineSetupV1Schema.safeParse(params.setup);
     if (!setup.success) return null;
-    if (params.mode === 'plain') {
-      return replaceManagedMachinePresetExistingContentV1({
-        presetId: params.presetId,
-        mode: 'plain',
-        content: params.content,
-        replace: content => replacePresetSetup(content, setup.data),
-      });
-    }
     return replaceManagedMachinePresetExistingContentV1({
-      presetId: params.presetId,
-      mode: 'e2ee',
-      content: params.content,
-      recipients: params.recipients,
-      accountId: params.accountId,
-      accountKey: params.accountKey,
-      randomBytes: params.randomBytes,
+      ...params,
       replace: content => replacePresetSetup(content, setup.data),
     });
   } catch {
@@ -1070,23 +1042,9 @@ export function replaceManagedMachinePresetSetupV1(
 }
 
 /** Daemon-only private resize overlay; it cannot replace launch, setup, review, or any other private field. */
-export type ManagedMachinePresetResizeReplacementParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      content: unknown;
-      size: MachineProvisionerSizeV1;
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      content: unknown;
-      recipients: readonly unknown[];
-      accountId: string;
-      accountKey: Uint8Array;
-      size: MachineProvisionerSizeV1;
-      randomBytes: (length: number) => Uint8Array;
-    }>;
+export type ManagedMachinePresetResizeReplacementParamsV1 = ManagedMachinePresetExistingContentV1 & Readonly<{
+  size: MachineProvisionerSizeV1;
+}>;
 
 export function replaceManagedMachinePresetResizeV1(
   params: ManagedMachinePresetResizeReplacementParamsV1,
@@ -1094,22 +1052,8 @@ export function replaceManagedMachinePresetResizeV1(
   try {
     const size = MachineProvisionerSizeV1Schema.safeParse(params.size);
     if (!size.success) return null;
-    if (params.mode === 'plain') {
-      return replaceManagedMachinePresetExistingContentV1({
-        presetId: params.presetId,
-        mode: 'plain',
-        content: params.content,
-        replace: content => replacePresetResize(content, size.data),
-      });
-    }
     return replaceManagedMachinePresetExistingContentV1({
-      presetId: params.presetId,
-      mode: 'e2ee',
-      content: params.content,
-      recipients: params.recipients,
-      accountId: params.accountId,
-      accountKey: params.accountKey,
-      randomBytes: params.randomBytes,
+      ...params,
       replace: content => replacePresetResize(content, size.data),
     });
   } catch {
@@ -1117,25 +1061,36 @@ export function replaceManagedMachinePresetResizeV1(
   }
 }
 
+type ManagedMachinePresetProjectedWriteV1 = Readonly<{ presetId: string; projection: unknown }> & (
+  Readonly<{ mode: 'plain' }>
+  | (Readonly<{ mode: 'e2ee'; randomBytes: (length: number) => Uint8Array }> &
+    (Readonly<{ accountId: string; accountKey: Uint8Array }> | Readonly<{ dataKey: Uint8Array }>))
+);
+
+function createProjectedManagedMachinePresetOverride(
+  params: ManagedMachinePresetProjectedWriteV1,
+  rewrite: (custody: ManagedMachinePresetExistingContentV1) => ManagedMachinePresetStoredContentV1 | null,
+): ManagedMachinePresetLaunchNameOverrideV1 | null {
+  const projection = ManagedMachinePresetRecipientProjectionV1Schema.safeParse(params.projection);
+  if (!projection.success || !hasStoredContentTagForMode(projection.data.content, params.mode)) return null;
+  const { presetId, mode } = params;
+  if (mode === 'plain') {
+    const content = rewrite({ presetId, mode, content: projection.data.content });
+    return content ? ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content }) : null;
+  }
+  if (projection.data.content.t !== 'encrypted' || projection.data.recipientEnvelope === null) return null;
+  const custody = 'dataKey' in params ? { dataKey: params.dataKey }
+    : { accountId: params.accountId, accountKey: params.accountKey,
+      recipients: [{ accountId: params.accountId, envelope: projection.data.recipientEnvelope }] };
+  const content = rewrite({ presetId, mode, content: projection.data.content, randomBytes: params.randomBytes, ...custody });
+  return content ? ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content }) : null;
+}
+
 /** The existing `{content}` carrier can bind both acquire-time private choices together. */
-export type ManagedMachinePresetAcquireOverrideCreateParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      projection: unknown;
-      launchName?: string;
-      enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      projection: unknown;
-      accountId: string;
-      accountKey: Uint8Array;
-      launchName?: string;
-      enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
-      randomBytes: (length: number) => Uint8Array;
-    }>;
+export type ManagedMachinePresetAcquireOverrideCreateParamsV1 = ManagedMachinePresetProjectedWriteV1 & Readonly<{
+  launchName?: string;
+  enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
+}>;
 
 /**
  * Create the one acquire-time private override from the exact one-recipient
@@ -1144,8 +1099,6 @@ export type ManagedMachinePresetAcquireOverrideCreateParamsV1 =
 export function createManagedMachinePresetAcquireOverrideV1(
   params: ManagedMachinePresetAcquireOverrideCreateParamsV1,
 ): ManagedMachinePresetLaunchNameOverrideV1 | null {
-  const projection = ManagedMachinePresetRecipientProjectionV1Schema.safeParse(params.projection);
-  if (!projection.success || !hasStoredContentTagForMode(projection.data.content, params.mode)) return null;
   let launchName: string | undefined;
   if (params.launchName !== undefined) {
     const parsed = id().safeParse(params.launchName);
@@ -1165,46 +1118,14 @@ export function createManagedMachinePresetAcquireOverrideV1(
     return named === null ? null : enrollmentIdentity === undefined ? named
       : replacePresetEnrollmentIdentity(named, enrollmentIdentity);
   };
-  if (params.mode === 'plain') {
-    const content = replaceManagedMachinePresetExistingContentV1({
-      presetId: params.presetId,
-      mode: 'plain',
-      content: projection.data.content,
-      replace,
-    });
-    return content ? ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content }) : null;
-  }
-  if (projection.data.content.t !== 'encrypted' || projection.data.recipientEnvelope === null) return null;
-  const content = replaceManagedMachinePresetExistingContentV1({
-    presetId: params.presetId,
-    mode: 'e2ee',
-    content: projection.data.content,
-    recipients: [{ accountId: params.accountId, envelope: projection.data.recipientEnvelope }],
-    accountId: params.accountId,
-    accountKey: params.accountKey,
-    randomBytes: params.randomBytes,
-    replace,
-  });
-  return content ? ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content }) : null;
+  return createProjectedManagedMachinePresetOverride(params, custody =>
+    replaceManagedMachinePresetExistingContentV1({ ...custody, replace }));
 }
 
 /** Backwards-compatible name-only specialization of the canonical acquire owner. */
-export type ManagedMachinePresetLaunchNameOverrideCreateParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      projection: unknown;
-      launchName: string;
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      projection: unknown;
-      accountId: string;
-      accountKey: Uint8Array;
-      launchName: string;
-      randomBytes: (length: number) => Uint8Array;
-    }>;
+export type ManagedMachinePresetLaunchNameOverrideCreateParamsV1 = ManagedMachinePresetProjectedWriteV1 & Readonly<{
+  launchName: string;
+}>;
 
 export function createManagedMachinePresetLaunchNameOverrideV1(
   params: ManagedMachinePresetLaunchNameOverrideCreateParamsV1,
@@ -1212,121 +1133,34 @@ export function createManagedMachinePresetLaunchNameOverrideV1(
   return createManagedMachinePresetAcquireOverrideV1(params);
 }
 
-/**
- * Create an optional setup override from the caller's exact one-recipient
- * projection. It does not accept recipients, a census, or raw preset setup.
- */
-export type ManagedMachinePresetSetupOverrideCreateParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      projection: unknown;
-      setup: MachineSetupV1;
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      projection: unknown;
-      accountId: string;
-      accountKey: Uint8Array;
-      setup: MachineSetupV1;
-      randomBytes: (length: number) => Uint8Array;
-    }>;
+/** Create a setup override from the caller's exact one-recipient projection. */
+export type ManagedMachinePresetSetupOverrideCreateParamsV1 = ManagedMachinePresetProjectedWriteV1 & Readonly<{
+  setup: MachineSetupV1;
+}>;
 
 export function createManagedMachinePresetSetupOverrideV1(
   params: ManagedMachinePresetSetupOverrideCreateParamsV1,
 ): ManagedMachinePresetLaunchNameOverrideV1 | null {
-  const projection = ManagedMachinePresetRecipientProjectionV1Schema.safeParse(params.projection);
-  if (!projection.success || !hasStoredContentTagForMode(projection.data.content, params.mode)) return null;
-  if (params.mode === 'plain') {
-    const content = replaceManagedMachinePresetSetupV1({
-      presetId: params.presetId,
-      mode: 'plain',
-      content: projection.data.content,
-      setup: params.setup,
-    });
-    return content ? ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content }) : null;
-  }
-  if (projection.data.content.t !== 'encrypted' || projection.data.recipientEnvelope === null) return null;
-  const content = replaceManagedMachinePresetSetupV1({
-    presetId: params.presetId,
-    mode: 'e2ee',
-    content: projection.data.content,
-    recipients: [{ accountId: params.accountId, envelope: projection.data.recipientEnvelope }],
-    accountId: params.accountId,
-    accountKey: params.accountKey,
-    setup: params.setup,
-    randomBytes: params.randomBytes,
-  });
-  return content ? ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content }) : null;
+  return createProjectedManagedMachinePresetOverride(params, custody =>
+    replaceManagedMachinePresetSetupV1({ ...custody, setup: params.setup }));
 }
 
-/**
- * Create a private resize override from the caller's exact one-recipient
- * projection. It carries generic dimensions only inside the existing carrier.
- */
-export type ManagedMachinePresetResizeOverrideCreateParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      projection: unknown;
-      size: MachineProvisionerSizeV1;
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      projection: unknown;
-      accountId: string;
-      accountKey: Uint8Array;
-      size: MachineProvisionerSizeV1;
-      randomBytes: (length: number) => Uint8Array;
-    }>;
+/** Create a private resize override from the caller's exact one-recipient projection. */
+export type ManagedMachinePresetResizeOverrideCreateParamsV1 = ManagedMachinePresetProjectedWriteV1 & Readonly<{
+  size: MachineProvisionerSizeV1;
+}>;
 
 export function createManagedMachinePresetResizeOverrideV1(
   params: ManagedMachinePresetResizeOverrideCreateParamsV1,
 ): ManagedMachinePresetLaunchNameOverrideV1 | null {
-  const projection = ManagedMachinePresetRecipientProjectionV1Schema.safeParse(params.projection);
-  if (!projection.success || !hasStoredContentTagForMode(projection.data.content, params.mode)) return null;
-  if (params.mode === 'plain') {
-    const content = replaceManagedMachinePresetResizeV1({
-      presetId: params.presetId,
-      mode: 'plain',
-      content: projection.data.content,
-      size: params.size,
-    });
-    return content ? ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content }) : null;
-  }
-  if (projection.data.content.t !== 'encrypted' || projection.data.recipientEnvelope === null) return null;
-  const content = replaceManagedMachinePresetResizeV1({
-    presetId: params.presetId,
-    mode: 'e2ee',
-    content: projection.data.content,
-    recipients: [{ accountId: params.accountId, envelope: projection.data.recipientEnvelope }],
-    accountId: params.accountId,
-    accountKey: params.accountKey,
-    size: params.size,
-    randomBytes: params.randomBytes,
-  });
-  return content ? ManagedMachinePresetLaunchNameOverrideV1Schema.parse({ content }) : null;
+  return createProjectedManagedMachinePresetOverride(params, custody =>
+    replaceManagedMachinePresetResizeV1({ ...custody, size: params.size }));
 }
 
 /** Backwards-compatible identity-only specialization of the canonical acquire owner. */
-export type ManagedMachinePresetEnrollmentIdentityOverrideCreateParamsV1 =
-  | Readonly<{
-      presetId: string;
-      mode: 'plain';
-      projection: unknown;
-      enrollmentIdentity: ManagedMachineEnrollmentIdentityV1;
-    }>
-  | Readonly<{
-      presetId: string;
-      mode: 'e2ee';
-      projection: unknown;
-      accountId: string;
-      accountKey: Uint8Array;
-      enrollmentIdentity: ManagedMachineEnrollmentIdentityV1;
-      randomBytes: (length: number) => Uint8Array;
-    }>;
+export type ManagedMachinePresetEnrollmentIdentityOverrideCreateParamsV1 = ManagedMachinePresetProjectedWriteV1 & Readonly<{
+  enrollmentIdentity: ManagedMachineEnrollmentIdentityV1;
+}>;
 
 export function createManagedMachinePresetEnrollmentIdentityOverrideV1(
   params: ManagedMachinePresetEnrollmentIdentityOverrideCreateParamsV1,
@@ -1500,19 +1334,25 @@ export function openAdmittedManagedMachinePresetRecipientProjectionV1(
   }
 }
 
-/** Open the exact recipient DEK through the caller's captured current Account custody. */
-export async function openManagedMachinePresetRecipientProjectionWithDataKeyV1(params: Readonly<{
-  presetId: string;
+/** Borrow the exact projected recipient DEK from the caller's Account custody for one operation. */
+export async function withManagedMachinePresetRecipientDataKeyV1<T>(params: Readonly<{
   projection: unknown;
   openDataKey: (envelope: string) => Promise<Uint8Array | null>;
-}>): Promise<ManagedMachinePresetContentV1 | null> {
+}>, run: (dataKey: Uint8Array, content: Extract<ManagedMachinePresetStoredContentV1, { t: 'encrypted' }>) => T | Promise<T>): Promise<T | null> {
   const projection = ManagedMachinePresetRecipientProjectionV1Schema.safeParse(params.projection);
   if (!projection.success || projection.data.content.t !== 'encrypted' || !projection.data.recipientEnvelope) return null;
   const dataKey = await params.openDataKey(projection.data.recipientEnvelope.encryptedDataKey);
   if (!dataKey) return null;
   try {
-    return openEncryptedPresetContentWithDataKey({
-      presetId: parsePresetId(params.presetId), content: projection.data.content, dataKey,
-    }, true);
+    return await run(dataKey, projection.data.content);
   } finally { dataKey.fill(0); }
+}
+
+export async function openManagedMachinePresetRecipientProjectionWithDataKeyV1(params: Readonly<{
+  presetId: string;
+  projection: unknown;
+  openDataKey: (envelope: string) => Promise<Uint8Array | null>;
+}>): Promise<ManagedMachinePresetContentV1 | null> {
+  return await withManagedMachinePresetRecipientDataKeyV1(params, (dataKey, content) =>
+    openEncryptedPresetContentWithDataKey({ presetId: parsePresetId(params.presetId), content, dataKey }, true));
 }

@@ -2,7 +2,8 @@ import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/pr
 import type { ManagedMachinePresetV1, PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedMachinePresetPreparedV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { openManagedMachinePresetContentV1, replaceManagedMachinePresetPreparationV1,
+import { openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1,
+  projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetPreparationV1, withManagedMachinePresetRecipientDataKeyV1,
   type ManagedMachinePresetContentV1, type ManagedMachinePresetPreparedWriteV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PREPARATION_ARTIFACT_ABSENT_BUILD_UNCONFIRMED_CODE_V1,
@@ -38,7 +39,8 @@ export type ManagedMachinePresetPreparationRootV1 = Readonly<{
 }>;
 export type ManagedMachinePresetPreparationCustodyV1 =
   | Readonly<{ mode: 'plain' }>
-  | Readonly<{ mode: 'e2ee'; accountId: string; accountKey: Uint8Array; randomBytes: (length: number) => Uint8Array }>;
+  | (Readonly<{ mode: 'e2ee'; accountId: string; randomBytes: (length: number) => Uint8Array }> &
+    (Readonly<{ accountKey: Uint8Array }> | Readonly<{ openDataKey: (envelope: string) => Promise<Uint8Array | null> }>));
 export type ManagedMachinePresetPreparationOperationInputV1 = Readonly<{
   operationId: string; expectedRevision: number;
   onProgress?: (progress: ManagedMachinePresetPreparationProgressV1) => void;
@@ -73,13 +75,17 @@ type OperationInput = ManagedMachinePresetPreparationOperationInputV1;
 type OperationResult = ManagedMachinePresetPreparationOperationResultV1;
 type SettledKind = Extract<OperationResult, { prepared: unknown }>['kind'];
 
-function openPreset(preset: ManagedMachinePresetV1, custody: ManagedMachinePresetPreparationCustodyV1):
-  OpenPreset | Extract<OperationResult, { kind: 'refused' }> {
+async function openPreset(preset: ManagedMachinePresetV1, custody: ManagedMachinePresetPreparationCustodyV1):
+  Promise<OpenPreset | Extract<OperationResult, { kind: 'refused' }>> {
   if (preset.contentEncryptionMode !== custody.mode) return { kind: 'refused', code: 'account_mode_mismatch' };
   const opening = { presetId: preset.id, content: preset.content };
   const content = custody.mode === 'plain'
     ? openManagedMachinePresetContentV1({ ...opening, mode: 'plain' })
-    : openManagedMachinePresetContentV1({ ...opening, ...custody, recipients: preset.recipients });
+    : 'openDataKey' in custody
+      ? await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: preset.id,
+        projection: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: custody.accountId }),
+        openDataKey: custody.openDataKey })
+      : openManagedMachinePresetContentV1({ ...opening, ...custody, recipients: preset.recipients });
   return content ? { preset, content } : { kind: 'refused', code: 'credential_unavailable' };
 }
 
@@ -96,9 +102,22 @@ async function persist(input: OperationInput, current: OpenPreset, prepared: Man
   }
   const replacement = { presetId: current.preset.id, content: current.preset.content,
     expectedOperationId: incumbent?.operationId ?? null, prepared };
-  const replaced = input.custody.mode === 'plain'
-    ? replaceManagedMachinePresetPreparationV1({ ...replacement, mode: 'plain' })
-    : replaceManagedMachinePresetPreparationV1({ ...replacement, ...input.custody, recipients: current.preset.recipients });
+  const { custody } = input;
+  let replaced: ReturnType<typeof replaceManagedMachinePresetPreparationV1>;
+  if (custody.mode === 'plain') {
+    replaced = replaceManagedMachinePresetPreparationV1({ ...replacement, mode: 'plain' });
+  } else if ('openDataKey' in custody) {
+    const updated = await withManagedMachinePresetRecipientDataKeyV1({
+      projection: projectManagedMachinePresetForRecipientV1({ ...current.preset, recipientAccountId: custody.accountId }),
+      openDataKey: custody.openDataKey,
+    }, dataKey => ({ replaced: replaceManagedMachinePresetPreparationV1({
+      ...replacement, mode: 'e2ee', dataKey, randomBytes: custody.randomBytes,
+    }) }));
+    if (!updated) return { kind: 'refused', code: 'credential_unavailable' };
+    replaced = updated.replaced;
+  } else {
+    replaced = replaceManagedMachinePresetPreparationV1({ ...replacement, ...custody, recipients: current.preset.recipients });
+  }
   if (!replaced) return { kind: 'refused', code: 'invalid_request' };
   const normalized = replaced.prepared;
   const saved = await input.storage.compareAndSwap({ expectedRevision: expectedRevision ?? current.preset.revision,
@@ -465,7 +484,7 @@ export async function archiveManagedMachinePreset<T>(input: Readonly<{
   const preset = await input.storage.read();
   if (preset.revision !== input.expectedRevision) return { kind: 'conflict', currentRevision: preset.revision };
   return await input.withCustody(preset, async custody => {
-    const opened = openPreset(preset, custody);
+    const opened = await openPreset(preset, custody);
     if ('kind' in opened) throw new ManagedMachineControllerError(opened.code);
     const prepared = opened.content.prepared;
     if (!prepared) return await input.archive(preset.revision);

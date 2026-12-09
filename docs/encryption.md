@@ -2239,6 +2239,11 @@ the same custody. The person opens the configuration captured for that
 Machine, which can differ from the current saved preset. Saved Secret bindings
 in both reads stay references.
 
+With the PQC writer active, private overrides, preparation, Archive, and
+controller reports open the exact recipient envelope with current Account
+custody for the `machine-preset` purpose. These operations update the private
+body with the same DEK and retain the existing recipient envelopes.
+
 Session tools receive opened E2EE presets only when the originating Session's
 admitted transcript mode is E2EE. Plain Sessions and Sessions with unknown
 transcript custody receive the sealed Home result. Machine preset read

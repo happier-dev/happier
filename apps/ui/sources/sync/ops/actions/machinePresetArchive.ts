@@ -1,5 +1,6 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { ManagedMachinePresetGetResultV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { projectManagedMachinePresetForRecipientV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -76,7 +77,7 @@ export async function executeUiMachinePresetArchive(request: ArchiveRequest, acc
                     homeId: input.homeId, id: input.id, expectedRevision: update.expectedRevision,
                     patch: { content: update.content, recipients: update.recipients },
                 }, { signal }) },
-            withCustody: (preset, run) => withPresetCustody(account, preset, signal, (_custody, preparation) => run(preparation)),
+            withCustody: (preset, run) => withPresetCustody(account, preset, signal, run),
             resolveCleanup: async prepared => {
                 const launch = prepared.binding.configuration.launch;
                 const selected = readPluginAccountAvailability(account.accountLifetime.scope).readCurrentAccountExecution(launch.provider.pluginId);
@@ -139,22 +140,30 @@ async function readPreset(account: LazyActionAccountContext, input: Pick<Archive
 async function withOpenedPreset<TResult>(account: LazyActionAccountContext, input: Pick<ArchiveRequest['input'], 'homeId' | 'id'>,
     signal: AbortSignal | undefined, run: (preset: ManagedMachinePresetV1, content: ManagedMachinePresetContentV1) => Promise<TResult>): Promise<TResult> {
     const preset = await readPreset(account, input, signal);
-    return await withPresetCustody(account, preset, signal, async custody => {
+    const custody = await requirePresetCustody(account, preset, signal);
+    try {
         const projection = projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: account.accountId });
         const content = await custody.open({ presetId: preset.id, mode: preset.contentEncryptionMode, projection });
         if (!content) throw new ManagedMachineControllerError('credential_unavailable');
         return await run(preset, content);
-    });
+    } finally { custody.dispose(); }
+}
+
+async function requirePresetCustody(account: LazyActionAccountContext, preset: ManagedMachinePresetV1, signal?: AbortSignal) {
+    const custody = await captureManagedMachinePresetCustodyV1({ account, resourceMode: preset.contentEncryptionMode, signal });
+    if (!custody || custody.mode !== preset.contentEncryptionMode) throw new ManagedMachineControllerError('credential_unavailable');
+    return custody;
 }
 
 async function withPresetCustody<TResult>(account: LazyActionAccountContext, preset: ManagedMachinePresetV1,
-    signal: AbortSignal | undefined, run: (custody: NonNullable<Awaited<ReturnType<typeof captureManagedMachinePresetCustodyV1>>>,
-        preparation: ManagedMachinePresetPreparationCustodyV1) => Promise<TResult>): Promise<TResult> {
-    const custody = await captureManagedMachinePresetCustodyV1({ account, resourceMode: preset.contentEncryptionMode, signal });
-    if (!custody || custody.mode !== preset.contentEncryptionMode) throw new ManagedMachineControllerError('credential_unavailable');
+    signal: AbortSignal | undefined, run: (preparation: ManagedMachinePresetPreparationCustodyV1) => Promise<TResult>): Promise<TResult> {
+    const custody = await requirePresetCustody(account, preset, signal);
     try {
-        if (custody.mode === 'plain') return await run(custody, { mode: 'plain' });
-        const result = custody.withAccountKey(key => run(custody, { mode: 'e2ee', ...key, randomBytes: getRandomBytes }));
+        if (custody.mode === 'plain') return await run({ mode: 'plain' });
+        if (pqcWriterActivationEnabled) {
+            return await run({ mode: 'e2ee', accountId: custody.accountId, openDataKey: custody.openCurrentDataKey, randomBytes: getRandomBytes });
+        }
+        const result = custody.withAccountKey(key => run({ mode: 'e2ee', ...key, randomBytes: getRandomBytes }));
         if (!result) throw new ManagedMachineControllerError('credential_unavailable');
         return await result;
     } finally { custody.dispose(); }

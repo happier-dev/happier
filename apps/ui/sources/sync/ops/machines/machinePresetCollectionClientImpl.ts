@@ -15,6 +15,7 @@ import {
     createManagedMachinePresetSetupOverrideV1,
     replaceManagedMachinePresetAuthorContentV1,
     sealManagedMachinePresetContentV1,
+    withManagedMachinePresetRecipientDataKeyV1,
     ManagedMachinePresetContentV1Schema,
     ManagedMachinePresetRecipientProjectionV1Schema,
     type ManagedMachinePresetContentV1, type ManagedMachinePresetLaunchNameOverrideV1,
@@ -29,6 +30,7 @@ import type { MachineProvisionerSizeV1 } from '@happier-dev/protocol/machines/ma
 import { mergeMachineSetupsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import type { MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import {
     admitManagedMachinePresetAuthorCensusV1,
@@ -215,6 +217,19 @@ async function resolveReaderKey(scope: ServerAccountScope, signal?: AbortSignal)
     }
 }
 
+async function sealE2eePresetOverride(scope: ServerAccountScope, projection: ManagedMachinePresetRecipientProjectionV1,
+    signal: AbortSignal | undefined,
+    seal: (custody: { dataKey: Uint8Array } | { accountId: string; accountKey: Uint8Array }) => ManagedMachinePresetLaunchNameOverrideV1 | null,
+): Promise<ManagedMachinePresetLaunchNameOverrideV1 | null> {
+    const reader = await resolveReaderKey(scope, signal);
+    if (!reader) return null;
+    try {
+        return pqcWriterActivationEnabled
+            ? await withManagedMachinePresetRecipientDataKeyV1({ projection, openDataKey: reader.openCurrentDataKey }, dataKey => seal({ dataKey }))
+            : reader.withAccountKey(seal);
+    } finally { reader.dispose(); }
+}
+
 /**
  * One list/get operation owns one captured Account lifetime. Plain rows use
  * that lifetime without asking for an E2EE key; E2EE rows lazily copy a key
@@ -256,15 +271,12 @@ async function prepareManagedMachinePresetResizeOverrideFromProjection(scope: Se
             projection: basis.recipientProjection, size });
         return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
     }
-    const reader = await resolveReaderKey(scope, signal);
-    if (!reader) return { kind: 'failed', code: 'content_unavailable' };
-    try {
-        const override = reader.withAccountKey(({ accountId, accountKey }) => createManagedMachinePresetResizeOverrideV1({
-            presetId: basis.presetId, mode: 'e2ee', projection: basis.recipientProjection, accountId, accountKey,
+    const override = await sealE2eePresetOverride(scope, basis.recipientProjection, signal, custody =>
+        createManagedMachinePresetResizeOverrideV1({
+            presetId: basis.presetId, mode: 'e2ee', projection: basis.recipientProjection, ...custody,
             size, randomBytes: getRandomBytes,
         }));
-        return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
-    } finally { reader.dispose(); }
+    return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
 }
 
 function attachManagedMachineReadSnapshotBasis(machine: ManagedMachineReadSnapshotV1,
@@ -657,15 +669,12 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 projection: preset.recipientProjection, launchName: normalizedName });
             return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
         }
-        const reader = await resolveReaderKey(scope, signal);
-        if (!reader) return { kind: 'failed', code: 'content_unavailable' };
-        try {
-            const override = reader.withAccountKey(({ accountId, accountKey }) => createManagedMachinePresetLaunchNameOverrideV1({
-                presetId: preset.id, mode: 'e2ee', projection: preset.recipientProjection, accountId, accountKey,
+        const override = await sealE2eePresetOverride(scope, preset.recipientProjection, signal, custody =>
+            createManagedMachinePresetLaunchNameOverrideV1({
+                presetId: preset.id, mode: 'e2ee', projection: preset.recipientProjection, ...custody,
                 launchName: normalizedName, randomBytes: getRandomBytes,
             }));
-            return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
-        } finally { reader.dispose(); }
+        return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
     }
 
     /**
@@ -693,16 +702,13 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 ...(input.enrollmentIdentity ? { enrollmentIdentity: input.enrollmentIdentity } : {}) });
             return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
         }
-        const reader = await resolveReaderKey(scope, signal);
-        if (!reader) return { kind: 'failed', code: 'content_unavailable' };
-        try {
-            const override = reader.withAccountKey(({ accountId, accountKey }) => createManagedMachinePresetAcquireOverrideV1({
-                presetId: preset.id, mode: 'e2ee', projection: preset.recipientProjection, accountId, accountKey,
+        const override = await sealE2eePresetOverride(scope, preset.recipientProjection, signal, custody =>
+            createManagedMachinePresetAcquireOverrideV1({
+                presetId: preset.id, mode: 'e2ee', projection: preset.recipientProjection, ...custody,
                 ...(launchName ? { launchName } : {}),
                 ...(input.enrollmentIdentity ? { enrollmentIdentity: input.enrollmentIdentity } : {}), randomBytes: getRandomBytes,
             }));
-            return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
-        } finally { reader.dispose(); }
+        return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
     }
 
     /**
@@ -717,15 +723,12 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 projection: preset.recipientProjection, setup });
             return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
         }
-        const reader = await resolveReaderKey(scope, signal);
-        if (!reader) return { kind: 'failed', code: 'content_unavailable' };
-        try {
-            const override = reader.withAccountKey(({ accountId, accountKey }) => createManagedMachinePresetSetupOverrideV1({
-                presetId: preset.id, mode: 'e2ee', projection: preset.recipientProjection, accountId, accountKey,
+        const override = await sealE2eePresetOverride(scope, preset.recipientProjection, signal, custody =>
+            createManagedMachinePresetSetupOverrideV1({
+                presetId: preset.id, mode: 'e2ee', projection: preset.recipientProjection, ...custody,
                 setup, randomBytes: getRandomBytes,
             }));
-            return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
-        } finally { reader.dispose(); }
+        return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
     }
 
     /**

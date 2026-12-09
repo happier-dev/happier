@@ -42,6 +42,7 @@ export type ManagedMachinePresetE2eeCustodyV1 = Readonly<{
     mode: 'e2ee';
     open(params: ProjectionOpenParams): ManagedMachinePresetContentV1 | null | Promise<ManagedMachinePresetContentV1 | null>;
     openDataKey(envelope: string): Promise<Uint8Array | null>;
+    openCurrentDataKey(envelope: string): Promise<Uint8Array | null>;
     /** Run an in-memory same-DEK operation before this copied key is disposed. */
     withAccountKey<TResult>(operation: (params: Readonly<{ accountId: string; accountKey: Uint8Array }>) => TResult): TResult | null;
     dispose(): void;
@@ -136,12 +137,12 @@ export async function captureManagedMachinePresetCustodyV1(params: Readonly<{
             if (!pqcWriterActivationEnabled || !(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
         }
         let disposed = false;
-        const openDataKey = async (envelope: string) => {
+        const openDataKey = async (envelope: string, currentDataKeyOnly = false) => {
             assertCurrent();
             if (disposed) return null;
             const key = await encryption.decryptEncryptionKey(envelope, {
                 serverId: params.account.serverId, accountId: params.account.accountId,
-                dataKeyPurpose: 'machine-preset', workClass: 'interactive', signal: params.signal,
+                dataKeyPurpose: 'machine-preset', currentDataKeyOnly, workClass: 'interactive', signal: params.signal,
             });
             try {
                 assertCurrent();
@@ -168,6 +169,7 @@ export async function captureManagedMachinePresetCustodyV1(params: Readonly<{
                 }) : null;
             },
             openDataKey,
+            openCurrentDataKey: (envelope: string) => openDataKey(envelope, true),
             withAccountKey: operation => {
                 assertCurrent();
                 return disposed || !accountKey ? null : operation({ accountId: params.account.accountId, accountKey });

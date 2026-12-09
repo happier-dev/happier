@@ -19,7 +19,7 @@ import { ManagedConfigurationFactsV1Schema, type ManagedConfigurationFactsV1 } f
 import { isManagedOpaquePresetMachineV1, type ManagedMachineV1, type ManagedMachineFullV1,
     type ManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetStoredContentV1Schema, projectManagedMachinePresetForRecipientV1,
-    readManagedMachinePresetContentOverrideForModeV1, resolveManagedMachinePresetResizeOverrideV1,
+    readManagedMachinePresetContentOverrideForModeV1, resolveManagedMachinePresetResizeOverrideV1, withManagedMachinePresetRecipientDataKeyV1,
     type ManagedMachinePresetNativeControlResultV1, type ManagedMachinePresetStoredContentCarrierV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { AcquireResultV1Schema, projectManagedOpaquePresetObservationV1,
     ProviderObservationV1Schema, type AcquireResultV1, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -64,8 +64,8 @@ export type UiManagedOpaquePresetHydration = Readonly<{
     machine: ManagedMachineFullV1;
     admission: UiManagedAccountNativeAdmission;
     normalizer: UiManagedAccountMachineNormalizer;
-    prepareResize(override: unknown): Readonly<{ machine: ManagedMachineFullV1; size: MachineProvisionerSizeV1 }>;
-    prepareResizeReport(body: unknown): Extract<ManagedControllerResizeReportV1, { presetContent: unknown }> | null;
+    prepareResize(override: unknown): Promise<Readonly<{ machine: ManagedMachineFullV1; size: MachineProvisionerSizeV1 }>>;
+    prepareResizeReport(body: unknown): Promise<Extract<ManagedControllerResizeReportV1, { presetContent: unknown }> | null>;
     dispose(): void;
 }>;
 
@@ -163,7 +163,7 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
         };
         const machine = normalize(params.carrier.machine);
         if (!machine) throw new ManagedMachineControllerError('content_unavailable');
-        const reseal = (details: Readonly<{
+        const reseal = async (details: Readonly<{
             reviewedFacts?: ManagedConfigurationFactsV1;
             nativeResult?: AcquireResultV1;
             observation?: ProviderObservationV1;
@@ -171,27 +171,33 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
         }>) => {
             params.signal?.throwIfAborted();
             params.account.assertCurrent();
-            const seal = (accountKey?: Uint8Array) => prepareManagedOpaquePresetReportV1({
-                machine: latestStructural, content, recipients: params.carrier.presetContent.recipients, opened,
-                accountId: custody.accountId, ...(accountKey === undefined ? {} : { accountKey }), randomBytes: getRandomBytes,
+            const seal = (dataKey?: Uint8Array) => prepareManagedOpaquePresetReportV1({
+                machine: latestStructural, content, recipients: snapshot.recipients, opened,
+                accountId: custody.accountId, ...(dataKey === undefined ? {} : { dataKey }), randomBytes: getRandomBytes,
                 ...(details.reviewedFacts === undefined ? {} : { reviewedFacts: details.reviewedFacts }),
                 ...(details.nativeResult === undefined ? {} : { nativeResult: details.nativeResult }),
                 ...(details.observation === undefined ? {} : { observation: details.observation }),
                 ...(details.nativeControlResult === undefined ? {} : { nativeControlResult: details.nativeControlResult }),
             });
             const sealed = custody.mode === 'e2ee'
-                ? custody.withAccountKey(({ accountKey }) => seal(accountKey)) : seal();
+                ? await withManagedMachinePresetRecipientDataKeyV1({
+                    projection: projectManagedMachinePresetForRecipientV1({ content, recipients: snapshot.recipients, recipientAccountId: custody.accountId }),
+                    openDataKey: custody.openCurrentDataKey,
+                }, dataKey => seal(dataKey))
+                : seal();
+            params.signal?.throwIfAborted();
+            params.account.assertCurrent();
             if (!sealed?.opened.launch) return null;
             content = sealed.content;
             opened = { ...sealed.opened, launch: sealed.opened.launch };
             return sealed;
         };
-        const prepareResize = (override: unknown): Readonly<{ machine: ManagedMachineFullV1; size: MachineProvisionerSizeV1 }> => {
+        const prepareResize: UiManagedOpaquePresetHydration['prepareResize'] = async override => {
             const parsed = readManagedMachinePresetContentOverrideForModeV1({
                 mode: params.carrier.machine.preset.contentEncryptionMode, override,
             });
             if (!parsed) throw new ManagedMachineControllerError('content_unavailable');
-            const openedOverride = open(parsed.content);
+            const openedOverride = await open(parsed.content);
             const size = resolveManagedMachinePresetResizeOverrideV1({ baseContent: opened, overrideContent: openedOverride });
             if (!size || !openedOverride?.launch) throw new ManagedMachineControllerError('content_unavailable');
             content = parsed.content;
@@ -200,7 +206,7 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
             if (!local) throw new ManagedMachineControllerError('content_unavailable');
             return { machine: local, size };
         };
-        const prepareResizeReport = (body: unknown): Extract<ManagedControllerResizeReportV1, { presetContent: unknown }> | null => {
+        const prepareResizeReport: UiManagedOpaquePresetHydration['prepareResizeReport'] = async body => {
             if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
             const report = body as Readonly<Record<string, unknown>>;
             if (report.homeId !== latestStructural.homeId || report.managedId !== latestStructural.id
@@ -209,7 +215,7 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
             if (!result.success) return null;
             const observation = report.observation === undefined ? undefined : ProviderObservationV1Schema.safeParse(report.observation);
             if (observation !== undefined && !observation.success) return null;
-            const sealed = reseal({ nativeControlResult: { kind: 'resize', result: result.data },
+            const sealed = await reseal({ nativeControlResult: { kind: 'resize', result: result.data },
                 ...(observation?.success ? { observation: observation.data } : {}) });
             if (!sealed) return null;
             return {
@@ -228,7 +234,7 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
                 && local.preset.revision === params.carrier.machine.preset.revision
                 && local.preset.contentEncryptionMode === params.carrier.machine.preset.contentEncryptionMode
                 ? latestStructural : null,
-            prepareHomeRequest: (path, body) => {
+            prepareHomeRequest: async (path, body) => {
                 if (path === 'report-resize') return prepareResizeReport(body);
                 if (path !== 'report' && path !== 'report-intent') return undefined;
                 if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -240,7 +246,7 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
                 if (path === 'report-intent') {
                     const nativeControlResult = readManagedOpaquePresetNativeControlResultV1(latestStructural, report.result);
                     if (!nativeControlResult) return null;
-                    const sealed = reseal({ nativeControlResult,
+                    const sealed = await reseal({ nativeControlResult,
                         ...(observation?.success ? { observation: observation.data } : {}) });
                     if (!sealed) return null;
                     const preparedReport = ManagedControllerIntentReportV1Schema.safeParse({ ...report,
@@ -255,7 +261,7 @@ export async function hydrateUiManagedOpaquePreset(params: Readonly<{
                 const reviewedFacts = report.configurationFacts === undefined ? undefined
                     : ManagedConfigurationFactsV1Schema.safeParse(report.configurationFacts);
                 if (reviewedFacts !== undefined && !reviewedFacts.success) return null;
-                const sealed = reseal({ ...(reviewedFacts?.success ? { reviewedFacts: reviewedFacts.data } : {}),
+                const sealed = await reseal({ ...(reviewedFacts?.success ? { reviewedFacts: reviewedFacts.data } : {}),
                     nativeResult: result.data, ...(observation?.success ? { observation: observation.data } : {}) });
                 if (!sealed) return null;
                 return {

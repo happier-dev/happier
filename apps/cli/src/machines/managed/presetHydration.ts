@@ -17,7 +17,7 @@ import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetStoredContentV
     openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1,
     resolveManagedMachinePresetResizeOverrideV1,
     rewrapManagedMachinePresetRecipientsV1,
-    replaceManagedMachinePresetPreparationV1,
+    replaceManagedMachinePresetPreparationV1, withManagedMachinePresetRecipientDataKeyV1,
     type ManagedMachinePresetPreparedWriteV1,
     type ManagedMachinePresetContentV1, type ManagedMachinePresetNativeControlResultV1,
     type ManagedMachinePresetStoredContentCarrierV1, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -34,6 +34,7 @@ import { ManagedAcquireInputV1Schema, ManagedResizeOutputV1Schema, isManagedOpaq
 import type { ManagedOpaquePresetCustodianAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetAcquireV1, prepareManagedOpaquePresetReportV1,
     readManagedOpaquePresetNativeControlResultV1, type ManagedOpaquePresetContentOpenerV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
+import type { ManagedMachinePresetPreparationCustodyV1 } from '@happier-dev/cli-common/machines/managed';
 import { MachineProvisionerResizeResultV1Schema,
     type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { randomBytes } from 'node:crypto';
@@ -345,6 +346,18 @@ export function createManagedPresetHydrator(input: Readonly<{
         });
     }
 
+    async function withE2eePreparationCustody<T>(
+        run: (custody: Extract<ManagedMachinePresetPreparationCustodyV1, { mode: 'e2ee' }>) => Promise<T>,
+        signal?: AbortSignal,
+    ): Promise<T> {
+        return await withVerifiedAccount('e2ee', 'seal', signal, account => {
+            const custody = { mode: 'e2ee' as const, accountId: account.accountId, randomBytes };
+            if (account.openDataKey) return run({ ...custody, openDataKey: account.openDataKey });
+            if (!account.accountKey) throw new ManagedMachineControllerError('credential_unavailable');
+            return run({ ...custody, accountKey: account.accountKey });
+        });
+    }
+
     /** Activated writers borrow a DEK from the same Account-custody boundary as preset reads. */
     const openE2eeDataKey = pqcWriterActivationEnabled ? (envelope: string, signal?: AbortSignal) =>
         withVerifiedAccount('e2ee', 'seal', signal, account => account.openDataKey?.(envelope) ?? null) : undefined;
@@ -446,26 +459,24 @@ export function createManagedPresetHydrator(input: Readonly<{
             opened: ManagedMachinePresetContentV1;
             presetRecipients?: ManagedMachinePresetV1['recipients'];
         }> | null>(mode, 'seal', signal, async account => {
-            const projection = account.openDataKey ? projectManagedMachinePresetForRecipientV1({
-                content: snapshot.content, recipients: snapshot.recipients, recipientAccountId: account.accountId,
-            }) : null;
-            const dataKey = projection?.recipientEnvelope && account.openDataKey
-                ? await account.openDataKey(projection.recipientEnvelope.encryptedDataKey) : null;
-            const prepared = (() => {
-                try {
-                    return prepareManagedOpaquePresetReportV1({
-                        machine: snapshot.structural, content: snapshot.content, recipients: snapshot.recipients,
-                        opened: { ...snapshot.opened, launch: snapshot.launch }, accountId: account.accountId,
-                        accountKey: account.accountKey, dataKey: dataKey ?? undefined, randomBytes,
-                        ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
-                        ...(report.nativeResult === undefined ? {} : { nativeResult: report.nativeResult }),
-                        ...(report.observation === undefined ? {} : { observation: report.observation }),
-                        ...(report.nativeControlResult === undefined ? {} : { nativeControlResult: report.nativeControlResult }),
-                        ...(report.setupSourceFacts === undefined ? {} : { setupSourceFacts: report.setupSourceFacts }),
-                        ...(report.preparationExecution === undefined ? {} : { preparationExecution: report.preparationExecution }),
-                    });
-                } finally { dataKey?.fill(0); }
-            })();
+            const seal = (key: { dataKey?: Uint8Array; accountKey?: Uint8Array }) => prepareManagedOpaquePresetReportV1({
+                machine: snapshot.structural, content: snapshot.content, recipients: snapshot.recipients,
+                opened: { ...snapshot.opened, launch: snapshot.launch }, accountId: account.accountId, ...key, randomBytes,
+                ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
+                ...(report.nativeResult === undefined ? {} : { nativeResult: report.nativeResult }),
+                ...(report.observation === undefined ? {} : { observation: report.observation }),
+                ...(report.nativeControlResult === undefined ? {} : { nativeControlResult: report.nativeControlResult }),
+                ...(report.setupSourceFacts === undefined ? {} : { setupSourceFacts: report.setupSourceFacts }),
+                ...(report.preparationExecution === undefined ? {} : { preparationExecution: report.preparationExecution }),
+            });
+            const prepared = account.openDataKey
+                ? await withManagedMachinePresetRecipientDataKeyV1({
+                    projection: projectManagedMachinePresetForRecipientV1({
+                        content: snapshot.content, recipients: snapshot.recipients, recipientAccountId: account.accountId,
+                    }),
+                    openDataKey: account.openDataKey,
+                }, dataKey => seal({ dataKey }))
+                : seal({ accountKey: account.accountKey });
             if (!prepared || !refreshRecipients || mode !== 'e2ee') return prepared;
             // The keyholder already opened this retained key. The source preset
             // may now use another key, so census and rewrap target this Machine.
@@ -503,9 +514,16 @@ export function createManagedPresetHydrator(input: Readonly<{
         const replacement = await withVerifiedAccount(machine.preset.contentEncryptionMode, 'seal', signal, account => {
             const common = { presetId: snapshot.preset.id, content: snapshot.content,
                 expectedOperationId: snapshot.opened.prepared?.operationId ?? null, prepared };
-            return snapshot.preset.contentEncryptionMode === 'plain'
-                ? replaceManagedMachinePresetPreparationV1({ ...common, mode: 'plain' })
-                : account.accountKey === undefined ? null : replaceManagedMachinePresetPreparationV1({ ...common, mode: 'e2ee',
+            if (snapshot.preset.contentEncryptionMode === 'plain') return replaceManagedMachinePresetPreparationV1({ ...common, mode: 'plain' });
+            if (account.openDataKey) {
+                return withManagedMachinePresetRecipientDataKeyV1({
+                    projection: projectManagedMachinePresetForRecipientV1({
+                        content: snapshot.content, recipients: snapshot.recipients, recipientAccountId: account.accountId,
+                    }),
+                    openDataKey: account.openDataKey,
+                }, dataKey => replaceManagedMachinePresetPreparationV1({ ...common, mode: 'e2ee', dataKey, randomBytes }));
+            }
+            return account.accountKey === undefined ? null : replaceManagedMachinePresetPreparationV1({ ...common, mode: 'e2ee',
                     recipients: snapshot.recipients, accountId: account.accountId, accountKey: account.accountKey, randomBytes });
         });
         if (!replacement) throw new ManagedMachineControllerError('credential_unavailable');
@@ -679,7 +697,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         return projectManagedEnrollmentCorrelationV1(structural(machine), correlation);
     }
 
-    return { open, openSnapshot, withPresetDefinition, openRecipientProjection, openRead, withE2eePresetRecipientOpener, withE2eeAccountKey, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
+    return { open, openSnapshot, withPresetDefinition, openRecipientProjection, openRead, withE2eePresetRecipientOpener, withE2eeAccountKey, withE2eePreparationCustody, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
         preparePresetAcquireContent, replacePreparation, rememberReviewedFacts, readReviewedFacts, readSetupDefinition, readPresetDefinition, isOpaque, structural, projectEnrollmentCorrelation };
 }
 

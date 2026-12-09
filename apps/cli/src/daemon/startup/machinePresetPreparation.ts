@@ -1,6 +1,5 @@
 import { resolveRetainedMachineProvisioner } from '@happier-dev/cli-common/machines/managed/provisioners';
 import axios from 'axios';
-import { randomBytes } from 'node:crypto';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
@@ -231,5 +230,5 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         return accepted;
     };
     return preset.contentEncryptionMode === 'plain' ? await run({ mode: 'plain' })
-        : await hydrator.withE2eeAccountKey(account => run({ mode: 'e2ee', ...account, randomBytes }), signal);
+        : await hydrator.withE2eePreparationCustody(run, signal);
 }

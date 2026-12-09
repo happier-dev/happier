@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { readCurrentAccountMachinePreparationCleanupHost } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -77,7 +76,7 @@ export async function executeCliMachinePresetArchive(request: Parameters<NonNull
                 expectedRevision: update.expectedRevision, patch: { content: update.content, recipients: update.recipients } }, context, signal })) },
         withCustody: async (preset, run) => preset.contentEncryptionMode === 'plain'
             ? await run({ mode: 'plain' })
-            : await createManagedPresetHydrator(host).withE2eeAccountKey(account => run({ mode: 'e2ee', ...account, randomBytes }), signal),
+            : await createManagedPresetHydrator(host).withE2eePreparationCustody(run, signal),
         resolveCleanup: async prepared => {
             const launch = prepared.binding.configuration.launch;
             const { selected, provisioner, destroy } = await readArchivePreparationProvider(launch, host, signal);

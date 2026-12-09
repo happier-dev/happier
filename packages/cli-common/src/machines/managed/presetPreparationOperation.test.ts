@@ -2,18 +2,20 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ManagedMachinePresetPreparationBuildInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationBuildInputV1';
 import { prepareManagedGuestCliBuildInput } from '../../systemTasks/ssh/managedGuestCliSupplier.js';
 import { ManagedMachinePresetV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { openManagedMachinePresetContentV1, sealManagedMachinePresetContentV1,
+import { openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, sealManagedMachinePresetContentV1,
   projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetAuthorContentV1,
   type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { PREPARATION_ARTIFACT_ABSENT_BUILD_UNCONFIRMED_CODE_V1 } from '@happier-dev/protocol/plugins/contributions/machineProvisionerPreparationSchemas';
 import { MachineProvisionerNativeCauseV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { readManagedMachinePresetPreparationV1 } from './presetPreparation.js';
 import { ManagedMachineNativeEffectGuardRefusal } from './controllerErrors.js';
-import { advanceManagedMachinePresetPreparationOperationV1, cancelManagedMachinePresetPreparationOperationV1,
+import { advanceManagedMachinePresetPreparationOperationV1, archiveManagedMachinePreset, cancelManagedMachinePresetPreparationOperationV1,
   settleManagedMachinePresetPreparationOperationV1,
   type ManagedMachinePresetPreparationCustodyV1, type ManagedMachinePresetPreparationStorageV1,
   type ManagedMachinePresetPreparationNativeV1, type ManagedMachinePresetPreparationRootV1 } from './presetPreparationOperation.js';
@@ -37,7 +39,7 @@ beforeAll(async () => {
 });
 
 /** The network persistence boundary retains the real mode-tagged private content. */
-function storageFixture(custody: ManagedMachinePresetPreparationCustodyV1 = { mode: 'plain' },
+function storageFixture(custody: Exclude<ManagedMachinePresetPreparationCustodyV1, { openDataKey: unknown }> = { mode: 'plain' },
   content: ManagedMachinePresetContentV1 = definition, revision = 1) {
   const seed = new Uint8Array(32).fill(71);
   const publicKey = deriveBoxPublicKeyFromSeed(seed);
@@ -81,6 +83,59 @@ async function editAuthor(fixture: ReturnType<typeof storageFixture>, content: M
 }
 
 describe('private preset preparation operation', () => {
+  it('prepares and archives through the current recipient envelope without a classical Account key', async () => {
+    const accountId = 'owner';
+    const accountKey = deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71));
+    const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+    const fixture = storageFixture({ mode: 'e2ee', accountId, accountKey, randomBytes });
+    const incumbent = fixture.row();
+    const wrapped = incumbent.recipients[0]!.envelope;
+    const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(wrapped.encryptedDataKey), recipientSecretKeyOrSeed: accountKey });
+    if (!dataKey) throw new Error('Expected predecessor fixture key');
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(99));
+    const kem = await loadXWingDraft11();
+    const recipients = [{ accountId, envelope: {
+      recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.publicKey),
+      encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine-preset',
+        dataKey, recipientPublicKey: recipient.publicKey, kem, randomBytes }), 'base64'),
+    } }];
+    dataKey.fill(0);
+    accountKey.fill(0);
+    const openDataKey = async (envelope: string) => openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(envelope), recipient, kem, purpose: 'machine-preset',
+    });
+    const storage = { ...fixture.storage, read: async () => ({ ...fixture.row(), recipients }) };
+    const custody = { mode: 'e2ee' as const, accountId, openDataKey, randomBytes };
+    const outcome = await settleManagedMachinePresetPreparationOperationV1({ ...identity, operationId: 'rotated-prepare',
+      custody, storage,
+      composeBuild: async () => ({ input: buildInput }), native: nativeFixture() });
+
+    expect(outcome).toMatchObject({ kind: 'ready', prepared: { status: 'ready', artifact } });
+    expect(fixture.writes.map(row => row.recipients)).toEqual([recipients, recipients]);
+    const archive = async (archiveCustody: typeof custody) => archiveManagedMachinePreset({
+      expectedRevision: fixture.row().revision, storage, withCustody: (_preset, run) => run(archiveCustody),
+      resolveCleanup: async () => ({
+        invoke: async role => role === 'preparationDestroy' ? { kind: 'confirmed' } : { kind: 'absent' },
+      }),
+      archive: async revision => ({ revision }),
+    });
+    const retiredRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(98));
+    try {
+      await expect(archive({ ...custody, openDataKey: async envelope => openEncryptedDataKeyEnvelopeV1({
+        envelope: decodeBase64(envelope), recipient: retiredRecipient, kem, purpose: 'machine-preset',
+      }) })).rejects.toMatchObject({ code: 'credential_unavailable' });
+      expect(fixture.writes).toHaveLength(2);
+      await expect(archive(custody)).resolves.toEqual({ revision: 5 });
+      expect(fixture.writes.map(row => row.recipients)).toEqual([recipients, recipients, recipients, recipients]);
+      await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: 'preset',
+        projection: projectManagedMachinePresetForRecipientV1({ ...fixture.row(), recipientAccountId: accountId }),
+        openDataKey })).resolves.toMatchObject({ prepared: { status: 'cancelled' } });
+    } finally {
+      retiredRecipient.secretKey.fill(0);
+      recipient.secretKey.fill(0);
+    }
+  });
+
   it('archives a preparation whose build handler was refused before dispatch', async () => {
     const fixture = storageFixture();
     const operation = { ...identity, operationId: 'retired-generation-build', custody: { mode: 'plain' as const },

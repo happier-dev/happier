@@ -67,11 +67,11 @@ export async function executeUiManagedAccountControl(params: Readonly<{
         try {
             let machine = opaque?.machine ?? normalizeUiManagedAccountMachine(undefined, admittedMachine);
             if (control.action === MANAGED_RESIZE_ACTION_ID_V1) {
-                let resolved: ReturnType<UiManagedOpaquePresetHydration['prepareResize']> | null = null;
+                let resolved: Awaited<ReturnType<UiManagedOpaquePresetHydration['prepareResize']>> | null = null;
                 if (opaque !== null) {
                     const opaqueResize = ManagedOpaquePresetResizeInputV1Schema.safeParse(control.input);
                     if (!opaqueResize.success) return failure('content_unavailable');
-                    resolved = opaque.prepareResize(opaqueResize.data.presetContentOverride);
+                    resolved = await opaque.prepareResize(opaqueResize.data.presetContentOverride);
                     machine = resolved.machine;
                 }
                 const size = resolved?.size ?? ('size' in control.input ? control.input.size : null);
@@ -94,7 +94,7 @@ export async function executeUiManagedAccountControl(params: Readonly<{
                             await client.home.row('report-resize', ManagedControllerResizeReportV1Schema.parse(body), null);
                             return { result, ...(observation === undefined ? {} : { observation }) };
                         }
-                        const report = opaque.prepareResizeReport(body);
+                        const report = await opaque.prepareResizeReport(body);
                         if (!report) throw new ManagedMachineControllerError('content_unavailable');
                         await post('report-resize', ManagedControllerResizeReportV1Schema.parse(report), ManagedControllerMachineOutputV1Schema, null);
                         return { result: report.result, presetContent: report.presetContent,

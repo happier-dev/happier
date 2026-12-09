@@ -19,7 +19,7 @@ export type UiManagedAccountMachineNormalizer = Readonly<{
     structural(machine: ManagedMachineV1): ManagedMachineV1 | null;
     presetCredentialBroker?: ManagedMachinePresetContentV1['credentialBroker'];
     /** Opaque keyholders reseal private report values before the Home request. */
-    prepareHomeRequest?(path: string, body: unknown): unknown | null | undefined;
+    prepareHomeRequest?(path: string, body: unknown): Promise<unknown>;
 }>;
 
 /** Process-local recovery of the original pre-warm request. */
@@ -134,7 +134,7 @@ export function createUiManagedAccountHome(params: Readonly<{
         requestId: params.requestId, ...(machine.controller ? { controller: machine.controller } : {}),
     });
     const row: ManagedReconciliationHome['row'] = async (path, body, signal) => {
-        const prepared = params.normalizer?.prepareHomeRequest?.(path, body);
+        const prepared = await params.normalizer?.prepareHomeRequest?.(path, body);
         if (prepared === null) throw new ManagedMachineControllerError('content_unavailable');
         return normalizeUiManagedAccountMachine(params.normalizer,
             (await post(path, prepared === undefined ? body : prepared, ManagedControllerMachineOutputV1Schema, signal)).machine);
