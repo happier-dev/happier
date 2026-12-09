@@ -29,8 +29,21 @@ export async function browserStep(step, key, { expectedHomeUrl, confirmHomeAlias
     const value = check();
     if (value) { observer.disconnect(); resolve(value); }
   });
+  const unavailable = async reason => {
+    const codeNode = () => document.querySelector('[data-testid="home-unreachable-details-code"]');
+    let node = codeNode();
+    if (!node) {
+      const toggle = document.querySelector('[data-testid="home-unreachable-details-toggle"]');
+      if (!toggle) return reason;
+      const disclosed = waitFor(() => codeNode() ?? (!document.querySelector('[data-testid="home-unreachable"]') || null));
+      toggle.click();
+      node = await disclosed;
+    }
+    const admissionCode = node?.textContent?.split('\n', 1)[0]?.trim();
+    return /^[a-z][a-z0-9_]{0,80}$/u.test(admissionCode ?? '') ? { reason, admissionCode } : reason;
+  };
   const home = () => {
-    if (document.querySelector('[data-testid="home-unreachable"]')) return 'home_unavailable';
+    if (document.querySelector('[data-testid="home-unreachable"]')) return unavailable('home_unavailable');
     if (location.pathname === '/' && !document.querySelector('[data-testid="restore-manual-wizard"]')
       && (document.querySelector('[data-testid="navigation-sidebar"]')
         || document.querySelector('[data-testid="main-app-tabbar"]'))) return 'home';
@@ -84,12 +97,11 @@ export async function browserStep(step, key, { expectedHomeUrl, confirmHomeAlias
   const waitForUnblocked = check => waitFor(() => blockingDialog() ?? check());
   if (step === 'home') return await waitForUnblocked(home);
   if (step === 'account') return await waitForUnblocked(() => {
-    const homeState = home();
-    if (homeState === 'home_unavailable') return 'account_unavailable';
-    return homeState ?? (document.querySelector('[data-testid="settings-account-identity"]') ? 'account' : null);
+    if (document.querySelector('[data-testid="home-unreachable"]')) return unavailable('account_unavailable');
+    return home() ?? (document.querySelector('[data-testid="settings-account-identity"]') ? 'account' : null);
   });
   const ready = await waitFor(() => {
-    if (document.querySelector('[data-testid="home-unreachable"]')) return 'home_unavailable';
+    if (document.querySelector('[data-testid="home-unreachable"]')) return unavailable('home_unavailable');
     const warning = blockingDialog();
     if (warning !== null) return warning;
     if (home() === 'home') return 'home';
@@ -334,7 +346,10 @@ export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHom
         throw Object.assign(failure(outcome.reason), revisions, { title: outcome.title, expectedOrigin,
           actualOrigin: confirmHomeAliasUrl ? new URL(confirmHomeAliasUrl).origin : null });
       }
-      if (outcome !== 'home' && ['home_unavailable', 'restore_entry_unavailable', 'home_alias_confirmation_required'].includes(outcome)) throw failure(outcome);
+      const restoreReason = outcome?.reason ?? outcome;
+      if (['home_unavailable', 'restore_entry_unavailable', 'home_alias_confirmation_required'].includes(restoreReason)) {
+        throw Object.assign(failure(restoreReason), { admissionCode: outcome?.admissionCode });
+      }
       if (outcome !== 'home') {
         if (signinFailure?.failed) throw failure('restore_failed', 'home_request_failed');
         if (signinFailure) throw Object.assign(failure('restore_failed', 'home_http_status'), { status: signinFailure.status });
@@ -371,9 +386,14 @@ export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHom
       // view cannot settle, return to Home and require its normal readiness.
       if (accountView !== 'home') {
         await navigate('/');
-        if (await step('home') !== 'home') {
-          if (accountView === 'account') throw failure('home_unavailable');
-          throw failure('account_unavailable', 'account_page_unavailable');
+        const homeView = await step('home');
+        if (homeView !== 'home') {
+          if (accountView === 'account') {
+            throw Object.assign(failure('home_unavailable'), { admissionCode: homeView?.admissionCode });
+          }
+          throw Object.assign(failure('account_unavailable', 'account_page_unavailable'), {
+            admissionCode: homeView?.admissionCode ?? accountView?.admissionCode,
+          });
         }
       }
       return { ok: true, accountIdPrefix, homeOrigin: profileRequest.origin };
@@ -400,6 +420,10 @@ export async function runQaBrowserSigninPage({ urls, cdpHttpUrl, key, confirmHom
     if (result.reason === 'account_unavailable' && details.includes(error.detail)) {
       result.detail = error.detail;
       if (error.detail === 'profile_http_status' && Number.isInteger(error.status)) result.status = error.status;
+    }
+    if (['home_unavailable', 'account_unavailable'].includes(result.reason)
+      && typeof error.admissionCode === 'string' && /^[a-z][a-z0-9_]{0,80}$/u.test(error.admissionCode)) {
+      result.admissionCode = error.admissionCode;
     }
     if (result.reason === 'restore_failed' && ['home_http_status', 'home_request_failed'].includes(error.detail)) {
       result.detail = error.detail;

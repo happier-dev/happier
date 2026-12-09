@@ -11,12 +11,13 @@ const canonicalServerUrl = 'https://qa-home.invalid';
 const aliasUrl = 'https://previous-home.invalid';
 
 // Browser DOM/input/observers are a platform boundary; execute the real driver.
-async function observe({ alias = false, migrationDeclined = false, blockingDialog, blockingAfterSubmit = false, confirmHomeAliasUrl, step = 'restore', accountReady = true, homeUnavailable = false, restored = false, compact = false, animationFrames = true, tourBeforeHome = false, tourOnHome = false } = {}) {
+async function observe({ alias = false, migrationDeclined = false, blockingDialog, blockingAfterSubmit = false, confirmHomeAliasUrl, step = 'restore', accountReady = true, homeUnavailable = false, admissionCode, restored = false, compact = false, animationFrames = true, tourBeforeHome = false, tourOnHome = false } = {}) {
   let view = 'restore';
   let submitted = false;
   let aliasConfirmed = false;
   let tourSkipped = false;
   let credentialFilled = false;
+  let diagnosticsOpen = false;
   const observers = new Set();
   const publish = () => { for (const observer of [...observers]) observer(); };
   class Input {
@@ -56,6 +57,12 @@ async function observe({ alias = false, migrationDeclined = false, blockingDialo
         return null;
       }
       if (view === 'account' && homeUnavailable && selector === '[data-testid="home-unreachable"]') return {};
+      if (view === 'account' && homeUnavailable && admissionCode) {
+        if (selector === '[data-testid="home-unreachable-details-toggle"]') return {
+          click() { queueMicrotask(() => { diagnosticsOpen = true; publish(); }); },
+        };
+        if (diagnosticsOpen && selector === '[data-testid="home-unreachable-details-code"]') return { textContent: admissionCode };
+      }
       if (view === 'account' && accountReady && selector === '[data-testid="settings-account-identity"]') return {};
       if (view === 'home' && !compact && selector === '[data-testid="navigation-sidebar"]') return {};
       if (view === 'home' && compact && selector === '[data-testid="main-app-tabbar"]') return {};
@@ -104,6 +111,16 @@ async function observe({ alias = false, migrationDeclined = false, blockingDialo
 
 test('observes the mounted Account identity without an account-id row', async () => {
   assert.equal((await observe({ step: 'account' })).result, 'account');
+});
+
+test('reads the public admission code from the mounted Account recovery details', async () => {
+  const observed = await observe({ step: 'account', homeUnavailable: true, admissionCode: 'home_identity_mismatch' });
+  assert.deepEqual(observed.result, { reason: 'account_unavailable', admissionCode: 'home_identity_mismatch' });
+});
+
+test('excludes unexpected text from the mounted Account recovery trace', async () => {
+  const observed = await observe({ step: 'account', homeUnavailable: true, admissionCode: 'https://private.invalid/?key=example' });
+  assert.equal(observed.result, 'account_unavailable');
 });
 
 test('confirms the explicitly named Home alias before entering a credential', async () => {
@@ -370,6 +387,11 @@ test('names the Home sign-in response status behind a restore form error', async
     { path: '/v1/auth/challenge', status: 200 },
     { path: '/v1/auth', status: 503 },
   ] }), { ok: false, reason: 'restore_failed', detail: 'home_http_status', status: 503 });
+});
+
+test('preserves the mounted Home admission code in the Stack sign-in result', async () => {
+  assert.deepEqual(await profileSignin({ restoreOutcome: { reason: 'home_unavailable', admissionCode: 'home_identity_mismatch' } }),
+    { ok: false, reason: 'home_unavailable', admissionCode: 'home_identity_mismatch' });
 });
 
 test('names a Home sign-in request that never answered behind a restore form error', async () => {
