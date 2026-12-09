@@ -26,6 +26,7 @@ import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk'
 import { resolveModelDisplayName, type AgentModelDescriptor } from '@happier-dev/plugin-sdk/agents';
 import {
   createAgentSessionPreAdmissionBuffer,
+  createAgentSessionPreAdmissionOutput,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -558,7 +559,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     const snapshot = readModels();
     for (const listener of modelListeners) listener(snapshot);
   };
-  const emit = (event: NativeSessionEventInput, emittedAtMs = Date.now()): void => {
+  const { emit, prepareReplay } = createAgentSessionPreAdmissionOutput((event, emittedAtMs = Date.now()) => {
     const published = Object.freeze({
       ...event,
       sequence: ++sequence,
@@ -566,7 +567,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       emittedAtMs,
     }) as AgentSessionRuntimeEvent;
     for (const listener of listeners) listener(published);
-  };
+  });
   const readTerminalPromptDelivery = (
     identity: ClaudeUnifiedPromptDeliveryIdentity,
   ): ClaudeTerminalPromptDelivery | null => {
@@ -860,10 +861,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       }
       let submissionOutcome: ClaudeRuntimePromptSubmissionOutcome;
       const releaseBufferedEvents = (): (() => void) => {
-        const queued = bufferedEvents?.drain() ?? [];
-        bufferedEvents?.dispose();
+        const replay = prepareReplay(bufferedEvents, emit);
         bufferedEvents = null;
-        return () => { for (const event of queued) emit(event); };
+        return replay;
       };
       try {
         submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest);

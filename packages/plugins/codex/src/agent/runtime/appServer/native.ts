@@ -23,6 +23,7 @@ import type { SessionAuthService } from '@happier-dev/plugin-sdk/sessions';
 import { createSessionTaskSnapshotPublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import {
   createAgentSessionPreAdmissionBuffer,
+  createAgentSessionPreAdmissionOutput,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -715,7 +716,7 @@ function createCodexNativeAppServerConversationRuntime(
     emittedAtMs: number;
   }> | null = null;
 
-  const emit = (event: NativeSessionEventInput, emittedAtMs = Date.now()): void => {
+  const { emit, prepareReplay } = createAgentSessionPreAdmissionOutput((event, emittedAtMs = Date.now()) => {
     const published = scope.kind === 'session'
       ? Object.freeze({
           ...event,
@@ -725,7 +726,7 @@ function createCodexNativeAppServerConversationRuntime(
         }) as AgentSessionRuntimeEvent
       : Object.freeze({ ...event, emittedAtMs }) as NativeExecutionRunConversationEvent;
     for (const listener of listeners) listener(published);
-  };
+  });
 
   const subscription = appServer.events.subscribe((event) => {
     const mapped = mapCodexAppServerEvent(event);
@@ -857,13 +858,10 @@ function createCodexNativeAppServerConversationRuntime(
           diagnostic: failure,
         };
       }
-      const queued = bufferedEvents?.drain() ?? [];
-      bufferedEvents?.dispose();
+      const replay = prepareReplay(bufferedEvents, ({ event, emittedAtMs }) => emit(event, emittedAtMs));
       bufferedEvents = null;
       if (result.status === 'accepted') {
-        publishAgentSessionInputCustody(request, { kind: 'accepted' }, emit, () => {
-          for (const queuedEvent of queued) emit(queuedEvent.event, queuedEvent.emittedAtMs);
-        });
+        publishAgentSessionInputCustody(request, { kind: 'accepted' }, emit, replay);
         return { status: 'admitted' };
       }
       const failure = toNativeSendFailure(result.status, result.diagnostic, result);

@@ -801,7 +801,7 @@ describe('createOpenCodeSessionRuntime', () => {
     ]);
   });
 
-  it('keeps acceptance and the exact terminal event when pre-admission output fills the buffer', async () => {
+  it('keeps acceptance and reports incomplete output at the exact terminal when committed messages fill the buffer', async () => {
     const { runtime, operations, publish } = createRuntime();
     const events: Array<{ kind: string }> = [];
     runtime.watch((event) => events.push(event));
@@ -836,9 +836,12 @@ describe('createOpenCodeSessionRuntime', () => {
     })).resolves.toEqual({ status: 'admitted' });
 
     expect(operations.cancelTurn).not.toHaveBeenCalled();
-    expect(events.filter((event) => event.kind.startsWith('input-') || event.kind === 'turn-complete')).toEqual([
+    expect(events.filter((event) => event.kind.startsWith('input-') || event.kind === 'turn-complete' || event.kind === 'turn-failed')).toEqual([
       expect.objectContaining({ kind: 'input-accepted', inputIds: ['input-overflow'] }),
-      expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-overflow' }),
+      expect.objectContaining({
+        kind: 'turn-failed', turnId: 'turn-overflow',
+        diagnostic: expect.objectContaining({ code: 'agent_session_pre_admission_output_incomplete' }),
+      }),
     ]);
   });
 

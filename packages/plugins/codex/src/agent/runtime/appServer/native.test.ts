@@ -835,16 +835,21 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     expect(events.some((event) => event.kind === 'transcript-message-committed')).toBe(false);
   });
 
-  it('keeps verified input custody when the provider output overflows the pre-admission buffer', async () => {
+  it.each([false, true])('keeps verified custody and reports incomplete output when the terminal follows acknowledgement: %s', async (terminalAfterReceipt) => {
     const appServer = createAppServerSession();
+    const completeTurn = () => appServer.publish({
+      kind: 'turn-complete', sessionId: 'session-1', turnId: 'turn-1',
+      agentTurnId: 'provider-turn-1', emittedAtMs: 42,
+    });
     vi.spyOn(appServer.runtime, 'send').mockImplementationOnce(async () => {
       const { preWatchReplayBufferMaxEvents } = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.p0MeasuredCandidates;
       for (let index = 0; index <= preWatchReplayBufferMaxEvents; index += 1) {
         appServer.publish({ kind: 'message-delta', sessionId: 'session-1', turnId: 'turn-1',
           emittedAtMs: index, delta: { text: 'provider output before acknowledgement' } });
       }
-      appServer.publish({ kind: 'turn-complete', sessionId: 'session-1', turnId: 'turn-1',
-        agentTurnId: 'provider-turn-1', emittedAtMs: preWatchReplayBufferMaxEvents + 1 });
+      appServer.publish({ kind: 'transcript-agent-message-committed', sessionId: 'session-1', turnId: 'turn-1',
+        emittedAtMs: 41, agentId: 'codex', localId: 'final-message', body: { type: 'text', text: 'Final answer' } });
+      if (!terminalAfterReceipt) completeTurn();
       return { status: 'accepted', turnId: 'turn-1' };
     });
     const runtime = createCodexNativeAppServerSessionRuntime(appServer.runtime, 'session-1');
@@ -853,12 +858,19 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
 
     await expect(runtime.send({ inputIds: ['original'], input: { text: 'Start working' },
       delivery: { kind: 'newTurn', turnId: 'turn-1' } })).resolves.toEqual({ status: 'admitted' });
+    if (terminalAfterReceipt) {
+      expect(events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
+      completeTurn();
+    }
     const custody = events.filter(event => event.kind === 'input-accepted' || event.kind === 'input-custody-unknown');
     expect(custody).toEqual([expect.objectContaining({ kind: 'input-accepted', inputIds: ['original'] })]);
     expect(events.findIndex(event => event.kind === 'input-accepted')).toBeLessThan(
       events.findIndex(event => event.kind === 'message-delta'),
     );
-    expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'turn-1', agentTurnId: 'provider-turn-1' });
+    expect(events.at(-1)).toMatchObject({
+      kind: 'turn-failed', turnId: 'turn-1', agentTurnId: 'provider-turn-1',
+      diagnostic: { code: 'agent_session_pre_admission_output_incomplete' },
+    });
   });
 
   it('sanitizes pre-admission send rejection while retaining bounded runtime-auth classification', async () => {

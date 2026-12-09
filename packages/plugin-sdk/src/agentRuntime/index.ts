@@ -311,6 +311,7 @@ export {
 } from '@happier-dev/agents/process/shellCommand';
 export {
   createAgentSessionPreAdmissionBuffer,
+  createAgentSessionPreAdmissionOutput,
   publishAgentSessionInputCustody,
 } from '@happier-dev/agents/runtime/session/preAdmissionBuffer';
 

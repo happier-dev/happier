@@ -12,6 +12,7 @@ import type {
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   createAgentSessionPreAdmissionBuffer,
+  createAgentSessionPreAdmissionOutput,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -288,7 +289,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   };
   let pendingSend: PendingSend | null = null;
 
-  const publish = (
+  const { emit: publish, prepareReplay } = createAgentSessionPreAdmissionOutput((
     input: NativeEventInput,
     emittedAtMs = Date.now(),
   ): void => {
@@ -299,7 +300,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       emittedAtMs,
     }) as AgentSessionRuntimeEvent;
     for (const listener of Array.from(listeners)) listener(event);
-  };
+  });
   const publishProviderIdentity = (): void => {
     const next = params.operations.readSessionIdentity().sessionId;
     if (!next || next === providerSessionId) return;
@@ -318,12 +319,8 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     const outcome = custody === 'accepted' ? { kind: custody } as const
       : custody === 'unknown' ? { kind: custody, diagnostic: diagnostic(code, message, error) } as const
         : { kind: custody, diagnostic: diagnostic(code, message, error), retryable: true } as const;
-    publishAgentSessionInputCustody(pending.request, outcome, publish, () => {
-      for (const deferred of pending.deferredRuntimeEvents.drain()) {
-        publish(deferred.input, deferred.emittedAtMs);
-      }
-    });
-    pending.deferredRuntimeEvents.dispose();
+    const replay = prepareReplay(pending.deferredRuntimeEvents, ({ input, emittedAtMs }) => publish(input, emittedAtMs));
+    publishAgentSessionInputCustody(pending.request, outcome, publish, replay);
   };
   const acquirePendingSend = (request: AgentSessionSendRequest): PendingSend | null => {
     if (pendingSend) return null;

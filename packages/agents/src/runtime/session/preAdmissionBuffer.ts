@@ -8,6 +8,9 @@ type InputCustodyEvent = {
   [Event in InputAccepted | InputRejected | InputCustodyUnknown as Event['kind']]:
     Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>;
 };
+type RuntimeEventInput<Event = AgentSessionRuntimeEventV1> = Event extends AgentSessionRuntimeEventV1
+  ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>
+  : never;
 
 type InputCustody =
   | Readonly<{ kind: 'accepted' }>
@@ -47,12 +50,14 @@ export type AgentSessionPreAdmissionBufferResult =
 export type AgentSessionPreAdmissionBuffer<T> = Readonly<{
   admit(value: T): AgentSessionPreAdmissionBufferResult;
   readFailure(): Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null;
+  readIncompleteOutputTurnId(): string | null;
   drain(): readonly T[];
   dispose(): Readonly<{ discardedItems: number; discardedJsonBytes: number }>;
 }>;
 
 const LIMITS = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.p0MeasuredCandidates;
 const encoder = new TextEncoder();
+type BufferedRuntimeEvent = Readonly<{ kind: string; turnId?: string }>;
 
 function measureJsonBytes(value: unknown): number | null {
   try {
@@ -70,19 +75,27 @@ function measureJsonBytes(value: unknown): number | null {
  */
 export function createAgentSessionPreAdmissionBuffer<T>(terminalFor?: Readonly<{
   turnId: string;
-  readEvent(value: T): Readonly<{ kind: string; turnId?: string }>;
+  readEvent(value: T): BufferedRuntimeEvent;
 }>): AgentSessionPreAdmissionBuffer<T> {
   let entries: Array<Readonly<{ value: T; jsonBytes: number }>> = [];
   let retainedTerminal: Readonly<{ value: T; jsonBytes: number; index: number }> | null = null;
   let failure: ReturnType<AgentSessionPreAdmissionBuffer<T>['readFailure']> = null;
+  let incompleteOutputTurnId: string | null = null;
   let totalJsonBytes = 0;
   let disposed = false;
+  const recordDiscardedEvent = (event: BufferedRuntimeEvent | undefined): void => {
+    if (terminalFor && event?.kind === 'transcript-message-committed'
+      && (event.turnId === undefined || event.turnId === terminalFor.turnId)) {
+      incompleteOutputTurnId = terminalFor.turnId;
+    }
+  };
 
   return Object.freeze({
     admit(value): AgentSessionPreAdmissionBufferResult {
       if (disposed) return { status: 'disposed' };
       const jsonBytes = measureJsonBytes(value);
       if (jsonBytes === null) {
+        recordDiscardedEvent(terminalFor?.readEvent(value));
         failure ??= { status: 'invalid' };
         return { status: 'invalid' };
       }
@@ -95,6 +108,7 @@ export function createAgentSessionPreAdmissionBuffer<T>(terminalFor?: Readonly<{
           retainedTerminal = { value, jsonBytes, index: entries.length };
           return { status: 'accepted' };
         }
+        recordDiscardedEvent(event);
         const overflow = { status: 'overflow', reason: countExceeded ? 'count' : 'bytes' } as const;
         failure ??= overflow;
         return overflow;
@@ -104,6 +118,7 @@ export function createAgentSessionPreAdmissionBuffer<T>(terminalFor?: Readonly<{
       return { status: 'accepted' };
     },
     readFailure: () => failure,
+    readIncompleteOutputTurnId: () => incompleteOutputTurnId,
     drain(): readonly T[] {
       if (disposed) return [];
       const values = entries.map((entry) => entry.value);
@@ -111,6 +126,7 @@ export function createAgentSessionPreAdmissionBuffer<T>(terminalFor?: Readonly<{
       entries = [];
       retainedTerminal = null;
       failure = null;
+      incompleteOutputTurnId = null;
       totalJsonBytes = 0;
       return values;
     },
@@ -124,8 +140,50 @@ export function createAgentSessionPreAdmissionBuffer<T>(terminalFor?: Readonly<{
       entries = [];
       retainedTerminal = null;
       failure = null;
+      incompleteOutputTurnId = null;
       totalJsonBytes = 0;
       return result;
     },
   });
+}
+
+/** Project admitted output loss at the exact turn's actual terminal, even when it arrives after replay. */
+export function createAgentSessionPreAdmissionOutput(
+  publish: (event: RuntimeEventInput, emittedAtMs?: number) => void,
+): Readonly<{
+  emit(event: RuntimeEventInput, emittedAtMs?: number): void;
+  prepareReplay<T>(buffer: AgentSessionPreAdmissionBuffer<T> | null, emit: (entry: T) => void): () => void;
+}> {
+  let incompleteTurnId: string | null = null;
+  return {
+    emit(event, emittedAtMs) {
+      if (incompleteTurnId !== null
+        && (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')
+        && event.turnId === incompleteTurnId) {
+        incompleteTurnId = null;
+        if (event.kind === 'turn-complete') {
+          publish({
+            ...event,
+            kind: 'turn-failed',
+            diagnostic: {
+              code: 'agent_session_pre_admission_output_incomplete',
+              severity: 'error',
+              message: 'The agent completed the turn, but Happier could not retain all committed messages.',
+            },
+          }, emittedAtMs);
+          return;
+        }
+      }
+      publish(event, emittedAtMs);
+    },
+    prepareReplay(buffer, emit) {
+      const incomplete = buffer?.readIncompleteOutputTurnId();
+      const queued = buffer?.drain() ?? [];
+      buffer?.dispose();
+      return () => {
+        incompleteTurnId = incomplete ?? incompleteTurnId;
+        for (const entry of queued) emit(entry);
+      };
+    },
+  };
 }

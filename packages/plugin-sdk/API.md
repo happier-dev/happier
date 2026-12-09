@@ -1527,6 +1527,7 @@
 | `./agents/runtime` | `createAcpSessionLoadResumeReachabilityProbe` | value | any |
 | `./agents/runtime` | `createAcpToolNameInferencePreset` | value | daemon |
 | `./agents/runtime` | `createAgentSessionPreAdmissionBuffer` | value | daemon |
+| `./agents/runtime` | `createAgentSessionPreAdmissionOutput` | value | daemon |
 | `./agents/runtime` | `createExecutionRunHostBackendFromConversationRuntime` | value | daemon |
 | `./agents/runtime` | `createFiniteExecutionRunHostRuntime` | value | daemon |
 | `./agents/runtime` | `estimateUsageModelCost` | value | daemon |

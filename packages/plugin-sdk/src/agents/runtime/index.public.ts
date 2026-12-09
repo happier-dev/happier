@@ -472,6 +472,7 @@ export { buildShellCommand } from '../../agentRuntime/projections.js';
 export { buildUsageObservationEffect } from '../../agentRuntime/projections.js';
 export { createAcpToolNameInferencePreset } from '../../agentRuntime/projections.js';
 export { createAgentSessionPreAdmissionBuffer } from '../../agentRuntime/projections.js';
+export { createAgentSessionPreAdmissionOutput } from '../../agentRuntime/projections.js';
 export { createFiniteExecutionRunHostRuntime } from '../../agentRuntime/projections.js';
 export { createExecutionRunHostBackendFromConversationRuntime } from '../../agentRuntime/projections.js';
 export { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '../../agentRuntime/projections.js';
