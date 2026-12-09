@@ -2,7 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDeferred, createMachineFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
@@ -38,6 +38,11 @@ function described(service: PluginContributionIdentityV1, operationTransport: Co
         accounts: [], operationTransport };
 }
 
+/** An owned Plain Machine as Sync holds it after hydrating its Home row (content mode + access). */
+function ownedMachine(id: string) {
+    return createHydratedPlainMachineFixture({ id, accountId: 'account-a', machine: { activeAt: Date.now(), isShared: false } });
+}
+
 describe('useConnectedServiceLegacyOperationAdmission', () => {
     beforeEach(async () => {
         installHomeGovernanceBoundaries(homes);
@@ -49,7 +54,7 @@ describe('useConnectedServiceLegacyOperationAdmission', () => {
         });
         connection = await restoreServerAccountForTest({ serverUrl: 'https://account-admission.test', accountId: 'account-a', request: homes.request });
         const { storage } = await import('@/sync/domains/state/storage');
-        storage.getState().applyMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now(), isShared: false })], true, { sourceServerId: serverId });
+        storage.getState().applyMachines([ownedMachine('machine-a')], true, { sourceServerId: serverId });
         clearMachineRequestReachabilityForTest();
         runControlMock.mockReset();
     });
@@ -90,8 +95,8 @@ describe('useConnectedServiceLegacyOperationAdmission', () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { useConnectedServiceLegacyOperationAdmission } = await import('./useConnectedServiceLegacyOperationAdmission');
         storage.getState().applyMachines([
-            createMachineFixture({ id: 'machine-a', activeAt: Date.now(), isShared: false }),
-            createMachineFixture({ id: 'machine-b', activeAt: Date.now(), isShared: false }),
+            ownedMachine('machine-a'),
+            ownedMachine('machine-b'),
         ], true, { sourceServerId: serverId });
         let renders = 0;
         const hook = await renderHook(() => { renders += 1; return useConnectedServiceLegacyOperationAdmission(); });
@@ -114,8 +119,8 @@ describe('useConnectedServiceLegacyOperationAdmission', () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { useConnectedServiceLegacyOperationAdmission } = await import('./useConnectedServiceLegacyOperationAdmission');
         storage.getState().applyMachines([
-            createMachineFixture({ id: 'machine-a', activeAt: Date.now(), isShared: false }),
-            createMachineFixture({ id: 'machine-b', activeAt: Date.now(), isShared: false }),
+            ownedMachine('machine-a'),
+            ownedMachine('machine-b'),
         ], true, { sourceServerId: serverId });
         let renders = 0;
         const hook = await renderHook(() => {
@@ -169,7 +174,7 @@ describe('useConnectedServiceLegacyOperationAdmission', () => {
         const shared = createMachineFixture({ id: 'machine-a', activeAt: Date.now(), isShared: true,
             access: { custodian: { accountId: 'account-c', displayName: 'Custodian' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready' } });
-        const own = createMachineFixture({ id: 'machine-b', activeAt: Date.now(), isShared: false });
+        const own = ownedMachine('machine-b');
         storage.getState().applyMachines([shared, own], true, { sourceServerId: serverId });
         runControlMock.mockResolvedValue(described(github, { kind: 'legacy', peerClass: 'revisioned_v2_v3', serviceId: 'github' }));
         const hook = await renderHook(() => useConnectedServiceLegacyOperationAdmission());
