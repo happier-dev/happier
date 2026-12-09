@@ -22,6 +22,7 @@ export async function prepareCliManagedMachinePresetAuthoring(
       readWriterMode: async () => (await readAccountEncryptionCurrentnessForRead({ token: credentials.token, credentials,
         serverBaseUrl: input.serverUrl, signal: request.context.signal })).mode,
       open: params => hydrator.openRecipientProjection({ ...params, signal: request.context.signal }),
+      openE2eeDataKey: hydrator.openE2eeDataKey ? envelope => hydrator.openE2eeDataKey!(envelope, request.context.signal) : undefined,
       withE2eeAccountKey: operation => hydrator.withE2eeAccountKey(operation, request.context.signal),
       readRecipientCensus: async census => {
         try { return await hydrator.readRecipientCensus(census, request.context.signal); } catch {

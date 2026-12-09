@@ -62,6 +62,7 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
     opened: ManagedMachinePresetContentV1 & Readonly<{ launch: NonNullable<ManagedMachinePresetContentV1['launch']> }>;
     accountId: string;
     accountKey?: Uint8Array;
+    dataKey?: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
     reviewedFacts?: ManagedConfigurationFactsV1;
     nativeResult?: AcquireResultV1;
@@ -83,6 +84,8 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
         ? { kind: 'bound' as const, resource: params.nativeControlResult.result.resource }
         : undefined);
     const mode = params.machine.preset.contentEncryptionMode;
+    const custody = params.dataKey ? { dataKey: params.dataKey } : params.accountKey
+        ? { recipients: params.recipients, accountId: params.accountId, accountKey: params.accountKey } : null;
     const replaced = mode === 'plain'
         ? replaceManagedMachinePresetLaunchNameV1({ presetId: params.machine.preset.id, mode, content: content.data,
             launchName: params.opened.launch.name, ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
@@ -91,8 +94,8 @@ export function prepareManagedOpaquePresetReportV1(params: Readonly<{
             ...(params.nativeControlResult === undefined ? {} : { nativeControlResult: params.nativeControlResult }),
             ...(preparationExecution === undefined ? {} : { preparationExecution }),
             ...(params.setupSourceFacts === undefined ? {} : { setupSourceFacts: params.setupSourceFacts }) })
-        : params.accountKey === undefined ? null : replaceManagedMachinePresetLaunchNameV1({ presetId: params.machine.preset.id,
-            mode, content: content.data, recipients: params.recipients, accountId: params.accountId, accountKey: params.accountKey,
+        : !custody ? null : replaceManagedMachinePresetLaunchNameV1({ presetId: params.machine.preset.id,
+            mode, content: content.data, ...custody,
             launchName: params.opened.launch.name, ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
             ...(nativeResult === undefined ? {} : { nativeResult }),
             ...(params.observation === undefined ? {} : { observation: params.observation }),

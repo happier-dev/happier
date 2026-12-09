@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
   openEncryptedDataKeyEnvelopeV1,
+  readEncryptedDataKeyEnvelopeV1Tag,
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
   openSavedSecretResourceStoredContentV1,
   sealSavedSecretResourceStoredContentV1,
@@ -105,6 +109,9 @@ function material(
 describe('Account-mode migration Saved Secret reseal', () => {
   it('reseals every owned unshared resource to the owner in E2EE and leaves shared or received ones alone', async () => {
     const target = tweetnacl.box.keyPair();
+    const currentRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(22));
+    const targetAccountRecipient = { recipientAccountId: ownerId, publicKey: currentRecipient.publicKey,
+      bindingFingerprint: computeContentPublicKeyFingerprint(currentRecipient.publicKey) };
     const directive = await buildAccountEncryptionSavedSecretResourcesDirective(
       {
         accountId: ownerId,
@@ -140,6 +147,7 @@ describe('Account-mode migration Saved Secret reseal', () => {
         ],
         openSourceDataKey: async () => null,
         targetContentPublicKey: target.publicKey,
+        targetAccountRecipient,
       },
     );
     expect(
@@ -152,6 +160,7 @@ describe('Account-mode migration Saved Secret reseal', () => {
       ['converted-key', 3, 'encrypted'],
       ['private-token', 3, 'encrypted'],
     ]);
+    const kem = await loadXWingDraft11();
     for (const [item, value] of [
       [directive!.items[0]!, 'sk-converted'],
       [directive!.items[1]!, 'private-value'],
@@ -159,15 +168,17 @@ describe('Account-mode migration Saved Secret reseal', () => {
       expect(item.ownerKeyEnvelope).toMatchObject({
         recipientAccountId: ownerId,
         recipientContentPublicKeyFingerprint:
-          computeContentPublicKeyFingerprint(target.publicKey),
+          pqcWriterActivationEnabled ? targetAccountRecipient.bindingFingerprint
+            : computeContentPublicKeyFingerprint(target.publicKey),
       });
-      const dataKey = openEncryptedDataKeyEnvelopeV1({
-        envelope: decodeBase64(
-          item.ownerKeyEnvelope!.encryptedDataKey,
-          'base64',
-        ),
-        recipientSecretKeyOrSeed: target.secretKey,
-      });
+      const envelope = decodeBase64(item.ownerKeyEnvelope!.encryptedDataKey, 'base64');
+      if (pqcWriterActivationEnabled) {
+        expect(readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+        expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: target.secretKey })).toBeNull();
+      }
+      const dataKey = pqcWriterActivationEnabled
+        ? openEncryptedDataKeyEnvelopeV1({ envelope, recipient: currentRecipient, purpose: 'saved-secret', kem })
+        : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: target.secretKey });
       expect(
         openSavedSecretResourceStoredContentV1({
           resourceId: item.resourceId,
@@ -210,6 +221,7 @@ describe('Account-mode migration Saved Secret reseal', () => {
           expectedRevision: 3,
           storedContent: {
             t: 'plain',
+            storage: { kind: 'value' },
             v: {
               v: 1,
               name: 'Name e2ee-token',

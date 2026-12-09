@@ -141,7 +141,7 @@ async function withOpenedPreset<TResult>(account: LazyActionAccountContext, inpu
     const preset = await readPreset(account, input, signal);
     return await withPresetCustody(account, preset, signal, async custody => {
         const projection = projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: account.accountId });
-        const content = custody.open({ presetId: preset.id, mode: preset.contentEncryptionMode, projection });
+        const content = await custody.open({ presetId: preset.id, mode: preset.contentEncryptionMode, projection });
         if (!content) throw new ManagedMachineControllerError('credential_unavailable');
         return await run(preset, content);
     });

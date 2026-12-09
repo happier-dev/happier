@@ -4,7 +4,12 @@ import tweetnacl from 'tweetnacl';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { compileActionInputJsonSchema } from '../../actions/actionInputJsonSchemaValidation.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '../../crypto/accountPqEnrollment.js';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../../crypto/keyDerivation.js';
+import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
 import { computeContentPublicKeyFingerprint } from '../identity/contentPublicKeyFingerprint.js';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema, SavedSecretResourceRecipientEnvelopeV1Schema } from '../../account/settings/savedSecretCatalogV1.js';
 import { ManagedConfigurationFactsV1Schema } from './managedConfigurationV1.js';
@@ -17,7 +22,7 @@ import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePreset
   createManagedMachinePresetSavedSecretReferenceRewriteV1,
   ManagedMachinePresetRecipientProjectionV1Schema,
   openManagedMachinePresetContentV1,
-  openManagedMachinePresetRecipientProjectionV1, projectManagedMachinePresetForRecipientV1,
+  openManagedMachinePresetRecipientProjectionV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1,
   readManagedMachinePresetContentOverrideForModeV1, readManagedMachinePresetLaunchNameOverrideForModeV1,
   replaceManagedMachinePresetPreparationV1,
   replaceManagedMachinePresetLaunchNameV1, replaceManagedMachinePresetResizeV1,
@@ -132,6 +137,57 @@ function unavailableRecipientCensus(accountId: string) {
 }
 
 describe('managed machine preset content envelope', () => {
+  it.runIf(pqcWriterActivationEnabled)('seals and repairs a preset for the current admitted Account recipients', async () => {
+    const presetId = 'fresh-preset';
+    const homeId = 'srv_12345678901234567890123456789012';
+    const randomBytes = randomBytesFactory(110);
+    async function enroll(accountId: string, seed: number) {
+      const recoverySecret = new Uint8Array(32).fill(seed);
+      const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+      const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
+      const proof: { value?: AccountPqEnrollmentV1 } = {};
+      await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes,
+        credentialIsCurrent: async () => true,
+        mutate: async request => {
+          if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+          const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+          proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+          return { status: 'enrolled', enrollment: proof.value };
+        },
+      });
+      return { census: SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        ...unavailableRecipientCensus(accountId), signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk,
+      }), recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))) };
+    }
+    const author = await enroll('author', 81);
+    const member = await enroll('member', 82);
+    const joined = await enroll('joined', 83);
+    const retired = await createXWingDraft11Recipient(new Uint8Array(32).fill(84));
+    const kem = await loadXWingDraft11();
+    const sealed = await sealManagedMachinePresetContentV1({ presetId, homeId, mode: 'e2ee', content, randomBytes,
+      recipientCensus: [author.census, member.census] });
+    expect(sealed.recipients.map(entry => entry.accountId)).toEqual(['author', 'member']);
+    expect(sealed.recipients.map(({ envelope }) => readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(envelope.encryptedDataKey))))
+      .toEqual([ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG]);
+    const open = (recipient: typeof author.recipient) => async (envelope: string) =>
+      openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), purpose: 'machine-preset', recipient, kem });
+    const memberProjection = projectManagedMachinePresetForRecipientV1({ content: sealed.content,
+      recipients: sealed.recipients, recipientAccountId: 'member' });
+    await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: memberProjection,
+      openDataKey: open(member.recipient) })).resolves.toEqual(content);
+    await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: memberProjection,
+      openDataKey: open(retired) })).resolves.toBeNull();
+    const repaired = await rewrapManagedMachinePresetRecipientsV1({ homeId, accountId: 'author', randomBytes,
+      recipients: sealed.recipients, openDataKey: open(author.recipient),
+      recipientCensus: [{ ...author.census, envelopeStatus: 'prepared' }, joined.census] });
+    expect(repaired?.map(row => row.accountId)).toEqual(['author', 'joined']);
+    expect(repaired?.[0]).toEqual(sealed.recipients[0]);
+    expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(repaired![1]!.envelope.encryptedDataKey))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, openDataKey: open(joined.recipient),
+      projection: projectManagedMachinePresetForRecipientV1({ content: sealed.content, recipients: repaired!, recipientAccountId: 'joined' }),
+    })).resolves.toEqual(content);
+  });
+
   it.each(['plain', 'e2ee'] as const)('retains the %s author source review through member naming and operational updates', mode => {
     const presetId = 'author-reviewed-preset';
     const authorKey = new Uint8Array(32).fill(42);
@@ -217,7 +273,7 @@ describe('managed machine preset content envelope', () => {
     expect(ManagedMachinePresetContentV1Schema.safeParse({ v: 1, name: 'empty' }).success).toBe(false);
   });
 
-  it('migrates a full retained preset body across Account modes without passing daemon fields through fresh author sealing', () => {
+  it('migrates a full retained preset body across Account modes without passing daemon fields through fresh author sealing', async () => {
     const transition = Reflect.get(managedPresetContent, 'transitionManagedMachinePresetContentEncryptionModeV1');
     expect(transition).toBeTypeOf('function');
     if (typeof transition !== 'function') return;
@@ -246,57 +302,69 @@ describe('managed machine preset content envelope', () => {
       resize: { cpuCores: 16 },
     });
     const targetSecret = new Uint8Array(32).fill(81);
-    const encrypted = transition({
+    const currentRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(82));
+    const targetAccountRecipient = { recipientAccountId: 'owner', publicKey: currentRecipient.publicKey,
+      bindingFingerprint: computeContentPublicKeyFingerprint(currentRecipient.publicKey) };
+    const kem = await loadXWingDraft11();
+    const openTargetKey = (encoded: string) => {
+      const envelope = decodeBase64(encoded);
+      return pqcWriterActivationEnabled
+        ? openEncryptedDataKeyEnvelopeV1({ envelope, recipient: currentRecipient, purpose: 'machine-preset', kem })
+        : openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: targetSecret });
+    };
+    const encrypted = await transition({
       presetId: 'preset-mode-transition', fromMode: 'plain', toMode: 'e2ee',
       source: { content: { t: 'plain', v: snapshot }, recipientEnvelope: null },
       accountId: 'owner', targetContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(targetSecret).publicKey,
-      randomBytes: randomBytesFactory(520),
+      targetAccountRecipient, randomBytes: randomBytesFactory(520),
     });
     expect(encrypted).not.toBeNull();
     expect(encrypted?.recipients).toHaveLength(1);
     expect(encrypted?.recipients[0]?.accountId).toBe('owner');
     expect(JSON.stringify(encrypted?.content)).not.toContain('private-migration-admin');
-    expect(openManagedMachinePresetContentV1({
-      presetId: 'preset-mode-transition', mode: 'e2ee', content: encrypted?.content,
-      recipients: encrypted?.recipients ?? [], accountId: 'owner', accountKey: targetSecret,
-    })).toEqual(snapshot);
+    if (pqcWriterActivationEnabled) {
+      const envelope = decodeBase64(encrypted?.recipients[0]?.envelope.encryptedDataKey ?? '');
+      expect(readEncryptedDataKeyEnvelopeV1Tag(envelope))
+        .toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+      expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: targetSecret })).toBeNull();
+    } else {
+      expect(openManagedMachinePresetContentV1({
+        presetId: 'preset-mode-transition', mode: 'e2ee', content: encrypted?.content,
+        recipients: encrypted?.recipients ?? [], accountId: 'owner', accountKey: targetSecret,
+      })).toEqual(snapshot);
+    }
 
-    const sourceDataKey = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(encrypted?.recipients[0]?.envelope.encryptedDataKey ?? ''),
-      recipientSecretKeyOrSeed: targetSecret,
-    });
+    const sourceDataKey = openTargetKey(encrypted?.recipients[0]?.envelope.encryptedDataKey ?? '');
     if (!sourceDataKey || !encrypted) throw new Error('Expected source data key');
-    expect(transition({
+    expect(await transition({
       presetId: 'preset-mode-transition', fromMode: 'e2ee', toMode: 'plain',
       source: { content: encrypted.content, recipientEnvelope: encrypted.recipients[0]!.envelope },
       sourceDataKey: new Uint8Array(sourceDataKey.length).fill(99),
     })).toBeNull();
-    expect(transition({
+    expect(await transition({
       presetId: 'preset-mode-transition', fromMode: 'e2ee', toMode: 'plain',
       source: { content: encrypted.content, recipientEnvelope: encrypted.recipients[0]!.envelope },
       sourceDataKey,
     })).toEqual({ content: { t: 'plain', v: snapshot }, recipients: [] });
-    const rotated = transition({
+    const rotated = await transition({
       presetId: 'preset-mode-transition', fromMode: 'plain', toMode: 'e2ee',
       source: { content: { t: 'plain', v: snapshot }, recipientEnvelope: null },
       accountId: 'owner', targetContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(targetSecret).publicKey,
-      randomBytes: randomBytesFactory(530),
+      targetAccountRecipient, randomBytes: randomBytesFactory(530),
     });
-    const rotatedKey = rotated && openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(rotated.recipients[0]?.envelope.encryptedDataKey ?? ''),
-      recipientSecretKeyOrSeed: targetSecret,
-    });
+    const rotatedKey = rotated && openTargetKey(rotated.recipients[0]?.envelope.encryptedDataKey ?? '');
+    expect(rotatedKey).not.toBeNull();
     expect(rotatedKey).not.toEqual(sourceDataKey);
   });
 
-  it('seals retained native facts without inventing a historical admission review', () => {
+  it('seals retained native facts without inventing a historical admission review', async () => {
     const secret = new Uint8Array(32).fill(84);
     const retained = { ...content, nativeResult: { kind: 'bound', resource: {
       contributionRef: content.launch.provider, schemaVersion: content.launch.schemaVersion,
       value: { instance: 'retained-private-native' },
     } }, observation: { observedAt: 123, availability: 'present', power: 'running' } };
     const source = { content: { t: 'plain', v: retained }, recipientEnvelope: null };
-    const encrypted = transitionManagedMachinePresetContentEncryptionModeV1({
+    const encrypted = await transitionManagedMachinePresetContentEncryptionModeV1({
       presetId: 'legacy-without-review', fromMode: 'plain', toMode: 'e2ee', source,
       accountId: 'owner', targetContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(secret).publicKey,
       randomBytes: randomBytesFactory(61),
@@ -307,13 +375,13 @@ describe('managed machine preset content envelope', () => {
     expect(openManagedMachinePresetContentV1({ presetId: 'legacy-without-review', mode: 'e2ee',
       content: encrypted.content, recipients: encrypted.recipients, accountId: 'owner', accountKey: secret,
     })).toEqual(retained);
-    expect(transitionManagedMachinePresetContentEncryptionModeV1({
+    await expect(transitionManagedMachinePresetContentEncryptionModeV1({
       presetId: 'legacy-without-review', fromMode: 'plain', toMode: 'plain', source,
-    })).toEqual({ content: source.content, recipients: [] });
+    })).resolves.toEqual({ content: source.content, recipients: [] });
     expect(() => sealManagedMachinePresetContentV1({ presetId: 'legacy-without-review', mode: 'plain', content: retained }))
       .toThrow('managed_preset_author_native_result_forbidden');
   });
-  it('rewrites promoted Saved Secret references through the private content owner without losing a retained snapshot', () => {
+  it('rewrites promoted Saved Secret references through the private content owner without losing a retained snapshot', async () => {
     const transition = Reflect.get(managedPresetContent, 'transitionManagedMachinePresetContentEncryptionModeV1');
     expect(transition).toBeTypeOf('function');
     if (typeof transition !== 'function') return;
@@ -425,7 +493,7 @@ describe('managed machine preset content envelope', () => {
       nativeControlResult: { kind: 'power', intent: 'start', result: { kind: 'confirmed' } },
       resize: { cpuCores: 16 },
     });
-    const storedSnapshot = transition({
+    const storedSnapshot = await transition({
       presetId: 'preset-promoted-snapshot', fromMode: 'plain', toMode: 'e2ee',
       source: { content: { t: 'plain', v: retained }, recipientEnvelope: null },
       accountId: 'owner', targetContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(ownerSecret).publicKey,

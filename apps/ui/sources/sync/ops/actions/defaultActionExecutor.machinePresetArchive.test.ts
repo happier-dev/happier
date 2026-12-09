@@ -76,7 +76,7 @@ async function archiveFixture(originalMachineId?: string, accountNative = false,
         owner: { kind: 'account', accountId: 'owner' }, contentEncryptionMode: 'plain', recipients: [],
         content: { t: 'plain', v: { v: 1, name: 'Preset', launch: { ...launch, name: 'Guest' }, prepared } } });
     if (mode === 'e2ee' && contentPublicKey) {
-        const sealed = transitionManagedMachinePresetContentEncryptionModeV1({ presetId: preset.id, fromMode: 'plain', toMode: 'e2ee',
+        const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({ presetId: preset.id, fromMode: 'plain', toMode: 'e2ee',
             source: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: 'owner' }), accountId: 'owner',
             targetContentPublicKey: contentPublicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
         if (!sealed) throw new Error('Expected encrypted preset fixture');

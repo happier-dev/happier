@@ -6,6 +6,7 @@ import {
     transitionManagedMachinePresetContentEncryptionModeV1,
     type ManagedMachinePresetEnvelopeV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 
@@ -17,6 +18,7 @@ export async function buildAccountEncryptionManagedMachinePresetsDirective(param
     inventory: ManagedMachinePresetAccountEncryptionMigrationInventoryV1;
     openSourceDataKey: (encryptedDataKey: string) => Promise<Uint8Array | null>;
     targetContentPublicKey: Uint8Array | null;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<AccountEncryptionMigrateManagedMachinePresetsDirectiveV1> {
     const replace = async (
         row: ManagedMachinePresetAccountEncryptionMigrationInventoryV1['presets'][number]
@@ -25,7 +27,7 @@ export async function buildAccountEncryptionManagedMachinePresetsDirective(param
         let sourceDataKey: Uint8Array | null = null;
         try {
             if (row.contentEncryptionMode === 'plain' && params.toMode === 'plain') {
-                const replacement = transitionManagedMachinePresetContentEncryptionModeV1({
+                const replacement = await transitionManagedMachinePresetContentEncryptionModeV1({
                     presetId: row.presetId, fromMode: 'plain', toMode: 'plain',
                     source: { content: row.content, recipientEnvelope: row.recipientEnvelope },
                 });
@@ -33,13 +35,14 @@ export async function buildAccountEncryptionManagedMachinePresetsDirective(param
                 return { content: replacement.content, recipients: [...replacement.recipients] };
             }
             if (row.contentEncryptionMode === 'plain' && params.toMode === 'e2ee') {
-                if (!params.targetContentPublicKey || row.recipientEnvelope !== null) {
+                if (row.recipientEnvelope !== null) {
                     throw new Error('managed_preset_migration_unavailable');
                 }
-                const replacement = transitionManagedMachinePresetContentEncryptionModeV1({
+                const replacement = await transitionManagedMachinePresetContentEncryptionModeV1({
                     presetId: row.presetId, fromMode: 'plain', toMode: 'e2ee',
                     source: { content: row.content, recipientEnvelope: null },
                     accountId: params.accountId, targetContentPublicKey: params.targetContentPublicKey,
+                    ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : {}),
                     randomBytes: getRandomBytes,
                 });
                 if (!replacement) throw new Error('managed_preset_migration_unavailable');
@@ -50,7 +53,7 @@ export async function buildAccountEncryptionManagedMachinePresetsDirective(param
             }
             sourceDataKey = await params.openSourceDataKey(row.recipientEnvelope.encryptedDataKey);
             if (!sourceDataKey) throw new Error('managed_preset_migration_unavailable');
-            const replacement = transitionManagedMachinePresetContentEncryptionModeV1({
+            const replacement = await transitionManagedMachinePresetContentEncryptionModeV1({
                 presetId: row.presetId, fromMode: 'e2ee', toMode: 'plain',
                 source: { content: row.content, recipientEnvelope: row.recipientEnvelope }, sourceDataKey,
             });

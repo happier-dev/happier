@@ -5,6 +5,8 @@ import {
     type PrivateLabelStoredV1,
 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { AccountEncryptionMigratePrivateLabelsDirectiveV1, AccountEncryptionMigratePrivateLabelSourceV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -78,6 +80,7 @@ async function openSourceLabel(
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const dataKey = await params.sourceEncryption.decryptEncryptionKey(
         params.candidate.label.recipientEnvelope.encryptedDataKey,
+        { ...params.scope.scope, dataKeyPurpose: 'private-label', workClass: 'interactive' },
     );
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     if (!dataKey) unavailable();
@@ -102,6 +105,7 @@ export async function buildAccountEncryptionPrivateLabelsDirective(
         candidates: readonly AccountEncryptionMigrationPrivateLabelCandidate[];
         sourceEncryption: Encryption | null;
         targetEncryption: Encryption | null;
+        targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
         scope: AccountEncryptionMigrationScope;
     }>,
 ): Promise<AccountEncryptionMigratePrivateLabelsDirectiveV1 | undefined> {
@@ -121,22 +125,29 @@ export async function buildAccountEncryptionPrivateLabelsDirective(
             items.push(migrationItem(candidate, sealPrivateLabelV1({ mode: 'plain', binding, value })));
             continue;
         }
-        if (!params.targetEncryption) unavailable();
         const dataKey = getRandomBytes(32);
         try {
-            const encryptedDataKey = await params.targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'private-label' });
+            let envelope: PrivateLabelStoredV1['recipients'][number]['envelope'];
+            if (pqcWriterActivationEnabled) {
+                const target = params.targetAccountRecipient;
+                const sealed = await sealAccountRecipientDataKey({
+                    recipient: target?.recipientAccountId === params.accountId ? { kind: 'other', recipient: target }
+                        : { kind: 'unavailable', reason: 'encryption_setup_required' },
+                    purpose: 'private-label', dataKey, randomBytes: getRandomBytes,
+                });
+                // Private labels carry the Account address alongside the two-field envelope.
+                envelope = { encryptedDataKey: sealed.encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: sealed.recipientContentPublicKeyFingerprint };
+            } else {
+                if (!params.targetEncryption) unavailable();
+                const encryptedDataKey = await params.targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'private-label' });
+                envelope = { encryptedDataKey: encodeBase64(encryptedDataKey, 'base64'),
+                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(params.targetEncryption.contentDataKey) };
+            }
             assertAccountEncryptionMigrationScopeCurrent(params.scope);
             items.push(migrationItem(candidate, sealPrivateLabelV1({
                 mode: 'e2ee', binding, value, dataKey,
-                recipients: [{
-                    accountId: params.accountId,
-                    envelope: {
-                        encryptedDataKey: encodeBase64(encryptedDataKey, 'base64'),
-                        recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(
-                            params.targetEncryption.contentDataKey,
-                        ),
-                    },
-                }],
+                recipients: [{ accountId: params.accountId, envelope }],
                 randomBytes: getRandomBytes,
             })));
         } finally {

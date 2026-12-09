@@ -102,7 +102,7 @@ async function prepareUiManagedOpaquePreset(params: Readonly<{
         });
         const base = ManagedMachinePresetStoredContentV1Schema.safeParse(params.preset.content);
         if (!base.success) throw new ManagedMachineControllerError('content_unavailable');
-        const baseOpened = open(base.data, params.preset);
+        const baseOpened = await open(base.data, params.preset);
         if (!baseOpened?.launch) throw new ManagedMachineControllerError('content_unavailable');
         const provisioners = await readUiManagedProvisioners(params.account, baseOpened.launch.provider.pluginId);
         if ('ok' in provisioners) throw new ManagedMachineControllerError(provisioners.errorCode);

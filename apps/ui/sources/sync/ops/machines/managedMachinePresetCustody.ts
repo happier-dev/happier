@@ -1,5 +1,6 @@
 import {
     openAdmittedManagedMachinePresetRecipientProjectionV1,
+    openManagedMachinePresetRecipientProjectionWithDataKeyV1,
     type ManagedMachinePresetContentV1,
     type ManagedMachinePresetRecipientProjectionV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -7,6 +8,8 @@ import type {
     MachineSetupPlanResultV1,
     MachineSetupSourceApplyV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { AccountEncryptionMaterialUnavailableError } from "@/sync/encryption/accountEncryptionMaterialUnavailable";
 import { MachineSetupSourceEntryV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import {
     hydrateManagedOpaqueSetupSourcePresentationsV1,
@@ -37,7 +40,8 @@ export type ManagedMachinePresetPlainCustodyV1 = Readonly<{
 export type ManagedMachinePresetE2eeCustodyV1 = Readonly<{
     accountId: string;
     mode: 'e2ee';
-    open(params: ProjectionOpenParams): ManagedMachinePresetContentV1 | null;
+    open(params: ProjectionOpenParams): ManagedMachinePresetContentV1 | null | Promise<ManagedMachinePresetContentV1 | null>;
+    openDataKey(envelope: string): Promise<Uint8Array | null>;
     /** Run an in-memory same-DEK operation before this copied key is disposed. */
     withAccountKey<TResult>(operation: (params: Readonly<{ accountId: string; accountKey: Uint8Array }>) => TResult): TResult | null;
     dispose(): void;
@@ -125,28 +129,53 @@ export async function captureManagedMachinePresetCustodyV1(params: Readonly<{
         };
         if (accountMode === 'plain') return captureManagedMachinePresetPlainCustodyV1(params);
         if (!encryption) return null;
-        const accountKey = new Uint8Array(encryption.getContentPrivateKey());
+        let accountKey: Uint8Array | null = null;
+        try {
+            accountKey = encryption.getContentPrivateKey().slice();
+        } catch (error) {
+            if (!pqcWriterActivationEnabled || !(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+        }
         let disposed = false;
+        const openDataKey = async (envelope: string) => {
+            assertCurrent();
+            if (disposed) return null;
+            const key = await encryption.decryptEncryptionKey(envelope, {
+                serverId: params.account.serverId, accountId: params.account.accountId,
+                dataKeyPurpose: 'machine-preset', workClass: 'interactive', signal: params.signal,
+            });
+            try {
+                assertCurrent();
+                if (!disposed) return key;
+            } catch (error) {
+                key?.fill(0);
+                throw error;
+            }
+            key?.fill(0);
+            return null;
+        };
         return Object.freeze({
             accountId: params.account.accountId,
             mode: 'e2ee' as const,
             open: ({ presetId, mode, projection }: ProjectionOpenParams) => {
                 assertCurrent();
                 if (disposed) return null;
-                return mode === 'plain'
-                    ? openAdmittedManagedMachinePresetRecipientProjectionV1({ presetId, mode, projection })
-                    : openAdmittedManagedMachinePresetRecipientProjectionV1({
-                        presetId, mode, projection, accountId: params.account.accountId, accountKey,
-                    });
+                if (mode === 'plain') return openAdmittedManagedMachinePresetRecipientProjectionV1({ presetId, mode, projection });
+                if (pqcWriterActivationEnabled) {
+                    return openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey });
+                }
+                return accountKey ? openAdmittedManagedMachinePresetRecipientProjectionV1({
+                    presetId, mode, projection, accountId: params.account.accountId, accountKey,
+                }) : null;
             },
+            openDataKey,
             withAccountKey: operation => {
                 assertCurrent();
-                return disposed ? null : operation({ accountId: params.account.accountId, accountKey });
+                return disposed || !accountKey ? null : operation({ accountId: params.account.accountId, accountKey });
             },
             dispose: () => {
                 if (disposed) return;
                 disposed = true;
-                accountKey.fill(0);
+                accountKey?.fill(0);
             },
         });
     } catch (error) {
@@ -272,12 +301,12 @@ export async function openManagedMachineSetupPlanSourcesV1(params: Readonly<{
 }
 
 /** Open one exact server projection at the captured Account boundary. */
-export function openManagedMachinePresetRecipientProjectionAtCustodyV1(params: Readonly<{
+export async function openManagedMachinePresetRecipientProjectionAtCustodyV1(params: Readonly<{
     presetId: string;
     mode: 'plain' | 'e2ee';
     projection: ManagedMachinePresetRecipientProjectionV1;
     custody?: ManagedMachinePresetCustodyV1 | null;
-}>): ManagedMachinePresetContentV1 | null {
+}>): Promise<ManagedMachinePresetContentV1 | null> {
     if (params.mode === 'plain') return openAdmittedManagedMachinePresetRecipientProjectionV1({
         presetId: params.presetId, mode: 'plain', projection: params.projection,
     });

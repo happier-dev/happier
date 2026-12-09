@@ -107,6 +107,7 @@ async function createManagedPresetSavedSecretReader(params: ManagedPresetSavedSe
           return null;
         }
       },
+      openE2eeDataKey: hydrator.openE2eeDataKey ? envelope => hydrator.openE2eeDataKey!(envelope, params.signal) : undefined,
       withE2eeAccountKey: async operation => {
         try {
           return await hydrator.withE2eeAccountKey(operation, params.signal);

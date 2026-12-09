@@ -39,7 +39,7 @@ export type AdmittedManagedMachinePresetAuthorCensusV1 = Readonly<{
 export async function prepareManagedMachinePresetAuthoringV1(
   request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
   deps: Readonly<{
-    custody: Pick<ManagedMachinePresetSavedSecretPromotionReaderV1, 'accountId' | 'open' | 'withE2eeAccountKey' | 'readRecipientCensus'> & Readonly<{
+    custody: Pick<ManagedMachinePresetSavedSecretPromotionReaderV1, 'accountId' | 'open' | 'openE2eeDataKey' | 'withE2eeAccountKey' | 'readRecipientCensus'> & Readonly<{
       readWriterMode(): Promise<ManagedMachinePresetV1['contentEncryptionMode'] | null>;
     }>;
     admittedRecipientCensus?: AdmittedManagedMachinePresetAuthorCensusV1;
@@ -101,13 +101,19 @@ export async function prepareManagedMachinePresetAuthoringV1(
       const draft = authored.v;
       let sealed: ManagedMachinePresetContentSealV1 | null;
       try {
-        sealed = incumbent?.contentEncryptionMode === 'e2ee'
-          ? await deps.custody.withE2eeAccountKey(key => replaceManagedMachinePresetAuthorContentV1({ presetId: input.id,
-            mode: 'e2ee', projection: projectManagedMachinePresetForRecipientV1({ content: incumbent!.content,
-              recipients: incumbent!.recipients, recipientAccountId: deps.custody.accountId }),
-            content: draft, ...key, recipientCensus: census.recipients, randomBytes: deps.randomBytes }))
-          : sealManagedMachinePresetContentV1({ presetId: input.id, mode: 'e2ee', content: draft,
-            recipientCensus: census.recipients, randomBytes: deps.randomBytes });
+        if (incumbent?.contentEncryptionMode === 'e2ee') {
+          const replacement = { presetId: input.id, mode: 'e2ee' as const,
+            projection: projectManagedMachinePresetForRecipientV1({ content: incumbent.content,
+              recipients: incumbent.recipients, recipientAccountId: deps.custody.accountId }),
+            content: draft, homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes };
+          sealed = deps.custody.openE2eeDataKey
+            ? await replaceManagedMachinePresetAuthorContentV1({ ...replacement, accountId: deps.custody.accountId,
+              openDataKey: deps.custody.openE2eeDataKey })
+            : await deps.custody.withE2eeAccountKey(key => replaceManagedMachinePresetAuthorContentV1({ ...replacement, ...key }));
+        } else {
+          sealed = await sealManagedMachinePresetContentV1({ presetId: input.id, mode: 'e2ee', content: draft,
+            homeId: input.homeId, recipientCensus: census.recipients, randomBytes: deps.randomBytes });
+        }
       } catch { return failure('invalid_request'); }
       if (!sealed) return failure('content_unavailable');
       mode = 'e2ee';
@@ -162,9 +168,22 @@ export async function prepareManagedMachinePresetAuthoringV1(
   const optionProjection = projectMachineProvisionerSelectionV1({ options: options.data,
     selection: readMachineProvisionerSelectionForLaunchV1(options.data, content.launch.choices), launchSchema: descriptor.launchSchema });
   const capture = { presetId: input.id, content: authored, optionProjection };
-  const captured = mode === 'plain' ? captureManagedMachinePresetAuthorEffectReviewV1({ ...capture, mode })
-    : await deps.custody.withE2eeAccountKey(key => captureManagedMachinePresetAuthorEffectReviewV1({ ...capture,
-      mode: 'e2ee', recipients, ...key, randomBytes: deps.randomBytes }));
+  let captured;
+  if (mode === 'plain') {
+    captured = captureManagedMachinePresetAuthorEffectReviewV1({ ...capture, mode });
+  } else if (deps.custody.openE2eeDataKey) {
+    const envelope = projection.recipientEnvelope?.encryptedDataKey;
+    const dataKey = envelope ? await deps.custody.openE2eeDataKey(envelope) : null;
+    try {
+      captured = dataKey ? captureManagedMachinePresetAuthorEffectReviewV1({
+        ...capture, mode, dataKey, randomBytes: deps.randomBytes,
+      }) : null;
+    } finally { dataKey?.fill(0); }
+  } else {
+    captured = await deps.custody.withE2eeAccountKey(key => captureManagedMachinePresetAuthorEffectReviewV1({
+      ...capture, mode, recipients, ...key, randomBytes: deps.randomBytes,
+    }));
+  }
   if (!captured) return failure('content_unavailable');
   return { ...prepared, input: 'patch' in preparedInput ? { ...preparedInput, patch: { ...preparedInput.patch,
     contentEncryptionMode: mode, recipients, content: captured } }

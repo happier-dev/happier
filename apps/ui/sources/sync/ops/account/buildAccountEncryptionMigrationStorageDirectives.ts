@@ -838,9 +838,11 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             accountId: params.scope.scope.accountId, fromMode: params.fromMode, toMode: params.toMode,
             resources: params.savedSecretResources,
             openSourceDataKey: async encryptedDataKey => params.sourceEncryption
-                ? await params.sourceEncryption.decryptEncryptionKey(encryptedDataKey, params.scope.scope)
+                ? await params.sourceEncryption.decryptEncryptionKey(encryptedDataKey,
+                    { ...params.scope.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' })
                 : null,
             targetContentPublicKey: params.targetEncryption?.contentDataKey ?? null,
+            ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : {}),
         })
         : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
@@ -852,6 +854,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             candidates: params.privateLabels,
             sourceEncryption: params.sourceEncryption,
             targetEncryption: params.targetEncryption,
+            ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : {}),
             scope: params.scope,
         })
         : undefined;
@@ -861,9 +864,11 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             accountId: params.scope.scope.accountId, fromMode: params.fromMode, toMode: params.toMode,
             inventory: params.managedMachinePresetsInventory,
             openSourceDataKey: async envelope => params.sourceEncryption
-                ? await params.sourceEncryption.decryptEncryptionKey(envelope, params.scope.scope)
+                ? await params.sourceEncryption.decryptEncryptionKey(envelope,
+                    { ...params.scope.scope, dataKeyPurpose: 'machine-preset', workClass: 'interactive' })
                 : null,
             targetContentPublicKey: params.targetEncryption?.contentDataKey ?? null,
+            ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient } : {}),
         }) : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const discussionTaskKeys = new Set(params.discussionsInventory?.items.flatMap(row => 'taskKey' in row ? [row.taskKey] : []));

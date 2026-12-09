@@ -315,7 +315,7 @@ async function openManagedMachineReadSnapshot(read: ManagedMachineReadV1,
     const { machine, presetContent } = read;
     const mode = machine.preset.contentEncryptionMode;
     const custody = await (await reader())?.open(mode);
-    const content = openManagedMachinePresetRecipientProjectionAtCustodyV1({ presetId: machine.preset.id,
+    const content = await openManagedMachinePresetRecipientProjectionAtCustodyV1({ presetId: machine.preset.id,
         mode, projection: presetContent, custody });
     const hydrated = content ? hydrateManagedOpaquePresetMachineV1({ machine, opened: content }) : null;
     // Cold admissions may retain a ready image receipt without selecting it.
@@ -472,6 +472,11 @@ async function withManagedMachinePresetSavedSecretPromotionReader<T>(context: Ma
             assertManagedMachinePresetSavedSecretCaptureCurrent(context);
             return captured ? openManagedMachinePresetRecipientProjectionAtCustodyV1({ ...input, custody: captured }) : null;
         },
+        openE2eeDataKey: async envelope => {
+            const captured = await custody('e2ee');
+            assertManagedMachinePresetSavedSecretCaptureCurrent(context);
+            return captured?.mode === 'e2ee' ? captured.openDataKey(envelope) : null;
+        },
         withE2eeAccountKey: async operationWithKey => {
             const captured = await custody('e2ee');
             assertManagedMachinePresetSavedSecretCaptureCurrent(context);
@@ -526,7 +531,7 @@ export async function openStoredMachinePresetAtCustody(raw: ManagedMachinePreset
     if (!custody) return null;
     const projection = selectAdmittedMachinePresetReadProjectionV1(raw, custody.accountId);
     if (projection === MACHINE_PRESET_TEAM_KEY_PENDING) return projection;
-    const content = openManagedMachinePresetRecipientProjectionAtCustodyV1({ presetId: raw.id, mode, projection, custody });
+    const content = await openManagedMachinePresetRecipientProjectionAtCustodyV1({ presetId: raw.id, mode, projection, custody });
     if (!content) return null;
     const { content: _stored, recipients: _recipients, ...structural } = raw;
     return { ...structural, ...content, recipientProjection: projection };
@@ -581,7 +586,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         try {
             if (input.current?.contentEncryptionMode === writerMode) {
                 if (writerMode === 'plain') {
-                    const envelope = replaceManagedMachinePresetAuthorContentV1({
+                    const envelope = await replaceManagedMachinePresetAuthorContentV1({
                         presetId: input.presetId, mode: 'plain', projection: input.current.recipientProjection, content,
                     });
                     return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
@@ -591,21 +596,20 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 const reader = await resolveReaderKey(scope, input.signal);
                 if (!reader) return { kind: 'failed', code: 'content_unavailable' };
                 try {
-                    const envelope = reader.withAccountKey(({ accountId, accountKey }) =>
-                        replaceManagedMachinePresetAuthorContentV1({
-                            presetId: input.presetId, mode: 'e2ee', projection: input.current!.recipientProjection,
-                            content, accountId, accountKey, recipientCensus: [...census.recipients],
-                            randomBytes: getRandomBytes,
-                        }));
+                    const envelope = await replaceManagedMachinePresetAuthorContentV1({
+                        presetId: input.presetId, mode: 'e2ee', projection: input.current.recipientProjection,
+                        content, accountId: reader.accountId, openDataKey: reader.openDataKey, homeId: input.censusInput.homeId,
+                        recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
+                    });
                     return envelope ? { kind: 'sealed', contentEncryptionMode: writerMode,
                         content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus }
                         : { kind: 'failed', code: 'content_unavailable' };
                 } finally { reader.dispose(); }
             }
             const envelope = writerMode === 'plain'
-                ? sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'plain', content })
-                : sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'e2ee', content,
-                    recipientCensus: [...census.recipients], randomBytes: getRandomBytes });
+                ? await sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'plain', content })
+                : await sealManagedMachinePresetContentV1({ presetId: input.presetId, mode: 'e2ee', content,
+                    homeId: input.censusInput.homeId, recipientCensus: [...census.recipients], randomBytes: getRandomBytes });
             return { kind: 'sealed', contentEncryptionMode: writerMode,
                 content: envelope.content, recipients: [...envelope.recipients], admittedRecipientCensus };
         } catch (error) {

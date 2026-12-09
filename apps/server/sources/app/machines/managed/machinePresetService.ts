@@ -12,8 +12,6 @@ import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protoco
 import { qualifyPluginContributionReferenceV1 } from "@happier-dev/protocol/plugins/contribution-identity";
 import { isMachineProvisionerCredentialPurposeRequiredV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1, type ManagedMachinePresetOwedRecipientCensusesV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { isResourceRecipientEnvelopeOwedV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
@@ -59,8 +57,9 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import type { ManagedControllerV1, ManagedControllerAccessV1, ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import {
-    RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-    projectResourceRecipientReadinessV1,
+    projectStoredResourceRecipientEnvelopeCensusV1,
+    readExplicitResourceRecipientAccountsInTx,
+    readResourceRecipientEnvelopeBinding,
     readTeamResourceRecipientAccountsInTx,
     readRequiredResourceRecipientEnvelopeRejectionV1,
     readSavedSecretAudienceRecipientEnvelopeCensusInTx,
@@ -559,25 +558,16 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
         const teamIds = admittedTeams.map(context => context.team.id);
         const readablePoolTeams = new Set(admittedTeams.filter(canViewActiveMachinePoolTeam).map(context => context.team.id));
         const { memberIdsByTeam, accountsById } = await readTeamResourceRecipientAccountsInTx(tx, teamIds);
-        const fingerprints = new Map([...accountsById].flatMap(([accountId, account]) =>
-            account.encryptionMode === 'e2ee' && account.contentPublicKey && account.contentPublicKeySig
-                ? [[accountId, computeContentPublicKeyFingerprint(account.contentPublicKey)] as const] : []));
+        const fingerprints = new Map([...accountsById].flatMap(([accountId, account]) => {
+            const binding = readResourceRecipientEnvelopeBinding(account);
+            return binding ? [[accountId, binding.fingerprint] as const] : [];
+        }));
         const ids = await readOwedMachinePresetIdsInTx(tx, { homeId, actorAccountId: params.accountId,
             candidates: [...memberIdsByTeam].flatMap(([teamId, members]) => members.flatMap(accountId => {
                 const fingerprint = fingerprints.get(accountId);
                 return fingerprint === undefined ? [] : [{ teamId, accountId, fingerprint }];
             })),
         });
-        const projected = new Map<string, ReturnType<typeof projectResourceRecipientReadinessV1>>();
-        const project = (accountId: string) => {
-            const existing = projected.get(accountId);
-            if (existing) return existing;
-            const account = accountsById.get(accountId);
-            if (!account) return null;
-            const recipient = projectResourceRecipientReadinessV1(account);
-            projected.set(accountId, recipient);
-            return recipient;
-        };
         const candidates: {
             id: string;
             revision: number;
@@ -614,26 +604,16 @@ export async function readOwedMachinePresetRecipientCensuses(params: PresetConte
             if (custodian === undefined || (custodian !== null && !memberIds.includes(custodian))) continue;
             const envelopes = new Map(admittedRecipients.map(recipient => [recipient.accountId, recipient.envelope]));
             const recipients = memberIds.flatMap(accountId => {
-                const recipient = project(accountId);
-                if (recipient === null) return [];
-                const { readiness } = recipient;
-                const envelope = envelopes.get(accountId);
-                const owed = isResourceRecipientEnvelopeOwedV1({
-                    contentKey: readiness,
-                    contentPublicKeyFingerprint: readiness.status === 'available' ? readiness.contentPublicKeyFingerprint : null,
-                    encryptedDataKey: envelope?.encryptedDataKey ?? null,
-                    recipientContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint ?? null,
-                });
-                return [{ recipient, owed, hasEnvelope: envelope !== undefined }];
+                const account = accountsById.get(accountId);
+                if (!account) return [];
+                return [projectStoredResourceRecipientEnvelopeCensusV1(
+                    account, envelopes.get(accountId)?.recipientContentPublicKeyFingerprint ?? null,
+                )];
             });
-            if (!recipients.some(recipient => recipient.owed)) continue;
+            if (!recipients.some(recipient => recipient.envelopeStatus !== 'prepared'
+                && fingerprints.has(recipient.account.accountId))) continue;
             items.push({ homeId, id: candidate.id, expectedRevision: candidate.revision, recipients: admittedRecipients,
-                census: { kind: 'ready', contentEncryptionMode: 'e2ee',
-                    recipients: recipients.map(({ recipient, hasEnvelope, owed }) => ({
-                        ...recipient,
-                        envelopeStatus: !hasEnvelope ? 'missing' : owed || recipient.readiness.status !== 'available' ? 'stale' : 'prepared',
-                    })),
-                },
+                census: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients },
             });
         }
         return { items };
@@ -836,10 +816,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
         return { status: 'migration_incomplete' };
     }
 
-    const currentRecipients = await tx.account.findMany({
-        where: { id: input.accountId },
-        select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-    });
+    const currentRecipients = await readExplicitResourceRecipientAccountsInTx(tx, [input.accountId]);
     const currentRecipientsById = new Map(
         currentRecipients.map((recipient) => [recipient.id, recipient]),
     );

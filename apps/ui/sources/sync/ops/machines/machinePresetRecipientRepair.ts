@@ -35,9 +35,10 @@ export async function commitMachinePresetRecipientRepair(scope: ServerAccountSco
         && census.recipients.every(recipient => recipient.envelopeStatus === 'prepared'
             && rawRecipientIds.has(recipient.account.accountId));
     if (audienceIsPreparedAndCurrent) return null;
-    const recipients = key.withAccountKey(({ accountId, accountKey }) => rewrapManagedMachinePresetRecipientsV1({
-        recipients: raw.recipients, accountId, accountKey, recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
-    }));
+    const recipients = await rewrapManagedMachinePresetRecipientsV1({
+        recipients: raw.recipients, accountId: key.accountId, openDataKey: key.openDataKey, homeId: raw.homeId,
+        recipientCensus: [...census.recipients], randomBytes: getRandomBytes,
+    });
     if (!recipients || sameRecipientEnvelopes(raw.recipients, recipients)) return null;
     const input = MachinePresetActionInputSchemasV1['machines.presets.update'].safeParse({
         homeId: raw.homeId, id: raw.id, expectedRevision: raw.expectedRevision, patch: { recipients },

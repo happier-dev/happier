@@ -43,6 +43,7 @@ export type ManagedMachinePresetSavedSecretPromotionReaderV1 = ManagedMachinePre
     mode: 'plain' | 'e2ee';
     projection: ManagedMachinePresetRecipientProjectionV1;
   }>): ManagedMachinePresetContentV1 | null | Promise<ManagedMachinePresetContentV1 | null>;
+  openE2eeDataKey?: (encryptedDataKey: string) => Promise<Uint8Array | null>;
   /** The helper never retains a key; the caller owns copied-key disposal/currentness. */
   withE2eeAccountKey<TResult>(operation: (key: Readonly<{
     accountId: string;
@@ -288,14 +289,18 @@ export async function prepareManagedMachinePresetSavedSecretPromotionRewritesV1(
         return 'unavailable';
       }
       const replacement = preset.contentEncryptionMode === 'plain'
-        ? createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
+        ? await createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
           presetId: preset.id, mode: 'plain', projection, rewrites: params.rewrites,
         })
-        : await params.reader.withE2eeAccountKey(key => createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
-          presetId: preset.id, mode: 'e2ee', projection, rewrites: params.rewrites,
-          accountId: key.accountId, accountKey: key.accountKey,
-          recipientCensus: census.recipients, randomBytes: params.randomBytes,
-        }));
+        : params.reader.openE2eeDataKey
+          ? await createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
+            presetId: preset.id, mode: 'e2ee', projection, rewrites: params.rewrites, accountId: params.reader.accountId,
+            openDataKey: params.reader.openE2eeDataKey, homeId: preset.homeId, recipientCensus: census.recipients, randomBytes: params.randomBytes,
+          })
+          : await params.reader.withE2eeAccountKey(key => createManagedMachinePresetSavedSecretSourceReferenceRewriteV1({
+            presetId: preset.id, mode: 'e2ee', projection, rewrites: params.rewrites, ...key,
+            homeId: preset.homeId, recipientCensus: census.recipients, randomBytes: params.randomBytes,
+          }));
       throwIfAborted(params.signal);
       if (replacement === null) { sourceUnavailable = true; return 'unavailable'; }
       return {

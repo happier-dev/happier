@@ -79,6 +79,7 @@ export async function prepareUiManagedProvisionerAdmission(
         try {
             return await prepareManagedMachinePresetAuthoringV1(request, {
                 custody: { accountId: custody.accountId, readWriterMode: async () => custody.mode, open: params => custody.open(params),
+                    ...(custody.mode === 'e2ee' ? { openE2eeDataKey: custody.openDataKey } : {}),
                     withE2eeAccountKey: operation => custody.mode === 'e2ee' ? custody.withAccountKey(operation) : null,
                     readRecipientCensus: census => requestManagedMachinePresetRecipientCensusInContext({ homeId: census.homeId,
                         account, signal: request.context.signal }, census) },

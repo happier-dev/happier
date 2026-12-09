@@ -4,9 +4,11 @@ import {
   sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { sealOwnerSavedSecretResourceEnvelope } from '@/sync/encryption/savedSecretOwnerEnvelope';
+import { sealLegacyOwnerSavedSecretResourceEnvelope } from '@/sync/encryption/savedSecretOwnerEnvelope';
 
 type HealthyMaterial = Extract<
   SavedSecretResourceMaterialV1,
@@ -31,6 +33,7 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
     openSourceDataKey: (encryptedDataKey: string) => Promise<Uint8Array | null>;
     /** The target Account content public key; required when converting into E2EE. */
     targetContentPublicKey: Uint8Array | null;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
   }>,
 ): Promise<
   AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 | undefined
@@ -89,24 +92,26 @@ export async function buildAccountEncryptionSavedSecretResourcesDirective(
         });
         continue;
       }
-      if (!params.targetContentPublicKey)
-        throw new Error('saved_secret_migration_unavailable');
       targetDataKey = getRandomBytes(32);
+      const storedContent = sealSavedSecretResourceStoredContentV1({
+        resourceId: row.resourceId, mode: 'e2ee', resourceDataKey: targetDataKey, content, randomBytes: getRandomBytes,
+      });
+      const target = params.targetAccountRecipient;
+      let ownerKeyEnvelope: NonNullable<AccountEncryptionMigrateSavedSecretResourcesDirectiveV1['items'][number]['ownerKeyEnvelope']>;
+      if (pqcWriterActivationEnabled) {
+        ownerKeyEnvelope = await sealAccountRecipientDataKey({
+          recipient: target?.recipientAccountId === params.accountId ? { kind: 'other', recipient: target }
+            : { kind: 'unavailable', reason: 'encryption_setup_required' },
+          purpose: 'saved-secret', dataKey: targetDataKey, randomBytes: getRandomBytes,
+        });
+      } else {
+        if (!params.targetContentPublicKey) throw new Error('saved_secret_migration_unavailable');
+        ownerKeyEnvelope = sealLegacyOwnerSavedSecretResourceEnvelope(params.accountId, targetDataKey, params.targetContentPublicKey);
+      }
       items.push({
         resourceId: row.resourceId,
         expectedRevision: row.entry.revision,
-        storedContent: sealSavedSecretResourceStoredContentV1({
-          resourceId: row.resourceId,
-          mode: 'e2ee',
-          resourceDataKey: targetDataKey,
-          content,
-          randomBytes: getRandomBytes,
-        }),
-        ownerKeyEnvelope: sealOwnerSavedSecretResourceEnvelope(
-          params.accountId,
-          targetDataKey,
-          params.targetContentPublicKey,
-        ),
+        storedContent, ownerKeyEnvelope,
       });
     } finally {
       sourceDataKey?.fill(0);
