@@ -132,6 +132,7 @@ export type MachineMaintenanceServerAdmissionResultV1 =
     | Readonly<{
         ok: true;
         machineId: string;
+        installationId: string | null;
         policy: MachineMaintenancePolicyV1;
         admission: MachineMaintenanceAdmissionV1;
     }>
@@ -154,6 +155,7 @@ export async function admitMachineMaintenanceForMachineInTx(
         where: { id: input.machineId },
         select: {
             id: true,
+            installationId: true,
             revokedAt: true,
             replacedByMachineId: true,
             maintenancePolicyV1: true,
@@ -172,6 +174,7 @@ export async function admitMachineMaintenanceForMachineInTx(
     return {
         ok: true,
         machineId: machine.id,
+        installationId: machine.installationId,
         policy,
         admission,
     };

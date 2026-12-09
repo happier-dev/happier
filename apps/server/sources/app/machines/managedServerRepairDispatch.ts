@@ -31,7 +31,11 @@ export interface ManagedServerRepairDispatchInput {
     /** Optional presence probe override for callers/tests without a live Socket.IO server. */
     readDaemonPresence?: (params: Readonly<{ accountId: string; machineId: string }>) => Promise<ManagedServerRepairDaemonPresence>;
     /** Canonical live-daemon reboot drain owner (`machines.reboot` path). */
-    dispatchLiveDaemonReboot: (params: Readonly<{ accountId: string; machineId: string }>) => Promise<ManagedServerLiveRebootResult>;
+    dispatchLiveDaemonReboot: (params: Readonly<{
+        accountId: string;
+        machineId: string;
+        installationId: string | null;
+    }>) => Promise<ManagedServerLiveRebootResult>;
     /** Optional pinned SSH transport override (defaults to `runServerRepairReboot`). */
     runRepairSshReboot?: typeof runServerRepairReboot;
     signal?: AbortSignal;
@@ -137,6 +141,7 @@ export async function dispatchManagedServerRepairReboot(
         }
         return {
             ok: true as const,
+            installationId: maintenance.installationId,
             occurrenceStartDate: maintenance.admission.occurrenceStartDate,
         };
     });
@@ -148,6 +153,7 @@ export async function dispatchManagedServerRepairReboot(
         const liveResult = await input.dispatchLiveDaemonReboot({
             accountId: input.accountId,
             machineId: input.machineId,
+            installationId: preflight.installationId,
         });
         if (!liveResult.ok) {
             return { ok: false, error: 'daemon_reboot_failed', cause: liveResult.error };

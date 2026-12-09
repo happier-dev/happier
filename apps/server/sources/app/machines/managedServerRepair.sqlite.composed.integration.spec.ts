@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
+import { MachineRebootInputV1Schema } from '@happier-dev/protocol';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeMachineRepairSetupReceiptDigestV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -23,6 +24,7 @@ import {
 } from '@/app/machines/repairCredential';
 import { repairSetupStatusForMachine } from '@/app/machines/repairCredentialState';
 import { setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
@@ -357,8 +359,16 @@ it('wires POST /v1/machines/:id/repair/reboot through dispatchManagedServerRepai
     }));
     expect(setPolicy.ok).toBe(true);
 
-    let daemonConnected = true;
-    const forwardRpcSpy = vi.fn(async () => ({ ok: true as const, result: { accepted: true } }));
+    let daemonPresenceMode: 'connected' | 'disconnected' | 'method-absent' | 'unknown' = 'connected';
+    const acceptedRebootReply = {
+        kind: 'accepted' as const,
+        operation: { operationId: 'op_reboot_1' },
+        bootedAt: 1_765_000_000_000,
+    };
+    const forwardRpcSpy = vi.fn(async (_input: unknown): Promise<{ ok: true; result: unknown }> => ({
+        ok: true as const,
+        result: acceptedRebootReply,
+    }));
     const sshSpy = vi.fn(async () => ({ kind: 'dispatched' as const }));
     const daemonSocket = {
         id: 'sock-1',
@@ -368,7 +378,23 @@ it('wires POST /v1/machines/:id/repair/reboot through dispatchManagedServerRepai
             rpcMethods: [`${server.machineId}:${RPC_METHODS.MACHINES_REBOOT}`],
         },
     };
-    const fakeIo = createSocketRoomDiscoveryHarness(async () => (daemonConnected ? [daemonSocket] : []));
+    const daemonSocketWithoutReboot = {
+        id: 'sock-2',
+        data: {
+            clientType: 'machine-scoped',
+            machineId: server.machineId,
+            rpcRegisteredMethods: [],
+        },
+    };
+    const fakeIo = createSocketRoomDiscoveryHarness(async (room) => {
+        if (daemonPresenceMode === 'unknown') throw new Error('presence_census_unavailable');
+        if (daemonPresenceMode === 'method-absent') {
+            return room.startsWith('machine:') ? [daemonSocketWithoutReboot] : [];
+        }
+        return daemonPresenceMode === 'connected' ? [daemonSocket] : [];
+    });
+
+    const expectedServerId = await getOrCreateServerIdentityId(process.env);
 
     await withAuthenticatedTestApp(app => {
         app.decorate('machineDaemonPresence', fakeIo as unknown as typeof app.machineDaemonPresence);
@@ -395,7 +421,52 @@ it('wires POST /v1/machines/:id/repair/reboot through dispatchManagedServerRepai
         expect(noPowerRes.statusCode, noPowerRes.body).toBe(409);
         expect(noPowerRes.json()).toEqual({ ok: false, error: 'power_control_unavailable', canControlPower: false });
 
-        // Live daemon connected -> dispatches machines.reboot via forwardRpcForUser and consumes occurrence
+        // Connected daemon without machines.reboot method -> 409 daemon_reboot_unsupported (occurrence NOT consumed)
+        daemonPresenceMode = 'method-absent';
+        const unsupportedRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${server.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': owner.id },
+            payload: {},
+        });
+        expect(unsupportedRes.statusCode, unsupportedRes.body).toBe(409);
+        expect(unsupportedRes.json()).toEqual({ ok: false, error: 'daemon_reboot_unsupported' });
+
+        // Uncertain daemon presence -> 503 daemon_presence_unknown (occurrence NOT consumed)
+        daemonPresenceMode = 'unknown';
+        const unknownRes = await app.inject({
+            method: 'POST',
+            url: `/v1/machines/${server.machineId}/repair/reboot`,
+            headers: { 'x-test-user-id': owner.id },
+            payload: {},
+        });
+        expect(unknownRes.statusCode, unknownRes.body).toBe(503);
+        expect(unknownRes.json()).toEqual({ ok: false, error: 'daemon_presence_unknown' });
+        daemonPresenceMode = 'connected';
+
+        // Non-accepted or malformed daemon replies return 502 with typed cause and do NOT consume the occurrence
+        for (const [replyPayload, expectedCause] of [
+            [{ kind: 'blocked', reasons: ['session'] }, 'blocked'],
+            [{ kind: 'failed', reasonCode: 'not_preauthorized' }, 'failed'],
+            [{ kind: 'unavailable', reason: 'daemon_draining' }, 'unavailable'],
+            [{ accepted: true }, 'invalid_reboot_result'],
+        ] as const) {
+            forwardRpcSpy.mockResolvedValueOnce({ ok: true as const, result: replyPayload });
+            const refusedRes = await app.inject({
+                method: 'POST',
+                url: `/v1/machines/${server.machineId}/repair/reboot`,
+                headers: { 'x-test-user-id': owner.id },
+                payload: {},
+            });
+            expect(refusedRes.statusCode, refusedRes.body).toBe(502);
+            expect(refusedRes.json()).toEqual({
+                ok: false,
+                error: 'daemon_reboot_failed',
+                cause: expectedCause,
+            });
+        }
+
+        // Subsequent accepted reboot in the same occurrence still succeeds and sends valid MachineRebootInputV1Schema payload
         const liveRes = await app.inject({
             method: 'POST',
             url: `/v1/machines/${server.machineId}/repair/reboot`,
@@ -404,10 +475,14 @@ it('wires POST /v1/machines/:id/repair/reboot through dispatchManagedServerRepai
         });
         expect(liveRes.statusCode, liveRes.body).toBe(200);
         expect(liveRes.json()).toMatchObject({ ok: true, path: 'daemon_reboot', occurrenceStartDate: expect.any(String) });
-        expect(forwardRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
-            userId: owner.id,
-            method: `${server.machineId}:${RPC_METHODS.MACHINES_REBOOT}`,
-        }));
+        const lastCall = forwardRpcSpy.mock.calls.at(-1)?.[0] as { userId: string; method: string; params: unknown };
+        expect(lastCall.userId).toBe(owner.id);
+        expect(lastCall.method).toBe(`${server.machineId}:${RPC_METHODS.MACHINES_REBOOT}`);
+        expect(MachineRebootInputV1Schema.parse(lastCall.params)).toEqual({
+            serverId: expectedServerId,
+            machineId: server.machineId,
+            expectedInstallationId: server.installationId,
+        });
         expect(sshSpy).not.toHaveBeenCalled();
 
         // Duplicate request in the same occurrence -> 409 occurrence_already_consumed
@@ -436,7 +511,7 @@ it('wires POST /v1/machines/:id/repair/reboot through dispatchManagedServerRepai
             grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'off' },
         }));
         expect(setSshPolicy.ok).toBe(true);
-        daemonConnected = false;
+        daemonPresenceMode = 'disconnected';
         const sshRes = await app.inject({
             method: 'POST',
             url: `/v1/machines/${sshServer.machineId}/repair/reboot`,
