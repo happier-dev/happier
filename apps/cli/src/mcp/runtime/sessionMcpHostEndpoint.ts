@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { AsyncResource } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import type { Socket } from 'node:net';
 
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -46,7 +47,7 @@ type Endpoint = {
     readonly agentUid: number | undefined;
     readonly transport: SessionMcpLocalTransport;
     readonly server: Server;
-    readonly sessions: Set<Registration>;
+    readonly sessions: Map<string, Registration>;
     closing: Promise<void> | undefined;
 };
 
@@ -69,19 +70,25 @@ function endpointKey(transport: SessionMcpLocalTransportOptions | undefined): st
     return transport ? JSON.stringify(['unix', transport.agentUid, transport.runtimeRoot ?? null]) : 'loopback';
 }
 
+function bearerLookupKey(authorization: string): string {
+    // Index the complete, high-entropy bearer without using its plaintext as the lookup key.
+    return createHash('sha256').update(authorization).digest('hex');
+}
+
 async function openEndpoint(key: string, options: SessionMcpLocalTransportOptions | undefined): Promise<Endpoint> {
     const transport = options ? await prepareSessionMcpLocalTransport(options) : await prepareSessionMcpLoopbackTransport();
-    const sessions = new Set<Registration>();
+    const sessions = new Map<string, Registration>();
     // Peer proof runs once per connection; a connection keeps the Session it was proven for.
     const peerSessions = new WeakMap<Socket, Promise<Registration | null>>();
     const resolve = async (socket: Socket, authorization: string | undefined): Promise<Registration | null> => {
         if (authorization !== undefined) {
-            for (const session of sessions) if (session.bearer.authenticate(authorization)) return session;
+            const session = sessions.get(bearerLookupKey(authorization));
+            if (session?.bearer.authenticate(authorization)) return session;
         }
         if (!options) return null;
         let proven = peerSessions.get(socket);
         if (!proven) {
-            proven = resolveSessionMcpAgentPeer(socket, [...sessions]).catch(() => null);
+            proven = resolveSessionMcpAgentPeer(socket, [...sessions.values()]).catch(() => null);
             peerSessions.set(socket, proven);
         }
         const session = await proven;
@@ -173,6 +180,7 @@ export async function registerSessionMcpEndpointSession(
         }
     }
     const bearer = createLocalMcpBearer();
+    const lookupKey = bearerLookupKey(bearer.authorization);
     // The registration bearer reaches the relay's MCP client config; redact it while it is live.
     const unregisterTranscriptSecret = registerTranscriptSecret(bearer.token);
     const session: Registration = {
@@ -181,7 +189,7 @@ export async function registerSessionMcpEndpointSession(
         handleUpgrade: AsyncResource.bind(handlers.handleUpgrade),
         sockets: new Set(), retired: false,
     };
-    endpoint.sessions.add(session);
+    endpoint.sessions.set(lookupKey, session);
     const endpointContext = endpoint.transport.localContext;
     const localContext: SessionMcpLocalContext | undefined = !endpointContext ? undefined
         : 'socketPath' in endpointContext ? Object.freeze({ v: 1, socketPath: endpointContext.socketPath, bearerToken: bearer.token })
@@ -191,7 +199,7 @@ export async function registerSessionMcpEndpointSession(
             session.retired = true;
             bearer.retire();
             unregisterTranscriptSecret();
-            endpoint.sessions.delete(session);
+            endpoint.sessions.delete(lookupKey);
             for (const socket of session.sockets) socket.destroy();
             session.sockets.clear();
             if (endpoint.sessions.size === 0 && endpoints.get(key) === opening) endpoints.delete(key);

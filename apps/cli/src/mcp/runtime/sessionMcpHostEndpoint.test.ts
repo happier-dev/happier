@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 
@@ -8,7 +9,11 @@ import type { RpcHandlerManagerLike } from '@/api/rpc/types';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { startHappyServer, type HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { sessionMcpTestTransport } from './sessionMcpClient.testkit';
+import { registerSessionMcpEndpointSession, type SessionMcpEndpointRegistration } from './sessionMcpHostEndpoint';
 import { supportsSessionMcpLocalTransport } from './sessionMcpLocalTransport';
+
+// Measure the actual cryptographic work across a listening endpoint. Keep Node's crypto implementation.
+vi.mock('node:crypto', { spy: true });
 
 const daemonCatalogBoundary = vi.hoisted(() => ({
     read: vi.fn(async () => ({ kind: 'available' as const, plugins: [], tools: [] })),
@@ -93,6 +98,60 @@ async function stopRun(server: Started, sessionId: string): Promise<string> {
 }
 
 describe('one Session MCP endpoint per host', () => {
+    it('does bounded bearer work for HTTP and upgrades as registered Sessions grow', async () => {
+        const registrations: SessionMcpEndpointRegistration[] = [];
+        const send = async (endpoint: string, authorization: string, upgrade: boolean): Promise<number> => new Promise((resolve, reject) => {
+            const call = httpRequest(endpoint, {
+                agent: false,
+                headers: { authorization, ...(upgrade ? { connection: 'Upgrade', upgrade: 'test' } : {}) },
+            }, response => {
+                response.resume();
+                response.once('end', () => resolve(response.statusCode ?? 0));
+            });
+            call.once('upgrade', (response, socket) => {
+                socket.destroy();
+                resolve(response.statusCode ?? 0);
+            });
+            call.once('error', reject);
+            call.end();
+        });
+        try {
+            for (const size of [3, 96]) {
+                while (registrations.length < size) {
+                    registrations.push(await registerSessionMcpEndpointSession(undefined, {
+                        holderScope: {},
+                        handleRequest: (_request, response) => response.writeHead(204).end(),
+                        handleUpgrade: (_request, socket) => socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n'),
+                    }));
+                }
+                const last = registrations.at(-1)!;
+                const authorization = `Bearer ${last.localContext!.bearerToken}`;
+                const endpoint = last.url!;
+                for (const upgrade of [false, true]) {
+                    for (const [candidate, expectedStatus] of [
+                        [authorization, upgrade ? 101 : 204],
+                        ['Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 401],
+                    ] as const) {
+                        vi.mocked(createHash).mockClear();
+                        vi.mocked(timingSafeEqual).mockClear();
+                        expect(await send(endpoint, candidate, upgrade)).toBe(expectedStatus);
+                        const scenario = `${size} Sessions, ${upgrade ? 'upgrade' : 'HTTP'}, status ${expectedStatus}`;
+                        expect.soft(vi.mocked(createHash).mock.calls.length, scenario).toBeLessThanOrEqual(expectedStatus === 401 ? 1 : 3);
+                        expect.soft(vi.mocked(timingSafeEqual).mock.calls.length, scenario).toBe(expectedStatus === 401 ? 0 : 1);
+                    }
+                }
+            }
+            const last = registrations.at(-1)!;
+            const retired = `Bearer ${last.localContext!.bearerToken}`;
+            const endpoint = last.url!;
+            await last.retire();
+            expect(await send(endpoint, retired, false)).toBe(401);
+            expect(await send(endpoint, retired, true)).toBe(401);
+        } finally {
+            await Promise.all(registrations.map(registration => registration.retire()));
+        }
+    });
+
     it.each([
         ...(supportsSessionMcpLocalTransport() ? [{ transport: 'Unix socket', localTransport: true }] : []),
         { transport: 'loopback', localTransport: false },
