@@ -1,6 +1,6 @@
 # CLIProxyAPI SDK follow-up
 
-At SDK v8.0.80, `sdk/cliproxy/service_lifecycle.go` starts credential
+At SDK v8.1.18, `sdk/cliproxy/service_lifecycle.go` starts credential
 auto-refresh before the startup hook. The managed gateway stops that worker in
 its hook because Connected Services refreshes the credentials borrowed through
 the broker.

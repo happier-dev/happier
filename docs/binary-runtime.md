@@ -1420,10 +1420,10 @@ asset-integrity checks. Go source diagnostics use the existing drift classifier,
 so correcting a failed native build resumes pending preparation; configuration and
 OS errors still fail fast. Installed vendor tools retain their lifecycle.
 
-The development CLIProxyAPI companion embeds SDK v8.0.80 and builds with Go
-1.26.10, selected by its managed-runtime `go.mod`. Catalog generation projects that
-SDK version into the wrapper health identity and plugin compatibility catalog;
-notices are generated from the compiled dependency closure, including published
+The development CLIProxyAPI companion gets its SDK and exact Go toolchain
+versions from the managed-runtime `go.mod`. Catalog generation projects the
+SDK version into the wrapper health identity and plugin compatibility catalog.
+Notices are generated from the compiled dependency closure, including published
 module replacements. Machines run the staged native companion without a runtime
 Go installation. Updating this companion requires the ordinary daemon/runtime
 reload to load the new executable; source validation alone does not reload it.

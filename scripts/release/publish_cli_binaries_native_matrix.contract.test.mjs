@@ -20,10 +20,6 @@ const managedRuntimeGoModPath = new URL(
   '../../packages/plugins/cliproxyapi/managed-runtime/go.mod',
   import.meta.url,
 );
-const managedRuntimeBuildPath = new URL(
-  '../../packages/plugins/cliproxyapi/managed-runtime/tools/build/main.go',
-  import.meta.url,
-);
 const managedRuntimeNoticesPath = new URL(
   '../../packages/plugins/cliproxyapi/managed-runtime/licenses/THIRD-PARTY-NOTICES',
   import.meta.url,
@@ -209,22 +205,21 @@ test('privileged CLI binary publishing pins every external action to its reviewe
   );
 });
 
-test('managed wrapper source, diagnostics, notices, and workflows agree on exact Go 1.26.10', async () => {
+test('managed wrapper notices and workflows use the Go version from go.mod', async () => {
   const [
     goMod,
-    buildSource,
     notices,
     publishWorkflowRaw,
     testsWorkflowRaw,
   ] = await Promise.all([
     readFile(managedRuntimeGoModPath, 'utf8'),
-    readFile(managedRuntimeBuildPath, 'utf8'),
     readFile(managedRuntimeNoticesPath, 'utf8'),
     readFile(workflowPath, 'utf8'),
     readFile(testsWorkflowPath, 'utf8'),
   ]);
 
-  assert.match(goMod, /^go 1\.26\.10$/m);
+  const goVersion = /^go (\d+\.\d+\.\d+)$/m.exec(goMod)?.[1];
+  assert.ok(goVersion, 'the managed module must specify an exact Go patch version');
   assert.match(
     goMod,
     /^tool golang\.org\/x\/vuln\/cmd\/govulncheck$/m,
@@ -235,11 +230,11 @@ test('managed wrapper source, diagnostics, notices, and workflows agree on exact
     /^\s*golang\.org\/x\/vuln v1\.6\.0 \/\/ indirect$/m,
     'the managed module must pin the reviewed govulncheck tool dependency in tidy form',
   );
-  assert.match(goMod, /^\s*github\.com\/router-for-me\/CLIProxyAPI\/v8 v8\.0\.80$/m);
-  assert.match(buildSource, /Go 1\.26\.10 toolchain is required/);
-  assert.match(notices, /^Go toolchain go1\.26\.10$/m);
-  assert.match(notices, /^source identity: go1\.26\.10$/m);
-  assert.match(notices, /^source: https:\/\/go\.dev\/dl\/go1\.26\.10\.src\.tar\.gz$/m);
+  assert.match(goMod, /^\s*github\.com\/router-for-me\/CLIProxyAPI\/v8 v8\.1\.18$/m);
+  const noticeLines = notices.split('\n');
+  assert.ok(noticeLines.includes(`Go toolchain go${goVersion}`));
+  assert.ok(noticeLines.includes(`source identity: go${goVersion}`));
+  assert.ok(noticeLines.includes(`source: https://go.dev/dl/go${goVersion}.src.tar.gz`));
 
   for (const [name, workflowRaw, jobName] of [
     ['publishing', publishWorkflowRaw, 'build_native'],
