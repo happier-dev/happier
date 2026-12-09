@@ -32,6 +32,7 @@ import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/s
 import { isUpdatesActionId } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 export type ClientActionMachineRpc = Readonly<{
@@ -110,6 +111,7 @@ export function createClientActionReverseDispatcher(
     };
     const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId)
       || isUpdatesActionId(actionId)
+      || actionId.startsWith('billing.') || actionId === TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1
       || requesterAppReview
       || isSessionClientControlActionId(actionId)
       || isSessionOrganizationAppearanceActionId(actionId)

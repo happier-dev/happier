@@ -8,6 +8,8 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec, RPC_METHODS, RPC_ERROR_CODES, UiActionDispatchRequestV1Schema, ActionIdSchema } from '@happier-dev/protocol';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -36,6 +38,37 @@ const disconnectedClient: ClientActionMachineRpc = {
 };
 
 describe('client Action reverse delivery', () => {
+  it.each([
+    { actionId: BILLING_CHECKOUT_OPEN_ACTION_ID_V1, input: { offerId: 'pro', interval: 'month' },
+      execution: { ok: true, result: { opened: true } } },
+    { actionId: TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, input: { v: 1, teamId: 'team-a' },
+      execution: { ok: true, result: { opened: true } } },
+    { actionId: 'billing.manage.open', input: {}, execution: { ok: true, result: { opened: true } } },
+    { actionId: 'billing.restore', input: {},
+      execution: { ok: false, errorCode: 'billing_restore_unavailable', error: 'billing_restore_unavailable' } },
+  ] as const)('delivers $actionId to the same Account app from a standalone CLI and a background Session', async ({ actionId, input, execution }) => {
+    const actions = executor({
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (method, raw, options) => {
+        // The Account's only eligible app is open to Plans, outside the calling Session.
+        if (method !== RPC_METHODS.UI_ACTION_EXECUTE || options.principalAccountId !== 'alice'
+          || options.answeringClient?.sessionId || options.answeringClient?.clientId) {
+          return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        }
+        const request = UiActionDispatchRequestV1Schema.parse(raw);
+        expect(request).toMatchObject({ actionId, input });
+        expect(request.sessionId).toBeUndefined();
+        options.onIssued();
+        return { ok: true, answeringClientId: 'plans-app', result: { v: 1, execution } };
+      },
+    });
+    const context = { authority: 'account_automation', serverId: 'home', runtimeAccountId: 'alice', bypassApprovals: true } as const;
+    await expect(actions.execute(actionId, input, { ...context, surface: 'cli' })).resolves.toEqual(execution);
+    await expect(actions.execute(actionId, input, { ...context, surface: 'agent', defaultSessionId: 'background-session',
+      actionCaller: { kind: 'session', sessionId: 'background-session', starterDepth: 0, turnDepth: 0 },
+    })).resolves.toEqual(execution);
+  });
+
   it('routes Side Chat window Actions to the requester’s App and refuses another requester before delivery', async () => {
     const sessionId = 'shared-session';
     const target = { serverId: 'home', sessionId: 'target' };
