@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import type { DesignCommentThread } from './designCollaboration.js';
 
@@ -112,10 +112,10 @@ export async function loadPreviousLinkReviewHistory(input: Readonly<{
 
 function toHistoricalReviewMessage(row: DiscussionOpenedMessageV1): HistoricalReviewMessageInput {
     const raw = row as Readonly<Record<string, unknown>>;
-    const content = isRecord(row.content) && Array.isArray(row.content.parts)
+    const content = row.content && 'parts' in row.content
         ? {
-            parts: row.content.parts as readonly Readonly<{ t: string; text?: string }>[],
-            ...(isRecord(row.content.publicReview) && typeof row.content.publicReview.name === 'string'
+            parts: row.content.parts,
+            ...(row.content.publicReview
                 ? { publicReview: { name: row.content.publicReview.name } }
                 : {}),
         }
