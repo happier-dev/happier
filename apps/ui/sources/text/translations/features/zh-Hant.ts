@@ -17955,6 +17955,14 @@ const english = Shared_teamsTranslations.english;
 
 const traditionalChinese: TeamsTranslationRoot = {
     teams: {
+        seats: {
+            checkout: "新增付費席位",
+            checkoutFailed: "無法開啟團隊結帳。請再試一次。",
+            memberLimit: "此團隊已達到 Home 的成員上限。",
+            freeLimit: "此團隊需要付費席位才能新增更多人。",
+            joinCapacity: "此團隊已滿",
+            joinRetry: "請團隊擁有者騰出名額，然後再次使用此邀請。",
+        },
         billing: {
             title: '席位',
             description: '每位成員和管理員佔用一個席位。訪客免費。',

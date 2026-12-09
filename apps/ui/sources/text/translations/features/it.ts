@@ -18059,6 +18059,14 @@ const english = Shared_teamsTranslations.english;
 
 const italian: TeamsTranslationRoot = {
     teams: {
+        seats: {
+            checkout: "Aggiungi posti a pagamento",
+            checkoutFailed: "Impossibile aprire il checkout del team. Riprova.",
+            memberLimit: "Questo team ha raggiunto il limite di membri della Home.",
+            freeLimit: "Questo team ha bisogno di posti a pagamento per aggiungere altre persone.",
+            joinCapacity: "Questo team è al completo",
+            joinRetry: "Chiedi a un proprietario del team di liberare posto, poi riprova questo invito.",
+        },
         billing: {
             title: 'Posti',
             description: 'Un posto per ogni membro e amministratore. Gli ospiti sono gratis.',

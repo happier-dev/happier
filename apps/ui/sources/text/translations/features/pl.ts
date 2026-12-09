@@ -18087,6 +18087,14 @@ const english = Shared_teamsTranslations.english;
 
 const polish: TeamsTranslationRoot = {
     teams: {
+        seats: {
+            checkout: "Dodaj płatne miejsca",
+            checkoutFailed: "Nie udało się otworzyć płatności zespołu. Spróbuj ponownie.",
+            memberLimit: "Ten zespół osiągnął limit członków Home.",
+            freeLimit: "Ten zespół potrzebuje płatnych miejsc, aby dodać więcej osób.",
+            joinCapacity: "Ten zespół jest pełny",
+            joinRetry: "Poproś właściciela zespołu o zwolnienie miejsca, a potem spróbuj ponownie użyć tego zaproszenia.",
+        },
         billing: {
             title: 'Miejsca',
             description: 'Jedno miejsce na każdego członka i administratora. Goście są za darmo.',

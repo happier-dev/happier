@@ -18098,6 +18098,14 @@ const english = Shared_teamsTranslations.english;
 
 const russian: TeamsTranslationRoot = {
     teams: {
+        seats: {
+            checkout: "Добавить платные места",
+            checkoutFailed: "Не удалось открыть оплату команды. Попробуйте ещё раз.",
+            memberLimit: "Эта команда достигла лимита участников Home.",
+            freeLimit: "Этой команде нужны платные места, чтобы добавить больше людей.",
+            joinCapacity: "Эта команда заполнена",
+            joinRetry: "Попросите владельца команды освободить место и попробуйте это приглашение ещё раз.",
+        },
         billing: {
             title: 'Места',
             description: 'Одно место на каждого участника и администратора. Гости бесплатны.',

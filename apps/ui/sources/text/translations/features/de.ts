@@ -17869,6 +17869,14 @@ const english = Shared_teamsTranslations.english;
 
 const german: TeamsTranslationRoot = {
     teams: {
+        seats: {
+            checkout: "Bezahlte Plätze hinzufügen",
+            checkoutFailed: "Der Team-Checkout konnte nicht geöffnet werden. Versuche es erneut.",
+            memberLimit: "Dieses Team hat das Mitgliederlimit des Home erreicht.",
+            freeLimit: "Dieses Team braucht bezahlte Plätze, um weitere Personen hinzuzufügen.",
+            joinCapacity: "Dieses Team ist voll",
+            joinRetry: "Bitte einen Team-Eigentümer, Platz zu schaffen, und versuche diese Einladung dann erneut.",
+        },
         billing: {
             title: 'Plätze',
             description: 'Ein Platz für jedes Mitglied und jeden Administrator. Gäste sind kostenlos.',

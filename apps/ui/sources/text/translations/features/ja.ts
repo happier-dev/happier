@@ -17995,6 +17995,14 @@ const english = Shared_teamsTranslations.english;
 
 const japanese: TeamsTranslationRoot = {
     teams: {
+        seats: {
+            checkout: "有料シートを追加",
+            checkoutFailed: "チームのチェックアウトを開けませんでした。もう一度お試しください。",
+            memberLimit: "このチームはHomeのメンバー数の上限に達しています。",
+            freeLimit: "これ以上メンバーを追加するには、このチームに有料シートが必要です。",
+            joinCapacity: "このチームは満員です",
+            joinRetry: "チームのオーナーに空きを作ってもらってから、もう一度この招待をお試しください。",
+        },
         billing: {
             title: 'シート',
             description: 'メンバーと管理者1人につき1シートです。ゲストは無料です。',

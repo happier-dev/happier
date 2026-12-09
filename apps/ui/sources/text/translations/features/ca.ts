@@ -18073,6 +18073,14 @@ const english = Shared_teamsTranslations.english;
 
 const catalan: TeamsTranslationRoot = {
     teams: {
+        seats: {
+            checkout: "Afegeix places de pagament",
+            checkoutFailed: "No s’ha pogut obrir el pagament de l’equip. Torna-ho a provar.",
+            memberLimit: "Aquest equip ha assolit el límit de membres de la Home.",
+            freeLimit: "Aquest equip necessita places de pagament per afegir més persones.",
+            joinCapacity: "Aquest equip és ple",
+            joinRetry: "Demana a un propietari de l’equip que faci lloc i torna a provar aquesta invitació.",
+        },
         billing: {
             title: 'Places',
             description: 'Una plaça per a cada membre i administrador. Els convidats són gratuïts.',
