@@ -329,7 +329,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const now = Date.now();
         const leaseNow = (input.now ?? (() => new Date()))().getTime();
         const pageIds = page
-            .filter(row => row.enrolledMachine !== null)
+            .filter(row => row.enrolledMachine !== null && row.desired === 'start')
             .map(row => row.id);
         const leaseByManagedId = pageIds.length > 0
             ? new Map((await db.hostedSandboxLease.findMany({
@@ -361,12 +361,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         activity, retention, presenceTimeoutMs });
                 let leaseWakeAt: number | undefined;
                 const lease = leaseByManagedId?.get(row.id);
-                if (lease && decision.kind !== 'delete') {
-                    if (
-                        row.desired === 'stop'
-                        || decision.kind === 'stop'
-                        || !isHostedSandboxLeaseUsable(lease, leaseNow)
-                    ) {
+                if (lease && decision.kind === 'retain') {
+                    if (!isHostedSandboxLeaseUsable(lease, leaseNow)) {
                         decision = { kind: 'delete' as const };
                     } else {
                         leaseWakeAt = now + (lease.expiresAt.getTime() - leaseNow);

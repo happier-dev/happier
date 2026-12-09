@@ -222,20 +222,26 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             worker.wake();
             await worker.settled();
 
-            expect(stopSpy).not.toHaveBeenCalled();
-            expect(destroySpy).toHaveBeenCalledTimes(1);
-            const reclaimed = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
-            expect(reclaimed).toMatchObject({
-                status: 'settled',
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+            expect(destroySpy).not.toHaveBeenCalled();
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({
+                desired: 'stop',
+                archivedAt: null,
+                allocation: 'bound',
+                observation: { power: 'stopped' },
+            });
+            const hibernated = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
+            expect(hibernated).toMatchObject({
+                status: 'hibernated',
                 endedAt: new Date('2026-12-09T10:10:00Z'),
             });
-            expect(reclaimed.settledCredits).toBeGreaterThan(0);
+            expect(hibernated.settledCredits).toBeGreaterThan(0);
 
             const debits = await db.sandboxCreditEntry.findMany({
                 where: { accountId: account.id, kind: 'adjustment' },
             });
             expect(debits).toHaveLength(1);
-            expect(debits[0]!.credits).toBe(-reclaimed.settledCredits);
+            expect(debits[0]!.credits).toBe(-hibernated.settledCredits);
 
             // Now test delete settlement on a second preset with retention effect: 'delete'.
             const deletePresetId = randomUUID();
@@ -265,7 +271,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             worker.wake();
             await worker.settled();
 
-            expect(destroySpy).toHaveBeenCalledTimes(2);
+            expect(destroySpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: deleteManaged.id }), expect.anything());
             const settledLease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: deleteManaged.id } });
             expect(settledLease).toMatchObject({
                 status: 'settled',
@@ -411,7 +417,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             expect(provisionSpy).toHaveBeenCalledTimes(1);
             const firstManaged = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
 
-            // Idle retention on a pool-funded Machine reclaims (destroys + settles) instead of stranding stopped
+            // Idle retention stops the funded Machine and settles its current lease.
             clockMs += 10 * 60_000;
             const idleSince = new Date(Date.now() - 120_000);
             await db.managedMachine.update({ where: { id: firstManaged.id }, data: { createdAt: idleSince } });
@@ -423,10 +429,9 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
 
             worker.wake();
             await worker.settled();
-            expect(stopSpy).not.toHaveBeenCalled();
-            expect(destroySpy).toHaveBeenCalledTimes(1);
-            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: firstManaged.id } })).archivedAt).not.toBeNull();
-            expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: firstManaged.id } })).status).toBe('settled');
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+            expect(destroySpy).not.toHaveBeenCalled();
+            expect((await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: firstManaged.id } })).status).toBe('hibernated');
 
             // Second Run must NOT wake/reuse the hibernated Machine unbilled; it must reserve a fresh lease & provision
             const { run: secondRun } = await admitRunForPreset(account.id, presetId);
@@ -628,7 +633,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         }
     });
 
-    it('W19B-H-01: reclaims an already-stopped pool-funded sandbox on sweep', async () => {
+    it('retains a stopped funded sandbox after the old lease expires', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
             key: `grant:${account.id}`,
@@ -674,12 +679,17 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
                 where: { managedMachineId: managed.id },
                 data: { status: 'hibernated', endedAt: new Date(clockMs), hibernatedAt: new Date(clockMs) },
             });
+            clockMs += 61 * 60_000;
 
             worker.wake();
             await worker.settled();
 
-            expect(destroySpy).toHaveBeenCalledTimes(1);
-            expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).archivedAt).not.toBeNull();
+            expect(destroySpy).not.toHaveBeenCalled();
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({
+                desired: 'stop',
+                archivedAt: null,
+                allocation: 'bound',
+            });
         } finally {
             await worker.stop();
         }
