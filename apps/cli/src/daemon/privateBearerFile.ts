@@ -12,6 +12,7 @@ import {
   readProtectedLocalStateFileSync,
   writeProtectedLocalStateFileAtomic,
   type ProtectedLocalStateOptions,
+  type ProtectedLocalStateWriteOptions,
 } from '@/utils/fs/protectedLocalState';
 
 /**
@@ -132,9 +133,12 @@ export async function publishPrivateBearerFileIfAbsent(input: Readonly<{
 export async function replacePrivateBearerFile(input: Readonly<{
   path: string;
   contents: string;
-}>): Promise<void> {
+}> & Pick<ProtectedLocalStateWriteOptions, 'durability'>): Promise<void> {
   await ensureProtectedBearerDirectory(dirname(input.path), 'private_bearer_parent_unsafe', 'file-parent');
-  await writeProtectedLocalStateFileAtomic(input.path, input.contents, BEARER_STATE);
+  await writeProtectedLocalStateFileAtomic(input.path, input.contents, {
+    ...BEARER_STATE,
+    durability: input.durability,
+  });
 }
 
 /**

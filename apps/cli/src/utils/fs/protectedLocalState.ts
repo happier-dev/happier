@@ -66,6 +66,11 @@ export type ProtectedLocalStateOptions = Readonly<{
   authority?: ProtectedLocalStateAuthority;
 }>;
 
+export type ProtectedLocalStateWriteOptions = ProtectedLocalStateOptions & Readonly<{
+  /** Allows the newest writes to be lost on machine power failure. */
+  durability?: 'cache';
+}>;
+
 let defaultWindowsAclBoundary: WindowsProtectedLocalStateAclBoundary | null = null;
 let defaultWindowsAclBoundarySync: WindowsProtectedLocalStateAclBoundarySync | null = null;
 
@@ -429,9 +434,9 @@ export async function createProtectedLocalStateDirectory(
 export async function createProtectedLocalStateFileExclusive(
   path: string,
   contents: string | Uint8Array,
-  options: ProtectedLocalStateOptions & Readonly<{ durability?: 'cache' }> = {},
+  options: ProtectedLocalStateWriteOptions = {},
 ): Promise<void> {
-  // Cache journals admit their private directory before appending.
+  // Cache writers admit their private directory before creating files.
   await ensureProtectedLocalStateFileParentDirectory(dirname(path),
     options.durability === 'cache' ? { ...options, createIfMissing: false } : options);
   const platform = resolvePlatform(options);
@@ -619,7 +624,7 @@ export async function consumeProtectedLocalStateFile(
 export async function writeProtectedLocalStateFileAtomic(
   path: string,
   contents: string | Uint8Array,
-  options: ProtectedLocalStateOptions = {},
+  options: ProtectedLocalStateWriteOptions = {},
 ): Promise<void> {
   await ensureProtectedLocalStateFileParentDirectory(dirname(path), options);
   if (await pathExists(path)) {
@@ -647,7 +652,7 @@ export async function writeProtectedLocalStateFileAtomic(
     }
     throw error;
   }
-  await syncVerifiedPublicationDirectory(path, resolvePlatform(options));
+  if (options.durability !== 'cache') await syncVerifiedPublicationDirectory(path, resolvePlatform(options));
 }
 
 /**

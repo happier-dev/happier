@@ -8914,7 +8914,10 @@ termination registration, so signals still reach every Session and the process
 ends with its last registration. An on-demand host can be reused after its last
 Session and hold end. A process signal or runtime handover can also end the host. On daemon shutdown, the daemon asks the
 idle host to exit. Sessions that continue across daemon shutdown keep their host
-for reattachment. The warm Session host has an idle budget of about 320 MiB
+for reattachment. Runner daemon-service authority is atomically published as
+protected local state and bound to the exact live runner. A replacement daemon
+can reuse it while the runner is alive, so publication relies on the OS page
+cache for that lifetime. The warm Session host has an idle budget of about 320 MiB
 PSS. When its last Session ends, it requests one in-process Node Inspector
 low-memory collection if there is no New Session hold, pending prestart, or Add
 admission. If Inspector is unavailable, the host logs that once and skips reclaim.

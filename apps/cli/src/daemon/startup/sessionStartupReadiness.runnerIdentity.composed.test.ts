@@ -1,14 +1,37 @@
 import { ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { trackedSessionForSingleSessionProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const os = vi.hoisted(() => ({ wrapperPid: 48101, runnerPid: 48102,
     wrapperStart: 1000, runnerStart: 2000, reused: false }));
-// Only process creation and observations are substituted. Startup, marker IO,
-// HTTP registration, authority publication and spawn settlement stay real.
+const storage = vi.hoisted(() => ({ authorityPath: '', flushes: [] as string[] }));
+// Record real flushes at the filesystem boundary. Startup, marker IO, HTTP
+// registration, authority publication and spawn settlement stay real.
+vi.mock('node:fs/promises', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...fs, async open(...args: Parameters<typeof fs.open>) {
+        const handle = await fs.open(...args);
+        const path = args[0];
+        if (typeof path === 'string' && storage.authorityPath) {
+            const kind = path === dirname(storage.authorityPath) ? 'directory'
+                : path === storage.authorityPath || path.startsWith(`${storage.authorityPath}.`) ? 'file'
+                    : null;
+            if (kind) {
+                const sync = handle.sync.bind(handle);
+                vi.spyOn(handle, 'sync').mockImplementation(async () => {
+                    storage.flushes.push(kind);
+                    await sync();
+                });
+            }
+        }
+        return handle;
+    } };
+});
+
+// Only process creation and observations are substituted.
 vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof import('node:child_process')>();
     return { ...actual, spawn: () => {
@@ -43,7 +66,13 @@ import { createAgentRuntimeDaemonServiceAuthorityPath, readAgentRuntimeDaemonSer
 import { refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority } from '../agentRuntime/refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority';
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
 
-afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); os.reused = false; });
+afterEach(() => {
+    vi.unstubAllEnvs();
+    reloadConfiguration();
+    os.reused = false;
+    storage.authorityPath = '';
+    storage.flushes.length = 0;
+});
 
 describe('wrapped daemon Session startup', () => {
     it.each(['duplicate report', 'accepted marker', 'pre-created Team'] as const)('publishes runner authority and retains the wrapper witness after %s', async refreshKind => {
@@ -54,6 +83,7 @@ describe('wrapped daemon Session startup', () => {
         const awaiters = new Map<SessionTrackingKey, (session: TrackedSession) => void>();
         const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-local-key.json') });
         const authorityPath = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: home, publicReleaseRing: 'stable' });
+        storage.authorityPath = authorityPath;
         const retained = createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'happier.agent.claude',
             pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
             sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'cli_version_root', versionRootId: '1.2.3' } },
@@ -137,6 +167,7 @@ describe('wrapped daemon Session startup', () => {
             expect((await listSessionMarkers()).find(marker => marker.pid === os.runnerPid)).toMatchObject({
                 happySessionId: 'canonical-wrapped-session', processStartTimeMs: os.runnerStart,
             });
+            expect(storage.flushes).toEqual([]);
             os.reused = true;
             await expect(refresh()).rejects.toThrow('process identity changed');
             os.reused = false;

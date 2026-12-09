@@ -262,6 +262,8 @@ export async function publishAgentRuntimeDaemonServiceAuthority(
     await replacePrivateBearerFile({
       path: input.path,
       contents: `${JSON.stringify(document)}\n`,
+      // Only the exact live runner can use this authority, including after daemon replacement.
+      durability: 'cache',
     });
   });
   if (
