@@ -420,6 +420,7 @@ export type ScmGitActionResultById = {
                     unpushedBranches: {
                         name: string;
                         ahead: number;
+                        mergedByPatchId?: boolean | undefined;
                     }[];
                     stashes: {
                         name: string;
@@ -652,7 +653,7 @@ export type ScmGitActionResultById = {
             skippedPaths: string[];
             refusedPaths: {
                 path: string;
-                reason: 'invalid_path' | 'not_regular_file' | 'outside_repo_root' | 'path_traversal' | 'symlink';
+                reason: 'invalid_path' | 'not_ignored_in_destination' | 'not_regular_file' | 'outside_repo_root' | 'path_traversal' | 'symlink';
             }[];
         };
         error?: string | undefined;

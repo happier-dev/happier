@@ -337,7 +337,35 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
     }
 
     const hasExclusiveCopy = Boolean(files.filePublication?.copyFileExclusive);
-    const copyCandidates = Array.from(candidateRelativePaths);
+    const allCandidates = Array.from(candidateRelativePaths);
+    let copyCandidates: string[] = [];
+    if (allCandidates.length > 0) {
+        // Confirm each candidate is also ignored in the destination worktree so local
+        // configs/credentials never become stageable untracked files on a different baseRef.
+        const destCheckIgnore = await runScmCommand({
+            bin: 'git',
+            cwd: canonicalWorktreeRoot,
+            args: ['check-ignore', '-z', '--stdin'],
+            stdin: `${allCandidates.join('\0')}\0`,
+            timeoutMs: 15_000,
+            env: buildScmNonInteractiveEnv(),
+        });
+        const destIgnoredSet = !destCheckIgnore.outputLimitExceeded
+            ? new Set(
+                destCheckIgnore.stdout
+                    .split('\0')
+                    .map((item) => item.replace(/\\/gu, '/'))
+                    .filter(Boolean),
+            )
+            : new Set<string>();
+        for (const relativePath of allCandidates) {
+            if (destIgnoredSet.has(relativePath)) {
+                copyCandidates.push(relativePath);
+            } else {
+                refusedPaths.push({ path: relativePath, reason: 'not_ignored_in_destination' });
+            }
+        }
+    }
     const copyOutcomes = await mapBounded(
         copyCandidates,
         WORKTREE_INCLUDE_CONCURRENCY,

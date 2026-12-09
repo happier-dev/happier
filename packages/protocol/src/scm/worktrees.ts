@@ -32,6 +32,7 @@ export const ScmWorktreeIncludeRefusalReasonSchema = lazyZodSchema(() => z.enum(
   'symlink',
   'invalid_path',
   'not_regular_file',
+  'not_ignored_in_destination',
 ]));
 export type ScmWorktreeIncludeRefusalReason = z.infer<typeof ScmWorktreeIncludeRefusalReasonSchema>;
 

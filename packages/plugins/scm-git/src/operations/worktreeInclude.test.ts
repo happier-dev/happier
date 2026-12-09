@@ -160,4 +160,40 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
         expect(result.worktreeInclude).toBeUndefined();
         await expect(access(join(worktreePath, '.env.local'))).rejects.toMatchObject({ code: 'ENOENT' });
     });
+
+    it('SCM-02: refuses to copy files that are ignored in the source checkout but not ignored in the destination worktree baseRef', async () => {
+        const { root, repo } = await createRepoFixture();
+
+        // Create an older base branch whose .gitignore does NOT ignore .env.local
+        git(repo, 'checkout', '-b', 'base-without-env-ignore', 'main');
+        await writeFile(join(repo, '.gitignore'), 'apps/*/.env.local\n');
+        git(repo, 'add', '.gitignore');
+        git(repo, 'commit', '-m', 'remove .env.local from gitignore');
+
+        // Return to main where .env.local IS gitignored
+        git(repo, 'checkout', 'main');
+        await writeFile(join(repo, '.env.local'), 'SECRET_TOKEN=do-not-expose\n');
+        await mkdir(join(repo, 'apps', 'web'), { recursive: true });
+        await writeFile(join(repo, 'apps', 'web', '.env.local'), 'WEB_KEY=safe-in-dest\n');
+        await writeFile(join(repo, '.worktreeinclude'), '.env.local\napps/*/.env.local\n');
+
+        const worktreePath = join(root, 'wt-old-base');
+        const result = await runWithRealGitScmRuntime(() => runGitWorktreeAdd({
+            repoRoot: repo,
+            worktreePath,
+            branchName: 'feat-from-old-base',
+            branchMode: 'new',
+            baseRef: 'base-without-env-ignore',
+        }));
+
+        expect(result.success).toBe(true);
+        // apps/web/.env.local IS still ignored in destination -> copied
+        expect(await readFile(join(worktreePath, 'apps', 'web', '.env.local'), 'utf8')).toBe('WEB_KEY=safe-in-dest\n');
+        // .env.local is NOT ignored in destination -> refused and NOT copied!
+        await expect(access(join(worktreePath, '.env.local'))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(result.worktreeInclude?.copiedPaths).toEqual(['apps/web/.env.local']);
+        expect(result.worktreeInclude?.refusedPaths).toEqual(expect.arrayContaining([
+            { path: '.env.local', reason: 'not_ignored_in_destination' },
+        ]));
+    });
 });

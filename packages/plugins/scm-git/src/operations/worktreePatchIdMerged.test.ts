@@ -244,7 +244,7 @@ describe('git patch-id squash/rebase-merged detection', () => {
         await expect(access(wtDirtySquash)).resolves.toBeUndefined();
     });
 
-    it('omits squash-merged branches from readGitRetentionFacts unpushedBranches while keeping unmerged ones', async () => {
+    it('keeps squash-merged branches visible in readGitRetentionFacts unpushedBranches with advisory mergedByPatchId: true', async () => {
         const { repo } = await createRepoWithRemoteFixture();
         git(repo, 'checkout', '-b', 'branch-squashed', 'main');
         await writeFile(join(repo, 'squashed.txt'), 'content\n');
@@ -263,7 +263,11 @@ describe('git patch-id squash/rebase-merged detection', () => {
 
         const retention = await runWithRealGitScmRuntime(() => readGitRetentionFacts(repo, repo));
         expect(retention?.kind).toBe('main');
-        expect(retention?.losses?.unpushedBranches.map((b) => b.name)).toEqual(['branch-unmerged']);
+        expect(retention?.losses?.unpushedBranches).toEqual(expect.arrayContaining([
+            { name: 'branch-squashed', ahead: 1, mergedByPatchId: true },
+            { name: 'branch-unmerged', ahead: 1 },
+        ]));
+        expect(retention?.losses?.unpushedBranches).toHaveLength(2);
     });
 
     it('bounds git log patch-id scan with --max-count=500', async () => {

@@ -69,18 +69,33 @@ export type Sep3415ClientTransport = Readonly<{
   onListChanged?(listener: () => void): () => void;
 }>;
 
-function readNotificationRelatedRequestId(
-  params: Readonly<{ relatedRequestId?: string | number; _meta?: Record<string, unknown> }>,
-): string | null {
-  const direct = params.relatedRequestId;
-  if (typeof direct === 'string' || typeof direct === 'number') {
-    return String(direct);
+const MCP_RELATED_REQUEST_ID_META_KEY = 'io.modelcontextprotocol/related-request-id';
+const LONG_LIVED_STREAM_REQUEST_TIMEOUT_MS = 2_147_483_647;
+
+function readNotificationCorrelationIds(
+  params: Readonly<{
+    relatedRequestId?: string | number;
+    subscriptionId?: string | number;
+    _meta?: Record<string, unknown>;
+  }>,
+): string[] {
+  const candidates: unknown[] = [
+    params._meta?.[MCP_RELATED_REQUEST_ID_META_KEY],
+    params.relatedRequestId,
+    params._meta?.relatedRequestId,
+    params.subscriptionId,
+    params._meta?.subscriptionId,
+  ];
+  const ids: string[] = [];
+  for (const value of candidates) {
+    if (typeof value === 'string' || typeof value === 'number') {
+      const normalized = String(value);
+      if (normalized.length > 0 && !ids.includes(normalized)) {
+        ids.push(normalized);
+      }
+    }
   }
-  const metaValue = params._meta?.relatedRequestId;
-  if (typeof metaValue === 'string' || typeof metaValue === 'number') {
-    return String(metaValue);
-  }
-  return null;
+  return ids;
 }
 
 /**
@@ -100,11 +115,14 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
 
     client.setNotificationHandler(McpEventsEventNotificationSchema, async (notification) => {
       const event = McpEventEnvelopeV1Schema.parse(notification.params);
-      const relatedRequestId = readNotificationRelatedRequestId(notification.params);
-      if (relatedRequestId !== null) {
-        const listener = eventListenersByRequestId.get(relatedRequestId);
-        if (listener) {
-          await listener(event);
+      const correlationIds = readNotificationCorrelationIds(notification.params);
+      if (correlationIds.length > 0) {
+        for (const id of correlationIds) {
+          const listener = eventListenersByRequestId.get(id);
+          if (listener) {
+            await listener(event);
+            return;
+          }
         }
         return;
       }
@@ -174,11 +192,15 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         listChangedListeners.add(onListChanged);
       }
 
+      const streamAbort = new AbortController();
       let closed = false;
       const cleanup = () => {
         if (closed) return;
         closed = true;
         signal.removeEventListener('abort', cleanup);
+        if (!streamAbort.signal.aborted) {
+          streamAbort.abort();
+        }
         eventListenersByName.get(params.name)?.delete(handlers.onEvent);
         if (eventListenersByName.get(params.name)?.size === 0) {
           eventListenersByName.delete(params.name);
@@ -195,30 +217,54 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
       };
 
       signal.addEventListener('abort', cleanup, { once: true });
-
-      try {
-        const ack = await client.request(
-          {
-            method: 'events/stream',
-            params: {
-              name: params.name,
-              ...(params.arguments ? { arguments: params.arguments } : {}),
-              ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
-            },
-          },
-          McpEventsStreamAckSchema as unknown as Parameters<Client['request']>[1],
-          { signal },
-        );
-        const ackRequestId = (ack as Record<string, unknown> | undefined)?.requestId;
-        if (!closed && (typeof ackRequestId === 'string' || typeof ackRequestId === 'number')) {
-          const ackKey = String(ackRequestId);
-          registeredRequestIds.add(ackKey);
-          eventListenersByRequestId.set(ackKey, handlers.onEvent);
-        }
-      } catch (error) {
+      if (signal.aborted) {
         cleanup();
-        throw error;
+        return { close: cleanup };
       }
+
+      // Do NOT await terminal `events/stream` RPC completion: a conforming long-lived
+      // push stream stays open until cancelled, while servers that send an immediate
+      // acknowledgement may also return a correlation `requestId` or `subscriptionId`.
+      const registerCorrelationKey = (value: unknown) => {
+        if (!closed && (typeof value === 'string' || typeof value === 'number')) {
+          const key = String(value);
+          if (key.length > 0) {
+            registeredRequestIds.add(key);
+            eventListenersByRequestId.set(key, handlers.onEvent);
+          }
+        }
+      };
+
+      const streamRequest = client.request(
+        {
+          method: 'events/stream',
+          params: {
+            name: params.name,
+            ...(params.arguments ? { arguments: params.arguments } : {}),
+            ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
+          },
+        },
+        McpEventsStreamAckSchema as unknown as Parameters<Client['request']>[1],
+        { signal: streamAbort.signal, timeout: LONG_LIVED_STREAM_REQUEST_TIMEOUT_MS },
+      );
+
+      void streamRequest.then(
+        (ack) => {
+          const record = ack as Record<string, unknown> | undefined;
+          const meta = record?._meta as Record<string, unknown> | undefined;
+          registerCorrelationKey(record?.requestId);
+          registerCorrelationKey(record?.subscriptionId);
+          registerCorrelationKey(meta?.[MCP_RELATED_REQUEST_ID_META_KEY]);
+          registerCorrelationKey(meta?.relatedRequestId);
+          registerCorrelationKey(meta?.subscriptionId);
+        },
+        (error) => {
+          if (!closed && !signal.aborted) {
+            cleanup();
+            handlers.onError?.(error);
+          }
+        },
+      );
 
       return { close: cleanup };
     },
@@ -504,7 +550,7 @@ export function createSep3415EventObserverManager(
 
     async function processInboundEvent(
       rawEvent: McpEventEnvelopeV1,
-      processOptions?: Readonly<{ deferCursorSave?: boolean }>,
+      processOptions?: Readonly<{ deferCursorSave?: boolean; haltCursorAdvance?: boolean }>,
     ): Promise<Sep3415EventSettlementDisposition> {
       if (signal.aborted) return { kind: 'unsettled', reason: 'aborted' };
       const event = McpEventEnvelopeV1Schema.parse(rawEvent);
@@ -556,8 +602,14 @@ export function createSep3415EventObserverManager(
       }
 
       // Persist cursor strictly as replay checkpoint; null cursor (emit-only)
-      // never overwrites an existing valid checkpoint.
-      if (event.cursor !== undefined && event.cursor !== null && event.cursor !== lastCursor) {
+      // never overwrites an existing valid checkpoint, and a halted push stream
+      // never advances past an unsettled occurrence.
+      if (
+        !processOptions?.haltCursorAdvance
+        && event.cursor !== undefined
+        && event.cursor !== null
+        && event.cursor !== lastCursor
+      ) {
         lastCursor = event.cursor;
         if (!processOptions?.deferCursorSave) {
           await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
@@ -636,6 +688,7 @@ export function createSep3415EventObserverManager(
             }, spec.heartbeatTimeoutMs);
           };
 
+          let streamCursorHalted = false;
           try {
             const handle = await openEventStream(
               {
@@ -646,7 +699,12 @@ export function createSep3415EventObserverManager(
               {
                 onEvent: async (event) => {
                   armHeartbeatWatchdog();
-                  await processInboundEvent(event);
+                  const disposition = await processInboundEvent(event, {
+                    haltCursorAdvance: streamCursorHalted,
+                  });
+                  if (disposition.kind === 'unsettled') {
+                    streamCursorHalted = true;
+                  }
                 },
                 onHeartbeat: () => {
                   // Heartbeat resets watchdog with 0 admissions and 0 checkpoint writes.

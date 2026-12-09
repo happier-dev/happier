@@ -246,7 +246,7 @@ export const ScmWorktreeEnrichmentEntrySchema = lazyZodSchema(() => z.object({
   retention: z.optional(z.strictObject({
     kind: z.enum(['main', 'orphan']), commonDirPath: z.string().check(z.minLength(1)), fingerprint: z.string().check(z.minLength(1)),
     losses: z.optional(z.strictObject({
-      unpushedBranches: z.array(z.strictObject({ name: z.string(), ahead: z.number().check(z.int(), z.nonnegative()) })),
+      unpushedBranches: z.array(z.strictObject({ name: z.string(), ahead: z.number().check(z.int(), z.nonnegative()), mergedByPatchId: z.optional(z.boolean()) })),
       stashes: z.array(z.strictObject({ name: z.string(), oid: z.string() })),
       changes: z.array(z.strictObject({ path: z.string(), untracked: z.boolean(), worktreePath: z.string() })),
       dependentWorktrees: z.array(z.string()),

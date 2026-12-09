@@ -559,4 +559,167 @@ describe('settled machine-local folder file-arrival observer', () => {
             sub.dispose();
         }
     });
+
+    it('FOLDER-01: updates checkpoint metadata without firing folder.file_arrived when an already-present baseline file is edited', async () => {
+        const dir = await makeTempWatchDir();
+        await writeFile(join(dir, 'existing.pdf'), 'v1');
+
+        const { context, store } = createMemoryStorageContext();
+        const def = makeDefinition(dir, 50);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const decoded = adapter.decode(def)!;
+
+        let resolveWake!: () => void;
+        const woke = new Promise<void>((resolve) => {
+            resolveWake = resolve;
+        });
+        const sub = adapter.subscribeWake!(async () => {
+            resolveWake();
+        });
+        try {
+            const baseline = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(baseline.observations).toHaveLength(0);
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: baseline.checkpoint!,
+            });
+
+            // Edit the already-present baseline file in place (new size & mtime).
+            await writeFile(join(dir, 'existing.pdf'), 'v2-updated-baseline-content');
+            await Promise.race([
+                woke,
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('folder watch did not wake on edit')), 2000)),
+            ]);
+
+            const afterEdit = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(afterEdit.observations).toHaveLength(0);
+            expect(afterEdit.checkpoint).toBeDefined();
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: afterEdit.checkpoint!,
+            });
+
+            const saved = Array.from(store.values())[0]?.value as { files: Record<string, { sizeBytes: number }> };
+            expect(saved.files['existing.pdf']?.sizeBytes).toBe(Buffer.byteLength('v2-updated-baseline-content'));
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('FOLDER-02: isolates watcher, settled queue, and checkpoint state by (machineId, directoryPath, settleMs) so triggers with different settleMs both receive arrivals', async () => {
+        const dir = await makeTempWatchDir();
+        const { context } = createMemoryStorageContext();
+        const fastDef = makeDefinition(dir, 30);
+        const slowDef = {
+            ...makeDefinition(dir, 120),
+            triggerId: 'folder-trig-2',
+            sourceSelectorId: '33333333-3333-4333-8333-333333333333',
+        };
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const fastSource = adapter.decode(fastDef)!;
+        const slowSource = adapter.decode(slowDef)!;
+
+        let wakeCount = 0;
+        let resolveTwoWakes!: () => void;
+        const twoWakes = new Promise<void>((resolve) => {
+            resolveTwoWakes = resolve;
+        });
+        const sub = adapter.subscribeWake!(async () => {
+            wakeCount += 1;
+            if (wakeCount >= 2) resolveTwoWakes();
+        });
+        try {
+            // Establish baselines for both triggers watching the same directory with different settleMs.
+            const fastBaseline = await adapter.observe({
+                context,
+                definition: fastDef,
+                definitions: [fastDef],
+                source: fastSource,
+                isCurrent: async () => true,
+            });
+            await adapter.save({
+                context,
+                definition: fastDef,
+                definitions: [fastDef],
+                source: fastSource,
+                isCurrent: async () => true,
+                checkpoint: fastBaseline.checkpoint!,
+            });
+
+            const slowBaseline = await adapter.observe({
+                context,
+                definition: slowDef,
+                definitions: [slowDef],
+                source: slowSource,
+                isCurrent: async () => true,
+            });
+            await adapter.save({
+                context,
+                definition: slowDef,
+                definitions: [slowDef],
+                source: slowSource,
+                isCurrent: async () => true,
+                checkpoint: slowBaseline.checkpoint!,
+            });
+
+            // Drop a new file into the shared directory.
+            await writeFile(join(dir, 'shared-arrival.pdf'), 'hello-both-triggers');
+            await Promise.race([
+                twoWakes,
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('expected both settle timers to wake')), 2000)),
+            ]);
+
+            // Fast trigger observes and saves first; must NOT consume slow trigger's event or checkpoint!
+            const fastArrival = await adapter.observe({
+                context,
+                definition: fastDef,
+                definitions: [fastDef],
+                source: fastSource,
+                isCurrent: async () => true,
+            });
+            expect(fastArrival.observations).toHaveLength(1);
+            expect(fastArrival.observations[0]?.payload).toMatchObject({ relativePath: 'shared-arrival.pdf' });
+            await adapter.save({
+                context,
+                definition: fastDef,
+                definitions: [fastDef],
+                source: fastSource,
+                isCurrent: async () => true,
+                checkpoint: fastArrival.checkpoint!,
+            });
+
+            // Slow trigger must still observe the same arrival independently.
+            const slowArrival = await adapter.observe({
+                context,
+                definition: slowDef,
+                definitions: [slowDef],
+                source: slowSource,
+                isCurrent: async () => true,
+            });
+            expect(slowArrival.observations).toHaveLength(1);
+            expect(slowArrival.observations[0]?.payload).toMatchObject({ relativePath: 'shared-arrival.pdf' });
+        } finally {
+            sub.dispose();
+        }
+    });
 });

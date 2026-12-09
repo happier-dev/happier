@@ -515,7 +515,7 @@ export type ScmWorktreeEnrichmentEntry = { path: string; changeCount?: number; l
     mergedByPatchId?: boolean; mergeStatus?: 'merged_ancestry' | 'merged_patch_id' | 'unmerged';
     isLocked?: boolean; lockReason?: string; headOid?: string; hasSubmodules?: boolean;
     retention?: { kind: 'main' | 'orphan'; commonDirPath: string; fingerprint: string;
-        losses?: { unpushedBranches: { name: string; ahead: number }[]; stashes: { name: string; oid: string }[];
+        losses?: { unpushedBranches: { name: string; ahead: number; mergedByPatchId?: boolean }[]; stashes: { name: string; oid: string }[];
             changes: { path: string; untracked: boolean; worktreePath: string }[]; dependentWorktrees: string[] } } };
 export type ScmWorktreesEnrichmentResponse = {
     success: boolean;
@@ -875,7 +875,7 @@ export type ScmWorktreeCreateResponse = {
         skippedPaths: string[];
         refusedPaths: {
             path: string;
-            reason: 'path_traversal' | 'outside_repo_root' | 'symlink' | 'invalid_path' | 'not_regular_file';
+            reason: 'path_traversal' | 'outside_repo_root' | 'symlink' | 'invalid_path' | 'not_regular_file' | 'not_ignored_in_destination';
         }[];
     };
     error?: string;

@@ -175,9 +175,13 @@ export async function readGitRetentionFacts(path: string, repositoryPath: string
             })
         ));
         for (let index = 0; index < unpushedCandidates.length; index += 1) {
-            if (patchIdResults[index]!.mergedByPatchId) continue;
             const candidate = unpushedCandidates[index]!;
-            losses.unpushedBranches.push({ name: candidate.name, ahead: candidate.ahead });
+            const mergedByPatchId = patchIdResults[index]!.mergedByPatchId;
+            losses.unpushedBranches.push(
+                mergedByPatchId
+                    ? { name: candidate.name, ahead: candidate.ahead, mergedByPatchId: true }
+                    : { name: candidate.name, ahead: candidate.ahead },
+            );
         }
     } else {
         for (const candidate of unpushedCandidates) {

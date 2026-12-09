@@ -186,6 +186,7 @@ export const McpEventsEventNotificationSchema = z.object({
     data: z.unknown(),
     cursor: z.optional(z.nullable(z.string())),
     relatedRequestId: z.optional(McpEventRequestIdV1Schema),
+    subscriptionId: z.optional(McpEventRequestIdV1Schema),
     _meta: z.optional(z.record(z.string(), z.unknown())),
   }),
 });

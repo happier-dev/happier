@@ -124,13 +124,27 @@ type PendingSettledFile = Readonly<{
 
 type FolderCheckpointCandidate = Readonly<{
     key: string;
+    stateKey?: string;
     expectedVersion: number | 'absent';
     value: FolderCheckpointV1;
     committedSettled?: ReadonlyArray<readonly [string, PendingSettledFile]>;
 }>;
 
-function checkpointKey(sourceInstanceId: string): string {
-    return `folder-arrival:v1:${computeCanonicalDomainSeparatedDigest('happier.machine.folder.arrival.checkpoint.v1', [sourceInstanceId])}`;
+function effectiveSettleMs(source: FolderArrivalSourceConfigV1): number {
+    return source.settleMs ?? DEFAULT_FOLDER_SETTLE_MS;
+}
+
+function watchStateKey(sourceInstanceId: string, source: FolderArrivalSourceConfigV1): string {
+    return createCanonicalJsonSigningInput({
+        sourceInstanceId,
+        machineId: source.machineId,
+        directoryPath: source.directoryPath,
+        settleMs: effectiveSettleMs(source),
+    });
+}
+
+function checkpointKey(stateKey: string): string {
+    return `folder-arrival:v1:${computeCanonicalDomainSeparatedDigest('happier.machine.folder.arrival.checkpoint.v1', [stateKey])}`;
 }
 
 const SCAN_STAT_CONCURRENCY = 16;
@@ -286,13 +300,13 @@ export function createFolderArrivalEventSourceAdapter(
         }
     }
 
-    function ensureNativeWatcher(sourceInstanceId: string, basis: string, source: FolderArrivalSourceConfigV1): {
+    function ensureNativeWatcher(stateKey: string, sourceInstanceId: string, source: FolderArrivalSourceConfigV1): {
         state: LiveWatchState;
         newlyAttached: boolean;
         watcherDegraded: boolean;
     } {
-        const existing = liveWatchers.get(sourceInstanceId);
-        if (existing && existing.basis === basis) {
+        const existing = liveWatchers.get(stateKey);
+        if (existing && existing.basis === stateKey) {
             if (existing.watcher !== null && existing.watcherError === null) {
                 return { state: existing, newlyAttached: false, watcherDegraded: false };
             }
@@ -304,9 +318,9 @@ export function createFolderArrivalEventSourceAdapter(
         if (existing) disposeWatchState(existing);
 
         const state: LiveWatchState = {
-            basis,
+            basis: stateKey,
             directoryPath: source.directoryPath,
-            settleMs: source.settleMs ?? DEFAULT_FOLDER_SETTLE_MS,
+            settleMs: effectiveSettleMs(source),
             watcher: null,
             watcherError: null,
             settleTimers: new Map(),
@@ -314,7 +328,7 @@ export function createFolderArrivalEventSourceAdapter(
             emittedSettled: new WeakSet(),
         };
         const attached = attachWatcher(sourceInstanceId, state);
-        liveWatchers.set(sourceInstanceId, state);
+        liveWatchers.set(stateKey, state);
         return { state, newlyAttached: attached, watcherDegraded: !attached };
     }
 
@@ -347,19 +361,15 @@ export function createFolderArrivalEventSourceAdapter(
                 code: 'folder_arrival_storage_unavailable',
                 message: 'Folder arrival checkpoint storage is unavailable',
             }).kv;
-            const key = checkpointKey(definition.sourceInstanceId);
-            const basis = createCanonicalJsonSigningInput({
-                sourceInstanceId: definition.sourceInstanceId,
-                directoryPath: source.directoryPath,
-                machineId: source.machineId,
-            });
+            const basis = watchStateKey(definition.sourceInstanceId, source);
+            const key = checkpointKey(basis);
             const retained = await storage.get(key, { signal: context.signal });
             const stored = retained && !('deleted' in retained) && isStoredCheckpoint(retained.value)
                 ? retained.value
                 : null;
             const expectedVersion: number | 'absent' = retained?.version ?? 'absent';
 
-            const { state, newlyAttached, watcherDegraded } = ensureNativeWatcher(definition.sourceInstanceId, basis, source);
+            const { state, newlyAttached, watcherDegraded } = ensureNativeWatcher(basis, definition.sourceInstanceId, source);
             const observedAt = now();
 
             if (state.watcher === null) {
@@ -466,15 +476,15 @@ export function createFolderArrivalEventSourceAdapter(
             const observations: PluginEventObservationV1[] = [];
             const committedSettled = Array.from(state.settledQueue.entries());
             for (const [relativePath, settled] of committedSettled) {
-                const prev = stored.files[relativePath];
-                if (prev && prev.sizeBytes === settled.sizeBytes && prev.mtimeMs === settled.mtimeMs) {
-                    continue;
-                }
+                const alreadyPresent = Object.prototype.hasOwnProperty.call(stored.files, relativePath);
                 if (presentEntries.has(relativePath)) {
                     nextFiles[relativePath] = {
                         sizeBytes: settled.sizeBytes,
                         mtimeMs: settled.mtimeMs,
                     };
+                }
+                if (alreadyPresent) {
+                    continue;
                 }
                 const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.file_arrived.v1', [
                     definition.sourceInstanceId,
@@ -519,6 +529,7 @@ export function createFolderArrivalEventSourceAdapter(
                 observations,
                 checkpoint: {
                     key,
+                    stateKey: basis,
                     expectedVersion,
                     value: {
                         v: 1,
@@ -535,7 +546,7 @@ export function createFolderArrivalEventSourceAdapter(
             };
         },
 
-        async save({ context, definition, checkpoint }) {
+        async save({ context, definition, source, checkpoint }) {
             const storage = requireAccountStorage(context, {
                 code: 'folder_arrival_storage_unavailable',
                 message: 'Folder arrival checkpoint storage is unavailable',
@@ -547,7 +558,7 @@ export function createFolderArrivalEventSourceAdapter(
                     : { expectedVersion: checkpoint.expectedVersion }),
             });
             if (checkpoint.committedSettled && checkpoint.committedSettled.length > 0) {
-                const state = liveWatchers.get(definition.sourceInstanceId);
+                const state = liveWatchers.get(checkpoint.stateKey ?? watchStateKey(definition.sourceInstanceId, source));
                 if (state) {
                     for (const [relativePath, committed] of checkpoint.committedSettled) {
                         if (state.settledQueue.get(relativePath) === committed) {
