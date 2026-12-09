@@ -8,6 +8,8 @@ import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRo
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readActionApprovalReview } from './actionApprovalReview';
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board/item';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
 
@@ -33,6 +35,47 @@ describe('the shared Action approval presentation owner', () => {
             expect(presentActionApproval({ ...input, kind: 'confirmation' }).summary).toEqual(standalone.summary);
         }
     });
+
+
+    it.each(['install', 'update'] as const)('names the Agent and says %s for an Agent install approval (round 18 d)', intent => {
+        const agent = resolveAgentCatalogTitle('muse');
+        const shown = presentActionApproval({ actionId: 'machines.agents.install',
+            actionArgs: { machineId: 'machine-1', agentId: 'muse', intent, consent: { vendorRecipe: true } } });
+        const verb = intent === 'update' ? 'approvalTitleUpdate' : 'approvalTitleInstall';
+        expect(shown.title).toContain(t(`agentInstallJob.${verb}`, { agent }));
+        expect(shown.title).not.toContain(getActionSpec('machines.agents.install').title);
+        expect(shown.summary).toContain(agent);
+        expect(shown.summary).not.toContain('this agent');
+    });
+
+    it('leaves a Team credential out of the header because its catalog row names it', () => {
+        const actionId = 'teams.credentials.get';
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({ resourceId: '67cffe92-bd4e-4b28-8512-706b1cc4ab77' });
+        expect(describeApprovalActionFields({ actionId, actionArgs }).rows.some(row => row.kind === 'value'
+            && row.reference?.kind === 'teamCredentialResource')).toBe(true);
+        expect(readActionApprovalSubject({ actionId, actionArgs })).toBeUndefined();
+    });
+
+    it('keeps the carried summary for an Action this build does not know', () => {
+        const preview = { summary: '  Archives the selected board column.  ' };
+        expect(presentActionApproval({ actionId: 'plugin.unknown', preview, kind: 'confirmation' }).summary)
+            .toBe('Archives the selected board column.');
+        expect(presentActionApproval({ actionId: 'plugin.unknown', preview, authoredSummary: 'Authored' }).summary).toBe('Authored');
+    });
+
+    it('names a pressed contribution by its carried declaration, not the generic host Action', () => {
+        const actionArgs = { action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' }, input: { itemId: 'LIN-482' } };
+        const preview = { actionId: 'action.invoke', actionArgs, summary: 'Invoke contributed action.',
+            contributedAction: { title: 'Change task status', confirmVerb: 'Change status',
+                description: 'Applies the selected status transition in its source.', fields: [] } };
+
+        expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
+            title: 'Change task status',
+            summary: 'Applies the selected status transition in its source.',
+            confirmLabel: 'Change status',
+        });
+    });
+
     it('never shows a person the agent instructions an Action declares, even when a receiver carries them as its summary', () => {
         const deploy = getActionSpec('deployments.deploy');
         const deployArgs = { serverId: 'home', environmentId: 'env-orders', targetLinkId: 'link-web-01' };
@@ -60,19 +103,12 @@ describe('the shared Action approval presentation owner', () => {
         expect(configure.approvalPresentation?.technicalInputPaths).toEqual(expect.arrayContaining(['configuration']));
     });
 
-    it('names a pressed contribution by its carried declaration, not the generic host Action', () => {
-        const actionArgs = { action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' }, input: { itemId: 'LIN-482' } };
-        const preview = { actionId: 'action.invoke', actionArgs, summary: 'Invoke contributed action.',
-            contributedAction: { title: 'Change task status', confirmVerb: 'Change status',
-                description: 'Applies the selected status transition in its source.', fields: [] } };
-
-        expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
-            title: 'Change task status',
-            summary: 'Applies the selected status transition in its source.',
-            confirmLabel: 'Change status',
-        });
+    it('retains the receiving owner summary instead of reconstructing it from the Action declaration', () => {
+        const actionId = 'providers.connections.describe';
+        const actionArgs = getActionSpec(actionId).inputSchema.parse({});
+        const summary = 'Only the selected connection and its current endpoint will be read.';
+        expect(readApprovalPreviewSummary({ summary }, { actionId, actionArgs })).toBe(summary);
     });
-
     it.each(['en', 'fr'] as const)('names admitted Team membership operands and preserves authored copy in %s', async language => {
         await preloadTranslations(language);
         setPreferredLanguageFromSettings(language);
@@ -435,12 +471,6 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'plugin.unknown', authoredTitle: 'Do it' }).confirmLabel).toBeNull();
     });
 
-    it('marks the confirm button destructive for an Action declared irreversible, and only for those', () => {
-        // The draft delete declares a danger effect that the user is asked about by default.
-        expect(presentActionApproval({ actionId: 'session.draft.delete' }).destructive).toBe(true);
-        expect(presentActionApproval({ actionId: 'plugins.uninstall' }).destructive).toBe(true);
-        // An update asks by policy, but is not declared irreversible.
-        expect(presentActionApproval({ actionId: 'updates.batch.start' }).destructive).toBeFalsy();
     it.each(['en', 'fr'] as const)('asks to remove a person from a Group in words, with its consequence and a destructive Remove, in %s', async language => {
         await preloadTranslations(language);
         setPreferredLanguageFromSettings(language);
@@ -462,6 +492,12 @@ describe('the shared Action approval presentation owner', () => {
             .toBe(t('teams.groups.removeMemberBody'));
     });
 
+    it('marks the confirm button destructive for an Action declared irreversible, and only for those', () => {
+        // The draft delete declares a danger effect that the user is asked about by default.
+        expect(presentActionApproval({ actionId: 'session.draft.delete' }).destructive).toBe(true);
+        expect(presentActionApproval({ actionId: 'plugins.uninstall' }).destructive).toBe(true);
+        // An update asks by policy, but is not declared irreversible.
+        expect(presentActionApproval({ actionId: 'updates.batch.start' }).destructive).toBeFalsy();
     });
 
     it('uses declared irreversibility even when the UI does not ask by default', () => {
@@ -552,6 +588,28 @@ describe('the shared Action approval presentation owner', () => {
         }
     });
 
+    it('names a managed Create by its kind and leaves unknown facts out of its line', () => {
+        const actionArgs = { selection: { kind: 'one-off', homeId: 'home', launch: {
+            provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Build box', choices: {} },
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } };
+        const summary = readApprovalPreviewSummary({ actionId: 'machines.managed.acquire', actionArgs,
+            summary: 'happier.machine.lima · Size unavailable · Price unavailable · Until I delete it' },
+            { actionId: 'machines.managed.acquire', actionArgs }) ?? '';
+        expect(summary).not.toContain('happier.machine.lima');
+        expect(summary).not.toContain('unavailable');
+        expect(summary).toContain('Lima');
+    });
+
+    it('says a managed Create signs the new machine into the requester\'s account only when its review records it', () => {
+        const actionArgs = { selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true };
+        const request = { actionId: 'machines.managed.acquire', actionArgs };
+        const consequence = t('machineSignIn.consequence');
+        const preview = { actionId: 'machines.managed.acquire', actionArgs, summary: 'Create managed machine' };
+        expect(readApprovalPreviewSummary({ ...preview, accountSignIn: 'requester_confirms' }, request)).toContain(consequence);
+        expect(readApprovalPreviewSummary(preview, request) ?? '').not.toContain(consequence);
+    });
+
     it('names the actual Role and its catalog source for override and Reset approvals', () => {
         const roles = buildRoleCatalog({ items: [
             { roleId: 'builder', role: BUILT_IN_ROLES_V1.builder, shared: false, viewOnly: false, migratedFromV0_2: false },
@@ -601,26 +659,5 @@ describe('the shared Action approval presentation owner', () => {
             .toEqual({ title: 'Create document public link', summary: 'Make a link that lets anyone who has it read a document.', confirmLabel: null });
         expect(presentActionApproval({ actionId: 'artifact.public_link.create', authoredSummary: 'My own explanation' }).summary)
             .toBe('My own explanation');
-    });
-    it('names a managed Create by its kind and leaves unknown facts out of its line', () => {
-        const actionArgs = { selection: { kind: 'one-off', homeId: 'home', launch: {
-            provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Build box', choices: {} },
-        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } };
-        const summary = readApprovalPreviewSummary({ actionId: 'machines.managed.acquire', actionArgs,
-            summary: 'happier.machine.lima · Size unavailable · Price unavailable · Until I delete it' },
-            { actionId: 'machines.managed.acquire', actionArgs }) ?? '';
-        expect(summary).not.toContain('happier.machine.lima');
-        expect(summary).not.toContain('unavailable');
-        expect(summary).toContain('Lima');
-    });
-
-    it('says a managed Create signs the new machine into the requester\'s account only when its review records it', () => {
-        const actionArgs = { selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
-            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true };
-        const request = { actionId: 'machines.managed.acquire', actionArgs };
-        const consequence = t('machineSignIn.consequence');
-        const preview = { actionId: 'machines.managed.acquire', actionArgs, summary: 'Create managed machine' };
-        expect(readApprovalPreviewSummary({ ...preview, accountSignIn: 'requester_confirms' }, request)).toContain(consequence);
-        expect(readApprovalPreviewSummary(preview, request) ?? '').not.toContain(consequence);
     });
 });

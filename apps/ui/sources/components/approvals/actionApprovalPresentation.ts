@@ -1,6 +1,7 @@
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/specs/homeHub';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -159,8 +160,9 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
     const references = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs }).rows.flatMap(row => row.kind === 'value'
         ? [...(row.reference ? [row.reference] : []), ...(row.entries?.flatMap(entry => entry.reference ? [entry.reference] : []) ?? [])]
         : []);
-    // The catalog rows own the exact read of a Preset or Pool. The header only names the Action.
-    if (references.some(reference => reference.kind === 'machinePreset' || reference.kind === 'machinePool')) return undefined;
+    // The catalog row owns naming. The header only names the Action.
+    if (references.some(reference => reference.kind === 'machinePreset' || reference.kind === 'machinePool'
+        || reference.kind === 'teamCredentialResource')) return undefined;
     // Policy is set on the Team. Groups and profiles name the defaults inside that policy.
     if (input.actionId === TEAM_POLICY_SET_ACTION_ID_V1) return references.find(reference => reference.kind === 'team');
     // A workspace-sync request is titled by its Action; its controller machine and linked folders read in Details.
@@ -198,6 +200,12 @@ function readNewSessionDraftActionIdentity(actionId: string, actionArgs: unknown
     return draftId ? getNewSessionDraftActionIdentity(getActiveServerAccountScope(), draftId, actionId === 'session.draft.delete') : null;
 }
 
+function readAgentInstallApproval(actionArgs: unknown): Readonly<{ agentId: string; update: boolean }> | null {
+    if (!actionArgs || typeof actionArgs !== 'object') return null;
+    const { agentId, intent } = actionArgs as { agentId?: unknown; intent?: unknown };
+    return typeof agentId === 'string' && agentId.trim() ? { agentId: agentId.trim(), update: intent === 'update' } : null;
+}
+
 /** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
@@ -206,7 +214,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const parsed = ActionIdSchema.safeParse(input.actionId);
     if (!parsed.success) {
         const title = input.authoredTitle?.trim() || input.actionId.trim() || null;
-        return { title, summary: input.authoredSummary?.trim() || null, confirmLabel: input.kind === 'confirmation' ? title : null };
+        return { title, summary: input.authoredSummary?.trim() || readCarriedApprovalSummary(input.preview), confirmLabel: input.kind === 'confirmation' ? title : null };
     }
     const spec = getActionSpec(parsed.data);
     // A pressed contribution is named by its own declaration (title, verb), never the generic host Action.
@@ -257,6 +265,15 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             confirmLabel,
         };
     }
+    // Removing a provider says one verb everywhere: its menu row ("Remove provider"), this title and its button.
+    if (spec.id === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) {
+        return {
+            title: t('actionPresentation.title', { actionId: spec.id, source: t('settingsProviders.detail.deleteTitle'), subject }),
+            summary: t('settingsProviders.detail.deleteDescription'),
+            confirmLabel,
+            destructive: true,
+        };
+    }
     // Removing someone from a Group asks about that person and says what they lose; Details name the Group.
     if (spec.id === 'teams.groups.members.remove') {
         return {
@@ -268,19 +285,22 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             destructive: true,
         };
     }
-    // Removing a provider says one verb everywhere: its menu row ("Remove provider"), this title and its button.
-    if (spec.id === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) {
-        return {
-            title: t('actionPresentation.title', { actionId: spec.id, source: t('settingsProviders.detail.deleteTitle'), subject }),
-            summary: t('settingsProviders.detail.deleteDescription'),
-            confirmLabel,
-            destructive: true,
-        };
-    }
     if (spec.id === 'scm.diffSummary.result.clear' && spec.inputSchema.safeParse(input.actionArgs).success) {
         return {
             title: t('walkthroughSettings.clearTitle'),
             summary: t('walkthroughSettings.clearDescription', { machine: input.subject?.trim() || t('machine.thisMachineInSentence') }),
+            confirmLabel,
+            ...(spec.irreversible ? { destructive: true } : {}),
+        };
+    }
+    // An Agent install names the Agent and its verb (round 18 d); the protocol summary can only say "this agent".
+    const agentInstall = spec.id === 'machines.agents.install' ? readAgentInstallApproval(input.actionArgs) : null;
+    if (agentInstall) {
+        const agent = resolveAgentCatalogTitle(agentInstall.agentId);
+        return {
+            title: t('actionPresentation.title', { actionId: spec.id, subject,
+                source: t(agentInstall.update ? 'agentInstallJob.approvalTitleUpdate' : 'agentInstallJob.approvalTitleInstall', { agent }) }),
+            summary: t(agentInstall.update ? 'agentInstallJob.approvalSummaryUpdate' : 'agentInstallJob.approvalSummaryInstall', { agent }),
             confirmLabel,
             ...(spec.irreversible ? { destructive: true } : {}),
         };

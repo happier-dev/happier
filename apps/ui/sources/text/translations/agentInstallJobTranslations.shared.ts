@@ -37,6 +37,10 @@ export const en = {
     openGuide: 'Open installation guide',
     chooseAgent: 'Choose another agent',
     reconnect: 'Reconnect',
+    approvalTitleInstall: ({ agent }: { agent: string }) => `Install ${agent}`,
+    approvalTitleUpdate: ({ agent }: { agent: string }) => `Update ${agent}`,
+    approvalSummaryInstall: ({ agent }: { agent: string }) => `Installs ${agent} on this machine, running its vendor’s installer when needed.`,
+    approvalSummaryUpdate: ({ agent }: { agent: string }) => `Updates ${agent} on this machine, running its vendor’s installer when needed.`,
 };
 
 
