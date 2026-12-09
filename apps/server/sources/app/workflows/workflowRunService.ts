@@ -1567,15 +1567,17 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
     const afterDate = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
-    type RawDeliveryCandidate = Readonly<{ row: WorkflowRunFullRow; invocationAttentionRequired: boolean; frontierContinuationAvailable: boolean }>;
-    const rawPage = await inReadSnapshot(async (tx) => {
+    type DeliverySnapshot = { run: WorkflowRunSummaryV1; acceptedEnvelope: string; checkpointEnvelope: string | null; resultEnvelope: string | null; invocations: never[]; hasOriginInputCandidates: boolean };
+    const cursorFor = (snapshot: DeliverySnapshot) => encodeKeysetCursorV1({ queryKey, parts: [snapshot.run.createdAt, snapshot.run.id] });
+    return await inReadSnapshot(async (tx) => {
         const session = await tx.session.findFirst({ where: { id: params.originSessionId, accountId: params.accountId }, select: { id: true } });
         if (!session) throw new WorkflowRunServiceError("run_not_found");
         const mode = await readAccountModeTx(tx, params.accountId);
         const wanted = params.limit ?? Number.POSITIVE_INFINITY;
         let pageAfterDate = afterDate;
         let pageAfterId = afterId;
-        const collected: RawDeliveryCandidate[] = [];
+        let collected: DeliverySnapshot[] = [];
+        let collectedBytes = 2;
         for (;;) {
             const batchSize = Math.min(wanted - collected.length, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
             const rows = await tx.automationRun.findMany({
@@ -1596,32 +1598,33 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
             const attentionIds = await readWorkflowRunInvocationAttentionInTx(tx, candidates.map(row => row.id));
             const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, candidates);
             const batchHasMore = rows.length > batchSize;
-            collected.push(...candidates.map(row => ({ row, invocationAttentionRequired: attentionIds.has(row.id), frontierContinuationAvailable: continuation.has(row.id) })));
-            if (collected.length >= wanted || !batchHasMore) return { mode, candidates: collected, hasMore: batchHasMore };
-            const last = candidates.at(-1);
-            if (!last) return { mode, candidates: collected, hasMore: false };
+            const snapshots: DeliverySnapshot[] = candidates.map(row => {
+                const checkpointEnvelope = decodeStoredText(row.workflowCheckpointEnvelope, row.workflowCheckpointEnvelopeBytes);
+                const resultEnvelope = decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes);
+                assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowAcceptedSnapshotEnvelope!, mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: row.id } });
+                if (checkpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: row.id } });
+                if (resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: row.id } });
+                // Candidate progress uses the existing byte-paged invocation owner, so even
+                // a Run with many valid parallel inputs never exceeds a grouped snapshot page.
+                return { run: projectRun({ ...row, invocationAttentionRequired: attentionIds.has(row.id), frontierContinuationAvailable: continuation.has(row.id) }, params.accountId), acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope!, checkpointEnvelope, resultEnvelope, invocations: [], hasOriginInputCandidates: row.workflowInvocations.length > 0 };
+            });
+            const bounded = appendBoundedPage({
+                existing: collected, existingBytes: collectedBytes, candidates: snapshots,
+                byteLimit: params.pageByteLimit, serializeMembers: snapshot => [JSON.stringify(snapshot)],
+                emptyPage: nextCursor => ({ runs: [], nextCursor: nextCursor ?? null }), nextCursorFor: cursorFor,
+                hasMoreAfter: index => index < snapshots.length - 1 || batchHasMore,
+            });
+            collected = bounded.rows;
+            collectedBytes = bounded.bytes;
+            if (bounded.shortened || collected.length >= wanted || !batchHasMore) {
+                const last = collected.at(-1);
+                return { runs: collected, nextCursor: (bounded.shortened || batchHasMore) && last ? cursorFor(last) : null };
+            }
+            const last = candidates[candidates.length - 1]!;
             pageAfterDate = last.createdAt.toISOString();
             pageAfterId = last.id;
         }
     }, { transactionClass: "workflow-pull-run-origin-delivery" });
-    type DeliverySnapshot = { run: WorkflowRunSummaryV1; acceptedEnvelope: string; checkpointEnvelope: string | null; resultEnvelope: string | null; invocations: never[]; hasOriginInputCandidates: boolean };
-    const snapshots: DeliverySnapshot[] = rawPage.candidates.map(({ row, invocationAttentionRequired, frontierContinuationAvailable }) => {
-        const checkpointEnvelope = decodeStoredText(row.workflowCheckpointEnvelope, row.workflowCheckpointEnvelopeBytes);
-        const resultEnvelope = decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes);
-        assertWorkflowStoredEnvelopeOuterForMode({ raw: row.workflowAcceptedSnapshotEnvelope!, mode: rawPage.mode, binding: { v: 1, purpose: "accepted_snapshot", accountId: params.accountId, runId: row.id } });
-        if (checkpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: checkpointEnvelope, mode: rawPage.mode, binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: row.id } });
-        if (resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: resultEnvelope, mode: rawPage.mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: row.id } });
-        // Candidate progress uses the existing byte-paged invocation owner, so even
-        // a Run with many valid parallel inputs never exceeds a grouped snapshot page.
-        return { run: projectRun({ ...row, invocationAttentionRequired, frontierContinuationAvailable }, params.accountId), acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope!, checkpointEnvelope, resultEnvelope, invocations: [], hasOriginInputCandidates: row.workflowInvocations.length > 0 };
-    });
-    const cursorFor = (snapshot: DeliverySnapshot) => encodeKeysetCursorV1({ queryKey, parts: [snapshot.run.createdAt, snapshot.run.id] });
-    const bounded = appendBoundedPage({ existing: [], existingBytes: 2, candidates: snapshots,
-        byteLimit: params.pageByteLimit, serializeMembers: (snapshot) => [JSON.stringify(snapshot)],
-        emptyPage: (nextCursor) => ({ runs: [], nextCursor: nextCursor ?? null }), nextCursorFor: cursorFor,
-        hasMoreAfter: (index) => index < snapshots.length - 1 || rawPage.hasMore });
-    const last = bounded.rows.at(-1);
-    return { runs: bounded.rows, nextCursor: (bounded.shortened || rawPage.hasMore) && last ? cursorFor(last) : null };
 }
 
 /** Acknowledgement suppresses only the owner's already-composed snapshot and never changes Run custody. */

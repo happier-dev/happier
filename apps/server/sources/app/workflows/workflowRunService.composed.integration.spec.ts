@@ -1126,6 +1126,44 @@ describe("workflowRunService (integration)", () => {
         await expect(workflowRunService.pullWorkflowRunOriginDelivery({ ...request, originSessionId: randomUUID() })).rejects.toMatchObject({ code: "run_not_found" });
     });
 
+    it("stops querying origin Runs when the response fills and resumes at the next undisclosed Run", async () => {
+        const seeded = await seed();
+        const originSessionId = seeded.sessionId;
+        const snapshot = await acceptedSnapshotFixture({ ...seeded, originSessionId, deliver: true });
+        const ids = Array.from({ length: 130 }, () => randomUUID());
+        const now = Date.now();
+        await db.automationRun.createMany({ data: ids.map((id, index) => {
+            const at = new Date(now - index);
+            return {
+                id, accountId: seeded.accountId, originSessionId, originKind: "direct", causeKind: null, state: "queued",
+                workflowCustodyState: "pending", originDeliveryAckRevision: 0, revision: 1,
+                scheduledAt: at, dueAt: at, createdAt: at,
+                workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                    mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId: seeded.accountId, runId: id },
+                    acceptedSnapshot: snapshot,
+                })),
+            };
+        }) });
+        await db.automationRunAssignment.createMany({ data: ids.map(runId => ({ runId, machineId: seeded.machineId, priority: 0 })) });
+        const request = { accountId: seeded.accountId, originSessionId, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES };
+        const sample = await workflowRunService.pullWorkflowRunOriginDelivery({ ...request, limit: 1 });
+        const pageByteLimit = measureExternalActionResultResponseEnvelopeUtf8BytesV1(sample);
+        const findMany: string[] = [];
+        const stopObserving = observeSqliteRequests({
+            before: ({ model, action }) => {
+                if (model === "AutomationRun" && action === "findMany") findMany.push(action);
+            },
+        });
+        const first = await workflowRunService.pullWorkflowRunOriginDelivery({ ...request, pageByteLimit })
+            .finally(stopObserving);
+        expect(first.runs.map(({ run }) => run.id)).toEqual(ids.slice(0, 1));
+        expect(first.nextCursor).toBeTypeOf("string");
+        expect(findMany).toHaveLength(1);
+        const next = await workflowRunService.pullWorkflowRunOriginDelivery({ ...request, cursor: first.nextCursor! });
+        expect(next.runs.map(({ run }) => run.id)).toEqual(ids.slice(1));
+        expect(next.nextCursor).toBeNull();
+    });
+
     it.each([false, true])("delivers the first attention hold from revision zero and re-entry after ack (origin offline: %s)", async (offline) => {
         const seeded = await seedPendingAdmission();
         // Exercise the zero ack boundary independently of unrelated allocation revisions.
