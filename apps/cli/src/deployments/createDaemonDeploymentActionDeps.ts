@@ -2961,7 +2961,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         preparedCandidate !== undefined || Boolean(reviewedReentry), retainedSource);
                 }
                 const nativeCandidate = DeploymentOwnServerContentV1Schema.parse(candidate.content);
-                const reviewedRecovery = (basis: OwnServerDeploymentReview['inputBasis']) =>
+                const reviewedRecovery = (basis: OwnServerDeploymentReview['inputBasis']): Readonly<{ hostReviewedChildren?: HostReviewedChildrenPlanV1 }> =>
                     isDeploymentRolloutActionIdV1(request.actionId) && request.actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1
                     && basis.ownServer?.migration && basis.ownServer.migrationFailurePolicy === 'restoreBackupAndRollbackCode'
                         ? { hostReviewedChildren: { children: [{ action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,

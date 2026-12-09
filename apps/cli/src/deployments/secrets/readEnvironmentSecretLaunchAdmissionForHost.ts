@@ -26,6 +26,7 @@ import { createExternalActionMachineRpcExecution, projectExternalActionRequester
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { OwnServerSecretLaunchAdmission, OwnServerSecretLaunchAdmissionRequest } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
 import { assertMachineConnectorSecretInvocationCurrent, type InstalledSecretContext } from './secretInvocationCurrentness';
@@ -145,7 +146,8 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
         }
         const requester = context.externalActionExecutionAuthorization;
         const projection = requester?.requesterHttpProjection;
-        const child = readHostAdmittedReviewedChildHttpProofV1(context)
+        const reviewedChildContext: Pick<ActionExecutorContext, 'signal' | 'externalActionExecutionAuthorization'> = context;
+        const child = readHostAdmittedReviewedChildHttpProofV1(reviewedChildContext)
             ?? readRequesterAccountActionContext(requester)?.deploymentChildExecution?.externalActionExecution.reviewedChild;
         const recoveryEffect = requester && child && readDeploymentRolloutRecoveryChildV1(requester.binding, child)
             ? child.actionId : undefined;

@@ -381,7 +381,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                         } else if (authorization) {
                             const projected = authorization.requesterAccountProjection?.readArtifact
                                 ? await authorization.requesterAccountProjection.readArtifact(
-                                    { serverId: binding.serverIdentityId, artifactId: content.contentArtifactId },
+                                    { kind: 'doc', serverId: binding.serverIdentityId, artifactId: content.contentArtifactId },
                                     { authorization, signal: input.seed.signal },
                                 ) : null;
                             if (projected?.document) {
