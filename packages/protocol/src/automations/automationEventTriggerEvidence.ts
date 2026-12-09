@@ -10,10 +10,10 @@ import {
   AutomationOccurrenceEvidenceV1Schema,
   type AutomationConversationOccurrenceEvidenceV1,
   type AutomationOccurrenceEvidenceEqualityTagV1,
+  type AutomationOccurrenceKeyV1,
   type AutomationOccurrenceEvidenceV1,
-  type AutomationPluginEventOccurrenceEvidenceV1,
+  type AutomationTriggerOccurrenceEvidenceV1,
 } from './automationOccurrenceV1.js';
-import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import {
   AutomationRunTriggerEvidenceV1Schema,
   type AutomationRunTriggerEvidenceV1,
@@ -89,43 +89,41 @@ export function isAutomationTriggerEvidenceCiphertextV1(
 
 /**
  * Produces the opaque E2EE rejoin tag with the dedicated Account-content
- * derivation. The server compares the tag but cannot calculate it.
+ * derivation. The original Account key backs repeat detection across changes
+ * to the ciphertext root. The server compares the tag but cannot calculate it.
  */
 export function deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1(params:
-  | Readonly<{
+  Readonly<{
     material: AccountScopedCryptoMaterial;
     accountId: string;
     automationId: string;
+    occurrenceKey?: AutomationOccurrenceKeyV1;
+  }> & (Readonly<{
     triggerId: string;
-    evidence: AutomationPluginEventOccurrenceEvidenceV1;
-  }>
-  | Readonly<{
-    material: AccountScopedCryptoMaterial;
-    accountId: string;
-    automationId: string;
+    evidence: AutomationTriggerOccurrenceEvidenceV1;
+  }> | Readonly<{
     evidence: AutomationConversationOccurrenceEvidenceV1;
-  }>
+  }>)
 ): AutomationOccurrenceEvidenceEqualityTagV1 {
   const purposeSeparatedAccountKey = deriveAutomationTriggerEvidenceEqualityKeyV1({
     material: params.material,
   });
   if ('triggerId' in params) {
-    const triggerId = AutomationTriggerIdSchema.parse(params.triggerId);
-    const occurrenceKey = deriveAutomationOccurrenceKeyV1({
-      triggerId,
+    const occurrenceKey = params.occurrenceKey ?? deriveAutomationOccurrenceKeyV1({
+      triggerId: params.triggerId,
       evidence: params.evidence,
     });
     return deriveAutomationOccurrenceEvidenceEqualityTagV1({
       purposeSeparatedAccountKey,
       accountId: params.accountId,
       automationId: params.automationId,
-      triggerId,
+      triggerId: params.triggerId,
       occurrenceKey,
       evidence: params.evidence,
     });
   }
 
-  const occurrenceKey = deriveAutomationOccurrenceKeyV1(params.evidence);
+  const occurrenceKey = params.occurrenceKey ?? deriveAutomationOccurrenceKeyV1(params.evidence);
   return deriveAutomationOccurrenceEvidenceEqualityTagV1({
     purposeSeparatedAccountKey,
     accountId: params.accountId,

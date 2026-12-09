@@ -5,10 +5,11 @@ import {
     type AccountEncryptionMigrateAutomationsInventoryResponse,
 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
-import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Schema, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationOccurrenceEvidenceV1ReadSchema, AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, deriveAutomationTriggerEvidenceEqualityKeyV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigrationV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { parseAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -268,13 +269,12 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
         if (row.triggerEvidenceEnvelope !== null && targetMaterial) {
             if (!row.automationId || !row.occurrenceKey) throw new Error('automation_occurrence_binding_unavailable');
             const evidence = AutomationOccurrenceEvidenceV1ReadSchema.parse(open(row.triggerEvidenceEnvelope, 'automation_trigger_evidence'));
-            const binding = { accountId: params.accountId, automationId: row.automationId,
-                occurrenceKey: AutomationOccurrenceKeyV1Schema.parse(row.occurrenceKey),
-                purposeSeparatedAccountKey: deriveAutomationTriggerEvidenceEqualityKeyV1({ material: targetMaterial.material }) };
-            if (evidence.kind === 'conversation') occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceEvidenceEqualityTagV1({ ...binding, evidence });
+            const binding = { material: targetMaterial.material, accountId: params.accountId, automationId: row.automationId,
+                occurrenceKey: AutomationOccurrenceKeyV1Schema.parse(row.occurrenceKey) };
+            if (evidence.kind === 'conversation') occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, evidence });
             else {
                 if (!row.triggerId) throw new Error('automation_occurrence_binding_unavailable');
-                occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceEvidenceEqualityTagV1({ ...binding, triggerId: row.triggerId, evidence });
+                occurrenceEvidenceEqualityTag = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, triggerId: row.triggerId, evidence });
             }
         }
         runs.push({ runId: row.runId, expectedRunRevision: row.expectedRunRevision,

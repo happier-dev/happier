@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  openAccountScopedBlobCiphertext,
   readAccountScopedCiphertextKindByte,
   sealAccountScopedBlobCiphertext,
   type AccountScopedCryptoMaterial,
@@ -10,6 +11,7 @@ import {
   isAutomationTriggerEvidenceCiphertextV1,
   sealAutomationOccurrenceTriggerEvidenceEnvelopeV1,
 } from './automationEventTriggerEvidence.js';
+import { AutomationPluginEventOccurrenceEvidenceV1Schema } from './automationOccurrenceV1.js';
 
 const material: AccountScopedCryptoMaterial = {
   type: 'dataKey',
@@ -26,6 +28,26 @@ const evidence = {
 } as const;
 
 describe('Automation Event trigger evidence', () => {
+  it('matches a retry of the same evidence after sealing it under a new V2 root', () => {
+    const binding = { accountId: 'account-1', automationId: 'automation-1', triggerId: 'trigger-1' };
+    const before = deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({ ...binding, material, evidence });
+    const currentMaterial = { ...material, contentRoot: new Uint8Array(32).fill(17) };
+    const ciphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'current', kind: 'automation_trigger_evidence', material: currentMaterial, payload: evidence,
+      randomBytes: length => new Uint8Array(length).fill(23),
+    });
+    const reopened = openAccountScopedBlobCiphertext({
+      kind: 'automation_trigger_evidence', material: { type: 'contentRoot', contentRoot: currentMaterial.contentRoot }, ciphertext,
+    });
+    const retainedEvidence = AutomationPluginEventOccurrenceEvidenceV1Schema.parse(reopened?.value);
+    expect(deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
+      ...binding, material: currentMaterial, evidence: retainedEvidence,
+    })).toBe(before);
+    expect(deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
+      ...binding, material: currentMaterial, evidence: { ...retainedEvidence, payload: { action: 'closed' } },
+    })).not.toBe(before);
+  });
+
   it('uses the dedicated byte-19 Account cipher domain and a purpose-separated equality tag', () => {
     const triggerEvidence = sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
       material,
