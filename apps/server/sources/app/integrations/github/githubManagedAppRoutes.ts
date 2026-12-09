@@ -27,7 +27,7 @@ import {
 } from "./githubManagedAppLifecycle";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
-import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
 import { oauthExternalRateLimitConnectParamsPerUser } from "@/app/api/routes/connect/oauthExternal/oauthExternalRateLimits";
 
 /**
@@ -52,7 +52,8 @@ export function registerGitHubAppCloneSourcesRoute(app: Fastify): void {
         preHandler: [app.authenticate],
         schema: { body: ManagedGitHubAppCloneSourcesInputV1Schema, response: {
             200: ManagedGitHubAppCloneSourcesOutputV1Schema,
-            403: ManagedGitHubAppCloneSourcesErrorV1Schema, 503: ManagedGitHubAppCloneSourcesErrorV1Schema,
+            403: z.union([ManagedGitHubAppCloneSourcesErrorV1Schema, PresentUserRequiredResponseSchema]),
+            503: ManagedGitHubAppCloneSourcesErrorV1Schema,
         } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');

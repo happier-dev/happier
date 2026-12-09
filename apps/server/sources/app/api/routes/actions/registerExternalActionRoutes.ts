@@ -8,6 +8,7 @@ import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { admitHeadlessAction } from './headlessActionAdmission';
+import { executeAdmittedHomeDomainAction } from './executeAdmittedHomeDomainAction';
 import { resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -60,6 +61,7 @@ import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1 
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isHomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1383,9 +1385,11 @@ export function registerExternalActionRoutes(
             }
             if (rawEnvelope?.success && envelope.v === 1 && !envelope.target) {
                 const publicAction = PublicActionIdSchema.safeParse(actionId.data);
+                const spec = publicAction.success ? getActionSpec(publicAction.data) : undefined;
                 const read = publicAction.success ? resolveHomeAccountRead(publicAction.data) : undefined;
-                if (publicAction.success && read?.externalHttp) {
-                    const spec = getActionSpec(publicAction.data);
+                const nativeHomeRead = spec && !read && spec.surfaces.api === true && spec.safety === 'safe'
+                    && spec.sideEffectClass === 'read' && spec.serverTransport && isHomeDomainActionIdV1(spec.id);
+                if (publicAction.success && spec && (read?.externalHttp || nativeHomeRead)) {
                     const input = spec.inputSchema.safeParse(envelope.input);
                     if (!input.success) return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
                     if (resolveActionExecutionPlacementForInput(spec, input.data, undefined, 'api') === 'account') {
@@ -1394,14 +1398,19 @@ export function registerExternalActionRoutes(
                         }
                         const admission = await admitHeadlessAction({ actionId: publicAction.data,
                             actionInput: input.data, principal, surface: 'api' });
-                        const execution = admission.ok
-                            ? await read.execute(input.data, request, { ...admission.context, signal: lifetime.signal }, app)
-                            : { ok: false, errorCode: admission.errorCode, error: admission.errorCode };
-                        const response = projectExternalActionResponseEnvelopeV1({
-                            v: 1, actionId: publicAction.data, requestId: envelope.requestId, execution,
-                        });
-                        if (!response) throw new Error('Protocol rejected external Home Action response');
-                        return sendExternalActionResponse(reply, prepareExternalActionResponseEnvelopeV1(response));
+                        const execution = !admission.ok
+                            ? { ok: false as const, errorCode: admission.errorCode, error: admission.errorCode }
+                            : read
+                                ? await read.execute(input.data, request, { ...admission.context, signal: lifetime.signal }, app)
+                                : await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data);
+                        if (execution) {
+                            const response = projectExternalActionResponseEnvelopeV1({
+                                v: 1, actionId: publicAction.data, requestId: envelope.requestId,
+                                execution,
+                            });
+                            if (!response) throw new Error('Protocol rejected external Home Action response');
+                            return sendExternalActionResponse(reply, prepareExternalActionResponseEnvelopeV1(response));
+                        }
                     }
                 }
             }

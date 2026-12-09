@@ -20,11 +20,6 @@ import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpec
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import {
-    bindHomeDomainActionHttpRequestV1,
-    isHomeDomainActionIdV1,
-    readHomeDomainActionErrorV1,
-} from "@happier-dev/protocol/actions/homeDomainActionFamily";
-import {
     isExternalActionRequestVersionAllowedForAccountModeV1,
     type ExternalActionRequestEnvelope,
     type ExternalActionTargetV1,
@@ -49,7 +44,7 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protoco
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { runWithAdmittedInternalMcpDispatch } from "@/app/api/utils/enableAuthentication";
+import { executeAdmittedHomeDomainAction } from "@/app/api/routes/actions/executeAdmittedHomeDomainAction";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
@@ -356,77 +351,6 @@ function tryParseJson(raw: string): unknown {
     }
 }
 
-async function tryExecuteHomeDomainAction(
-    app: Fastify,
-    request: FastifyRequest,
-    actionId: ActionId,
-    args: Readonly<Record<string, unknown>>,
-): Promise<ReturnType<typeof formatMcpToolSuccess> | ReturnType<typeof formatMcpToolError> | null> {
-    if (!isHomeDomainActionIdV1(actionId)) {
-        return null;
-    }
-    const spec = getActionSpec(actionId);
-    if (!spec.serverTransport) {
-        return null;
-    }
-    let bound: ReturnType<typeof bindHomeDomainActionHttpRequestV1>;
-    try {
-        bound = bindHomeDomainActionHttpRequestV1(actionId, args);
-    } catch (error) {
-        return formatMcpToolError("invalid_parameters", {
-            message: error instanceof Error ? error.message : "Invalid action input",
-        });
-    }
-    const injected = await runWithAdmittedInternalMcpDispatch(
-        {
-            sourceRequest: request,
-            targetMethod: bound.method,
-            targetUrl: bound.path,
-        },
-        (internalHeaders) => app.inject({
-            method: bound.method as "GET" | "POST" | "PUT" | "DELETE" | "PATCH",
-            url: bound.path,
-            headers: {
-                ...internalHeaders,
-                ...(bound.body !== undefined ? { "content-type": "application/json" } : {}),
-            },
-            ...(bound.body !== undefined ? { payload: bound.body } : {}),
-        }),
-    );
-    const parsedBody = injected.body.length > 0 ? tryParseJson(injected.body) : null;
-    if (injected.statusCode >= 200 && injected.statusCode < 300) {
-        return formatMcpToolSuccess(parsedBody);
-    }
-    if (
-        injected.statusCode === 404
-        && parsedBody !== null
-        && typeof parsedBody === "object"
-        && "message" in parsedBody
-        && typeof (parsedBody as { message?: unknown }).message === "string"
-        && (parsedBody as { message: string }).message.startsWith("Route ")
-    ) {
-        // Route not mounted on this Fastify instance; let daemon dispatcher handle if available.
-        return null;
-    }
-    const domainError = readHomeDomainActionErrorV1(parsedBody);
-    if (domainError) {
-        return formatMcpToolError(domainError.code, {
-            details: domainError.details,
-        });
-    }
-    if (
-        parsedBody !== null
-        && typeof parsedBody === "object"
-        && "error" in parsedBody
-        && typeof (parsedBody as { error?: unknown }).error === "string"
-    ) {
-        return formatMcpToolError((parsedBody as { error: string }).error, {
-            httpStatus: injected.statusCode,
-        });
-    }
-    return formatMcpToolError("action_failed", { httpStatus: injected.statusCode });
-}
-
 async function executeRemoteMcpToolCall(params: Readonly<{
     app: Fastify;
     request: FastifyRequest;
@@ -538,15 +462,17 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     // Carry the exact admitted input into execution rather than raw args.
     const admittedInput = parsedInput.data;
     if (placement === "account" && !homeAccountRead) {
-        const homeDomainResult = await tryExecuteHomeDomainAction(
+        const result = await executeAdmittedHomeDomainAction(
             app,
             request,
             actionId,
-            (admittedInput && typeof admittedInput === "object" && !Array.isArray(admittedInput)
-                ? admittedInput
-                : args) as Readonly<Record<string, unknown>>,
+            admittedInput && typeof admittedInput === "object" && !Array.isArray(admittedInput) ? admittedInput : args,
         );
-        if (homeDomainResult !== null) return homeDomainResult;
+        if (result) {
+            if (result.ok) return formatMcpToolSuccess(result.result);
+            const { ok: _ok, error: _error, errorCode, ...details } = result;
+            return formatMcpToolError(errorCode, details);
+        }
     }
     if (
         homeAccountRead?.content !== "catalog"

@@ -1,5 +1,7 @@
+import { z } from "zod/mini";
 import { HomeBillingPeopleListInputV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingQueueListInputV1Schema, HomeBillingQueueListResultV1Schema, HomeBillingPersonGetInputV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingPlanSetInputV1Schema, HomeBillingPlanSetResultV1Schema, HomeBillingPlanCancelInputV1Schema, HomeBillingPlanCancelResultV1Schema, HomeBillingCreditsAdjustInputV1Schema, HomeBillingCreditsAdjustResultV1Schema, HomeBillingResyncInputV1Schema, HomeBillingResyncResultV1Schema, HomeBillingResetGrantInputV1Schema, HomeBillingResetGrantResultV1Schema, HomeBillingBulkInputV1Schema, HomeBillingBulkApplyInputV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingBulkApplyResultV1Schema, HomeGovernanceErrorV1Schema, homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
 
+import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, authorizeHomeBillingPersonInTx, grantHomeBillingResetInTx, hasHomeBillingPolarPayerInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx, setHomeBillingPlanGrantInTx } from '@/app/home/governance/homeGovernanceService';
@@ -24,6 +26,8 @@ function polarMutationError(error: PolarRequestError) {
     return { statusCode: 503 as const, body: { error: 'home_billing_provider_unavailable' as const } };
 }
 
+const billingReadForbiddenResponse = z.union([HomeGovernanceErrorV1Schema, PresentUserRequiredResponseSchema]);
+
 /** Billing administration enters through the canonical Home Action transport. */
 export function registerHomeBillingRoutes(app: Fastify): void {
     app.post(homeDomainActionPathForMethod('home.billing.queue.list', 'POST'), {
@@ -33,7 +37,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             response: {
                 200: HomeBillingQueueListResultV1Schema,
                 400: HomeGovernanceErrorV1Schema,
-                403: HomeGovernanceErrorV1Schema,
+                403: billingReadForbiddenResponse,
                 404: HomeGovernanceErrorV1Schema,
                 409: HomeGovernanceErrorV1Schema,
                 503: HomeGovernanceErrorV1Schema,
@@ -122,7 +126,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             response: {
                 200: HomeBillingPersonGetResultV1Schema,
                 400: HomeGovernanceErrorV1Schema,
-                403: HomeGovernanceErrorV1Schema,
+                403: billingReadForbiddenResponse,
                 404: HomeGovernanceErrorV1Schema,
                 409: HomeGovernanceErrorV1Schema,
                 503: HomeGovernanceErrorV1Schema,
@@ -363,7 +367,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             response: {
                 200: HomeBillingPeopleListResultV1Schema,
                 400: HomeGovernanceErrorV1Schema,
-                403: HomeGovernanceErrorV1Schema,
+                403: billingReadForbiddenResponse,
                 404: HomeGovernanceErrorV1Schema,
                 409: HomeGovernanceErrorV1Schema,
                 503: HomeGovernanceErrorV1Schema,
