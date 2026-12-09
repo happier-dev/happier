@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { defineUiSurface, MarkdownEditor, Tabs } from '@happier-dev/plugin-ui';
+import { defineUiSurface, Form, Tabs } from '@happier-dev/plugin-ui';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -50,9 +50,9 @@ export async function mountGithubReviewPublication({ mountId, scope }: Readonly<
                 const screen = await renderScreen(surface(context));
                 return {
                     async snapshot() {
-                        const editor = screen.findByType(MarkdownEditor);
+                        const editor = screen.findByType(Form.TextField);
                         return { revision: 0, nodes: [{
-                            handle: 'summary', role: 'textbox', name: editor.props.accessibilityLabel, value: editor.props.value,
+                            handle: 'summary', role: 'textbox', name: editor.props.label, value: editor.props.value,
                         }] };
                     },
                     async update(nextContext) { await screen.update(surface(nextContext)); },

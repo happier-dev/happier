@@ -2554,7 +2554,8 @@ describe('current UI context Voice tool port', () => {
             includeOutputSchema: false, isActionEnabled: () => false, additionalDefinitions: definitions });
         expect(summaries.find(row => row.id === definitions[0]!.id)?.automation?.workflowStep).toBe(true);
         expect(summaries.find(row => row.id === definitions[1]!.id)?.automation?.workflowStep).toBe(false);
-        expect(summaries.find(row => row.id === definitions[2]!.id)?.automation?.workflowStep).toBe(false);
+        // Account-placed Actions are Workflow steps since 3bcbdf260688.
+        expect(summaries.find(row => row.id === definitions[2]!.id)?.automation?.workflowStep).toBe(true);
     });
 
     it('derives exact Voice Action definitions from the latest current AppShell projection', async () => {
