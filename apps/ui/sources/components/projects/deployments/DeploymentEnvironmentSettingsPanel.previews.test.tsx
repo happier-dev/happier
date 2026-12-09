@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -38,7 +38,7 @@ it('hides the Previews settings section for platform targets that do not support
         enabled: false,
         forkPreviews: 'off' as const,
         repository: { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/app' },
-        runtimeTargetLinkId: base.environment.runtimeTargetLinkId,
+        runtimeTargetLinkId: base.environment.runtimeTargetLinkId ?? 'link-own-server-1',
         domain: null,
         bindingBlueprints: [],
         data: [],
@@ -54,11 +54,18 @@ it('hides the Previews settings section for platform targets that do not support
     machines: [],
     members: [],
   });
-  const platformDetail = {
+  const platformDetail: DeploymentEnvironmentReadDetailV1 = {
     ...ownServerDetail,
     environment: { ...ownServerDetail.environment, runtimeTargetLinkId: platformLink.id },
     targetLinks: [{ targetLink: platformLink, content: null }],
     runtimeTargetLink: platformLink,
+    memberVersions: {},
+    secretRevisions: [],
+    builtInUrls: [],
+  };
+  const ownServerReadDetail: DeploymentEnvironmentReadDetailV1 = {
+    ...ownServerDetail,
+    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(ownServerDetail) ?? null,
     memberVersions: {},
     secretRevisions: [],
     builtInUrls: [],
@@ -94,13 +101,7 @@ it('hides the Previews settings section for platform targets that do not support
     const ownServerScreen = await renderScreen(
       <ListPresentationProvider value="page">
         <DeploymentEnvironmentSettingsPanel
-          detail={{
-            ...ownServerDetail,
-            runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(ownServerDetail),
-            memberVersions: {},
-            secretRevisions: [],
-            builtInUrls: [],
-          }}
+          detail={ownServerReadDetail}
           controller={controller}
           definitionDocument={{ document: '', change() {} }}
           lifetime={null}
