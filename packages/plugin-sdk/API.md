@@ -4072,6 +4072,7 @@
 | `./sessions/external` | `getAgentExternalSessionsInvocationFailure` | value | daemon |
 | `./sessions/external` | `isAgentExternalSessionsFailureCode` | value | daemon |
 | `./sessions/external` | `isAgentExternalSessionsResultWithinByteBudget` | value | daemon |
+| `./sessions/external` | `isExternalSessionSystemRole` | value | daemon |
 | `./sessions/external` | `pageExternalSessionCandidatesByActivity` | value | daemon |
 | `./sessions/external` | `parseExternalSessionActivityPosition` | value | daemon |
 | `./sessions/external` | `projectExternalSessionCandidateTitle` | value | daemon |

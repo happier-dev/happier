@@ -21,3 +21,8 @@ export const deriveExternalSessionActivity: (
 ) => 'running' | 'active_recently' | 'idle' | 'unknown' = deriveAgentsExternalSessionActivity;
 
 export { projectExternalSessionCandidateTitle } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+
+/** System context can advance native history without becoming a conversation row. */
+export function isExternalSessionSystemRole(role: unknown): role is 'system' {
+    return role === 'system';
+}

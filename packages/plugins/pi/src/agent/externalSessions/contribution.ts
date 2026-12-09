@@ -37,6 +37,7 @@ import {
   projectExternalSessionCandidateTitle,
   readSessionInputPromptUserTextV1,
   isAgentExternalSessionsResultWithinByteBudget,
+  isExternalSessionSystemRole,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   canonicalizePath,
@@ -1346,6 +1347,13 @@ function projectPiMessageRows(
   message: Record<string, unknown>,
   buildRowId: (suffix: string | null) => string,
 ): readonly PiTranscriptRow[] | null {
+  if (isExternalSessionSystemRole(message.role)) {
+    const { content } = message;
+    const validContent = typeof content === 'string' || (Array.isArray(content)
+      && content.every(block => isRecord(block) && block.type === 'text' && typeof block.text === 'string'));
+    return validContent ? [] : null;
+  }
+
   if (message.role === 'user') {
     const text = readPiUserContentText(message.content);
     if (!text) return null;

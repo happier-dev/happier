@@ -3,6 +3,7 @@ import { open, stat, type FileHandle } from 'node:fs/promises';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { createExternalSessionUnsupportedTranscriptItem, MAX_SOURCE_DIAGNOSTIC_POSITIONS, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchControl, JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { isExternalSessionSystemRole } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsReadAfterTranscriptResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { CodeBuddySourceError, isRecord } from './source.js';
 
@@ -308,7 +309,7 @@ function project(value: unknown, position: number): { items: AgentExternalSessio
   const role = value.type === 'message' && value.role === 'user' ? 'user' : value.type === 'message' && value.role === 'assistant' ? 'agent' : null;
   const tool = value.type === 'function_call_result' || value.type === 'function_call_output';
   if (!role && !tool) {
-    if (value.type === 'message' && value.role === 'system') return { items: [], partial: false };
+    if (value.type === 'message' && isExternalSessionSystemRole(value.role)) return { items: [], partial: false };
     return { items: [unsupported()], partial: true };
   }
   const body = textContent(tool ? value.output : value.content);

@@ -1,5 +1,6 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { isExternalSessionSystemRole } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { DevinSourceError, digest } from './source.js';
@@ -55,7 +56,7 @@ export function readDevinTranscript(db: SqliteDatabaseSync, session: DevinSessio
     const message = node.message;
     if (!isRecord(message) || !known(message, ['message_id','role','content','metadata','thinking','tool_calls','tool_call_id','tool_name','is_error','images'])
       || typeof message.message_id !== 'string' || !message.message_id || !['system','user','assistant','tool'].includes(String(message.role))) { unsupported(); continue; }
-    if (message.role === 'system') continue;
+    if (isExternalSessionSystemRole(message.role)) continue;
     const textParts: string[] = [];
     let unknownContent = false;
     if (typeof message.content === 'string') textParts.push(message.content);

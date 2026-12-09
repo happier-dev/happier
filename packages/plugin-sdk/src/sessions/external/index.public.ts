@@ -120,6 +120,7 @@ export { validateAgentExternalSessionTakeoverResolveLaunchResult } from '../exte
 export {
     createExternalSessionContentMatchSnippet,
     findExternalSessionContentMatchRange,
+    isExternalSessionSystemRole,
     readSessionInputPromptUserTextV1,
     runWithSessionInputPromptUserTextReader,
 } from '../external.js';
