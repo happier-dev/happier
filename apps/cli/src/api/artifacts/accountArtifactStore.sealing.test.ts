@@ -1,3 +1,4 @@
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import fastify from 'fastify';
 import {
   ENCRYPTED_DATA_KEY_LEGACY_TAG,
@@ -17,7 +18,7 @@ import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accou
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createCredentialedAccountArtifactStore } from './accountArtifactStore';
 
@@ -64,7 +65,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
   const header = { kind: 'example.v1', title: 'Private document' };
-  const stored = { id: 'document', ownerAccountId: accountId, access: 'owner', encryptionMode: initialMode,
+  const stored = { id: 'document', ownerAccountId: accountId, access: 'owner', encryptionMode: initialMode, kindHint: header.kind,
     header: encode(header), body: encode({ body: 'original' }),
     dataEncryptionKey: resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey, headerVersion: 1, bodyVersion: 1,
     seq: 1, createdAt: 1, updatedAt: 1 };
@@ -78,6 +79,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
     modeReads++;
     return revoked ? reply.code(401).send({ error: 'unauthorized' }) : { mode, updatedAt: 1 };
   });
+  app.get('/v1/artifacts', async () => []);
   app.get('/v1/artifacts/document', async () => stored);
   app.get('/v1/artifacts/document/revisions/1', async () => {
     afterHistory();
@@ -98,7 +100,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   await holder.read();
   const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId });
   return {
-    store, stored, header, serverBaseUrl, channel,
+    store, stored, header, serverBaseUrl, channel, credentials,
     run: <T>(action: () => T) => runWithServerHttpBaseUrl(serverBaseUrl, action),
     change(change: 'mode' | 'epoch') { if (change === 'mode') mode = initialMode === 'plain' ? 'e2ee' : 'plain'; else revoked = true; },
     afterHistory(action: () => void) { afterHistory = action; },
@@ -181,6 +183,24 @@ it('seals Artifact content and private provenance to the admitted Account profil
     readEncryptedDataKeyEnvelopeV1Base64Tag(created?.dataEncryptionKey ?? ''),
     readEncryptedDataKeyEnvelopeV1Base64Tag(created?.provenanceDataEncryptionKey ?? ''),
   ]).toEqual([expectedTag, expectedTag]);
+});
+
+it.skipIf(!pqcWriterActivationEnabled)('uses the Account Notice purpose on CLI create and ordinary read', async () => {
+  const f = await fixture('e2ee');
+  const notice = { v: 1, source: { kind: 'host', topic: 'account_sign_in' }, type: 'update',
+    resolved: false, signInId: 'known-sign-in' };
+  const header = { ...notice, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, title: 'Recent sign-in', status: 'open' };
+  const body = JSON.stringify(notice);
+  await f.run(() => f.store.create({ header, body, noticeAccountId: f.stored.ownerAccountId }));
+  const wrapped = f.created()?.dataEncryptionKey;
+  if (!wrapped) throw new Error('Missing Notice key');
+  const opened = await openResourceDataKey({ credentials: f.credentials, mode: 'e2ee', dataEncryptionKey: wrapped, purpose: 'account-notice' });
+  if (opened.mode !== 'e2ee') throw new Error('Expected Notice encryption');
+  await expect(openResourceDataKey({ credentials: f.credentials, mode: 'e2ee', dataEncryptionKey: wrapped, purpose: 'artifact' }))
+    .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
+  Object.assign(f.stored, { kindHint: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, dataEncryptionKey: wrapped,
+    header: encodeBase64(encryptWithDataKey(header, opened.dataKey)), body: encodeBase64(encryptWithDataKey({ body }, opened.dataKey)) });
+  await expect(f.run(() => f.store.read('document', { prepareRecipients: false }))).resolves.toMatchObject({ body });
 });
 
 it('seals a hosted archive through the same admitted Account Artifact codec', async () => {

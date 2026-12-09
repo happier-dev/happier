@@ -56,7 +56,7 @@ import { openResourceBinaryContent, sealResourceBinaryContent } from '@/api/encr
 import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { tryDeriveArtifactStoredKindV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1,
+import { tryDeriveArtifactStoredKindV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
   writeArtifactKindBatchesV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -201,6 +201,7 @@ type StoredArtifactHeader = Readonly<{
   publicAudience: ArtifactPublicAudienceV1;
   encryptionMode: 'plain' | 'e2ee';
   id: string; header: string; headerVersion: number; bodyVersion?: number;
+  kindHint?: string;
   dataEncryptionKey: string; seq: number; createdAt: number; updatedAt: number;
   provenance?: string | null; provenanceDataEncryptionKey?: string | null;
 }>;
@@ -301,7 +302,7 @@ function accountModeRefusal(code: 'artifact_account_mode_mismatch' | 'account_en
 }
 
 async function createCodec(params: Readonly<{
-  credentials: ContentEncryption; mode: ConnectedServiceAccountEncryptionMode; purpose: 'artifact' | 'artifact-provenance';
+  credentials: ContentEncryption; mode: ConnectedServiceAccountEncryptionMode; purpose: 'artifact' | 'account-notice' | 'artifact-provenance';
   readAccountRecipient: () => Promise<Awaited<ReturnType<typeof requireVerifiedResourceRecipientV1>>>;
 }>): Promise<Codec> {
   if (params.mode === 'plain') {
@@ -325,7 +326,7 @@ async function createCodec(params: Readonly<{
 }
 
 async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey: string, mode: ConnectedServiceAccountEncryptionMode,
-  purpose: 'artifact' | 'artifact-provenance' = 'artifact'): Promise<Codec> {
+  purpose: 'artifact' | 'account-notice' | 'artifact-provenance' = 'artifact'): Promise<Codec> {
   if (mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
   if ((mode === 'plain') !== isPlainArtifactDataKeyMarker(dataEncryptionKey)) {
     throw accountModeRefusal('artifact_account_mode_mismatch');
@@ -413,6 +414,7 @@ function parseStoredArtifactHeader(raw: unknown): StoredArtifactHeader | null {
     throw new ArtifactEncryptionMaterialUnavailableError();
   }
   return { id: value.id, header: value.header, headerVersion,
+    ...(typeof value.kindHint === 'string' ? { kindHint: value.kindHint } : {}),
     ...(value.ownerDisplayName === undefined ? {} : { ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(value.ownerDisplayName) }),
     ...(value.sharedTeamIds === undefined ? {} : { sharedTeamIds: ArtifactHttpReadV1Schema.shape.sharedTeamIds.parse(value.sharedTeamIds) }),
     publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(value.publicAudience),
@@ -514,7 +516,8 @@ export function createAccountArtifactStore(params: Readonly<{
       return snapshot?.status === 'ready' && readServerEnabledBit(snapshot.features, 'artifacts.queryHints') === true;
     } catch { return false; }
   };
-  const writeKind = async (header: Readonly<Record<string, unknown>>) => await supportsQueryHints()
+  const writeKind = async (header: Readonly<Record<string, unknown>>) =>
+    ((pqcWriterActivationEnabled && resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice') || await supportsQueryHints())
     ? tryDeriveArtifactStoredKindV1(header) : undefined;
   // Account-mode conversion retains Artifact ids. A miss at the mode-private
   // digest therefore consults the incumbent private list, not a second index.
@@ -751,13 +754,13 @@ export function createAccountArtifactStore(params: Readonly<{
     }
   };
   const openStored = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode' | 'dataEncryptionKey'>
-    & Partial<Pick<StoredArtifactHeader, 'header'>>,
+    & Partial<Pick<StoredArtifactHeader, 'header' | 'kindHint'>>,
     timing?: { accountModeMs: number; codecMs: number },
     options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal; allowHostedDeploymentRead?: boolean }>,
     admittedMode?: Promise<ConnectedServiceAccountEncryptionMode>) => {
     await assertOwnerAccountMode(stored, timing, { ...options, allowHostedDeploymentRead: options?.allowHostedDeploymentRead ?? true }, admittedMode);
     const startedAt = performance.now();
-    try { return await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode); }
+    try { return await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint)); }
     finally { if (timing) timing.codecMs += performance.now() - startedAt; }
   };
   const openProvenanceCodec = async (stored: Pick<StoredArtifact, 'encryptionMode' | 'provenanceDataEncryptionKey'>): Promise<Codec | null> => {
@@ -944,7 +947,7 @@ export function createAccountArtifactStore(params: Readonly<{
       throw new ArtifactEncryptionMaterialUnavailableError();
     }
     const codec = scopedKey ? codecForArtifactDataKey(scopedKey, stored.dataEncryptionKey)
-      : await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode);
+      : await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint));
     const header = decode(codec, stored.header);
     if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
     return { artifactId: stored.id, access: stored.access, header: header as Readonly<Record<string, unknown>>,
@@ -1143,7 +1146,8 @@ export function createAccountArtifactStore(params: Readonly<{
       let codec: Codec;
       let header: unknown;
       try {
-        codec = await openStored({ ...access, dataEncryptionKey: value.dataEncryptionKey }, timing, { signal: options.signal },
+        codec = await openStored({ ...access, dataEncryptionKey: value.dataEncryptionKey,
+          ...(typeof value.kindHint === 'string' ? { kindHint: value.kindHint } : {}) }, timing, { signal: options.signal },
           access.access === 'owner' ? readAccountMode?.() : undefined);
       } catch (error) {
         // openStored checks the persisted Account mode first. Missing Account
@@ -1789,7 +1793,8 @@ export function createAccountArtifactStore(params: Readonly<{
       if (input.memoryDecisionSource && typeof input.body !== 'string')
         throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
       const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
-      const codec = await createCodec({ credentials: contentCredentials, mode, purpose: 'artifact',
+      const codec = await createCodec({ credentials: contentCredentials, mode,
+        purpose: pqcWriterActivationEnabled ? resolveArtifactDataKeyPurposeV1(input.header.kind) : 'artifact',
         readAccountRecipient: () => readOwnerSealRecipient(input.signal, input.authorizationHeaders) });
       let artifactId: string;
       let idScope = input.idScope;

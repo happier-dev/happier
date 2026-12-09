@@ -10,7 +10,7 @@ import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { doesApprovalInventoryKindMatchHeader, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
-import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1,
+import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1,
     type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -48,7 +48,6 @@ import {
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { CryptoWorkerWorkClass } from '@/sync/encryption/nativeCryptoWorker/types';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { projectArtifactHeaderForDisplay } from '@/sync/domains/artifacts/projectArtifactHeaderForDisplay';
 import {
@@ -197,7 +196,7 @@ async function resolveArtifactDataKeys(params: {
             resolved.set(id, cached.dataKey);
         } else {
             const other = readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG;
-            const batch = other && artifact.kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 ? pendingNotices
+            const batch = other && resolveArtifactDataKeyPurposeV1(artifact.kindHint) === 'account-notice' ? pendingNotices
                 : pending[other ? 'artifact' : 'legacy'];
             batch.push({ envelope, publish: dataKey => {
                 if (dataKey) artifactDataKeys.set(id, { envelope, dataKey });
@@ -241,7 +240,7 @@ async function resolveArtifactDataKeys(params: {
 }
 
 async function resolveArtifactDataKey(params: {
-    artifact: Pick<Artifact, 'id' | 'dataEncryptionKey'>;
+    artifact: Pick<Artifact, 'id' | 'dataEncryptionKey' | 'kindHint'>;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     workClass?: CryptoWorkerWorkClass;
@@ -1775,7 +1774,8 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
                 accountRecipient = await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId });
             }
             const seal = accountRecipient ? await sealAccountRecipientDataKey({
-                dataKey: dataEncryptionKey, purpose: 'artifact', randomBytes: getRandomBytes, recipient: accountRecipient,
+                dataKey: dataEncryptionKey, purpose: resolveArtifactDataKeyPurposeV1(rawHeader.kind),
+                randomBytes: getRandomBytes, recipient: accountRecipient,
             }) : undefined;
             const encryptedKey = seal?.encryptedDataKey ?? encodeBase64(await requireArtifactEncryption(encryption).encryptEncryptionKey(dataEncryptionKey,
                 { suite: 'legacy', purpose: 'artifact' }), 'base64');
