@@ -31,13 +31,15 @@ export function createMachineSocketTransport(params: Readonly<{
   socket: Socket<ServerToDaemonEvents, DaemonToServerEvents>;
   transport: ManagedConnectionTransport;
 }> {
+  const transports = params.transports ?? ['websocket', 'polling'];
+  const proxyOptions = getSocketIoProxyOptions({ targetUrl: params.serverUrl, env: params.env });
   const { socket, transport } = createHappierSocket({
     endpoint: params.serverUrl,
     token: params.token,
     clientType: 'machine-scoped',
     machineId: params.machineId,
     connectTimeoutMs: 10_000,
-    ...(params.transports ? { transports: params.transports } : null),
+    transports,
     authExtras: {
       ...buildMachineScopedSocketAuth(params),
       ...buildCurrentCliClientCompatibilitySocketAuth('daemon'),
@@ -45,7 +47,10 @@ export function createMachineSocketTransport(params: Readonly<{
       ...buildAccountChangeRowsSocketAuthV1(MACHINE_ACCOUNT_CHANGE_KINDS),
     },
     withCredentials: true,
-    engineOptions: getSocketIoProxyOptions({ targetUrl: params.serverUrl, env: params.env }),
+    engineOptions: {
+      ...proxyOptions,
+      ...(transports.length > 1 ? { tryAllTransports: true } : null),
+    },
   });
 
   return {

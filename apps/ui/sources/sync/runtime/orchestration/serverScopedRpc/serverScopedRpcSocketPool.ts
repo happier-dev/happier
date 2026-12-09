@@ -16,7 +16,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { replaceSessionConsumption } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
 import {
-    resolveSocketIoTransportsForCarrier,
+    resolveSocketIoTransportOptionsForCarrier,
 } from '@/sync/runtime/socketIoTransports';
 import {
     startServerReachabilitySupervisor,
@@ -152,7 +152,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(
                 CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
             ),
-            transports: resolveSocketIoTransportsForCarrier(params.carrier),
+            ...resolveSocketIoTransportOptionsForCarrier(params.carrier),
             ...(params.homeCarrier ? { websocketFactory: params.homeCarrier.createWebSocket } : {}),
         });
     };

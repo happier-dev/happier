@@ -366,6 +366,19 @@ export function createStreamedTranscriptWriter(params: {
       let intent = takePendingLiveDeliveryIntent(segment.liveDelivery);
       while (intent) {
         await publishOneLiveIntent(segment, intent);
+        const nextPending = segment.liveDelivery.pending;
+        if (
+          nextPending?.state === 'streaming'
+          && liveSnapshotIntervalMs > 0
+          && segment.liveDelivery.locallyAccepted !== null
+          && segment.liveDelivery.appendOnlySinceLocallyAccepted
+          && Date.now() - segment.liveDelivery.locallyAccepted.acceptedAtMs < liveSnapshotIntervalMs
+        ) {
+          // Defer rapid pure-append streaming updates accumulated during an in-flight publish
+          // onto the canonical coalescing timer; terminal intents and rewrites still drain immediately.
+          takePendingLiveDeliveryIntent(segment.liveDelivery);
+          break;
+        }
         intent = takePendingLiveDeliveryIntent(segment.liveDelivery);
       }
     })().catch((error) => {
@@ -374,7 +387,19 @@ export function createStreamedTranscriptWriter(params: {
     segment.liveDelivery.inFlight = drain;
     void drain.then(() => {
       if (segment.liveDelivery.inFlight === drain) segment.liveDelivery.inFlight = null;
-      ensureLiveDeliveryDrain(segment);
+      if (segment.liveDelivery.pending) {
+        ensureLiveDeliveryDrain(segment);
+        return;
+      }
+      if (
+        !segment.liveDelivery.disposed
+        && segment.terminalIntent === null
+        && segments.has(segment)
+        && segment.liveDelivery.locallyAccepted !== null
+        && hasDirtyLiveDeliveryText(segment.liveDelivery, segment.accumulatedText)
+      ) {
+        maybeEmitLiveStreamingSnapshot(segment);
+      }
     });
   };
 
@@ -412,6 +437,15 @@ export function createStreamedTranscriptWriter(params: {
 
   const maybeEmitLiveStreamingSnapshot = (segment: SegmentRuntime) => {
     if (typeof session.sendAgentMessageEphemeral !== 'function') return;
+    if (
+      segment.liveDelivery.inFlight
+      && segment.liveDelivery.appendOnlySinceLocallyAccepted
+      && liveSnapshotIntervalMs > 0
+    ) {
+      // Wait for the in-flight publication to settle so newly appended tokens coalesce onto the
+      // next cadence window instead of firing an immediate back-to-back frame at elapsed = 0ms.
+      return;
+    }
     const accepted = segment.liveDelivery.locallyAccepted;
     if (!accepted) {
       requestLivePublication(segment, { state: 'streaming' });

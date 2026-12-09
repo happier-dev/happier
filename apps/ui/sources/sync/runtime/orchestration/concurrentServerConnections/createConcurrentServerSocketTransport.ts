@@ -5,7 +5,7 @@ import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
-import { resolveSocketIoTransportsForCarrier } from '@/sync/runtime/socketIoTransports';
+import { resolveSocketIoTransportOptionsForCarrier } from '@/sync/runtime/socketIoTransports';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { resolveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
@@ -31,7 +31,7 @@ export function createConcurrentServerSocketTransport(params: Readonly<{
         authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(
             CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
         ),
-        transports: resolveSocketIoTransportsForCarrier(params.carrier),
+        ...resolveSocketIoTransportOptionsForCarrier(params.carrier),
         ...(params.homeCarrier ? { websocketFactory: params.homeCarrier.createWebSocket } : {}),
     });
 }

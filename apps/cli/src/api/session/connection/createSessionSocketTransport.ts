@@ -33,6 +33,7 @@ export function createSessionSocketTransport(params: Readonly<{
         : resolveServerHttpBaseUrl();
     const transports = params.transports ?? configuration.socketIoTransports;
     const env = params.env ?? sessionProcessEnvironment();
+    const proxyOptions = getSocketIoProxyOptions({ targetUrl: serverUrl, env });
 
     const { socket: sharedSocket, transport: socketTransport } = createHappierSocket({
         endpoint: serverUrl,
@@ -47,7 +48,10 @@ export function createSessionSocketTransport(params: Readonly<{
         connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
         ...(transports ? { transports } : null),
         withCredentials: true,
-        engineOptions: getSocketIoProxyOptions({ targetUrl: serverUrl, env }),
+        engineOptions: {
+            ...proxyOptions,
+            ...(transports && transports.length > 1 ? { tryAllTransports: true } : null),
+        },
     });
     const socket = sharedSocket as Socket<ServerToClientEvents, ClientToServerEvents>;
     const transport: ManagedConnectionTransport = {

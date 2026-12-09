@@ -261,7 +261,11 @@ describe('serverScopedRpcSocketPool', () => {
 
         expect(ioSpy).toHaveBeenCalledTimes(2);
         expect(ioSpy.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ transports: ['websocket'] }));
-        expect(ioSpy.mock.calls[1]?.[1]).not.toHaveProperty('transports');
+        expect(ioSpy.mock.calls[0]?.[1]).not.toHaveProperty('tryAllTransports');
+        expect(ioSpy.mock.calls[1]?.[1]).toEqual(expect.objectContaining({
+            transports: ['websocket', 'polling'],
+            tryAllTransports: true,
+        }));
 
         irohClient.disconnect();
         httpsClient.disconnect();
