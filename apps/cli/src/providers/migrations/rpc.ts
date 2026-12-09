@@ -1,4 +1,6 @@
 import type { StoredCredentials } from '@/persistence';
+import { ProfileAccountTransportError } from '@/settings/profiles/profileStore';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { LegacyProfileMigrationSourceNotFoundError } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import type { ProviderErrorV1 } from '@happier-dev/protocol';
@@ -9,12 +11,26 @@ import { ProviderSettingsMigrationError } from '../settings/migration';
 import { confirmLegacyProfileMigration, confirmLegacyProfileMigrationConflict, previewLegacyProfileMigration, prepareLegacyProfileMigrationSource } from './runtime';
 
 export function mapLegacyProfileMigrationFailure(error: unknown, sourceProfileId?: string): ProviderErrorV1 {
+  if (error instanceof ProfileAccountTransportError) {
+    const failureCause = projectActionFailureCauseV1(error, undefined, { allowUnknownErrorCode: true });
+    switch (error.code) {
+      case 'unauthorized':
+      case 'forbidden':
+      case 'scope-retired':
+        return createProviderErrorV1('provider_authorization_changed', { sourceProfileId, failureCause });
+      case 'unsupported':
+        return createProviderErrorV1('provider_catalog_unavailable', { sourceProfileId, failureCause });
+      case 'unreachable':
+      case 'outcome_unknown':
+        return createProviderErrorV1('provider_rpc_mutation_outcome_unknown', { sourceProfileId, failureCause });
+    }
+  }
   if (error instanceof LegacyProfileMigrationSourceNotFoundError) {
     return createProviderErrorV1('provider_profile_migration_source_not_found', { sourceProfileId });
   }
   if (error instanceof ProviderSettingsMigrationError) {
     if (error.reason === 'migration_outcome_unknown') {
-      return createProviderErrorV1('provider_rpc_mutation_outcome_unknown', { sourceProfileId });
+      return createProviderErrorV1('provider_rpc_mutation_outcome_unknown', { sourceProfileId }, error.cause);
     }
     if (error.reason === 'legacy_profile_source_changed') {
       return createProviderErrorV1('provider_profile_migration_source_changed', { sourceProfileId });

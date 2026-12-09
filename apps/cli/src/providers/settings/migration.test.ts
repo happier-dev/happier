@@ -9,6 +9,7 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { getHistoricalBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/historicalCompatibilityV1';
 import { buildLegacyProfileMigrationContext } from '../migrations/buildContext';
 import { readLegacyProfileMigrationContributionMap } from '../migrations/coordinator';
+import { mapLegacyProfileMigrationFailure } from '../migrations/rpc';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretListOutputV1Schema,
   SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileRecordV1Schema, ProfileProviderConversionMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -450,10 +451,11 @@ describe('migrateProviderSettings', () => {
       nextSettings: { t: 'plain', v: { profileEnabledById: raw.profileEnabledById, unrelated: raw.unrelated } } });
   });
   it.each([
-    { completeAcknowledgement: true, transferActive: true },
-    { completeAcknowledgement: false, transferActive: true },
-    { completeAcknowledgement: true, transferActive: false },
-  ])('converts active Profile definitions and Provider output in one captured transaction without writing a Settings mirror (ack: $completeAcknowledgement, transfer: $transferActive)', async ({ completeAcknowledgement, transferActive }) => {
+    { completeAcknowledgement: true, transferActive: true, httpStatus: 200 },
+    { completeAcknowledgement: false, transferActive: true, httpStatus: 200 },
+    { completeAcknowledgement: true, transferActive: false, httpStatus: 200 },
+    { completeAcknowledgement: false, transferActive: true, httpStatus: 403 },
+  ])('converts active Profile definitions and Provider output in one captured transaction (ack: $completeAcknowledgement, transfer: $transferActive, Home: $httpStatus)', async ({ completeAcknowledgement, transferActive, httpStatus }) => {
     const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'deepseek', enabled: true,
       definition: { kind: 'legacy', profile: { id: 'deepseek', name: 'Personal routing', isBuiltIn: true,
         environmentVariables: [{ name: 'DEEPSEEK_AUTH_TOKEN', value: '${DEEPSEEK_AUTH_TOKEN}' }], createdAt: 1, updatedAt: 1 } },
@@ -482,6 +484,7 @@ describe('migrateProviderSettings', () => {
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       const path = new URL(String(url)).pathname;
       writes.push({ path, body });
+      if (path.endsWith('/provider-conversion') && httpStatus !== 200) return { status: httpStatus, data: {} };
       const rows = path.endsWith('/provider-conversion') ? ProfileProviderConversionMutationV1Schema.parse(body).mutations.map((mutation) => ({
         id: mutation.id, revision: Number(mutation.expectedRevision) + 1, content: completeAcknowledgement ? mutation.content : null,
       })) : [];
@@ -502,6 +505,13 @@ describe('migrateProviderSettings', () => {
           kind: 'connection', movedSecretBindingEnvironmentVariableNames: ['DEEPSEEK_AUTH_TOKEN'],
           removedEnvironmentVariableNames: ['DEEPSEEK_AUTH_TOKEN'], secretBindings: { account: { apiKey: sharedSecretRef } } }] };
       } });
+    if (httpStatus === 403) {
+      await expect(pendingResult.catch(error => mapLegacyProfileMigrationFailure(error, profile.id)))
+        .resolves.toMatchObject({ code: 'provider_authorization_changed', sourceProfileId: profile.id,
+          failureCause: { errorCode: 'forbidden' } });
+      expect(writes).toHaveLength(1);
+      return;
+    }
     if (!completeAcknowledgement) {
       await expect(pendingResult).rejects.toMatchObject({ reason: 'migration_outcome_unknown' });
       expect(writes).toHaveLength(1);

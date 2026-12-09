@@ -269,4 +269,16 @@ describe('Agent runtime daemon managed-server endpoint service protocol', () => 
       },
     }).success).toBe(false);
   });
+
+  it('carries a resolved managed launch with a long environment value', () => {
+    const response = {
+      ok: true,
+      result: {
+        kind: 'managed_server.supervision',
+        status: 'authorized',
+        launch: { kind: 'daemonResolved', value: { command: '/managed/opencode', env: { CONFIG: 'x'.repeat(96_000) } } },
+      },
+    };
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(response)).toEqual(response);
+  });
 });

@@ -57,7 +57,7 @@ const HostExternalSessionOperationReferenceV1Schema = lazyZodSchema(() => asHost
 const HostExternalSessionTranscriptFollowEventV1Schema = lazyZodSchema(() => asHostProtocolZod(
     ExternalSessionTranscriptFollowEventV1Schema,
 ));
-const BoundedTextSchema = lazyZodSchema(() => z.string().check(z.maxLength(65_536)));
+const TextSchema = lazyZodSchema(() => z.string());
 const Base64Schema = lazyZodSchema(() => z.string().check(z.refine((value) => readPaddedBase64DecodedLength(value) !== null)));
 const SafeNonNegativeIntegerSchema =
     lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.int()));
@@ -80,7 +80,7 @@ const StringRecordKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.m
 const hasSupportedStringRecordEntryCount = (value: Record<string, string>) => Object.keys(value).length <= 512;
 const StringRecordSchema = lazyZodSchema(() => z.record(
     StringRecordKeySchema,
-    BoundedTextSchema,
+    TextSchema,
 ).check(z.refine(hasSupportedStringRecordEntryCount)));
 const RunnerDaemonHostEventDeliveryScopeV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({
@@ -92,7 +92,7 @@ const RunnerDaemonHostEventDeliveryScopeV1Schema = lazyZodSchema(() => z.union([
 
 const RunnerDaemonExternalSessionRemediationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('retry') }),
-    z.strictObject({ kind: z.literal('openSettings'), path: BoundedTextSchema }),
+    z.strictObject({ kind: z.literal('openSettings'), path: TextSchema }),
     z.strictObject({
         kind: z.literal('selectAccount'),
         service: z.strictObject({ pluginId: BoundedIdSchema, localId: BoundedIdSchema }),
@@ -123,7 +123,7 @@ const RunnerDaemonExternalSessionTakeoverCapabilityV1Schema = lazyZodSchema(() =
 const RunnerDaemonExternalSessionDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
     code: BoundedIdSchema,
     severity: z.enum(['info', 'warning', 'error']),
-    message: z.optional(BoundedTextSchema),
+    message: z.optional(TextSchema),
     details: zMini.optional(AgentRuntimeJsonValueV1Schema),
     remediation: z.optional(RunnerDaemonExternalSessionRemediationV1Schema),
 }));
@@ -144,7 +144,7 @@ export const RunnerDaemonExternalSessionsCapabilitiesResultV1Schema = lazyZodSch
 export const RunnerDaemonExternalSessionsListResultV1Schema = lazyZodSchema(() => z.strictObject({
     items: z.array(z.strictObject({
         ref: HostExternalSessionRefSchema,
-        title: z.optional(BoundedTextSchema),
+        title: z.optional(TextSchema),
         updatedAtMs: z.optional(SafeNonNegativeIntegerSchema),
         capabilities: z.array(z.enum(['attach', 'transcript', 'follow'])).check(z.maxLength(3)),
         takeover: RunnerDaemonExternalSessionTakeoverCapabilityV1Schema,
@@ -176,7 +176,7 @@ export const RunnerDaemonExternalSessionsTranscriptResultV1Schema = lazyZodSchem
         outcome: z.literal('advanced'),
         items: z.array(RunnerDaemonExternalSessionTranscriptItemV1Schema).check(z.maxLength(1_000)),
         nextCursor: CursorSchema,
-        boundary: BoundedTextSchema,
+        boundary: TextSchema,
         hasMore: z.boolean(),
         diagnostics: z.optional(z.array(RunnerDaemonExternalSessionsReadAfterDiagnosticV1Schema).check(z.maxLength(32))),
     }),
@@ -326,14 +326,14 @@ const RunnerDaemonPluginServiceWireValueV1Schema: z.ZodMiniType<
     z.strictObject({ t: z.literal('bytes'), base64: Base64Schema }),
     z.strictObject({
         t: z.literal('array'),
-        value: z.array(RunnerDaemonPluginServiceWireValueV1Schema).check(z.maxLength(65_536)),
+        value: z.array(RunnerDaemonPluginServiceWireValueV1Schema),
     }),
     z.strictObject({
         t: z.literal('object'),
         value: z.record(
-            z.string().check(z.maxLength(4_096)),
+            z.string(),
             RunnerDaemonPluginServiceWireValueV1Schema,
-        ).check(z.refine((value) => Object.keys(value).length <= 65_536)),
+        ),
     }),
 ]));
 
@@ -495,8 +495,8 @@ const RunnerDaemonProviderOperationIdV1Schema = lazyZodSchema(() => z.enum(
 
 const ExecSpawnRequestSchema = lazyZodSchema(() => z.strictObject({
     executable: ManagedExecutableRefSchema,
-    args: z.optional(z.array(BoundedTextSchema).check(z.maxLength(4_096))),
-    requiredFiles: z.optional(z.array(BoundedTextSchema)),
+    args: z.optional(z.array(TextSchema).check(z.maxLength(4_096))),
+    requiredFiles: z.optional(z.array(TextSchema)),
     cwd: z.optional(z.union([PluginPathSchema, z.string().check(z.maxLength(32_768))])),
     env: z.optional(StringRecordSchema),
     stdin: z.optional(Base64Schema),
@@ -582,7 +582,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
                     'warn',
                     'error',
                 ]),
-                message: BoundedTextSchema,
+                message: TextSchema,
                 fields:
                     z.optional(RunnerDaemonPluginServiceWireValueV1Schema),
             }),
@@ -595,7 +595,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
                         'warning',
                         'error',
                     ]),
-                    message: z.optional(BoundedTextSchema),
+                    message: z.optional(TextSchema),
                     details:
                         z.optional(RunnerDaemonPluginServiceWireValueV1Schema),
                     remediation: z.optional(z.discriminatedUnion('kind', [
@@ -780,7 +780,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         ...ExpectedRevisionSchema,
         id: BoundedIdSchema,
-        value: BoundedTextSchema,
+        value: TextSchema,
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_secrets.delete_v1'),
@@ -1083,8 +1083,8 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         request: z.strictObject({
             clientRequestId: BoundedIdSchema,
             categoryId: BoundedIdSchema,
-            title: BoundedTextSchema,
-            body: z.optional(BoundedTextSchema),
+            title: TextSchema,
+            body: z.optional(TextSchema),
             channelIds: z.optional(z.array(BoundedIdSchema).check(z.maxLength(256))),
             data: z.optional(RunnerDaemonPluginServiceWireValueV1Schema),
             itemId: z.optional(z.string().check(z.minLength(1))),
@@ -1267,7 +1267,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         launch: z.optional(z.strictObject({
             command: z.string().check(z.minLength(1)),
             args: z.array(z.string()),
-            requiredFiles: z.optional(z.array(BoundedTextSchema)),
+            requiredFiles: z.optional(z.array(TextSchema)),
             // Resolved values travel intact to the child process, which owns the platform limit.
             env: z.record(StringRecordKeySchema, z.string()).check(z.refine(hasSupportedStringRecordEntryCount)),
             launchEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
@@ -1276,7 +1276,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             timeoutMs: z.optional(SafeNonNegativeIntegerSchema),
             maxStdoutBytes: z.optional(SafeNonNegativeIntegerSchema),
             maxStderrBytes: z.optional(SafeNonNegativeIntegerSchema),
-            processOwnerTag: z.optional(BoundedTextSchema),
+            processOwnerTag: z.optional(TextSchema),
             waitForGracefulRootExitBeforeTreeStop: z.optional(z.literal(true)),
         })),
     }).check(z.superRefine((operation, context) => {
@@ -1356,7 +1356,7 @@ export const RunnerDaemonPluginServiceSubscriptionEventV1Schema =
                 scope: RunnerDaemonPluginSettingsScopeV1Schema,
                 change: z.strictObject({
                 revision: BoundedIdSchema,
-                changedIds: z.array(BoundedIdSchema).check(z.maxLength(65_536)),
+                changedIds: z.array(BoundedIdSchema),
                 values: z.record(
                     z.string().check(z.maxLength(4_096)),
                     RunnerDaemonPluginServiceWireValueV1Schema,
@@ -1397,7 +1397,7 @@ export const RunnerDaemonPluginServiceSubscriptionEventV1Schema =
             invocationId: BoundedIdSchema,
             subscriptionId: BoundedIdSchema,
             change: z.strictObject({
-                digest: BoundedTextSchema,
+                digest: TextSchema,
             }),
         }),
         z.strictObject({
@@ -1427,7 +1427,7 @@ export const RunnerDaemonPluginServiceSubscriptionEventV1Schema =
                 z.strictObject({
                     status: z.literal('failed'),
                     code: BoundedIdSchema,
-                    message: BoundedTextSchema,
+                    message: TextSchema,
                 }),
             ]),
         }),
@@ -1451,7 +1451,7 @@ export const RunnerDaemonPluginServiceSubscriptionEventV1Schema =
                 categoryId: BoundedIdSchema,
                 enabled: z.boolean(),
                 channelIds:
-                    z.array(BoundedIdSchema).check(z.maxLength(65_536)),
+                    z.array(BoundedIdSchema),
                 revision: BoundedIdSchema,
             }),
         }),

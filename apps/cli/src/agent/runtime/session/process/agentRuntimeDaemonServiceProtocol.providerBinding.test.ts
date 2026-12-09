@@ -30,6 +30,16 @@ const createOpenedTeamProviderBindingResponse = (resourceId: string) => ({
 });
 
 describe('Agent runtime daemon provider binding service protocol', () => {
+  it('carries a long declared secret and all broker redaction values', () => {
+    const secret = 'x'.repeat(96_000);
+    const response = createOpenedTeamProviderBindingResponse('resource-1');
+    const binding = { ...response, result: { ...response.result,
+      additionalRedactionValues: [secret, ...Array.from({ length: 64 }, (_, index) => `redact-${index}`)] } };
+    const resolved = { ok: true, result: { kind: 'managed_server.secret', status: 'resolved',
+      requestId: 'request-1', revision: 'revision-1', value: secret } };
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.safeParse(binding).success).toBe(true);
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.safeParse(resolved).success).toBe(true);
+  });
   it('carries a turn-scoped closed Team credential refusal without private broker facts', () => {
     const request = {
       v: 1,

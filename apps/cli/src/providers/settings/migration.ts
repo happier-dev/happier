@@ -6,7 +6,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { ProfileRecordV1Schema, sealProfileRecordContentV1, resolveEffectiveProfileSecretBindingsV1, type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { createCliProfileStore } from '@/settings/profiles/profileStore';
+import { createCliProfileStore, ProfileAccountTransportError } from '@/settings/profiles/profileStore';
 import { createCliProviderConnectionsStore } from './catalogStore';
 import { composeProviderSettingsV1, splitProviderSettingsV1, sealProviderConnectionsContentV1,
   listProviderConnectionsCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -264,7 +264,11 @@ async function commitActiveMigrationSource(input: Readonly<{
             ...(captured.catalog.tombstones ?? [])],
           mutations: mutations.map(mutation => ({ ...mutation, savedSecretRevisions: revisionsFor(mutation.referencedSavedSecretIds) })),
           providerMutation, nextSettings: content }); }
-        catch { throw new ProviderSettingsMigrationError('migration_outcome_unknown'); }
+        catch (error) {
+          if (error instanceof ProfileAccountTransportError
+            && error.code !== 'outcome_unknown' && error.code !== 'unreachable') throw error;
+          throw new ProviderSettingsMigrationError('migration_outcome_unknown', { cause: error });
+        }
         if (response.status === 'updated') {
           const acknowledged = new Map(response.rows.map((row) => [row.id, row]));
           if (response.providerRevision !== (captured.providerCatalog.revision === 'absent' ? 0 : captured.providerCatalog.revision + 1)
@@ -307,8 +311,8 @@ export class ProviderSettingsMigrationError extends Error {
   >['reason'] | 'legacy_profile_source_changed' | 'migration_conflict_changed' | 'migration_conflict_resolution_invalid'
     | 'profile_catalog_unavailable' | 'provider_catalog_unavailable' | 'migration_outcome_unknown';
 
-  constructor(reason: ProviderSettingsMigrationError['reason']) {
-    super(`Provider settings migration refused: ${reason}`);
+  constructor(reason: ProviderSettingsMigrationError['reason'], options?: ErrorOptions) {
+    super(`Provider settings migration refused: ${reason}`, options);
     this.name = 'ProviderSettingsMigrationError';
     this.reason = reason;
   }

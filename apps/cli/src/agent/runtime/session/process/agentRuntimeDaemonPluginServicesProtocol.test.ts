@@ -1091,3 +1091,27 @@ describe('runner base64 grammar', () => {
         for (const value of ['A', 'AA==\n', 'A===', 'AA-_']) expect(result(value)).toBe(false);
     });
 });
+
+it('round trips a plugin value with many items and a long application key', () => {
+    const value = { ['x'.repeat(4_097)]: Array.from({ length: 65_537 }, (_, item) => item) };
+    const result = RunnerDaemonPluginServiceResultV1Schema.parse({
+        kind: 'plugin_services.result_v1',
+        requestId: 'request-1',
+        value: encodeRunnerDaemonPluginServiceWireValueV1(value),
+    });
+    expect(decodeRunnerDaemonPluginServiceWireValueV1(result.value)).toEqual(value);
+});
+
+it('carries a long plugin secret and complete callback snapshots', () => {
+    const base = { invocationId: 'invocation-1', subscriptionId: 'subscription-1' };
+    const ids = Array.from({ length: 65_537 }, (_, item) => `item-${item}`);
+    const secret = { kind: 'plugin_secrets.set_v1', requestId: 'request-1', invocationId: base.invocationId,
+        id: 'secret', value: 'x'.repeat(96_000) };
+    const settings = { ...base, kind: 'plugin_settings.watch.event_v1', scope: 'account',
+        change: { revision: 'revision-1', changedIds: ids, values: {} } };
+    const preferences = { ...base, kind: 'plugin_notifications.watch_preferences.event_v1',
+        preferences: { revision: 'revision-1', enabled: true, categoryId: 'build', channelIds: ids } };
+    expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse(secret).success).toBe(true);
+    expect(RunnerDaemonPluginServiceSubscriptionEventV1Schema.safeParse(settings).success).toBe(true);
+    expect(RunnerDaemonPluginServiceSubscriptionEventV1Schema.safeParse(preferences).success).toBe(true);
+});

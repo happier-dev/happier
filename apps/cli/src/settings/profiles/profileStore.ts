@@ -27,6 +27,13 @@ import { parseSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/accoun
 import { readSavedSecretRevisionsFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 
+export class ProfileAccountTransportError extends Error {
+  constructor(readonly code: 'unauthorized' | 'forbidden' | 'unsupported' | 'unreachable' | 'outcome_unknown' | 'scope-retired', message: string) {
+    super(message);
+    this.name = 'ProfileAccountTransportError';
+  }
+}
+
 /** Captured Home/Account transport shared by Profile hydration and typed Actions. */
 export function createCliProfileStore(input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>) {
   const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
@@ -34,7 +41,7 @@ export function createCliProfileStore(input: Readonly<{ credentials: StoredCrede
   const assertCurrent = () => {
     input.signal?.throwIfAborted();
     if (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken) {
-      throw Object.assign(new Error('Captured Profile Account retired'), { code: 'scope-retired' });
+      throw new ProfileAccountTransportError('scope-retired', 'Captured Profile Account retired');
     }
   };
   return createCapturedCliProfileStore({ ...input, serverHttpBaseUrl: resolveServerHttpBaseUrl(), assertCurrent });
@@ -75,15 +82,17 @@ function createCapturedCliProfileStore(input: Readonly<{
     const response = body === undefined ? await axios.get(`${base}${path}`, options)
       : await axios.post(`${base}${path}`, body, options).catch(() => {
         // A dispatched mutation may already have committed; no automatic replay.
-        throw Object.assign(new Error('Profile mutation outcome is unknown'), { code: 'outcome_unknown' });
+        throw new ProfileAccountTransportError('outcome_unknown', 'Profile mutation outcome is unknown');
       });
     // Effect-only mutation receipts remain truthful after caller retirement.
     // Reads still refuse private disclosure from a retired Account.
     if (body === undefined) await verifyCurrent();
     if (response.status < 200 || response.status >= 300 && response.status !== 409) {
-      throw Object.assign(new Error('Profile Account transport unavailable'), { code:
+      throw new ProfileAccountTransportError(
         response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
-          : response.status === 404 ? 'unsupported' : 'unreachable' });
+          : response.status === 404 ? 'unsupported' : 'unreachable',
+        'Profile Account transport unavailable',
+      );
     }
     return response.data as unknown;
   };

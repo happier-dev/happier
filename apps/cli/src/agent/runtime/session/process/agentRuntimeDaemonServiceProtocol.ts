@@ -94,7 +94,6 @@ const ActionExecuteResultSchema = z.custom<ActionExecuteResult>((value) => {
 });
 const ProjectionTokenSchema = z.string().check(z.regex(/^[a-f0-9]{64}$/u));
 const CanonicalOriginSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(2_048));
-const DeclaredSecretValueSchema = z.string().check(z.maxLength(65_536));
 const EnvironmentKeySchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(256));
 const ManagedProviderBindingProofShape = {
   executionRunId: OpaqueIdSchema,
@@ -117,7 +116,7 @@ const ResolvedManagedServiceLaunchSchema = z.strictObject({
   args: z.optional(z.array(z.string().check(z.maxLength(16_384))).check(z.maxLength(4_096))),
   env: z.optional(z.record(
     EnvironmentKeySchema,
-    z.string().check(z.maxLength(65_536)),
+    z.string(),
   ).check(z.refine((value) => Object.keys(value).length <= 256))),
   allowedArguments:
     z.optional(z.array(z.string().check(z.maxLength(16_384))).check(z.maxLength(4_096))),
@@ -470,7 +469,7 @@ function createProviderBindingResultSchemas() {
       kind: z.literal('provider_managed.binding'),
       bindingId: OpaqueIdSchema,
       endpointUrl: CanonicalOriginSchema,
-      headers: z.record(EnvironmentKeySchema, DeclaredSecretValueSchema),
+      headers: z.record(EnvironmentKeySchema, z.string()),
     }),
     z.strictObject({
       kind: z.literal('provider_managed.binding.closed'),
@@ -481,7 +480,7 @@ function createProviderBindingResultSchemas() {
       status: z.literal('opened'),
       providerBinding: AgentSessionTeamProviderBindingV1Schema,
       environmentOverlay: SessionEnvOverlayV1Schema,
-      additionalRedactionValues: z.array(z.string().check(z.minLength(1), z.maxLength(65_536))).check(z.maxLength(64)),
+      additionalRedactionValues: z.array(z.string().check(z.minLength(1))),
       bindingId: z.optional(OpaqueIdSchema),
     }),
     z.strictObject({
@@ -542,7 +541,7 @@ function createManagedServerResultSchemas() {
       status: z.literal('resolved'),
       requestId: OpaqueIdSchema,
       /** `null` is the configured-but-missing/empty credential state. */
-      value: z.nullable(DeclaredSecretValueSchema),
+      value: z.nullable(z.string()),
       revision: OpaqueIdSchema,
     }),
     z.strictObject({
