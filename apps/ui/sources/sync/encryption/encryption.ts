@@ -538,6 +538,31 @@ export class Encryption {
     // Core encryption opening
     //
 
+    private async withHistoricalSessionSecretboxKey<T>(
+        isReaderCurrent: () => boolean,
+        read: (key: Uint8Array, signal: AbortSignal) => Promise<T>,
+        signal?: AbortSignal,
+    ): Promise<T | null> {
+        const readSecretbox = this.readRecoveryHistory?.readSecretbox;
+        if (!readSecretbox || !isReaderCurrent()) return null;
+        const cancellation = mergeAbortSignals([signal, this.accountMaterialLifetime.signal]);
+        try {
+            const root = await this.readRotatedContentRoot();
+            if (!root || cancellation.signal.aborted || !isReaderCurrent()) return null;
+            const key = await readSecretbox(cancellation.signal);
+            if (!key) return null;
+            try {
+                if (cancellation.signal.aborted || !isReaderCurrent()) return null;
+                const result = await read(key, cancellation.signal);
+                return cancellation.signal.aborted || !isReaderCurrent() ? null : result;
+            } finally {
+                key.fill(0);
+            }
+        } finally {
+            cancellation.dispose();
+        }
+    }
+
     /**
      * `isReaderCurrent` narrows the encryptor's native work to its own reader: a Session
      * encryptor stops when that Session's reader is replaced or removed, without moving
@@ -552,29 +577,14 @@ export class Encryption {
             if (this.fallbackEncryption) return this.fallbackEncryption;
             // Only a scoped Session reader may use the recovery-only inner key.
             if (!isReaderCurrent) throw new AccountEncryptionMaterialUnavailableError('This legacy content requires historical custody');
-            const readSecretbox = this.readRecoveryHistory?.readSecretbox;
             return {
                 encrypt: async () => { throw new AccountEncryptionMaterialUnavailableError('This historical resource is read-only'); },
                 decrypt: async (data, options) => {
                     if (data.length === 0) return [];
-                    if (!readSecretbox || options?.historicalSessionDemand !== true || !isReaderCurrent()) {
-                        return data.map(() => null);
-                    }
-                    const cancellation = mergeAbortSignals([options.signal, this.accountMaterialLifetime.signal]);
-                    try {
-                        const root = await this.readRotatedContentRoot();
-                        if (!root || cancellation.signal.aborted || !isReaderCurrent()) return data.map(() => null);
-                        const key = await readSecretbox(cancellation.signal);
-                        if (!key) return data.map(() => null);
-                        try {
-                            if (cancellation.signal.aborted || !isReaderCurrent()) return data.map(() => null);
-                            return await new SecretBoxEncryption(key).decrypt(data, { ...options, signal: cancellation.signal });
-                        } finally {
-                            key.fill(0);
-                        }
-                    } finally {
-                        cancellation.dispose();
-                    }
+                    if (options?.historicalSessionDemand !== true) return data.map(() => null);
+                    return await this.withHistoricalSessionSecretboxKey(isReaderCurrent,
+                        (key, signal) => new SecretBoxEncryption(key).decrypt(data, { ...options, signal }),
+                        options.signal) ?? data.map(() => null);
                 },
             };
         }
@@ -686,6 +696,10 @@ export class Encryption {
                 // when an already-running platform decrypt completes.
                 () => this.sessionEncryptions.get(entry.sessionId) === sessionEnc,
                 entry.historicalReadOnly,
+                entry.dataKey === null && entry.historicalReadOnly
+                    ? read => this.withHistoricalSessionSecretboxKey(
+                        () => this.sessionEncryptions.get(entry.sessionId) === sessionEnc, read)
+                    : undefined,
             );
             entry.reader.current = sessionEnc;
             this.sessionEncryptions.set(entry.sessionId, sessionEnc);

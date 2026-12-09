@@ -1,0 +1,848 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import type { PluginMediaSourceSearchResultV1 } from '@happier-dev/protocol/plugins/contributions/mediaSource';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
+import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
+import type { PluginMediaSource } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { VirtualizedList } from '@/components/ui/lists/virtualized';
+import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
+import { MediaPicture } from '@/components/ui/media/MediaPicture';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SelectionListSearchHeader } from '@/components/ui/selectionList/SelectionListSearchHeader';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { useSettingMutable } from '@/sync/store/hooks';
+import { t } from '@/text';
+
+import type {
+  ComposeExpressionChoice,
+  ReactionExpressionChoice,
+} from './expressionChoice';
+import {
+  installedPackItemsByKey,
+  isEmojiPack,
+  isStickerPack,
+  packExpressionItems,
+  searchExpressions,
+  type ExpressionInstalledPack,
+  type PackExpressionItem,
+} from './expressionCatalog';
+import {
+  recordExpressionRecent,
+  useExpressionRecents,
+  type ExpressionRecent,
+} from './expressionRecents';
+import {
+  UNICODE_EMOJI_CATEGORIES,
+  type UnicodeEmojiCategoryId,
+} from './unicodeEmojiCatalog';
+import { useExpressionGifSource } from './useExpressionMediaSources';
+
+export type ExpressionPickerTab = 'emoji' | 'stickers' | 'gifs';
+
+type PickerCommon = Readonly<{
+  onClose: () => void;
+  /** The person's installed asset packs; without them the picker offers Unicode only. */
+  installedPacks?: readonly ExpressionInstalledPack[];
+  testID?: string;
+}>;
+
+export type ExpressionPickerProps = PickerCommon &
+  (
+    | Readonly<{
+        mode: 'compose';
+        onPick: (choice: ComposeExpressionChoice) => void;
+        /** False when the host composer cannot carry an expression attachment: Unicode only, no tabs. */
+        attachments?: boolean;
+      }>
+    | Readonly<{
+        mode: 'react';
+        onPick: (choice: ReactionExpressionChoice) => void;
+      }>
+  );
+
+export type ExpressionPickerViewProps = ExpressionPickerProps &
+  Readonly<{
+    gifSource: PluginMediaSource | null;
+    askBeforeLoadingExternalGifs: boolean;
+    onAlwaysLoadGifs: () => void;
+    onManagePacks: () => void;
+    /** Whose device history "Frequently used" reads and writes; without an Account there is none. */
+    recentsScope: ServerAccountScope | null;
+    initialTab?: ExpressionPickerTab;
+  }>;
+
+const EMOJI_COLUMNS = 8;
+const STICKER_COLUMNS = 4;
+const GIF_COLUMNS = 2;
+const SEARCH_GROUP_LIMIT = 48;
+const NO_PACKS: readonly ExpressionInstalledPack[] = Object.freeze([]);
+
+const CATEGORY_TITLE_KEYS = {
+  people: 'agentInput.expressions.categoryPeople',
+  nature: 'agentInput.expressions.categoryNature',
+  food: 'agentInput.expressions.categoryFood',
+  activity: 'agentInput.expressions.categoryActivity',
+  travel: 'agentInput.expressions.categoryTravel',
+  objects: 'agentInput.expressions.categoryObjects',
+  symbols: 'agentInput.expressions.categorySymbols',
+  flags: 'agentInput.expressions.categoryFlags',
+} as const satisfies Record<UnicodeEmojiCategoryId, string>;
+
+type EmojiCell =
+  | Readonly<{ kind: 'unicode'; emoji: string; name: string }>
+  | Readonly<{ kind: 'pack'; item: PackExpressionItem }>;
+
+type GifCell = Readonly<{
+  itemRef: string;
+  label: string;
+  previewUrl?: string;
+}>;
+
+type PickerRow =
+  | Readonly<{ kind: 'title'; key: string; title: string; meta?: string }>
+  | Readonly<{ kind: 'emoji'; key: string; cells: readonly EmojiCell[] }>
+  | Readonly<{
+      kind: 'stickers';
+      key: string;
+      cells: readonly PackExpressionItem[];
+    }>
+  | Readonly<{ kind: 'gifs'; key: string; cells: readonly GifCell[] }>;
+
+function chunk<T>(items: readonly T[], size: number): T[][] {
+  const rows: T[][] = [];
+  for (let index = 0; index < items.length; index += size)
+    rows.push(items.slice(index, index + size));
+  return rows;
+}
+
+function pushCells<T>(
+  rows: PickerRow[],
+  key: string,
+  cells: readonly T[],
+  columns: number,
+  make: (key: string, cells: readonly T[]) => PickerRow,
+): void {
+  chunk(cells, columns).forEach((row, index) =>
+    rows.push(make(`${key}:${index}`, row)),
+  );
+}
+
+function emojiCellKey(cell: EmojiCell): string {
+  return cell.kind === 'unicode'
+    ? cell.emoji
+    : `${cell.item.ref.packId}/${cell.item.ref.assetId}`;
+}
+
+/** A remembered pick shows only while it is still an installed member, under its current label. */
+function recentCell(
+  recent: ExpressionRecent,
+  installed: ReadonlyMap<string, PackExpressionItem>,
+): EmojiCell | null {
+  if (recent.kind === 'unicode')
+    return { kind: 'unicode', emoji: recent.emoji, name: recent.emoji };
+  const item = installed.get(packAssetKey(recent));
+  return item ? { kind: 'pack', item } : null;
+}
+
+/** The Emoji tab's rows and, while browsing, where each Unicode category starts (for the footer strip). */
+export function buildEmojiRows(
+  query: string,
+  packs: readonly ExpressionInstalledPack[],
+  recents: readonly ExpressionRecent[],
+): Readonly<{
+  rows: readonly PickerRow[];
+  categoryRowIndex: ReadonlyMap<UnicodeEmojiCategoryId, number>;
+}> {
+  const rows: PickerRow[] = [];
+  const categoryRowIndex = new Map<UnicodeEmojiCategoryId, number>();
+  const emojiRow = (key: string, cells: readonly EmojiCell[]): PickerRow => ({
+    kind: 'emoji',
+    key,
+    cells,
+  });
+  if (query.trim().length > 0) {
+    const results = searchExpressions(query, packs, SEARCH_GROUP_LIMIT);
+    const cells: EmojiCell[] = [
+      ...results.customEmoji.map((item): EmojiCell => ({ kind: 'pack', item })),
+      ...results.unicode.map((entry): EmojiCell => ({
+        kind: 'unicode',
+        emoji: entry.emoji,
+        name: entry.name,
+      })),
+    ];
+    pushCells(rows, 'search', cells, EMOJI_COLUMNS, emojiRow);
+    return { rows, categoryRowIndex };
+  }
+  const installed = installedPackItemsByKey(packs.filter(isEmojiPack));
+  const recentCells = recents.flatMap(
+    (recent) => recentCell(recent, installed) ?? [],
+  );
+  if (recentCells.length > 0) {
+    rows.push({
+      kind: 'title',
+      key: 'recent',
+      title: t('agentInput.expressions.frequentlyUsed'),
+    });
+    pushCells(rows, 'recent', recentCells, EMOJI_COLUMNS, emojiRow);
+  }
+  for (const pack of packs.filter(isEmojiPack)) {
+    rows.push({ kind: 'title', key: `pack:${pack.packId}`, title: pack.title });
+    const cells = packExpressionItems(pack).map((item): EmojiCell => ({
+      kind: 'pack',
+      item,
+    }));
+    pushCells(rows, `pack:${pack.packId}`, cells, EMOJI_COLUMNS, emojiRow);
+  }
+  for (const category of UNICODE_EMOJI_CATEGORIES) {
+    categoryRowIndex.set(category.id, rows.length);
+    rows.push({
+      kind: 'title',
+      key: `category:${category.id}`,
+      title: t(CATEGORY_TITLE_KEYS[category.id]),
+    });
+    const cells = category.emoji.map((entry): EmojiCell => ({
+      kind: 'unicode',
+      emoji: entry.emoji,
+      name: entry.name,
+    }));
+    pushCells(rows, `category:${category.id}`, cells, EMOJI_COLUMNS, emojiRow);
+  }
+  return { rows, categoryRowIndex };
+}
+
+function buildStickerRows(
+  query: string,
+  packs: readonly ExpressionInstalledPack[],
+): readonly PickerRow[] {
+  const rows: PickerRow[] = [];
+  const stickerRow = (
+    key: string,
+    cells: readonly PackExpressionItem[],
+  ): PickerRow => ({ kind: 'stickers', key, cells });
+  if (query.trim().length > 0) {
+    pushCells(
+      rows,
+      'search',
+      searchExpressions(query, packs, SEARCH_GROUP_LIMIT).stickers,
+      STICKER_COLUMNS,
+      stickerRow,
+    );
+    return rows;
+  }
+  for (const pack of packs.filter(isStickerPack)) {
+    rows.push({ kind: 'title', key: `pack:${pack.packId}`, title: pack.title });
+    const cells = packExpressionItems(pack);
+    pushCells(rows, `pack:${pack.packId}`, cells, STICKER_COLUMNS, stickerRow);
+  }
+  return rows;
+}
+
+type GifSearchState =
+  | Readonly<{ kind: 'idle' }>
+  | Readonly<{ kind: 'loading'; items: readonly GifCell[] }>
+  | Readonly<{ kind: 'results'; items: readonly GifCell[] }>
+  | Readonly<{ kind: 'failed' }>;
+
+function readGifItems(
+  result: PluginMediaSourceSearchResultV1,
+): readonly GifCell[] | null {
+  return result.kind === 'results' ? result.items : null;
+}
+
+/**
+ * Searches the GIF source while `enabled`: never before consent, so no query and no image request leaves
+ * the device until the person chooses. A new query aborts the previous request.
+ */
+function useGifSearch(
+  source: PluginMediaSource | null,
+  query: string,
+  enabled: boolean,
+  attempt: number,
+): GifSearchState {
+  const [state, setState] = React.useState<GifSearchState>({ kind: 'idle' });
+  React.useEffect(() => {
+    if (!source || !enabled) return;
+    const controller = new AbortController();
+    setState((previous) => ({
+      kind: 'loading',
+      items:
+        previous.kind === 'results' || previous.kind === 'loading'
+          ? previous.items
+          : [],
+    }));
+    void source.search({ query: query.trim() }, controller.signal).then(
+      (outcome) => {
+        if (controller.signal.aborted) return;
+        const items = outcome.ok ? readGifItems(outcome.result) : null;
+        setState(items ? { kind: 'results', items } : { kind: 'failed' });
+      },
+      () => {
+        if (!controller.signal.aborted) setState({ kind: 'failed' });
+      },
+    );
+    return () => controller.abort();
+  }, [attempt, enabled, query, source]);
+  return state;
+}
+
+/** The picker with its live owners: the projected GIF source, the consent setting and the Store route. */
+export function ExpressionPicker(
+  props: ExpressionPickerProps,
+): React.ReactElement {
+  const { source, context } = useExpressionGifSource();
+  const storeInstalledPacks = useInstalledAssetPacks(props.installedPacks === undefined);
+  const [askBeforeLoadingExternalGifs, setAskBeforeLoadingExternalGifs] =
+    useSettingMutable('askBeforeLoadingExternalGifs');
+  const router = useRouter();
+  const { onClose } = props;
+  const onManagePacks = React.useCallback(() => {
+    onClose();
+    router.push(buildPluginsHomeRoute('app', { view: 'installed' }) as never);
+  }, [onClose, router]);
+  const onAlwaysLoadGifs = React.useCallback(
+    () => setAskBeforeLoadingExternalGifs(false),
+    [setAskBeforeLoadingExternalGifs],
+  );
+  return (
+    <ExpressionPickerView
+      {...props}
+      installedPacks={props.installedPacks ?? storeInstalledPacks}
+      gifSource={source}
+      askBeforeLoadingExternalGifs={askBeforeLoadingExternalGifs}
+      onAlwaysLoadGifs={onAlwaysLoadGifs}
+      onManagePacks={onManagePacks}
+      recentsScope={context.accountLifetime?.scope ?? null}
+    />
+  );
+}
+
+export function ExpressionPickerView(
+  props: ExpressionPickerViewProps,
+): React.ReactElement {
+  const { theme } = useUnistyles();
+  // Picture boxes follow the cells: a custom emoji fills its glyph box, a sticker its quarter-width tile.
+  const emojiImageSize = React.useMemo(() => ({ width: theme.space.s24, height: theme.space.s24 }), [theme.space.s24]);
+  const stickerImageSize = React.useMemo(
+    () => ({ width: theme.space.s48 + theme.space.s24, height: theme.space.s48 + theme.space.s24 }),
+    [theme.space.s24, theme.space.s48],
+  );
+  const packs = props.installedPacks ?? NO_PACKS;
+  const offersAttachments =
+    props.mode === 'compose' && props.attachments !== false;
+  const tabs = React.useMemo(() => {
+    if (!offersAttachments) return [];
+    const list: { id: ExpressionPickerTab; label: string }[] = [
+      { id: 'emoji', label: t('agentInput.expressions.tabEmoji') },
+      { id: 'stickers', label: t('agentInput.expressions.tabStickers') },
+    ];
+    if (props.gifSource)
+      list.push({ id: 'gifs', label: t('agentInput.expressions.tabGifs') });
+    return list;
+  }, [offersAttachments, props.gifSource]);
+  const [requestedTab, setTab] = React.useState<ExpressionPickerTab>(
+    props.initialTab ?? 'emoji',
+  );
+  // A tab whose owner withdrew (no GIF source any more) falls back to Emoji instead of an empty body.
+  const tab: ExpressionPickerTab = tabs.some(
+    (entry) => entry.id === requestedTab,
+  )
+    ? requestedTab
+    : 'emoji';
+  const [query, setQuery] = React.useState('');
+  const { recentsScope } = props;
+  const recents = useExpressionRecents(recentsScope);
+  const [gifConsent, setGifConsent] = React.useState(false);
+  const [gifAttempt, setGifAttempt] = React.useState(0);
+  const emojiPacks =
+    offersAttachments || props.mode === 'react' ? packs : NO_PACKS;
+  const gifsVisible = tab === 'gifs' && props.gifSource !== null;
+  const needsConsent =
+    gifsVisible && props.askBeforeLoadingExternalGifs && !gifConsent;
+  const gifState = useGifSearch(
+    props.gifSource,
+    query,
+    gifsVisible && !needsConsent,
+    gifAttempt,
+  );
+  const listRef = React.useRef<VirtualizedListRef>(null);
+
+  const emoji = React.useMemo(
+    () => buildEmojiRows(query, emojiPacks, recents),
+    [emojiPacks, query, recents],
+  );
+  const rows: readonly PickerRow[] = React.useMemo(() => {
+    if (tab === 'emoji') return emoji.rows;
+    if (tab === 'stickers') return buildStickerRows(query, packs);
+    if (gifState.kind === 'results' || gifState.kind === 'loading') {
+      const result: PickerRow[] = [];
+      pushCells(result, 'gif', gifState.items, GIF_COLUMNS, (key, cells) => ({
+        kind: 'gifs',
+        key,
+        cells,
+      }));
+      return result;
+    }
+    return [];
+  }, [emoji.rows, gifState, packs, query, tab]);
+
+  const { onPick } = props;
+  const pickEmoji = React.useCallback(
+    (cell: EmojiCell) => {
+      const choice =
+        cell.kind === 'unicode'
+          ? ({ kind: 'unicode', emoji: cell.emoji } as const)
+          : cell.item.ref;
+      if (recentsScope) recordExpressionRecent(recentsScope, choice);
+      onPick(choice);
+    },
+    [onPick, recentsScope],
+  );
+  const pickSticker = React.useCallback(
+    (item: PackExpressionItem) => {
+      if (props.mode === 'compose') props.onPick(item.ref);
+    },
+    [props],
+  );
+  const gifSource = props.gifSource;
+  const pickGif = React.useCallback(
+    (cell: GifCell) => {
+      if (props.mode !== 'compose' || !gifSource) return;
+      props.onPick({
+        kind: 'linked_gif',
+        providerId: gifSource.id,
+        vendorId: cell.itemRef,
+        label: cell.label,
+        attribution: gifSource.providerName,
+      });
+    },
+    [gifSource, props],
+  );
+
+  const renderItem = React.useCallback(
+    ({ item }: { item: PickerRow }) => {
+      switch (item.kind) {
+        case 'title':
+          return (
+            <View style={styles.sectionTitle}>
+              <Text
+                variant="meta"
+                emphasis="semiBold"
+                style={styles.sectionTitleText}
+                numberOfLines={1}
+              >
+                {item.title}
+              </Text>
+            </View>
+          );
+        case 'emoji':
+          return (
+            <View style={styles.cellRow}>
+              {item.cells.map((cell) => (
+                <HappierPressable
+                  key={emojiCellKey(cell)}
+                  testID={`expression-emoji-${emojiCellKey(cell)}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    cell.kind === 'unicode'
+                      ? cell.name
+                      : `:${cell.item.ref.label}:`
+                  }
+                  onPress={() => pickEmoji(cell)}
+                  style={(state) => [
+                    styles.emojiCell,
+                    state.hovered || state.pressed ? styles.cellActive : null,
+                  ]}
+                >
+                  {cell.kind === 'unicode' ? (
+                    <Text variant="title" style={styles.emojiGlyph}>
+                      {cell.emoji}
+                    </Text>
+                  ) : (
+                    <MediaPicture
+                      kind="image"
+                      uri={cell.item.uri}
+                      size={emojiImageSize}
+                      fit="contain"
+                    />
+                  )}
+                </HappierPressable>
+              ))}
+              {Array.from(
+                { length: EMOJI_COLUMNS - item.cells.length },
+                (_, index) => (
+                  <View key={`spacer-${index}`} style={styles.cellSpacer} />
+                ),
+              )}
+            </View>
+          );
+        case 'stickers':
+          return (
+            <View style={styles.cellRow}>
+              {item.cells.map((cell) => (
+                <HappierPressable
+                  key={`${cell.ref.packId}/${cell.ref.assetId}`}
+                  testID={`expression-sticker-${cell.ref.assetId}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={cell.ref.label}
+                  onPress={() => pickSticker(cell)}
+                  style={(state) => [
+                    styles.stickerCell,
+                    state.hovered || state.pressed ? styles.cellActive : null,
+                  ]}
+                >
+                  <MediaPicture
+                    kind="image"
+                    uri={cell.uri}
+                    size={stickerImageSize}
+                    fit="contain"
+                  />
+                </HappierPressable>
+              ))}
+              {Array.from(
+                { length: STICKER_COLUMNS - item.cells.length },
+                (_, index) => (
+                  <View key={`spacer-${index}`} style={styles.cellSpacer} />
+                ),
+              )}
+            </View>
+          );
+        case 'gifs':
+          return (
+            <View style={styles.cellRow}>
+              {item.cells.map((cell) => (
+                <HappierPressable
+                  key={cell.itemRef}
+                  testID={`expression-gif-${cell.itemRef}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={cell.label}
+                  onPress={() => pickGif(cell)}
+                  style={(state) => [
+                    styles.gifCell,
+                    state.hovered || state.pressed
+                      ? styles.gifCellActive
+                      : null,
+                  ]}
+                >
+                  {cell.previewUrl ? (
+                    <MediaPicture
+                      kind="image"
+                      uri={cell.previewUrl}
+                      size={null}
+                      fit="cover"
+                      style={styles.gifPicture}
+                      accessibilityLabel={cell.label}
+                    />
+                  ) : (
+                    <Text
+                      variant="meta"
+                      numberOfLines={2}
+                      style={styles.gifLabel}
+                    >
+                      {cell.label}
+                    </Text>
+                  )}
+                </HappierPressable>
+              ))}
+              {item.cells.length < GIF_COLUMNS ? (
+                <View style={styles.gifSpacer} />
+              ) : null}
+            </View>
+          );
+      }
+    },
+    [emojiImageSize, pickEmoji, pickGif, pickSticker, stickerImageSize],
+  );
+
+  const searchPlaceholder =
+    tab === 'gifs' && props.gifSource
+      ? t('agentInput.expressions.searchGifs', {
+          name: props.gifSource.providerName,
+        })
+      : tab === 'stickers'
+        ? t('agentInput.expressions.searchStickers')
+        : t('agentInput.expressions.searchEmoji');
+
+  const searching = query.trim().length > 0;
+  const body = (() => {
+    if (tab === 'stickers' && !searching && rows.length === 0) {
+      return (
+        <SurfaceStateCard
+          testID="expression-picker-stickers-empty"
+          kind="empty"
+          layout="centered"
+          iconName="image"
+          title={t('agentInput.expressions.stickersEmptyTitle')}
+          reason={t('agentInput.expressions.stickersEmptyReason')}
+          action={{
+            label: t('agentInput.expressions.manageInStore'),
+            onPress: props.onManagePacks,
+          }}
+        />
+      );
+    }
+    if (needsConsent && props.gifSource) {
+      const name = props.gifSource.providerName;
+      return (
+        <SurfaceStateCard
+          testID="expression-picker-gif-consent"
+          kind="empty"
+          layout="centered"
+          iconName="gif"
+          title={t('agentInput.expressions.consentTitle', { name })}
+          reason={t('agentInput.expressions.consentReason', { name })}
+          action={{
+            label: t('agentInput.expressions.loadOnce'),
+              testID: 'expression-picker-gif-load-once',
+            onPress: () => setGifConsent(true),
+          }}
+          secondaryAction={{
+            label: t('agentInput.expressions.alwaysLoad'),
+              testID: 'expression-picker-gif-always-load',
+            onPress: () => {
+              setGifConsent(true);
+              props.onAlwaysLoadGifs();
+            },
+          }}
+          note={t('agentInput.expressions.consentFooter')}
+        />
+      );
+    }
+    if (tab === 'gifs' && gifState.kind === 'failed') {
+      return (
+        <SurfaceStateCard
+          testID="expression-picker-gif-failed"
+          kind="error"
+          layout="centered"
+          title={t('agentInput.expressions.gifsFailed')}
+          reason={t('agentInput.expressions.gifsFailedReason')}
+          action={{
+            label: t('agentInput.expressions.retry'),
+            onPress: () => setGifAttempt((value) => value + 1),
+          }}
+        />
+      );
+    }
+    if (tab === 'gifs' && gifState.kind === 'loading' && rows.length === 0) {
+      return (
+        <SurfaceStateCard
+          testID="expression-picker-gif-loading"
+          kind="loading"
+          size="line"
+          lineDensity="menu"
+          title={t('agentInput.expressions.tabGifs')}
+        />
+      );
+    }
+    if (rows.length === 0 && (searching || tab === 'gifs')) {
+      return (
+        <SurfaceStateCard
+          testID="expression-picker-no-matches"
+          kind="empty"
+          size="line"
+          lineDensity="menu"
+          title={t('agentInput.expressions.noMatches')}
+          reason={t('agentInput.expressions.noMatchesReason')}
+        />
+      );
+    }
+    return (
+      <VirtualizedList
+        ref={listRef}
+        testID="expression-picker-list"
+        data={rows}
+        renderItem={renderItem}
+        keyExtractor={(row) => row.key}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.listContent}
+      />
+    );
+  })();
+
+  const footer = (() => {
+    if (tab === 'emoji' && !searching) {
+      return (
+        <View style={styles.footer} testID="expression-picker-categories">
+          {UNICODE_EMOJI_CATEGORIES.map((category) => (
+            <HappierPressable
+              key={category.id}
+              accessibilityRole="button"
+              accessibilityLabel={t(CATEGORY_TITLE_KEYS[category.id])}
+              onPress={() => {
+                const index = emoji.categoryRowIndex.get(category.id);
+                if (index !== undefined)
+                  listRef.current?.scrollToIndex({ index, animated: false });
+              }}
+              style={(state) => [
+                styles.categoryButton,
+                state.hovered || state.pressed ? styles.cellActive : null,
+              ]}
+            >
+              <Text variant="body" style={styles.categoryGlyph}>
+                {category.glyph}
+              </Text>
+            </HappierPressable>
+          ))}
+        </View>
+      );
+    }
+    if (tab === 'stickers' && rows.length > 0) {
+      return (
+        <View style={[styles.footer, styles.footerSpread]}>
+          <Text variant="micro" style={styles.footerText}>
+            {t('agentInput.expressions.sendsAsMessage')}
+          </Text>
+          <TextLinkButton
+            size="meta"
+            label={t('agentInput.expressions.manageInStore')}
+            onPress={props.onManagePacks}
+          />
+        </View>
+      );
+    }
+    if (tab === 'gifs' && props.gifSource && !needsConsent) {
+      return (
+        <View
+          style={[styles.footer, styles.footerSpread]}
+          testID="expression-picker-gif-attribution"
+        >
+          <Text variant="micro" style={styles.footerText}>
+            {t('agentInput.expressions.familySafe')}
+          </Text>
+          <Text variant="micro" style={styles.footerText}>
+            {t('agentInput.expressions.poweredBy', {
+              name: props.gifSource.providerName,
+            })}
+          </Text>
+        </View>
+      );
+    }
+    return null;
+  })();
+
+  return (
+    <View style={styles.root} testID={props.testID ?? 'expression-picker'}>
+      <View style={styles.head}>
+        {props.mode === 'react' ? (
+          <Text variant="label" emphasis="semiBold" accessibilityRole="header">
+            {t('agentInput.expressions.react')}
+          </Text>
+        ) : tabs.length > 1 ? (
+          <SegmentedTabBar
+            tabs={tabs}
+            activeTabId={tab}
+            onSelectTab={(next) => {
+              setTab(next);
+              setQuery('');
+            }}
+            compact
+            testIDPrefix="expression-picker-tab"
+            accessibilityLabel={t('agentInput.expressions.open')}
+          />
+        ) : null}
+      </View>
+      {needsConsent ? null : (
+        <SelectionListSearchHeader
+          value={query}
+          onChangeText={setQuery}
+          placeholder={searchPlaceholder}
+          canPop={false}
+          testID="expression-picker-search"
+        />
+      )}
+      <View style={styles.body}>{body}</View>
+      {footer}
+    </View>
+  );
+}
+
+
+const styles = StyleSheet.create((theme) => ({
+  root: { flex: 1, minHeight: 0 },
+  head: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: theme.space.s12,
+    paddingTop: theme.space.s10,
+    paddingBottom: theme.space.s8,
+    minHeight: theme.space.s48,
+  },
+  body: { flex: 1, minHeight: 0 },
+  listContent: {
+    paddingHorizontal: theme.space.s8,
+    paddingBottom: theme.space.s8,
+  },
+  sectionTitle: {
+    paddingHorizontal: theme.space.s4,
+    paddingTop: theme.space.s12,
+    paddingBottom: theme.space.s4,
+  },
+  sectionTitleText: { color: theme.colors.text.secondary },
+  cellRow: { flexDirection: 'row', gap: theme.space.s4 },
+  // Columns share the row: a phone panel narrower than eight 40 px cells keeps all eight on screen (W5 QA).
+  emojiCell: {
+    flex: 1,
+    height: theme.space.s40,
+    borderRadius: theme.borderRadius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emojiGlyph: { textAlign: 'center' },
+  cellActive: { backgroundColor: theme.colors.surface.hover },
+  stickerCell: {
+    flex: 1,
+    aspectRatio: 1,
+    borderRadius: theme.borderRadius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: theme.space.s4,
+  },
+  cellSpacer: { flex: 1 },
+  gifCell: {
+    flex: 1,
+    aspectRatio: 4 / 3,
+    borderRadius: theme.borderRadius.md,
+    overflow: 'hidden',
+    backgroundColor: theme.colors.surface.inset,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: theme.space.s4,
+  },
+  gifCellActive: { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle },
+  gifPicture: { width: '100%', height: '100%' },
+  gifLabel: {
+    color: theme.colors.text.secondary,
+    paddingHorizontal: theme.space.s8,
+    textAlign: 'center',
+  },
+  gifSpacer: { flex: 1 },
+  footer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: theme.space.s8,
+    paddingVertical: theme.space.s4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border.divider,
+  },
+  footerSpread: {
+    paddingHorizontal: theme.space.s12,
+    minHeight: theme.space.s32,
+  },
+  footerText: { color: theme.colors.text.tertiary },
+  categoryButton: {
+    width: theme.space.s32,
+    height: theme.space.s32,
+    borderRadius: theme.borderRadius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  categoryGlyph: { textAlign: 'center' },
+}));

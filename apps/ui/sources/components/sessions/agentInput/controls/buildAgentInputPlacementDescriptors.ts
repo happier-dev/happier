@@ -18,7 +18,7 @@ import { getNewSessionSpaceActionChipPlacement, getNewSessionTriggersActionChipP
 import { getExecutionRunReportChipPlacement, getExecutionRunStartChipDefinitions } from '@/components/sessions/runs/launcher/executionRunStartChipPlacements';
 import { getWorkflowContextChipDefinitions, getWorkflowStartVisibilityChipPlacement, getWorkflowStartFolderChipPlacement, getWorkflowStartWhereChipPlacement } from '@/components/workflows/workflowComposerControlPlacements';
 
-import { AGENT_INPUT_CONTROL_REGISTRY, AGENT_INPUT_FIELD_ACCESSORY_REGISTRY, findAgentInputControlDescriptor, getAgentInputFieldAccessoryPlacement } from './agentInputControlRegistry';
+import { AGENT_INPUT_CONTROL_REGISTRY, AGENT_INPUT_FIELD_ACCESSORY_REGISTRY, findAgentInputControlDescriptor, getAgentInputFieldAccessoryPlacement, type AgentInputFieldAccessoryId } from './agentInputControlRegistry';
 import {
     isAgentInputPluginControlId,
     type AgentInputControlId,
@@ -29,7 +29,7 @@ import {
 } from './agentInputControlTypes';
 
 type CoreControl = Readonly<{ id: AgentInputHostControlId; title?: string; icon?: IconName; pending?: boolean }>;
-type Accessory = Readonly<{ id: 'promptLibrary' | 'dictate'; title: string; icon?: IconName; pending?: boolean }>;
+type Accessory = Readonly<{ id: AgentInputFieldAccessoryId; title: string; icon?: IconName; pending?: boolean }>;
 type AdmittedDefinition = Readonly<{
     controlId: AgentInputControlId;
     placement: AgentInputControlPlacement;

@@ -4687,7 +4687,13 @@ const committedMessageActionTranslations = { "zh-Hant": {
             "pinHint": "釘選訊息以便回看。已釘選的訊息會保持釘選。",
             "savePromptSettingHint": "將你傳送的訊息儲存為庫中的提示詞。",
             "pluginsHint": "外掛在訊息下方加入的操作。",
-            "showActions": "顯示訊息操作"
+            "showActions": "顯示訊息操作",
+            "react": "新增回應",
+            "reactions": "回應",
+            "moreReactions": "更多回應",
+            "reactionsAll": "全部",
+            "removeOwnReaction": "點按你的回應即可移除",
+            "reactionFailed": "無法儲存你的回應，請再試一次。"
         }
     } };
 

@@ -31,6 +31,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 import type { TranslationStructure } from '../_types';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/pl';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/pl';
 
@@ -11107,6 +11108,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       sectionTitle: 'Profil',
     },
       promptPicker: promptPickerTranslations['pl'],
+      expressions: expressionTranslations['pl'],
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Wybrano.`,
           agentsTitle: 'Agenci',
@@ -14503,6 +14505,8 @@ settingsSession: {
         agentHtmlNetworkAllowedSubtitle: 'Nowe wizualizacje agenta używają zadeklarowanej sieci bez pytania.',
         agentHtmlNetworkAskSubtitle: 'Zatwierdzasz każdą nową wizualizację agenta, która chce sieci.',
         agentHtmlNetworkOffSubtitle: 'Nowe wizualizacje agenta działają bez dostępu do sieci.',
+        askBeforeLoadingExternalGifs: 'Pytaj przed wczytaniem zewnętrznych GIF-ów',
+        askBeforeLoadingExternalGifsSubtitle: 'GIF-y od zewnętrznego dostawcy wczytują się dopiero po dotknięciu.',
         showToolCallsSubtitle: "Domyślne dla sesji bez własnego wyboru. Boty domyślnie je ukrywają.",
         toolCallsGroupTitle: "Grupuj wywołania narzędzi",
         toolCallsGroupSubtitle:

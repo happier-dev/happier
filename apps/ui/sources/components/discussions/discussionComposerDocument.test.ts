@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { DiscussionMessageContentV1Schema, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 
 import {
@@ -11,6 +12,7 @@ import {
     buildDiscussionModelSlotMentionPayload,
     resolveDiscussionCreationTitle,
     prepareDiscussionContentForRecipients,
+    projectDiscussionEntryParts,
     readDiscussionContentPassage,
     readUnresolvedDiscussionMentionTokens,
 } from './discussionComposerDocument';
@@ -23,6 +25,14 @@ function mention(payload: Readonly<{ kind: string; ref: string; label: string }>
 }
 
 describe('discussion composer document', () => {
+    it('sends an expression-only draft through the portable attachment projection', () => {
+        const attachment = { v: 1, instanceId: 'sticker', attachment: COMPOSER_EXPRESSION_ATTACHMENT_V1, key: 'wave',
+            value: { kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '1.0.0', label: 'wave' },
+            presentation: { label: 'wave', typeLabel: 'Sticker' } } as const;
+        const parts = projectDiscussionEntryParts([attachment], 'person');
+        expect(parts).toEqual([{ t: 'expression', attachment }]);
+        expect(buildDiscussionContent('', [], undefined, [], parts ?? []).parts).toEqual([{ t: 'expression', attachment }]);
+    });
     it('distinguishes unselected addressing from selected references, email and escaped @ text', () => {
         const selected = mention({ kind: 'happier.session', ref: 'session:reviewer', label: 'Selected @reviewer' });
         const text = `${selected.tokenText} ask @DOCS-JOURNEY3 and @"Other reviewer"; email a@b.example or write \\@decorator`;

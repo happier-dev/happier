@@ -33,7 +33,9 @@ import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/p
 import { selectWidgetCandidates } from '@/components/widgets/widgetCatalog';
 import { createPluginUiProjectPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy/projectContext';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { pluginMediaSourcePresentationId } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { createAppShellPluginUiProjectionPublication } from '@/components/appShell/plugins/appShellPluginUiProjectionPublication';
+import { resolvePluginMediaSources } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import * as projectionUnion from '@/sync/domains/plugins/ui/projectionUnion';
 import { rehydratePluginContributionPointSemanticsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
 import { log } from '@/log';
@@ -1444,25 +1446,31 @@ describe('Plugin Account Availability reader', () => {
         } finally { acquired.lease.dispose(); }
     });
 
-    it.each(['bundled', 'release'] as const)('publishes %s client entity families in Account custody without a Machine', (custody) => {
+    it.each(['bundled', 'release'] as const)('publishes %s client entities and media sources in Account custody without a Machine', (custody) => {
         const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'entities', tier: 'reactNative',
             entry: 'react-native/entities/entry.cjs.bundle', digest: artifactDigest,
             files: [{ relativePath: 'react-native/entities/entry.cjs.bundle', digest: artifactDigest, byteSize: 1 }],
             builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
         const client = { artifactId: graph.artifactId, exportName: 'activate' };
+        const mediaActions = ['search', 'acquire'].map(id => ({ id, title: id, scopes: ['global'], surfaces: ['ui'],
+            placementBindings: [], dangerLevel: 'safe', execution: { target: 'account', account: client },
+        }));
         const manifests = ['com.acme.first', 'com.acme.second'].map(id => PluginPortableReleaseManifestV1Schema.parse({
             ...intentRead().release!.normalizedManifest, id, contributes: {
                 workItems: [{ id: 'work-items', client, platforms: ['web'] }],
                 dragSources: [{ id: 'issue', title: 'Issue', referenceSchema: { type: 'object' }, client, platforms: ['web'] }],
                 dropTargets: [{ id: 'board', title: 'Board', acceptedKinds: ['session'],
                     actions: [{ kind: 'host', actionId: 'session.open' }], client, platforms: ['web'] }],
+                actions: mediaActions,
+                mediaSource: [{ id: 'gif', kinds: ['gif'], search: mediaActions[0]!.id, acquire: mediaActions[1]!.id }],
             },
         }));
         const responses = manifests.map(manifest => PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
             ...intentRead(), intent: { ...intentRead().intent!, pluginId: manifest.id },
             release: { ...intentRead().release!, ref: { pluginId: manifest.id, version: manifest.version },
-                normalizedManifest: manifest, uiSlots: [{ contributionId: 'workItems/work-items', artifactId: graph.artifactId,
-                    tier: graph.tier, platform: 'web', artifactDigest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }] }, uiArtifacts: [],
+                normalizedManifest: manifest, uiSlots: ['workItems/work-items', ...mediaActions.map(action => action.id)]
+                    .map(contributionId => ({ contributionId, artifactId: graph.artifactId,
+                        tier: graph.tier, platform: 'web', artifactDigest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph })) }, uiArtifacts: [],
         }));
         const hostBundledUi = custody === 'bundled' ? manifests.map(manifest => ({ pluginId: manifest.id,
             pluginVersion: manifest.version, packageName: `@acme/${manifest.id}`, displayName: manifest.id,
@@ -1493,18 +1501,32 @@ describe('Plugin Account Availability reader', () => {
             expect(published?.workItemsById[`${manifest.id}/work-items`]).toMatchObject({ hostAccountOrigin: origin });
             expect(published?.dragSourcesById[`${manifest.id}/issue`]).toMatchObject({ hostAccountOrigin: origin });
             expect(published?.dropTargetsById[`${manifest.id}/board`]).toMatchObject({ hostAccountOrigin: origin });
+            expect(published?.mediaSourcesById[pluginMediaSourcePresentationId(manifest.id, 'gif')]).toMatchObject({
+                mediaSource: manifest.contributes.mediaSource?.[0], hostAccountOrigin: origin,
+            });
             expect(projection?.reactNativeBundlesById[`reactNativeBundle:${manifest.id}:workItems/work-items`])
                 .toMatchObject({ artifactGraph: graph, occurrenceId: selected.custodyId, hostAccountOrigin: origin,
                     generatedOwnerKind: 'clientContribution' });
             expect(reader.readCurrentArtifact({ pluginId: manifest.id, contributionId: 'workItems/work-items', tier: 'reactNative', platform: 'web' }))
                 .toMatchObject({ kind: 'available', artifact: { digest: artifactDigest } });
         }
+        if (!published) throw new Error('Missing published Account projection');
+        const [first] = manifests;
+        const merged = projectionUnion.mergeInstalledPluginUiProjections([published], {
+            ...uiProjection.EMPTY_PLUGIN_UI_PROJECTION,
+            installedPackagesById: { [first!.id]: { ...published.installedPackagesById[first!.id]!,
+                source: { kind: 'localPath', locator: '/other-machine/fixture' } } },
+        });
+        const providerId = pluginMediaSourcePresentationId(first!.id, 'gif');
+        expect(resolvePluginMediaSources({ kind: 'gif', providerId, readProjection: () => merged })
+            .map(source => source.id)).toEqual(custody === 'bundled' ? [] : [providerId]);
         store.replace({ scope, snapshot: { ...initial, availabilityCursor: initial.availabilityCursor + 1 } });
         expect(reader.readAccountUiProjection()).toBe(projection);
         store.retire([manifests[0]!.id]);
         expect(reader.readAccountUiProjection()?.workItemsById[`${manifests[0]!.id}/work-items`]).toBeUndefined();
         expect(reader.readAccountUiProjection()?.dragSourcesById[`${manifests[0]!.id}/issue`]).toBeUndefined();
         expect(reader.readAccountUiProjection()?.dropTargetsById[`${manifests[0]!.id}/board`]).toBeUndefined();
+        expect(reader.readAccountUiProjection()?.mediaSourcesById[pluginMediaSourcePresentationId(manifests[0]!.id, 'gif')]).toBeUndefined();
         expect(reader.readAccountUiProjection()?.workItemsById[`${manifests[1]!.id}/work-items`])
             .toBe(projection?.workItemsById[`${manifests[1]!.id}/work-items`]);
     });

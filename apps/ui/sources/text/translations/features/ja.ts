@@ -4746,7 +4746,13 @@ const committedMessageActionTranslations = { "ja": {
             "pinHint": "メッセージをピン留めして後で戻れます。ピン留めは維持されます。",
             "savePromptSettingHint": "送信したメッセージをライブラリのプロンプトとして保存します。",
             "pluginsHint": "プラグインがメッセージの下に追加するアクションです。",
-            "showActions": "メッセージの操作を表示"
+            "showActions": "メッセージの操作を表示",
+            "react": "リアクションを追加",
+            "reactions": "リアクション",
+            "moreReactions": "ほかのリアクション",
+            "reactionsAll": "すべて",
+            "removeOwnReaction": "自分のリアクションを押すと取り消せます",
+            "reactionFailed": "リアクションを保存できませんでした。もう一度お試しください。"
         }
     } };
 

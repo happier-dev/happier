@@ -10,7 +10,8 @@ import { deriveDiscussionFollowInputLocalIdV1, type SessionFollowDiscussionPendi
 import { hasDirectDiscussionAnswerObligation, resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { renderSessionInputContextPromptV1, type DiscussionPromptAuthorV1,
   type DiscussionPromptContextEntryV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { readDiscussionMessagePartsV1, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import { readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import { formatDiscussionTriageEntry } from '@/discussions/formatDiscussionTriageEntry';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -62,11 +63,17 @@ function readSessionName(metadata: ReturnType<typeof readSessionPresentationCont
 
 function readDiscussionPromptText(content: DiscussionMessageContentV1,
   renderParticipant: (participant: DiscussionParticipantMention) => string): string {
-  return readDiscussionMessagePartsV1(content, 'preview').map(part => part.t === 'text' ? part.text
-    : part.t === 'reference' ? formatSessionInputMentionMarkerV1(part.reference)
-    : part.t === 'attachment' ? `[${part.attachment.kind === 'folder' ? 'Folder' : 'File'}: ${part.attachment.name}]`
-    : part.t === 'triage_entry' ? formatDiscussionTriageEntry(part.entry)
-    : renderParticipant(part.participant)).join('');
+  return readDiscussionMessagePartsV1(content, 'preview').map(part => {
+    if (part.t === 'text') return part.text;
+    if (part.t === 'reference') return formatSessionInputMentionMarkerV1(part.reference);
+    if (part.t === 'attachment') return `[${part.attachment.kind === 'folder' ? 'Folder' : 'File'}: ${part.attachment.name}]`;
+    if (part.t === 'triage_entry') return formatDiscussionTriageEntry(part.entry);
+    if (part.t === 'expression') {
+      const expression = readDiscussionMessageExpressionV1(part);
+      return expression ? formatExpressionFallbackV1(expression) : '';
+    }
+    return renderParticipant(part.participant);
+  }).join('');
 }
 
 /** The existing Follow observation becomes one original input through the incumbent Pending owner. */
@@ -181,6 +188,15 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       if (passage && (!rootSource || passage.ref.artifactId !== rootSource.ref.artifactId)) return false;
       if (root.messageRef.discussion.serverId !== binding.serverId
         || root.messageRef.discussion.discussionId !== addressing.discussionId) return false;
+      if ('kind' in question.content && question.content.kind === 'canvas_node_comment') {
+        const target = question.content.node;
+        if (root.replyTarget?.kind !== 'canvas_node'
+          || root.replyTarget.canvas.ref.artifactId !== target.ref.artifactId) return false;
+        discussionContext.push({ kind: 'host_reference_metadata', text: JSON.stringify({
+          canvas: { ...target, ref: { ...target.ref, serverId: binding.serverId } },
+          parentMessageRef: question.messageRef,
+        }) });
+      }
       // Stored labels belong to the creator's device. Only the exact admitted
       // row's current Home qualifies the compact card and its subsequent reads.
       const source = rootSource ? { ref: { ...rootSource.ref, serverId: root.messageRef.discussion.serverId } } : null;

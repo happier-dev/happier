@@ -56,17 +56,20 @@ export const AGENT_INPUT_CONTROL_REGISTRY = [
     { id: 'automation', line: 'secondary', titleKey: 'navigation.automation', icon: 'lightning', defaultPlacement: 'overflow' },
 ] as const satisfies ReadonlyArray<AgentInputCatalogControlDescriptor>;
 
+export type AgentInputFieldAccessoryId = 'promptLibrary' | 'dictate' | 'expression';
+
 export const AGENT_INPUT_FIELD_ACCESSORY_REGISTRY = [
     { id: 'promptLibrary', titleKey: 'actionFamilies.prompt_library', icon: 'book-open', defaultPlacement: 'pinned' },
     { id: 'dictate', titleKey: 'voicePresence.dictate', icon: 'microphone', defaultPlacement: 'pinned' },
+    { id: 'expression', titleKey: 'agentInput.expressions.open', icon: 'smiley', defaultPlacement: 'pinned' },
 ] as const satisfies readonly Readonly<{
-    id: 'promptLibrary' | 'dictate';
+    id: AgentInputFieldAccessoryId;
     titleKey: TranslationKeyNoParams;
     icon: IconName;
     defaultPlacement: 'pinned';
 }>[];
 
-export function getAgentInputFieldAccessoryPlacement<Id extends 'promptLibrary' | 'dictate'>(
+export function getAgentInputFieldAccessoryPlacement<Id extends AgentInputFieldAccessoryId>(
     id: Id,
     pending = false,
 ): AgentInputControlPlacement & Readonly<{ id: Id; icon: IconName; defaultPlacement: 'pinned' }> {

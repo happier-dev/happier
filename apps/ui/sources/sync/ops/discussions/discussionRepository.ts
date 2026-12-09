@@ -30,10 +30,12 @@ import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1, matchesDiscussionListAnchorKin
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1 } from '@happier-dev/protocol/discussions/models';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
-    'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings'> & {
+    'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings' | 'mutateReaction'> & {
     readBatch: ReturnType<typeof createDiscussionClient>['readBatch'];
+    exactMessages: ReturnType<typeof createDiscussionClient>['exactMessages'];
     attention(input?: DiscussionAttentionQueryV1, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionAttentionResultV1>>;
     list(input?: DiscussionListInputV1, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionListResultV1>>;
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
@@ -1157,11 +1159,10 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
-    /** Isolated message demand shares the history owner without moving its paging cursors. */
-    const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1], signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
-        const operationEpoch = captureOperation(discussionId);
-        const outcome = await client.read(discussionId, query, signal);
-        if (!isCurrentOperation(operationEpoch)) return null;
+    const settleMessageRead = (discussionId: string, outcome: DiscussionClientOutcome<Readonly<{
+        messages: readonly DiscussionOpenedMessageV1[];
+        messageSeq?: number;
+    }>>): readonly DiscussionOpenedMessageV1[] | null => {
         const current = snapshot.threads[discussionId] ?? emptyThread();
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
@@ -1173,9 +1174,17 @@ export function createDiscussionRepository(options: Readonly<{
         const incomplete = messages.some(row => row.content === null);
         const root = outcome.value.messages.find(message => message.seq === 1);
         const summary = root && current.summary ? { ...current.summary, firstMessage: root } : current.summary;
-        updateThread(discussionId, { ...current, summary, messages, messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq),
+        updateThread(discussionId, { ...current, summary, messages, messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq ?? current.messageSeq),
             status: incomplete ? 'locked' : 'ready', errorCode: null, incomplete });
         return outcome.value.messages;
+    };
+
+    /** Isolated message demand shares the history owner without moving its paging cursors. */
+    const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1], signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
+        const operationEpoch = captureOperation(discussionId);
+        const outcome = await client.read(discussionId, query, signal);
+        if (!isCurrentOperation(operationEpoch)) return null;
+        return settleMessageRead(discussionId, outcome);
     };
 
     const readExactMessage = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionOpenedMessageV1 | null> => {
@@ -1434,7 +1443,7 @@ export function createDiscussionRepository(options: Readonly<{
         const thread = snapshot.threads[discussionId];
         const summary = thread?.summary;
         if (context && thread && summary && context.encryptionMode === summary.encryptionMode && context.dataEncryptionKey === summary.dataEncryptionKey
-            && (code === 'discussion_data_key_changed' || code === 'discussion_encryption_mode_mismatch')) {
+            && (code === 'discussion_data_key_changed' || code === 'discussion_encryption_mode_mismatch' || code === 'reaction_content_mode_mismatch')) {
             updateThread(discussionId, { ...thread, summary: { ...summary, dataEncryptionKey: null, keyReadiness: false } });
         }
     };
@@ -1545,9 +1554,19 @@ export function createDiscussionRepository(options: Readonly<{
             if (changed?.exactOnly && !docSourceChanged) {
                 if (mountedThreads.has(discussionId)) {
                     const retained = snapshot.threads[discussionId]?.messages ?? [];
-                    for (const row of retained) {
-                        if (changed.seqs.has(row.seq)) work.push(readExactMessage(discussionId, row.id));
-                    }
+                    const targets = retained.filter(row => changed.seqs.has(row.seq))
+                        .map(row => ({ discussionId, messageId: row.id }));
+                    if (targets.length > 0) work.push((async () => {
+                        const epoch = captureOperation(discussionId);
+                        const outcome = await client.exactMessages(targets, undefined, { includeReactions: true });
+                        if (!isCurrentOperation(epoch)) return;
+                        if (outcome.kind !== 'succeeded') {
+                            settleMessageRead(discussionId, outcome);
+                            return;
+                        }
+                        const group = outcome.value.discussions.find(row => row.discussionId === discussionId);
+                        if (group) settleMessageRead(discussionId, { kind: 'succeeded', value: group });
+                    })());
                 }
                 continue;
             }
@@ -1925,6 +1944,26 @@ export function createDiscussionRepository(options: Readonly<{
                 const retained = snapshot.threads[discussionId] ?? emptyThread();
                 updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [outcome.value.message]),
                     messageSeq: Math.max(retained.messageSeq, outcome.value.messageSeq) });
+            }
+            return outcome;
+        },
+        /**
+         * One reaction change on a committed message. The server answers with that message's settled fact set, which
+         * replaces the retained one; the thread is not reread, and a refusal leaves the retained reactions as they were.
+         */
+        async mutateReaction(discussionId: string, messageId: string,
+            change: Parameters<DiscussionRepositoryClient['mutateReaction']>[2], signal?: AbortSignal) {
+            const operation = captureOperation(discussionId);
+            const context = snapshot.threads[discussionId]?.summary;
+            if (!context) return { kind: 'failed', errorCode: 'discussion_content_unavailable' } as const;
+            const outcome = await client.mutateReaction(context, messageId, change, signal);
+            if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' } as const;
+            if (outcome.kind === 'failed') invalidateMutationKeyContext(discussionId, context, outcome.errorCode);
+            if (outcome.kind !== 'succeeded') return outcome;
+            const retained = snapshot.threads[discussionId];
+            const current = retained?.messages.find(row => row.id === messageId);
+            if (retained && current) {
+                updateThread(discussionId, { ...retained, messages: mergeDiscussionMessages(retained.messages, [{ ...current, reactions: outcome.value }]) });
             }
             return outcome;
         },

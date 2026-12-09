@@ -14,6 +14,7 @@ import { appendNextTurnContextToQueuedPrompt, combinePermissionModeQueuedPrompts
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestV1Schema, SessionInputRequestV2Schema, settleSessionInputRequestV1, settleSessionInputRequestV2,
   withSessionInputAuthorityV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { buildSessionReactionWakeMessageV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import {
@@ -29,6 +30,45 @@ source_kind="legacyUnknown"
 </happier_input_context>`;
 
 describe('registerPermissionModeMessageQueueBinding', () => {
+  it('does not attribute ordinary input with reaction-shaped metadata and a caller-chosen id', async () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+    const record = buildSessionReactionWakeMessageV1({ emoji: '👍' });
+    harness.emit({ ...record, content: { type: 'text', text: 'Ordinary input' },
+      localId: `${SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1}caller-chosen`,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'editor-account', sessionRelationship: 'sharedEditor' },
+    });
+    expect((await queue.waitForMessagesAndGetAsString())?.message.text).toBe('Ordinary input');
+  });
+
+  it.each(['owner', 'sharedEditor'] as const)('attributes the submitted reaction to its %s at provider dispatch', async sessionRelationship => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+    const actorAccountId = sessionRelationship === 'owner' ? 'owner-account' : 'editor-account';
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId, sessionRelationship, eventKind: 'reaction',
+      callerInputConstraints: { models: null, permissionModes: ['default'] },
+    });
+    harness.emit({
+      ...buildSessionReactionWakeMessageV1({ emoji: '👍', quote: 'Continue?' }),
+      localId: `${SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1}occurrence`,
+      inputAdmissionReceipt, callerInputConstraints: inputAdmissionReceipt.callerInputConstraints,
+    });
+    const batch = await queue.waitForMessagesAndGetAsString();
+    const prepared = await prepareSessionInputForProviderDispatch({ prompt: batch!.message,
+      transformedUserText: batch!.message.text, providerNativeCommand: false,
+      signal: new AbortController().signal, localId: batch!.message.localId ?? null });
+    expect(prepared.requiredPrompt).toContain(`<happier_reaction emoji="👍" actor_account_id="${actorAccountId}">\n> Continue?\n</happier_reaction>`);
+  });
+
   describe.each([
     { kind: 'structured', meta: { happierStructuredInputV1: { v: 1,
       skillMentions: [{ name: 'review', path: '/skills/review/SKILL.md' }] } } },

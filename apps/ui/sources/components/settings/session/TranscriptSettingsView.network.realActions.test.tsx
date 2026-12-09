@@ -83,5 +83,10 @@ describe('Transcript preferences through Actions', () => {
         await vi.waitFor(() => expect(saved.transcriptHideSuggestedRepliesAfterReply).toBe(false));
         expect(settingsParse(saved).transcriptHideSuggestedRepliesAfterReply).toBe(false);
         expect(saved.transcriptShowToolCalls).toBe(false);
+        // GIF consent sits with the other external-content choice and writes through the same Settings Action.
+        const askBeforeGifsId = 'settings-session-transcript-ask-before-gifs';
+        expect(storage.getState().settings.askBeforeLoadingExternalGifs).toBe(false);
+        await screen.pressByTestIdAsync(askBeforeGifsId);
+        await vi.waitFor(() => expect(saved.askBeforeLoadingExternalGifs).toBe(true));
     });
 });

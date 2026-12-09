@@ -149,10 +149,8 @@ function stampEntriesWithExecutionOrigins(
     for (const [entryId, entry] of Object.entries(entriesById)) {
         const pluginId = readPluginId(entry);
         if (!pluginId) continue;
-        // A search provider is identity plus its query Action reference; the
-        // Action carries its own execution origin, and the closed Protocol arm
-        // admits no second copy.
-        if (entry.contributionKind === 'searchProvider') continue;
+        // These declarations refer to Actions that carry their execution origins.
+        if (entry.contributionKind === 'searchProvider' || entry.contributionKind === 'mediaSource') continue;
         const parsedOrigin = PluginMachineExecutionOriginV1Schema.safeParse(originsByPluginId[pluginId]);
         if (!parsedOrigin.success || getPluginMachineExecutionOriginRef(parsedOrigin.data).pluginId !== pluginId) continue;
         entriesById[entryId] = Object.freeze({

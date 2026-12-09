@@ -31,6 +31,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 import type { TranslationStructure } from '../_types';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/it';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/it';
 
@@ -11495,6 +11496,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           sectionTitle: 'Profilo',
       },
       promptPicker: promptPickerTranslations['it'],
+      expressions: expressionTranslations['it'],
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Selezionato.`,
           agentsTitle: 'Agenti',
@@ -14896,6 +14898,8 @@ settingsSession: {
         agentHtmlNetworkAllowedSubtitle: 'I nuovi elementi visivi dell’agente usano la rete che dichiarano, senza chiedere.',
         agentHtmlNetworkAskSubtitle: 'Approvi ogni nuovo elemento visivo dell’agente che vuole la rete.',
         agentHtmlNetworkOffSubtitle: 'I nuovi elementi visivi dell’agente funzionano senza accesso alla rete.',
+        askBeforeLoadingExternalGifs: 'Chiedi prima di caricare GIF esterne',
+        askBeforeLoadingExternalGifsSubtitle: 'Le GIF di un fornitore esterno si caricano solo quando le tocchi.',
         showToolCallsSubtitle: "Predefinito per le sessioni senza una scelta propria. I bot le nascondono per impostazione predefinita.",
         toolCallsGroupTitle: "Raggruppa chiamate strumento",
         toolCallsGroupSubtitle:

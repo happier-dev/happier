@@ -29,6 +29,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/de';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/de';
 
@@ -11273,6 +11274,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         chipRail: { accessibilityLabel: "Eingabesteuerung", moreControlsHint: "Weitere Steuerelemente sind verfügbar. Nutze die linke und rechte Pfeiltaste, um sie durchzugehen." },
         promptPicker: promptPickerTranslations['de'],
+        expressions: expressionTranslations['de'],
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Ausgewählt.`,
             agentsTitle: 'Agenten',
@@ -14574,6 +14576,8 @@ settingsSession: {
             agentHtmlNetworkAllowedSubtitle: 'Neue Agenten-Visuals nutzen das deklarierte Netzwerk ohne Rückfrage.',
             agentHtmlNetworkAskSubtitle: 'Du genehmigst jedes neue Agenten-Visual, das Netzwerk braucht.',
             agentHtmlNetworkOffSubtitle: 'Neue Agenten-Visuals laufen ohne Netzwerkzugriff.',
+            askBeforeLoadingExternalGifs: 'Vor dem Laden externer GIFs fragen',
+            askBeforeLoadingExternalGifsSubtitle: 'GIFs von einem externen Anbieter laden erst, wenn du sie antippst.',
             showToolCallsSubtitle: "Standard für Sitzungen ohne eigene Wahl. Bots blenden sie standardmäßig aus.",
             toolCallsGroupTitle: 'Tool-Aufrufe gruppieren',
             toolCallsGroupSubtitle: 'Tool-Aufrufe in jedem Turn zu einem Bereich „Tool-Aufrufe“ zusammenfassen.',

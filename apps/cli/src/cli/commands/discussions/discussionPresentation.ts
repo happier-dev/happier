@@ -1,7 +1,8 @@
 import { definitionList, ok } from '@happier-dev/cli-common/output';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionMessageContentV1, DiscussionOpenedMessageV1, DiscussionOpenedSummaryV1 } from '@happier-dev/protocol';
-import { readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
+import { readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
+import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 
@@ -99,6 +100,10 @@ function renderContent(
     if (part.t === 'reference') return formatSessionInputMentionMarkerV1(part.reference);
     if (part.t === 'attachment') return `[${part.attachment.kind === 'folder' ? 'Folder' : 'File'}: ${part.attachment.name}]`;
     if (part.t === 'triage_entry') return formatDiscussionTriageEntry(part.entry);
+    if (part.t === 'expression') {
+      const expression = readDiscussionMessageExpressionV1(part);
+      return expression ? formatExpressionFallbackV1(expression) : '';
+    }
     return part.participant.kind === 'session'
       ? '@Happier Agent'
       : `@${mentionLabels.get(part.participant.accountId) ?? 'Happier member'}`;

@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
-import { DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createDiscussionActionAdapter, createDiscussionClient, readDiscussionAttentionPage } from './discussionActions';
+import { MessageReactionMutationV1Schema, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitInputV1Schema,
@@ -28,6 +29,8 @@ import { readBinaryUploadFrameV1, decodeDiscussionUploadMetadataV1 } from '@happ
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { prepareAttachmentPayloads } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { buildDiscussionContent } from '@/components/discussions/discussionComposerDocument';
+import { makeRegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
+import { readDiscussionMessagePreview } from '@/components/discussions/discussionTimelineProjection';
 
 // Browser HTTP is this suite's platform boundary; native URI custody has its own real-sink tests.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -146,6 +149,74 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
 });
 
 describe('Discussion key-opening demand', () => {
+    it('sends and reads an E2EE reaction using the admitted Discussion key without rereading before the write', async () => {
+        const transport = http('e2ee');
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const owner = await adapter('e2ee', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const stored = transport.readStored()!;
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const facts: ReactionFactV1[] = [];
+        const request = vi.fn(async (path: string, init?: RequestInit) => {
+            if (init?.method === 'GET') {
+                if (!path.includes('/messages?')) return transport.request(path, init);
+                const reactions = new Headers(init.headers).get('accept') === DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1
+                    ? { reactions: facts } : {};
+                return json({ messages: [{ ...stored.firstMessage, ...reactions }], hasMoreOlder: false, messageSeq: 1 });
+            }
+            const body = MessageReactionMutationV1Schema.parse(JSON.parse(String(init?.body)));
+            if (body.operation !== 'add') throw new Error('Expected reaction add');
+            expect(body.encryptedPayload.t).toBe('encrypted');
+            expect(String(init?.body)).not.toContain(reaction.emoji);
+            facts.push({ targetKind: 'discussion_message', targetId: stored.firstMessage.id, actorId: scope.accountId,
+                equalityToken: body.equalityToken, encryptedPayload: body.encryptedPayload });
+            return json({ facts });
+        });
+        const execute = createDiscussionActionAdapter({ scope, availability: 'available', encryption, request, mutationKeyContext: stored.discussion });
+        const executor = createActionExecutor({ discussionAction: execute });
+        const intent = { discussionId: stored.discussion.id, messageId: stored.firstMessage.id, change: { operation: 'add', reaction } };
+        await expect(executor.execute('discussion.reaction.mutate', intent, { ...context, authority: 'account_automation' }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(request).not.toHaveBeenCalled();
+        const outcome = await executor.execute('discussion.reaction.mutate', intent, { ...context, authority: 'present_user' });
+        expect(request).toHaveBeenCalledExactlyOnceWith(`/v1/discussions/discussion-a/messages/${stored.firstMessage.id}/reactions`,
+            expect.objectContaining({ method: 'PUT' }));
+        expect(outcome).toMatchObject({ ok: true, result: { ok: true, reactions: [{ actorId: scope.accountId, reaction }] } });
+        const read = await execute({ actionId: 'discussion.read', context,
+            input: { discussionId: stored.discussion.id, messageId: stored.firstMessage.id } });
+        expect(read).toMatchObject({ messages: [{ reactions: [{ actorId: scope.accountId, reaction }] }] });
+    });
+
+    it.each(['inline', 'portable'] as const)('keeps a Team pack reference encrypted and shows the sticker label to a Discussion guest (%s)', async (format) => {
+        const transport = http('e2ee');
+        const owner = await adapter('e2ee', transport);
+        const packId = '08579ca1-fd35-41c5-9296-c71aa8006c6d';
+        const locator = { packId, assetId: 'wave', version: '1.0.0', label: 'wave' };
+        const sticker = { v: 1 as const, parts: [format === 'inline'
+            ? { t: 'reference' as const, reference: makeRegistryAssetMessageReferenceV1(locator) }
+            : { t: 'expression' as const, attachment: {
+                v: 1 as const, instanceId: 'wave', attachment: { pluginId: 'happier.core', localId: 'expression' }, key: 'wave',
+                value: { kind: 'pack_asset', ...locator }, presentation: { label: 'wave', typeLabel: 'Sticker' },
+            } }] };
+        await owner({ actionId: 'discussion.create', input: { ...input, firstMessage: { ...input.firstMessage, content: sticker } }, context });
+        expect(transport.creates[0]?.firstMessage.content).toMatchObject({ t: 'encrypted' });
+        expect(JSON.stringify(transport.creates[0])).not.toContain(packId);
+        expect(transport.creates[0]?.firstMessage.mentionedAccountIds).toEqual([]);
+
+        const current = transport.readStored()!;
+        const ownerEncryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const guestEncryption = await Encryption.create(new Uint8Array(32).fill(8));
+        const discussionKey = await ownerEncryption.decryptEncryptionKey(current.discussion.dataEncryptionKey!);
+        const row = { ...current.discussion, dataEncryptionKey: encodeBase64((await guestEncryption.encryptEncryptionKey(discussionKey!))!) };
+        const guest = createDiscussionActionAdapter({ scope: { ...scope, accountId: 'guest' }, encryption: guestEncryption,
+            availability: 'available', request: async (path, init) => path === '/v1/discussions/discussion-a'
+                ? json({ discussion: row }) : transport.request(path, init) });
+        const { DiscussionReadResultV1Schema } = await import('@happier-dev/protocol/discussions/actions');
+        const opened = DiscussionReadResultV1Schema.parse(await guest({ actionId: 'discussion.read', input: { discussionId: row.id }, context }));
+        expect(opened.messages[0]?.content).toEqual(sticker);
+        expect(readDiscussionMessagePreview(opened.messages[0]?.content ?? null)).toBe(':wave:');
+    });
+
     it('opens task comments for a recipient whose only envelope is the Task key', async () => {
         const transport = http('e2ee');
         const owner = await adapter('e2ee', transport);

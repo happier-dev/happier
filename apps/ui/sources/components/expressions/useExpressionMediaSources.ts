@@ -1,0 +1,80 @@
+import * as React from 'react';
+
+import {
+  useAppShellPluginUiProjection,
+  useAppShellPluginUiProjectionReader,
+} from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import {
+  resolvePluginMediaSources,
+  type PluginMediaSource,
+  type PluginMediaSourceHostContext,
+} from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+import { usePluginMediaSourceReadiness } from '@/components/plugins/mediaSources/usePluginMediaSourceReadiness';
+
+/**
+ * The AppShell's plugin dispatch context for media sources, built the way Universal Search builds it for
+ * search providers: the committed projection reader, the shell's scope facts and its Account lifetime.
+ * `mediaSourcesById` is the only projection fact this subscribes to, so a GIF source that appears or
+ * leaves (plugin removed) re-resolves; other plugin churn does not render here. Readiness the map does not carry
+ * (the Home's content services bit, the provider's configured key) comes from its owner, which hands out a new
+ * context when it changes, so the picker and posted GIFs re-resolve then too.
+ */
+export function useExpressionMediaSourceContext(): Readonly<{
+  context: PluginMediaSourceHostContext;
+  mediaSourcesRevision: unknown;
+}> {
+  const readShell = useAppShellPluginUiProjectionReader();
+  const facts = useAppShellPluginUiProjection((value) => ({
+    serverId: value.serverId,
+    machineId: value.machineId,
+    interactionEnabled: value.interactionEnabled,
+    accountLifetime: value.accountLifetime,
+    mediaSourcesById: value.pluginUiProjection?.mediaSourcesById,
+  }));
+  const currentUiContext = useOptionalCurrentUiContextReader();
+  const {
+    serverId,
+    machineId,
+    interactionEnabled,
+    accountLifetime,
+    mediaSourcesById,
+  } = facts;
+  const readCurrentUiContext = currentUiContext?.readCurrentUiContext;
+  const shellContext = React.useMemo<PluginMediaSourceHostContext>(
+    () => ({
+      readProjection: () => readShell().pluginUiProjection,
+      scopedLaunchFacts: { serverId, machineId, interactionEnabled },
+      accountLifetime,
+      scopeIsCurrent: accountLifetime
+        ? () => accountLifetime.isCurrent()
+        : null,
+      ...(readCurrentUiContext ? { readCurrentUiContext } : {}),
+    }),
+    [
+      accountLifetime,
+      interactionEnabled,
+      machineId,
+      readCurrentUiContext,
+      readShell,
+      serverId,
+    ],
+  );
+  const context = usePluginMediaSourceReadiness(shellContext, mediaSourcesById);
+  return { context, mediaSourcesRevision: mediaSourcesById };
+}
+
+/** The first GIF source the owner admits, or null: then the picker has no GIFs tab at all. */
+export function useExpressionGifSource(): Readonly<{
+  source: PluginMediaSource | null;
+  context: PluginMediaSourceHostContext;
+}> {
+  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext();
+  const source = React.useMemo(
+    () => resolvePluginMediaSources({ ...context, kind: 'gif' })[0] ?? null,
+    // The revision is the projection fact the resolution reads; the context carries the dispatch scope.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [context, mediaSourcesRevision],
+  );
+  return { source, context };
+}

@@ -61,6 +61,7 @@ import type {
     ResolvedComposerAttachmentContribution,
     ResolvedComposerReferenceContribution,
     ResolvedSearchProviderContribution,
+    ResolvedMediaSourceContribution,
     ResolvedComposerControlContribution,
     ResolvedComposerRegionContribution,
     ResolvedActivationTarget,
@@ -267,6 +268,7 @@ export function projectLoadedPluginRegistry(
     const uiTranslationV2Candidates: ResolvedUiTranslationBundleV2Contribution[] = [];
     const composerReferenceCandidates: ResolvedComposerReferenceContribution[] = [];
     const searchProviderCandidates: ResolvedSearchProviderContribution[] = [];
+    const mediaSourceCandidates: ResolvedMediaSourceContribution[] = [];
     const composerAttachmentCandidates: ResolvedComposerAttachmentContribution[] = [];
     const composerControlCandidates: ResolvedComposerControlContribution[] = [];
     const composerRegionCandidates: ResolvedComposerRegionContribution[] = [];
@@ -410,6 +412,17 @@ export function projectLoadedPluginRegistry(
     }
     for (const contribution of pluginRegistry.searchProviders) {
         searchProviderCandidates.push({
+            provenance: readProvenance(contribution),
+            source: { kind: contribution.sourceSpec.kind },
+            pluginId: contribution.pluginId,
+            pluginVersion: contribution.pluginVersion,
+            identity: contribution.identity!,
+            manifestPath: contribution.manifestPath,
+            definition: contribution.definition,
+        });
+    }
+    for (const contribution of pluginRegistry.mediaSource) {
+        mediaSourceCandidates.push({
             provenance: readProvenance(contribution),
             source: { kind: contribution.sourceSpec.kind },
             pluginId: contribution.pluginId,
@@ -1060,6 +1073,7 @@ export function projectLoadedPluginRegistry(
         uiTranslationsV2: Object.freeze(uiTranslationV2Candidates),
         composerReferences: Object.freeze(composerReferenceCandidates),
         searchProviders: Object.freeze(searchProviderCandidates),
+        mediaSource: Object.freeze(mediaSourceCandidates),
         composerAttachments: Object.freeze(composerAttachmentCandidates),
         composerControls: Object.freeze(composerControlCandidates),
         composerRegions: Object.freeze(composerRegionCandidates),

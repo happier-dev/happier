@@ -88,6 +88,9 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionSheet';
 import { seedMemoryDecisionFromMessage } from '@/components/memory/memoryDecisionSeed';
 import { DiscussionMessageMenu, type DiscussionMessageMenuItemId } from './DiscussionMessageMenu';
+import { MessageReactionPills, useMessageReactionToggle, type MessageReactionChange } from '@/components/sessions/transcript/reactions/MessageReactions';
+import { MessageQuickReactionPopover, MessageReactionPickerPopover, MessageReactorListPopover, type MessageReactorPresentation } from '@/components/sessions/transcript/reactions/MessageReactionPopovers';
+import { DISCUSSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
 import { DiscussionCheckInBanner } from './DiscussionCheckInBanner';
 import { DiscussionReplySendToSession } from './DiscussionReplySendToSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -180,6 +183,8 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 
 /** The thread's face column (the shared thread message's 28-point face slot). */
 const SPEAKER_FACE_PX = 28;
+const NO_REACTIONS: NonNullable<DiscussionOpenedMessageV1['reactions']> = [];
+const NO_REACTIONS_PILLS: ReturnType<typeof useMessageReactionToggle>['pills'] = [];
 /** `HappierThreadMessage`'s selection edge (its left border), which offsets the face column. */
 const THREAD_ROW_SELECTION_EDGE_PX = 2;
 const styles = StyleSheet.create((theme) => ({
@@ -1009,6 +1014,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // Reply is a deliberate per-message choice held in the draft; a focused route only navigates.
     const { setReplyTarget, setRecipients } = draft;
     const replyToMessage = React.useCallback((messageId: string) => setReplyTarget({ kind: 'message', messageId }), [setReplyTarget]);
+    // A reaction change on a committed message goes to the repository, the thread's one owner; it settles the facts.
+    const mutateMessageReaction = React.useCallback((messageId: string, change: MessageReactionChange) =>
+        repository.mutateReaction(discussionId, messageId, change), [discussionId, repository]);
+    // Who reacted reads as the thread names people: the viewer as You, others by their Account name and avatar.
+    const resolveReactor = React.useCallback((accountId: string): MessageReactorPresentation => ({
+        label: accountId === props.scope.accountId ? t('session.collaboration.pane.you')
+            : resolveAccountLabel(accountId) ?? t('session.collaboration.discussion.collaborator'),
+        avatar: resolveAccountActorAvatar({ serverId: props.scope.serverId, accountId }, participantProfiles.accounts.get(accountId), props.scope),
+    }), [participantProfiles.accounts, props.scope, resolveAccountLabel]);
     const clearReplyTarget = React.useCallback(() => setReplyTarget(null), [setReplyTarget]);
     // The reply target and a re-attached Doc passage are the composer's context badges (as a Session's are):
     // each opens its source and can be removed. Committed messages keep their quotes.
@@ -1509,6 +1523,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             resolveAccountLabel={labels.account}
             resolveSessionLabel={labels.session}
             serverId={props.scope.serverId}
+            accountLifetime={props.accountLifetime}
             proposalClient={proposalClient}
             proposalDocRead={item.message.content && isDiscussionDocEditProposalContentV1(item.message.content)
                 ? readProposalDoc(item.message.content.proposal.target.ref.artifactId) : LOADING_PROPOSAL_DOC}
@@ -1524,6 +1539,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             onDismissMutation={pendingMutation ? dismissRefusal : undefined}
             clockEnabled={presenceEligible}
             attachmentReader={attachmentReader}
+            onMutateReaction={discussion.archivedAt === null ? mutateMessageReaction : undefined}
+            resolveReactor={resolveReactor}
         />;
     };
     const participantsPopover = (
@@ -1844,6 +1861,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     resolveAccountLabel: (accountId: string) => string | null;
     resolveSessionLabel: (sessionId: string) => string | null;
     serverId: string;
+    accountLifetime: ServerAccountScopeLifetime;
     speakerLabel: string;
     /** That Session's Agent, for its mark; null when this Home cannot read it (the neutral agent glyph stands in). */
     agentId: string | null;
@@ -1862,6 +1880,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     onDismissMutation?: () => void;
     clockEnabled: boolean;
     attachmentReader: DiscussionAttachmentReader;
+    /** Adds or removes the viewer's reaction; absent where this thread takes no reactions (archived). */
+    onMutateReaction?: (messageId: string, change: MessageReactionChange) => Promise<Readonly<{ kind: string }>>;
+    resolveReactor?: (accountId: string) => MessageReactorPresentation;
 }>) => {
     const { message, pendingMutation } = props;
     const transcriptTextStyle = useTranscriptMarkdownTextStyle();
@@ -1904,15 +1925,33 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     // A phone reserves no action column (UI refinements 21:36Z): the body takes the row's width, the ⋯ ends the
     // speaker line and holds Reply, and a long press opens it. Wider layouts keep Reply + ⋯ revealed on hover.
     const phoneActions = useDeviceType() === 'phone' && actions && !selection.isSelectionMode;
+    // Reactions (Lab 4): ☺+ beside Reply (a phone's ⋯ holds it), pills under the body, who reacted on press only.
+    const reactable = actions && isCommittedDisplayMessage(message) && props.onMutateReaction !== undefined;
+    const reactionAnchorRef = React.useRef<View>(null);
+    const reactorsAnchorRef = React.useRef<View>(null);
+    const [quickReactOpen, setQuickReactOpen] = React.useState(false);
+    const [reactPickerOpen, setReactPickerOpen] = React.useState(false);
+    const [reactorsTab, setReactorsTab] = React.useState<Readonly<{ key: string | null }> | null>(null);
+    const { onMutateReaction } = props;
+    const mutateReaction = React.useCallback((change: MessageReactionChange) => onMutateReaction
+        ? onMutateReaction(message.id, change) : Promise.resolve({ kind: 'failed' }), [message.id, onMutateReaction]);
+    const reactionToggle = useMessageReactionToggle({ messageId: message.id, reactions: message.reactions ?? NO_REACTIONS,
+        viewerAccountId: props.viewerAccountId, mutate: mutateReaction });
+    const { toggle: toggleReaction } = reactionToggle;
+    const pickReaction = React.useCallback((reaction: Parameters<typeof toggleReaction>[0]) => { void toggleReaction(reaction); }, [toggleReaction]);
+    const reactionPills = isCommittedDisplayMessage(message) ? reactionToggle.pills : NO_REACTIONS_PILLS;
     const { onReply } = props;
     const chooseMenuItem = React.useCallback((id: DiscussionMessageMenuItemId) => {
         if (id === 'reply') onReply?.(message.id);
+        else if (id === 'react') setQuickReactOpen(true);
+        else if (id === 'reactions') setReactorsTab({ key: null });
         else if (id === 'saveDecision') setDecisionOpen(true);
         else toggleSelection();
     }, [message.id, onReply, toggleSelection]);
     const messageMenu = <View ref={decisionAnchorRef} collapsable={false}>
         <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker}
             saveDecision={decisionSource !== null && !decisionSaved} reply={phoneActions && onReply !== undefined}
+            react={phoneActions && reactable} reactions={reactionPills.length > 0}
             open={menuOpen} onOpenChange={setMenuOpen} onSelect={chooseMenuItem} />
     </View>;
     return <SentMessageRise rises={pendingMutation?.status === 'sending'}><HappierThreadMessage
@@ -1941,13 +1980,19 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     : message.createdAt > 0 ? <DiscussionMessageTimestamp messageId={message.id} createdAt={message.createdAt} enabled={props.clockEnabled} /> : null}
                 {phoneActions ? <View style={styles.attributionMenu}>{messageMenu}</View> : null}
         </> : null}
-        trailing={actions && !phoneActions ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
+        trailing={actions && !phoneActions ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
             {/* CR5: Reply plus one ⋯; while selecting, each row carries only its select mark. */}
             {selection.isSelectionMode
                 ? <View style={styles.rowActions}>
                     <SelectMessageButton messageId={message.id} enabled visible role="user" previewText={textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel)} ownerLabel={speaker} testID={`session-discussion-select-${message.id}`} />
                 </View>
                 : <View style={styles.rowActions}>
+                    {reactable ? <View ref={reactionAnchorRef} collapsable={false}>
+                        <IconButton testID={`session-discussion-react-${message.id}`} size={28} variant="plain"
+                            icon={<Icon name="smiley" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
+                            accessibilityLabel={t('committedMessageActions.react')} tooltip={t('committedMessageActions.react')}
+                            hasPopup="dialog" expanded={quickReactOpen} onPress={() => setQuickReactOpen(true)} />
+                    </View> : null}
                     {props.onReply ? <IconButton testID={`session-discussion-reply-${message.id}`} size={28} variant="plain"
                         icon={<Icon name="arrow-elbow-up-left" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
                         // Each message's Reply names whose message it answers, so a screen reader can tell them apart.
@@ -2003,10 +2048,15 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         // A Run can't be asked to redo: Ask to redo addresses only a Session or a person.
                         : message.producerV1 === null && message.authorAccountId ? { label: speaker, mention: { accountId: message.authorAccountId } } : null} />
                 : <DiscussionMessageContent message={message} serverId={props.serverId} attachmentsBelow={committedAttachments}
+                    accountLifetime={isCommittedDisplayMessage(message) ? props.accountLifetime : undefined}
                     resolveTaskSource={props.resolveTaskSource} onOpenTaskSource={props.onOpenTaskSource}
                     resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />}
             {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id}
                 attachments={attachments} removedAttachments={message.removedAttachments} /> : null}
+            {reactionPills.length > 0 ? <View ref={reactorsAnchorRef} collapsable={false}>
+                <MessageReactionPills testID={`session-discussion-reactions-${message.id}`} pills={reactionPills}
+                    disabled={!reactable || reactionToggle.busy} onToggle={pickReaction} onOpenReactors={(key) => setReactorsTab({ key })} />
+            </View> : null}
             {/* Open run belongs to the Run: its header under the asking message carries it, and no reply repeats it
                 (a Session's answer in a round is that Session's words; a Workflow's result is its message). */}
             {workflow && message.producerV1?.kind === 'workflow' ? <DiscussionWorkflowResult messageId={message.id}
@@ -2031,6 +2081,15 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 requesterAccountActor={message.requesterAccountActor} returnHref={props.returnHref} />)}
             {pendingMutation && !isTransientMutationStatus(pendingMutation) && mutationStatusLabel(pendingMutation) ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(pendingMutation)}</Text> : null}
             {pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation} /> : null}
+            {reactable && quickReactOpen ? <MessageQuickReactionPopover testID={`session-discussion-quick-react-${message.id}`} open
+                anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} quickReactions={DISCUSSION_QUICK_REACTIONS}
+                onClose={() => setQuickReactOpen(false)} onPick={pickReaction} onMore={() => setReactPickerOpen(true)} /> : null}
+            {reactable && reactPickerOpen ? <MessageReactionPickerPopover testID={`session-discussion-react-picker-${message.id}`} open
+                anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} onClose={() => setReactPickerOpen(false)} onPick={pickReaction} /> : null}
+            {reactorsTab && props.resolveReactor && reactionPills.length > 0 ? <MessageReactorListPopover
+                testID={`session-discussion-reactors-${message.id}`} open anchorRef={reactorsAnchorRef} pills={reactionPills}
+                initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId} resolveActor={props.resolveReactor}
+                onToggle={pickReaction} onClose={() => setReactorsTab(null)} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet
                 seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel))}
                 anchorRef={decisionAnchorRef} onClose={() => setDecisionOpen(false)}

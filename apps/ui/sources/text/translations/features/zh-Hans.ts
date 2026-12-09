@@ -4686,7 +4686,13 @@ const committedMessageActionTranslations = { "zh-Hans": {
             "pinHint": "固定消息以便回看。已固定的消息保持固定。",
             "savePromptSettingHint": "将你发送的消息保存为库中的提示词。",
             "pluginsHint": "插件在消息下方添加的操作。",
-            "showActions": "显示消息操作"
+            "showActions": "显示消息操作",
+            "react": "添加回应",
+            "reactions": "回应",
+            "moreReactions": "更多回应",
+            "reactionsAll": "全部",
+            "removeOwnReaction": "点按你的回应即可移除",
+            "reactionFailed": "无法保存你的回应，请重试。"
         }
     } };
 

@@ -3,9 +3,12 @@ import {
   DiscussionSelectionSourceV1Schema,
   isDiscussionDocEditProposalContentV1,
   readDiscussionMentionedParticipantIdsV1,
+  readDiscussionMessageExpressionV1,
   readDiscussionMessagePartsV1,
 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import type { RegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
+import { formatExpressionFallbackV1, type LinkedGifExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowDiscussionRoundProjectResultV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionRoundV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -36,6 +39,7 @@ type DiscussionMessageReference = InlineMessageReference &
       { t: 'mention' }
     >['participant'];
     entry?: TriageEntryRefV1;
+    packAsset?: RegistryAssetMessageReferenceV1;
   }>;
 
 /**
@@ -68,8 +72,11 @@ export function projectDiscussionMessageReferences(
   readableText: string;
   inline: ReadonlyMap<string, DiscussionMessageReference>;
   parts: readonly (string | DiscussionMessageReference)[];
+  /** Linked GIFs a thread row draws below the body (`omit`); elsewhere they read as their label. */
+  linkedGifs: readonly LinkedGifExpressionRefV1[];
 }> {
   const declared = new Map<string, DiscussionMessageReference>();
+  const linkedGifs: LinkedGifExpressionRefV1[] = [];
   const attachments = new Map<string, DiscussionMessageReference>();
   const entries: DiscussionMessageReference[] = [];
   const messageParts = readDiscussionMessagePartsV1(content, mode);
@@ -77,13 +84,31 @@ export function projectDiscussionMessageReferences(
   const imageNumbers = mode === 'preview' ? new Map<string, number>()
     : readDiscussionAttachmentImageNumbers(messageParts.flatMap(part => part.t === 'attachment' ? [part.attachment] : []));
   const sourceParts = messageParts.map(
-    (part): string | DiscussionMessageReference => {
+    (part, position): string | DiscussionMessageReference => {
       if (part.t === 'text') return part.text;
-      // A file the author placed in the text stays a token here; the message's own attachment part resolves it.
-      if (part.t === 'reference' && parseMentionRefV1(part.reference.ref)?.scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1) {
-        return formatInlineReferenceTokenV1({ label: part.reference.label ?? part.reference.token, ref: part.reference.ref });
-      }
-      if (part.t === 'reference') {
+      if (part.t === 'reference' || part.t === 'expression') {
+        const expression = readDiscussionMessageExpressionV1(part);
+        if (expression?.kind === 'pack_asset') {
+          const packAsset = expression;
+          const fallback = formatExpressionFallbackV1(packAsset);
+          const ref = part.t === 'reference' ? part.reference.ref : buildMentionRefV1('expression', String(position));
+          const token = formatInlineReferenceTokenV1({ label: fallback, ref });
+          const reference: DiscussionMessageReference = {
+            kind: packAsset.kind, ref, label: fallback, marker: fallback,
+            token, glyph: 'preview', packAsset,
+          };
+          declared.set(reference.ref, reference);
+          return reference;
+        }
+        if (part.t === 'expression' && expression?.kind === 'linked_gif' && unplacedAttachments === 'omit') {
+          linkedGifs.push(expression);
+          return '';
+        }
+        if (part.t === 'expression') return expression ? formatExpressionFallbackV1(expression) : '';
+        // The message's own attachment part resolves any file the author placed in the text.
+        if (parseMentionRefV1(part.reference.ref)?.scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1) {
+          return formatInlineReferenceTokenV1({ label: part.reference.label ?? part.reference.token, ref: part.reference.ref });
+        }
         const reference = projectMessageMentionReference(part.reference, part.reference.label ?? '');
         if (!reference) return formatSessionInputMentionMarkerV1(part.reference);
         declared.set(reference.ref, reference);
@@ -161,6 +186,7 @@ export function projectDiscussionMessageReferences(
     inline,
     text,
     readableText: readableMessageTextWithReferences(text, inline),
+    linkedGifs,
   };
 }
 

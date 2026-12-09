@@ -31,6 +31,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 import type { TranslationStructure } from '../_types';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/ru';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/ru';
 
@@ -11128,6 +11129,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             sectionTitle: 'Профиль',
         },
         promptPicker: promptPickerTranslations['ru'],
+        expressions: expressionTranslations['ru'],
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Выбрано.`,
             agentsTitle: 'Агенты',
@@ -14525,6 +14527,8 @@ settingsSession: {
         agentHtmlNetworkAllowedSubtitle: 'Новые визуализации агента используют заявленную сеть без вопросов.',
         agentHtmlNetworkAskSubtitle: 'Вы подтверждаете каждую новую визуализацию агента, которой нужна сеть.',
         agentHtmlNetworkOffSubtitle: 'Новые визуализации агента работают без доступа к сети.',
+        askBeforeLoadingExternalGifs: 'Спрашивать перед загрузкой внешних GIF',
+        askBeforeLoadingExternalGifsSubtitle: 'GIF от внешнего провайдера загружаются только после нажатия.',
         showToolCallsSubtitle: "По умолчанию для сессий без собственного выбора. Боты по умолчанию их скрывают.",
         toolCallsGroupTitle: "Группировать вызовы инструментов",
         toolCallsGroupSubtitle:

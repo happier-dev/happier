@@ -31,6 +31,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 import type { TranslationStructure } from '../_types';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/zh-Hans';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/zh-Hans';
 
@@ -10925,6 +10926,7 @@ export const zhHans: TranslationStructure = {
           hint: "长按选择发送方式",
       },
       promptPicker: promptPickerTranslations['zh-Hans'],
+      expressions: expressionTranslations['zh-Hans'],
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}。已选择。`,
           agentsTitle: '智能体',
@@ -14292,6 +14294,8 @@ settingsSession: {
       agentHtmlNetworkAllowedSubtitle: '智能体的新可视化无需询问即可使用其声明的网络。',
       agentHtmlNetworkAskSubtitle: '智能体的新可视化需要网络时，每次都由你批准。',
       agentHtmlNetworkOffSubtitle: '智能体的新可视化在无网络的情况下运行。',
+      askBeforeLoadingExternalGifs: '加载外部 GIF 前询问',
+      askBeforeLoadingExternalGifsSubtitle: '来自外部提供方的 GIF 只有在你点按后才会加载。',
       showToolCallsSubtitle: "适用于没有单独设置的会话。机器人默认隐藏。",
       toolCallsGroupTitle: "分组工具调用",
       toolCallsGroupSubtitle: "在每个回合内将工具调用压缩为「工具调用」部分。",

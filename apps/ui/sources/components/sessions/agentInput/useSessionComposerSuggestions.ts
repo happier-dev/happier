@@ -37,5 +37,9 @@ export function useSessionComposerSuggestions(options: Readonly<{
         compaction,
         compactionAvailability,
     }), [sessionId, kinds, slashHost, actionController, compaction, compactionAvailability]);
-    return React.useMemo(() => ({ '@': at, '$': skill, '/': slash }), [at, skill, slash]);
+    // `:shortcode:` reads only the bundled Unicode catalog: no session source to invalidate on.
+    const expression = React.useCallback<ActiveSuggestionsHandler>((query, signal, onUpdate) => resolveSessionComposerSuggestions(sessionId, query, {
+        kinds, signal, onUpdate, composerReferenceHost: null,
+    }), [sessionId, kinds]);
+    return React.useMemo(() => ({ '@': at, '$': skill, '/': slash, ':': expression }), [at, skill, slash, expression]);
 }

@@ -4683,7 +4683,13 @@ const committedMessageActionTranslations = { "es": {
             "pinHint": "Fija mensajes para volver a ellos. Los fijados siguen fijados.",
             "savePromptSettingHint": "Guarda un mensaje enviado como prompt de la biblioteca.",
             "pluginsHint": "Acciones que tus plugins añaden bajo los mensajes.",
-            "showActions": "Mostrar acciones del mensaje"
+            "showActions": "Mostrar acciones del mensaje",
+            "react": "Añadir reacción",
+            "reactions": "Reacciones",
+            "moreReactions": "Más reacciones",
+            "reactionsAll": "Todas",
+            "removeOwnReaction": "Pulsa tu reacción para quitarla",
+            "reactionFailed": "No se pudo guardar tu reacción. Inténtalo de nuevo."
         }
     } };
 

@@ -31,6 +31,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 import type { TranslationStructure } from '../_types';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/ja';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/ja';
 
@@ -11577,6 +11578,7 @@ localTailscale: {
       sectionTitle: 'プロファイル',
     },
       promptPicker: promptPickerTranslations['ja'],
+      expressions: expressionTranslations['ja'],
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}。選択中。`,
           agentsTitle: 'エージェント',
@@ -14968,6 +14970,8 @@ settingsSession: {
         agentHtmlNetworkAllowedSubtitle: 'エージェントの新しいビジュアルは、宣言したネットワークを確認なしで使います。',
         agentHtmlNetworkAskSubtitle: 'ネットワークを使うエージェントの新しいビジュアルを毎回承認します。',
         agentHtmlNetworkOffSubtitle: 'エージェントの新しいビジュアルはネットワークなしで動作します。',
+        askBeforeLoadingExternalGifs: '外部GIFを読み込む前に確認',
+        askBeforeLoadingExternalGifsSubtitle: '外部プロバイダーのGIFは、タップするまで読み込まれません。',
         showToolCallsSubtitle: "個別に選択していないセッションの既定値です。ボットは既定で非表示にします。",
         toolCallsGroupTitle: "ツール呼び出しをまとめる",
         toolCallsGroupSubtitle:

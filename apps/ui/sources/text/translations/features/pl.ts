@@ -4811,7 +4811,13 @@ const committedMessageActionTranslations = { "pl": {
             "pinHint": "Przypinaj wiadomości, by do nich wracać. Przypięte pozostają przypięte.",
             "savePromptSettingHint": "Zachowaj wysłaną wiadomość jako prompt w bibliotece.",
             "pluginsHint": "Akcje, które wtyczki dodają pod wiadomościami.",
-            "showActions": "Pokaż akcje wiadomości"
+            "showActions": "Pokaż akcje wiadomości",
+            "react": "Dodaj reakcję",
+            "reactions": "Reakcje",
+            "moreReactions": "Więcej reakcji",
+            "reactionsAll": "Wszystkie",
+            "removeOwnReaction": "Naciśnij swoją reakcję, aby ją usunąć",
+            "reactionFailed": "Nie udało się zapisać reakcji. Spróbuj ponownie."
         }
     } };
 

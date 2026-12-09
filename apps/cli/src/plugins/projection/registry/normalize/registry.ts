@@ -1,4 +1,5 @@
 import type { PluginWorkItemsContributionV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import type { PluginMediaSourceContributionV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
 import type { PluginSoundContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { PluginBotTemplateContributionV1 } from '@happier-dev/protocol/plugins/contributions/botTemplates';
@@ -178,6 +179,7 @@ export type PluginContributionRegistry = Readonly<{
   promptAssets: readonly PluginOwnedContribution<PluginPromptAssetContributionV1>[];
   sessionHeaderActions: readonly PluginOwnedContribution<PluginSessionHeaderActionDescriptorV1>[];
   searchProviders: readonly PluginOwnedContribution<PluginSearchProviderContributionV1>[];
+  mediaSource: readonly PluginOwnedContribution<PluginMediaSourceContributionV1>[];
   transcriptActivities: readonly PluginOwnedContribution<PluginTranscriptActivityContributionV1>[];
   sessionInfoSections: readonly PluginOwnedContribution<PluginSessionInfoSectionContributionV1>[];
   browserTargets: readonly PluginOwnedContribution<PluginBrowserTargetContributionV1>[];
@@ -417,6 +419,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
   const promptAssets: PluginOwnedContribution<PluginPromptAssetContributionV1>[] = [];
   const sessionHeaderActions: PluginOwnedContribution<PluginSessionHeaderActionDescriptorV1>[] = [];
   const searchProviders: PluginOwnedContribution<PluginSearchProviderContributionV1>[] = [];
+  const mediaSource: PluginOwnedContribution<PluginMediaSourceContributionV1>[] = [];
   const transcriptActivities: PluginOwnedContribution<PluginTranscriptActivityContributionV1>[] = [];
   const sessionInfoSections: PluginOwnedContribution<PluginSessionInfoSectionContributionV1>[] = [];
   const browserTargets: PluginOwnedContribution<PluginBrowserTargetContributionV1>[] = [];
@@ -820,6 +823,19 @@ export function projectPluginContributionRegistry(params: Readonly<{
 
     for (const definition of readSemanticDefinitions<PluginSearchProviderContributionV1>('searchProviders')) {
       searchProviders.push({
+        pluginId: plugin.pluginId,
+        pluginVersion: plugin.manifest.version,
+        identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
+        pluginRootPath: plugin.pluginRootPath,
+        manifestPath: plugin.manifestPath,
+        daemonEntryPath: plugin.daemonEntryPath,
+        devDaemonEntryPath: plugin.devDaemonEntryPath,
+        sourceSpec: plugin.sourceSpec,
+        definition,
+      });
+    }
+    for (const definition of readSemanticDefinitions<PluginMediaSourceContributionV1>('mediaSource')) {
+      mediaSource.push({
         pluginId: plugin.pluginId,
         pluginVersion: plugin.manifest.version,
         identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
@@ -1331,6 +1347,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
     promptAssets: Object.freeze(promptAssets),
     sessionHeaderActions: Object.freeze(sessionHeaderActions),
     searchProviders: Object.freeze(searchProviders),
+    mediaSource: Object.freeze(mediaSource),
     transcriptActivities: Object.freeze(transcriptActivities),
     sessionInfoSections: Object.freeze(sessionInfoSections),
     browserTargets: Object.freeze(browserTargets),

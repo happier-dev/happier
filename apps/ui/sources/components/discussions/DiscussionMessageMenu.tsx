@@ -9,7 +9,7 @@ import {
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
-export type DiscussionMessageMenuItemId = 'reply' | 'saveDecision' | 'select';
+export type DiscussionMessageMenuItemId = 'reply' | 'react' | 'reactions' | 'saveDecision' | 'select';
 
 /**
  * A Discussion message's one ⋯ (CR5): everything a message offers beyond Reply waits here, so a row
@@ -24,6 +24,10 @@ export function DiscussionMessageMenu(
     saveDecision: boolean;
     /** A phone row keeps no Reply button beside the message, so Reply leads its ⋯. */
     reply?: boolean;
+    /** A phone row keeps no ☺+ beside the message, so Add reaction follows Reply in its ⋯. */
+    react?: boolean;
+    /** The message has reactions: More › Reactions opens who reacted (Lab 4, press only). */
+    reactions?: boolean;
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onSelect: (id: DiscussionMessageMenuItemId) => void;
@@ -40,6 +44,26 @@ export function DiscussionMessageMenu(
               testID: `session-discussion-message-menu-${props.messageId}:reply`,
               title: t('session.collaboration.discussion.replyDraft.action'),
               icon: <Icon name="arrow-elbow-up-left" size={ICON_SIZE.xs} color={iconColor} />,
+            },
+          ]
+        : []),
+      ...(props.react
+        ? [
+            {
+              id: 'react',
+              testID: `session-discussion-message-menu-${props.messageId}:react`,
+              title: t('committedMessageActions.react'),
+              icon: <Icon name="smiley" size={ICON_SIZE.xs} color={iconColor} />,
+            },
+          ]
+        : []),
+      ...(props.reactions
+        ? [
+            {
+              id: 'reactions',
+              testID: `session-discussion-message-menu-${props.messageId}:reactions`,
+              title: t('committedMessageActions.reactions'),
+              icon: <Icon name="users" size={ICON_SIZE.xs} color={iconColor} />,
             },
           ]
         : []),
@@ -68,13 +92,13 @@ export function DiscussionMessageMenu(
         ),
       },
     ],
-    [iconColor, props.messageId, props.reply, props.saveDecision],
+    [iconColor, props.messageId, props.react, props.reactions, props.reply, props.saveDecision],
   );
   const { onOpenChange, onSelect } = props;
   const select = React.useCallback(
     (id: string) => {
       onOpenChange(false);
-      if (id === 'reply' || id === 'saveDecision' || id === 'select') onSelect(id);
+      if (id === 'reply' || id === 'react' || id === 'reactions' || id === 'saveDecision' || id === 'select') onSelect(id);
     },
     [onOpenChange, onSelect],
   );

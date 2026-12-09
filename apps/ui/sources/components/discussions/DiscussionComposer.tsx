@@ -18,6 +18,7 @@ import type { TranscriptAccountActor } from '@happier-dev/session-core/messages'
 import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import type { DiscussionInitialParticipantV1, DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { SessionResponsibilityCandidateV1 } from '@happier-dev/protocol/sessions/access/sessionResponsibilityV1';
+import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput/agentInputSendOptions';
@@ -551,6 +552,16 @@ export function DiscussionComposer(props: Readonly<{
         const latest = latestRef.current;
         write({ ...latest, attachments: latest.attachments?.filter(attachment => attachment.instanceId !== instanceId) ?? [] });
     }, [accountLifetime, disabled, write]);
+    // A custom emoji joins the draft; a sticker or GIF is its own message, sent at once with only that part.
+    const addExpression = React.useCallback<ExpressionAttachmentHandler>((attachment, delivery) => {
+        if (disabled || !accountLifetime.isCurrent()) return;
+        if (delivery === 'send') {
+            onSendProp(buildDiscussionContent('', [], undefined, undefined, [{ t: 'expression', attachment }]));
+            return;
+        }
+        const latest = latestRef.current;
+        write({ ...latest, attachments: [...(latest.attachments ?? []), attachment] });
+    }, [accountLifetime, disabled, onSendProp, write]);
     const entries = React.useMemo(() => projectDiscussionEntryParts(draftAttachments, scope.accountId), [draftAttachments, scope.accountId]);
     const entryAttachmentRows = React.useMemo(() => projectComposerAttachmentRowItems({
         attachments: (draftAttachments ?? []).map(record => composerAttachmentDraftToView(record, attachmentCatalog)),
@@ -601,6 +612,7 @@ export function DiscussionComposer(props: Readonly<{
                 attachmentRowItems={attachmentRowItems}
                 onAttachmentsAdded={externalComment === undefined && availability === 'available' && !controlsDisabled ? attachments.addWebFiles : undefined}
                 hasSendableAttachments={externalComment === undefined && (attachments.hasSendableAttachments || (entries?.length ?? 0) > 0)}
+                onExpressionAttachment={externalComment === undefined && availability === 'available' && !controlsDisabled ? addExpression : null}
                 value={props.value.text}
                 placeholder={placeholder}
                 inputAccessibilityLabel={placeholder}

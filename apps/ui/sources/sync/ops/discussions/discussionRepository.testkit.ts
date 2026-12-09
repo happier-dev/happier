@@ -70,6 +70,8 @@ export function client(overrides: Partial<DiscussionRepositoryClient> = {}): Dis
         listGrants: async () => ({ kind: 'failed', errorCode: 'not_implemented' }),
         setGrant: async () => ({ kind: 'failed', errorCode: 'not_implemented' }),
         removeGrant: async () => ({ kind: 'failed', errorCode: 'not_implemented' }),
+        exactMessages: async () => ({ kind: 'succeeded', value: { discussions: [] } }),
+        mutateReaction: async () => ({ kind: 'failed', errorCode: 'not_implemented' }),
         ...overrides,
     };
 }

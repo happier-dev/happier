@@ -27,6 +27,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 import type { TranslationStructure } from '../_types';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/zh-Hant';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/zh-Hant';
 
@@ -9208,6 +9209,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             hint: "長按選擇傳送方式",
         },
         promptPicker: promptPickerTranslations['zh-Hant'],
+        expressions: expressionTranslations['zh-Hant'],
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}。已選擇。`,
             agentsTitle: '代理',
@@ -12255,6 +12257,8 @@ settingsSession: {
             agentHtmlNetworkAllowedSubtitle: '代理程式的新視覺化無需詢問即可使用其宣告的網路。',
             agentHtmlNetworkAskSubtitle: '代理程式的新視覺化需要網路時，每次都由你核准。',
             agentHtmlNetworkOffSubtitle: '代理程式的新視覺化在無網路的情況下執行。',
+            askBeforeLoadingExternalGifs: '載入外部 GIF 前詢問',
+            askBeforeLoadingExternalGifsSubtitle: '來自外部提供者的 GIF 只有在你點按後才會載入。',
             showToolCallsSubtitle: "適用於沒有單獨設定的工作階段。機器人預設隱藏。",
             toolCallsGroupTitle: '分組工具呼叫',
             toolCallsGroupSubtitle: '將工具呼叫壓縮為每個回合中的「工具呼叫」區段。',

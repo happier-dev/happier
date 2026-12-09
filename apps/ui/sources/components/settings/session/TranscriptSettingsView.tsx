@@ -66,6 +66,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
     const [transcriptGroupingMode, setTranscriptGroupingMode] = useSettingMutable('transcriptGroupingMode');
     const [transcriptShowToolCalls, setTranscriptShowToolCalls] = useSettingMutable('transcriptShowToolCalls');
     const agentHtmlNetworkPolicy = useSetting('agentHtmlNetworkPolicy');
+    const askBeforeLoadingExternalGifs = useSetting('askBeforeLoadingExternalGifs');
     const { setSetting } = useSettingActionFeedback();
     const densityChoice = useTranscriptDensityChoice();
     const [transcriptGroupToolCalls, setTranscriptGroupToolCalls] = useSettingMutable('transcriptGroupToolCalls');
@@ -593,6 +594,19 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
                             onChange={value => { void setSetting(TRANSCRIPT_SETTINGS.settings.agentHtmlNetworkPolicy, value); }}
                         />
                     </SettingAnchor>
+                    {/* External GIFs request their provider only after a tap while this is on (picker search and posted GIFs). */}
+                    <SettingRow
+                        setting={TRANSCRIPT_SETTINGS.settings.askBeforeLoadingExternalGifs}
+                        testID="settings-session-transcript-ask-before-gifs"
+                        rightElement={
+                            <Switch
+                                value={askBeforeLoadingExternalGifs === true}
+                                onValueChange={(v) => { void setSetting(TRANSCRIPT_SETTINGS.settings.askBeforeLoadingExternalGifs, Boolean(v)); }}
+                            />
+                        }
+                        showChevron={false}
+                        onPress={() => { void setSetting(TRANSCRIPT_SETTINGS.settings.askBeforeLoadingExternalGifs, askBeforeLoadingExternalGifs !== true); }}
+                    />
                 </ItemGroup>
             </SettingSection>
 

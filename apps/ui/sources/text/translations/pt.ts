@@ -31,6 +31,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 import type { TranslationStructure } from '../_types';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/pt';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/pt';
 
@@ -11383,6 +11384,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           hint: "Mantenha pressionado para escolher como enviar",
       },
       promptPicker: promptPickerTranslations['pt'],
+      expressions: expressionTranslations['pt'],
       chipPicker: {
           selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Selecionado.`,
           agentsTitle: 'Agentes',
@@ -14787,6 +14789,8 @@ settingsSession: {
         agentHtmlNetworkAllowedSubtitle: 'Os novos visuais do agente usam a rede que declaram, sem perguntar.',
         agentHtmlNetworkAskSubtitle: 'Você aprova cada novo visual do agente que quer a rede.',
         agentHtmlNetworkOffSubtitle: 'Os novos visuais do agente funcionam sem acesso à rede.',
+        askBeforeLoadingExternalGifs: 'Perguntar antes de carregar GIFs externos',
+        askBeforeLoadingExternalGifsSubtitle: 'Os GIFs de um fornecedor externo só carregam quando tocar neles.',
         showToolCallsSubtitle: "Padrão para sessões sem escolha própria. Os bots as ocultam por padrão.",
         toolCallsGroupTitle: "Agrupar chamadas de ferramenta",
         toolCallsGroupSubtitle:

@@ -8,6 +8,7 @@ import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev
 import { createResourceDataKey, openResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
+import { openMessageReaction, sealMessageReaction } from '@/sync/encryption/messageReactionContent';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ServerFetch } from '@/sync/http/client';
@@ -76,6 +77,17 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
         };
         const messages = [];
         for (const message of row.messages) {
+            const reactions = [];
+            for (const expected of message.reactions ?? []) {
+                if (expected.targetKind !== 'discussion_message' || expected.targetId !== message.id) {
+                    throw new Error('Discussion migration reaction target changed');
+                }
+                const reaction = await openMessageReaction(expected, sourceKey);
+                if (!reaction) throw new Error('Discussion migration reaction unavailable');
+                const sealed = await sealMessageReaction(expected, reaction, targetKey);
+                if (!sealed) throw new Error('Discussion migration reaction target key unavailable');
+                reactions.push({ expected, replacement: { ...expected, ...sealed } });
+            }
             const opened = await openSessionStoredContent(source, message.content);
             if (opened.status !== 'ready') throw new Error('Discussion migration content unavailable');
             const content = DiscussionMessageContentV1StoredSchema.parse(opened.value);
@@ -112,7 +124,8 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
             }
             const sealed = await sealSessionStoredContent(target, StrictJsonValueSchema.parse(content));
             if (sealed.status !== 'ready') throw new Error('Discussion migration target key unavailable');
-            messages.push({ id: message.id, expectedContent: message.content, content: sealed.content, attachments });
+            messages.push({ id: message.id, expectedContent: message.content, content: sealed.content, attachments,
+                ...(reactions.length > 0 ? { reactions } : {}) });
         }
         items.push({ discussionId: row.discussionId, expectedDataEncryptionKey: row.dataEncryptionKey,
             dataEncryptionKey: targetKey.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,

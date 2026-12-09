@@ -10,12 +10,51 @@ import { decodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
 import { AES256Encryption, SecretBoxEncryption } from './encryptor';
 import { EncryptionCache } from './encryptionCache';
+import { Encryption } from './encryption';
 import { SessionEncryption } from './sessionEncryption';
 
 const key = new Uint8Array(32).fill(7);
 const record = { role: 'user', content: { type: 'text', text: 'Repeated session content. '.repeat(80) } } as const;
 
 describe('SessionMessage content codec boundary', () => {
+    it('seals a reaction under the admitted Session key and binds its token to the message and actor', async () => {
+        const firstSession = new SessionEncryption('first', new AES256Encryption(key), new EncryptionCache(), key);
+        const secondSession = new SessionEncryption('second', new AES256Encryption(key), new EncryptionCache(), key);
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const first = await firstSession.sealMessageReaction('first-message', 'reactor', reaction);
+        const second = await secondSession.sealMessageReaction('second-message', 'reactor', reaction);
+        expect(first?.encryptedPayload).toMatchObject({ t: 'encrypted' });
+        expect(second?.encryptedPayload).toMatchObject({ t: 'encrypted' });
+        expect(first?.equalityToken).not.toEqual(second?.equalityToken);
+        expect((await firstSession.sealMessageReaction('first-message', 'reactor', reaction))?.equalityToken).toBe(first?.equalityToken);
+        expect((await firstSession.sealMessageReaction('first-message', 'teammate', reaction))?.equalityToken).not.toBe(first?.equalityToken);
+        expect((await new SessionEncryption('first', new AES256Encryption(new Uint8Array(32).fill(8)), new EncryptionCache(), new Uint8Array(32).fill(8))
+            .sealMessageReaction('first-message', 'reactor', reaction))?.equalityToken).not.toBe(first?.equalityToken);
+        if (!first) throw new Error('Reaction did not seal');
+        const fact = { targetKind: 'session_message', targetId: 'first-message', actorId: 'reactor', ...first } as const;
+        await expect(firstSession.openMessageReaction(fact)).resolves.toEqual(reaction);
+        await expect(secondSession.openMessageReaction({ ...fact, targetId: 'second-message' })).resolves.toBeNull();
+        await expect(firstSession.openMessageReaction({ ...fact, actorId: 'teammate' })).resolves.toBeNull();
+    });
+    it('opens a SecretBox reaction after Account recovery and keeps recovered custody read-only', async () => {
+        const writer = await Encryption.create(key);
+        await writer.initializeSessions(new Map([['legacy', null]]));
+        const reaction = { kind: 'unicode', emoji: '👍' } as const;
+        const sealed = await writer.getSessionEncryption('legacy')!.sealMessageReaction('message', 'reactor', reaction);
+        if (!sealed) throw new Error('Legacy Session could not seal a reaction');
+
+        const recovered = Encryption.createForRotatedAccount({
+            readContentRoot: async () => new Uint8Array(32).fill(8),
+            readHistory: { readContent: async () => null, readSecretbox: async () => key.slice() },
+        });
+        await recovered.initializeSessions(new Map([['legacy', null]]));
+        const session = recovered.getSessionEncryption('legacy')!;
+        const fact = { targetKind: 'session_message', targetId: 'message', actorId: 'reactor', ...sealed } as const;
+        await expect(session.openMessageReaction(fact)).resolves.toEqual(reaction);
+        await expect(session.sealMessageReaction('message', 'reactor', reaction)).resolves.toBeNull();
+        await expect(session.openMessageReaction({ ...fact, targetId: 'other-message' })).resolves.toBeNull();
+    });
+
     it('reuses one WebCrypto key across binary and Base64 Session batches for one key lifetime', async () => {
         const writer = new AES256Encryption(key);
         const otherKey = new Uint8Array(32).fill(8);

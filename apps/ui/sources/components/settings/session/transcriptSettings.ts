@@ -57,6 +57,7 @@ export const TRANSCRIPT_SETTINGS = defineSettingsPage({
             titleKey: 'settingsSessionPages.transcript.agentVisualsSection',
             settings: {
                 agentHtmlNetworkPolicy: ACCOUNT_SETTING_DECLARATIONS_V1.agentHtmlNetworkPolicy,
+                askBeforeLoadingExternalGifs: {},
             },
         },
         group: {

@@ -1,0 +1,111 @@
+import type { PackAssetExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
+
+import {
+  packAssetKey,
+  projectInstalledPackMember,
+  type InstalledAssetPackEntry,
+} from '@/components/store/catalog/resolveAssetPackPickerData';
+
+import { searchUnicodeEmoji, type UnicodeEmoji } from './unicodeEmojiCatalog';
+
+/** An installed asset pack with the name the picker shows above its section. */
+export type ExpressionInstalledPack = InstalledAssetPackEntry;
+
+/** One pick-able pack member: its exact portable reference plus the bytes the cell draws. */
+export type PackExpressionItem = Readonly<{
+  ref: PackAssetExpressionRefV1;
+  uri: string;
+  packTitle: string;
+}>;
+
+/** A pack's pick-able members, each through the Store's installed-member projection. */
+export function packExpressionItems(
+  pack: ExpressionInstalledPack,
+): readonly PackExpressionItem[] {
+  return pack.pack.items.flatMap((member) => {
+    const ref = projectInstalledPackMember(pack.packId, pack.pack, member);
+    return ref
+      ? [
+          {
+            ref,
+            uri: `data:${member.mediaType};base64,${member.contentBase64}`,
+            packTitle: pack.title,
+          },
+        ]
+      : [];
+  });
+}
+
+/** The installed emoji a remembered pick may still show as, by pack expression identity. */
+export function installedPackItemsByKey(
+  packs: readonly ExpressionInstalledPack[],
+): ReadonlyMap<string, PackExpressionItem> {
+  return new Map(
+    packs.flatMap((pack) =>
+      packExpressionItems(pack).map((item) => [packAssetKey(item.ref), item] as const),
+    ),
+  );
+}
+
+/** Custom emoji live in emoji packs; every other image pack the picker offers is a sticker pack. */
+export function isEmojiPack(pack: ExpressionInstalledPack): boolean {
+  return pack.pack.itemType === 'emoji';
+}
+
+export function isStickerPack(pack: ExpressionInstalledPack): boolean {
+  return pack.pack.itemType === 'sticker';
+}
+
+function normalizeQuery(query: string): string {
+  return query
+    .trim()
+    .replace(/^:+|:+$/g, '')
+    .toLowerCase();
+}
+
+function searchPacks(
+  packs: readonly ExpressionInstalledPack[],
+  needle: string,
+  limit: number,
+): PackExpressionItem[] {
+  const prefix: PackExpressionItem[] = [];
+  const contains: PackExpressionItem[] = [];
+  for (const pack of packs) {
+    for (const item of packExpressionItems(pack)) {
+      const label = item.ref.label.toLowerCase();
+      if (label.startsWith(needle)) prefix.push(item);
+      else if (label.includes(needle)) contains.push(item);
+    }
+  }
+  return [...prefix, ...contains].slice(0, limit);
+}
+
+export type ExpressionSearchResults = Readonly<{
+  customEmoji: readonly PackExpressionItem[];
+  unicode: readonly UnicodeEmoji[];
+  stickers: readonly PackExpressionItem[];
+}>;
+
+const EMPTY_RESULTS: ExpressionSearchResults = Object.freeze({
+  customEmoji: [],
+  unicode: [],
+  stickers: [],
+});
+
+/**
+ * One search across the person's expressions, in the order `:shortcode:` and the picker show them:
+ * custom pack emoji, then Unicode, then pack stickers. Prefix matches lead within each group.
+ */
+export function searchExpressions(
+  query: string,
+  packs: readonly ExpressionInstalledPack[],
+  limitPerGroup: number,
+): ExpressionSearchResults {
+  const needle = normalizeQuery(query);
+  if (needle.length === 0) return EMPTY_RESULTS;
+  return {
+    customEmoji: searchPacks(packs.filter(isEmojiPack), needle, limitPerGroup),
+    unicode: searchUnicodeEmoji(needle, limitPerGroup),
+    stickers: searchPacks(packs.filter(isStickerPack), needle, limitPerGroup),
+  };
+}

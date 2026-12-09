@@ -31,6 +31,7 @@ import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTransl
 import type { TranslationStructure } from '../_types';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/ca';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/ca';
 
@@ -10587,6 +10588,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         profile: { sectionTitle: 'Perfil' },
         promptPicker: promptPickerTranslations['ca'],
+        expressions: expressionTranslations['ca'],
         chipPicker: {
             selectedOptionAccessibilityLabel: ({ option }: { option: string }) => `${option}. Seleccionat.`,
             agentsTitle: 'Agents',
@@ -13887,6 +13889,8 @@ settingsSession: {
               agentHtmlNetworkAllowedSubtitle: 'Les noves visualitzacions de l’agent fan servir la xarxa que declaren, sense preguntar.',
               agentHtmlNetworkAskSubtitle: 'Aproves cada nova visualització de l’agent que vulgui la xarxa.',
               agentHtmlNetworkOffSubtitle: 'Les noves visualitzacions de l’agent funcionen sense accés a la xarxa.',
+              askBeforeLoadingExternalGifs: 'Pregunta abans de carregar GIF externs',
+              askBeforeLoadingExternalGifsSubtitle: 'Els GIF d’un proveïdor extern només es carreguen quan els toques.',
               showToolCallsSubtitle: "Valor per defecte per a les sessions sense una opció pròpia. Els bots les amaguen per defecte.",
               toolCallsGroupTitle: 'Agrupa crides d’eines',
               toolCallsGroupSubtitle: 'Compacta crides d’eines en una secció de crides d’eines dins de cada torn.',

@@ -3,13 +3,17 @@ import type { StyleProp, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { MarkdownView, type MarkdownInlineReferences } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
 import { referenceChipFill } from '@/components/ui/referenceChip/referenceChipFill';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { LinkedGifView } from '@/components/expressions/LinkedGifView';
+import { View } from 'react-native';
 
 import { projectDiscussionMessageReferences } from './discussionTimelineProjection';
 import type { DiscussionTaskSource } from './useDiscussionTaskSources';
@@ -18,6 +22,7 @@ import type { DiscussionTaskSource } from './useDiscussionTaskSources';
 export function DiscussionMessageContent(props: Readonly<{
     message: Pick<DiscussionOpenedMessageV1, 'id' | 'content'>;
     serverId: string;
+    accountLifetime?: ServerAccountScopeLifetime;
     resolveAccountLabel?: (accountId: string) => string | null;
     resolveSessionLabel?: (sessionId: string) => string | null;
     resolveTaskSource?: (entry: TriageEntryRefV1) => DiscussionTaskSource | null;
@@ -37,11 +42,45 @@ export function DiscussionMessageContent(props: Readonly<{
         }, undefined, props.attachmentsBelow ? 'omit' : 'append') : null,
         [props.attachmentsBelow, props.message.content, props.resolveAccountLabel, props.resolveSessionLabel, props.resolveTaskSource]);
     const ink = theme.colors.text.primary;
+    const lifetime = props.accountLifetime;
+    const [openedAssets, setOpenedAssets] = React.useState<Readonly<{
+        projection: typeof projection;
+        lifetime: ServerAccountScopeLifetime;
+        thumbnails: ReadonlyMap<string, Readonly<{ uri: string }>>;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!projection || !lifetime?.isCurrent()) return;
+        const assets = [...projection.inline].flatMap(([ref, reference]) => reference.packAsset
+            ? [{ ref, asset: reference.packAsset }] : []);
+        if (!assets.length) return;
+        const abort = new AbortController();
+        const retire = lifetime.onRetire(() => {
+            abort.abort();
+            setOpenedAssets(null);
+        });
+        void import('./readDiscussionAssetMember').then(async ({ readDiscussionAssetMembers }) => {
+            if (abort.signal.aborted) return;
+            const members = await readDiscussionAssetMembers(lifetime.scope, assets.map(({ asset }) => asset), abort.signal);
+            const thumbnails = assets.flatMap(({ ref }, index) => {
+                const member = members[index];
+                return member ? [[ref, { uri: `data:${member.mediaType};base64,${encodeBase64(member.bytes)}` }] as const] : [];
+            });
+            if (!abort.signal.aborted) {
+                setOpenedAssets({ projection, lifetime, thumbnails: new Map(thumbnails) });
+            }
+        }).catch(() => { /* An unavailable image leaves its authored label in the body. */ });
+        return () => { abort.abort(); retire.dispose(); };
+    }, [lifetime, projection]);
     const inlineReferences = React.useMemo<MarkdownInlineReferences | undefined>(() => {
         if (!projection?.inline.size) return undefined;
         return {
-            resolve: (ref) => {
+            resolve: (ref, sourceToken) => {
                 const reference = projection.inline.get(ref);
+                if (reference?.packAsset) {
+                    const thumbnail = openedAssets?.projection === projection && openedAssets.lifetime === lifetime
+                        && reference.token === sourceToken ? openedAssets.thumbnails.get(ref) : undefined;
+                    return thumbnail ? { label: reference.packAsset.label, thumbnail, foreground: ink, background: referenceChipFill(ink) } : null;
+                }
                 return reference ? {
                     label: reference.label, glyph: reference.glyph,
                     foreground: ink, background: referenceChipFill(ink),
@@ -56,12 +95,21 @@ export function DiscussionMessageContent(props: Readonly<{
                 }
             },
         };
-    }, [ink, projection, props.onOpenTaskSource, props.resolveSessionLabel, props.serverId, router]);
+    }, [ink, lifetime, openedAssets, projection, props.onOpenTaskSource, props.resolveSessionLabel, props.serverId, router]);
     const testID = `session-discussion-message-content-${props.message.id}`;
     // Every message body is Markdown, with or without mentions: an Agent's answer keeps its emphasis and code blocks.
     if (!projection) return <Text testID={testID} selectable style={props.textStyle}>
         {t('session.collaboration.discussion.contentUnavailable')}
     </Text>;
-    return <MarkdownView testID={testID} markdown={projection.text} textStyle={props.textStyle}
+    const body = <MarkdownView testID={testID} markdown={projection.text} textStyle={props.textStyle}
         selectable inlineReferences={inlineReferences} {...(props.profile ? { profile: props.profile } : {})} />;
+    if (!projection.linkedGifs.length) return body;
+    // A posted GIF stands under the words it came with, one frame each, resolved by the media-source owner.
+    return <View style={{ gap: theme.space.s8 }}>
+        {projection.text.trim() ? body : null}
+        {projection.linkedGifs.map((expression, index) => (
+            <LinkedGifView key={`${expression.providerId}:${expression.vendorId}:${index}`} expression={expression}
+                testID={`${testID}-gif-${index}`} />
+        ))}
+    </View>;
 }

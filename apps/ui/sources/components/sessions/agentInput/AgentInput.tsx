@@ -252,6 +252,8 @@ import {
     resolveAgentInputPanelShadowStyle,
     resolveAgentInputPhonePanelLayoutStyle,
     resolveAgentInputPanelCapStyle,
+    AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX,
+    AGENT_INPUT_QUIET_ICON_SIZE_PX,
 } from './components/agentInputChromeStyles';
 import { resolveComposerCardContentInsetX } from './composerContentInset';
 import { AgentInputChipRowReach, resolveAgentInputChipRailHitReach } from './definitions/agentInputChipRowReach';
@@ -344,6 +346,7 @@ import { AgentInputFieldAccessories, resolveAgentInputFieldAccessoryGeometry } f
 import { buildAgentInputPlacementDescriptors, resolveAgentInputPlacementContext } from './controls/buildAgentInputPlacementDescriptors';
 import type { AgentInputPlacementContext } from './controls/agentInputControlTypes';
 import { getAgentInputFieldAccessoryPlacement } from './controls/agentInputControlRegistry';
+import { ExpressionComposerControl, type ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import { getAgentInputResetStartPlacement } from './definitions/agentInputActionChipPlacements';
 import { resolveAgentInputControlLines, selectComposerPlacementPreferences } from './controls/resolveAgentInputControlLines';
 import { isPhoneHardware } from '@/utils/platform/isPhoneHardware';
@@ -589,6 +592,11 @@ interface AgentInputProps {
     messageHistory?: 'auto' | 'none';
     /** Controls prompt-library contents independently of recalled message history. Default `auto`. */
     promptLibrary?: 'auto' | 'none';
+    /**
+     * The ☺ Expression tool. Unicode always goes in at the caret; with this handler custom emoji join
+     * the draft and stickers and GIFs send as their own message. Without it the picker offers Unicode only.
+     */
+    onExpressionAttachment?: ExpressionAttachmentHandler | null;
     /**
      * `none`: a bare `@` offers only `autocompleteSuggestions`, with no Recent group drawn from the whole
      * Account (a Discussion, whose roster is the complete set of who can be addressed). Default `auto`.
@@ -2185,6 +2193,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.onPromptPickerOpenRequestChange?.(openPromptPicker);
         return () => props.onPromptPickerOpenRequestChange?.(null);
     }, [props.onPromptPickerOpenRequestChange, openPromptPicker]);
+    // A Unicode expression is text: it goes in at the caret like typed text.
+    const insertExpressionText = React.useCallback((insertedText: string) => {
+        const next = insertTextAtSelection({
+            text: inputStateRef.current.text,
+            selection: inputStateRef.current.selection,
+            insertedText,
+        });
+        inputRef.current?.setTextAndSelection(next.text, next.selection);
+    }, []);
     const openPromptPickerFromSlash = React.useCallback(() => {
         flushComposerInput();
         promptPicker.open(activeWordState
@@ -3810,10 +3827,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const phoneHardware = isPhoneHardware();
     const promptLibraryControlAvailable = promptLibraryAvailable && dictationEditable && !controlsOnly;
+    const expressionControlAvailable = dictationEditable && !controlsOnly && !compactControls;
     const accessoryPlacements = React.useMemo(() => ({
         promptLibrary: promptLibraryControlAvailable ? getAgentInputFieldAccessoryPlacement('promptLibrary') : null,
         dictate: ownsFieldDictation ? getAgentInputFieldAccessoryPlacement('dictate', dictationActive) : null,
-    }), [promptLibraryControlAvailable, ownsFieldDictation, dictationActive]);
+        expression: expressionControlAvailable ? getAgentInputFieldAccessoryPlacement('expression') : null,
+    }), [promptLibraryControlAvailable, ownsFieldDictation, dictationActive, expressionControlAvailable]);
     const placementDescriptors = React.useMemo(() => buildAgentInputPlacementDescriptors({
         coreControls: [
             ...(hasAgent || ((readOnly || fixedEngine) && Boolean(props.agentType || props.engineLabel)) ? [{ id: 'engine' as const }] : []),
@@ -3830,6 +3849,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         accessories: [
             ...(accessoryPlacements.promptLibrary ? [accessoryPlacements.promptLibrary] : []),
             ...(accessoryPlacements.dictate ? [accessoryPlacements.dictate] : []),
+            ...(accessoryPlacements.expression ? [accessoryPlacements.expression] : []),
         ],
         phone: phoneHardware,
         newSession: !isConversation,
@@ -3880,9 +3900,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     });
     const showPromptLibraryButton = resolvedControls.accessories.includes('promptLibrary');
     const fieldAccessory = !ownsFieldDictation || resolvedControls.accessories.includes('dictate') ? availableFieldAccessory : null;
+    const showExpressionButton = resolvedControls.accessories.includes('expression');
     const fieldAccessoryGeometry = resolveAgentInputFieldAccessoryGeometry({
         library: showPromptLibraryButton,
         accessory: fieldAccessory != null,
+        expression: showExpressionButton,
         belowToggle: shouldShowInputExpansionToggle,
     });
     const trailingAccessory = props.trailingAccessory ?? (mountsVoiceComposerPlanet ? voiceComposerPlanet : null);
@@ -4635,7 +4657,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // The field tools (prompt library, dictation): in the field's top-right corner, or on an embedded line.
     const fieldAccessories = (
         <AgentInputFieldAccessories showLibrary={showPromptLibraryButton} onOpenLibrary={openPromptPicker} libraryOpen={promptPicker.isOpen}
-            accessory={fieldAccessory} orderedIds={resolvedControls.accessories} belowToggle={shouldShowInputExpansionToggle}
+            accessory={fieldAccessory}
+            expression={showExpressionButton ? (
+                <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
+                    onInsertText={insertExpressionText} onExpressionAttachment={props.onExpressionAttachment} />
+            ) : null}
+            orderedIds={resolvedControls.accessories} belowToggle={shouldShowInputExpansionToggle}
             placement={embeddedPanel ? 'inline' : 'corner'} />
     );
     // Embedded, the host card's rhythm places the text: the field adds no inset above or below it.

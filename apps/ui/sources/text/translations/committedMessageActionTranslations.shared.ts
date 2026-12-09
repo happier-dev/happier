@@ -29,6 +29,12 @@ export const committedMessageActionTranslationsEnglish = { "en": {
             "pinHint": "Keep messages in reach. Existing pins stay when this is off.",
             "savePromptSettingHint": "Turn something you sent into a prompt you can reuse.",
             "pluginsHint": "Actions your plugins add under messages.",
-            "showActions": "Show message actions"
+            "showActions": "Show message actions",
+            "react": "Add reaction",
+            "reactions": "Reactions",
+            "moreReactions": "More reactions",
+            "reactionsAll": "All",
+            "removeOwnReaction": "Press your reaction to remove it",
+            "reactionFailed": "Your reaction couldn’t be saved. Try again."
         }
     } };

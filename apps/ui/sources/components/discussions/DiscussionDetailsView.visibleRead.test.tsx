@@ -139,11 +139,13 @@ function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastRe
     }) as never);
     const create = vi.fn<DiscussionRepositoryClient['create']>(async () => ({ kind: 'failed', errorCode: 'discussion_invalid_mention' }));
     const post = vi.fn<DiscussionRepositoryClient['post']>(async () => ({ kind: 'failed', errorCode: 'discussion_invalid_mention' }));
+    const mutateReaction = vi.fn<DiscussionRepositoryClient['mutateReaction']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' }));
     const client: DiscussionRepositoryClient = {
         readBatch: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         attention: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         getSettings: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         setSettings: async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' }),
+        mutateReaction,
         participants: vi.fn<DiscussionRepositoryClient['participants']>(async () => ({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a', ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [] }) })),
         invite: vi.fn<DiscussionRepositoryClient['invite']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' })),
         setParticipantPolicy: vi.fn<DiscussionRepositoryClient['setParticipantPolicy']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' })),
@@ -169,7 +171,7 @@ function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastRe
         readState,
     };
     network.client = client as unknown as Record<string, unknown>;
-    return { readState, create, post };
+    return { readState, create, post, mutateReaction };
 }
 
 function viewableHumanMessages(): readonly { isViewable: true; item: unknown }[] {
@@ -367,6 +369,24 @@ describe('DiscussionDetailsView visible read', () => {
         await act(async () => { composerProps.current!.onSend(content); });
         await vi.waitFor(() => expect(network.post).toHaveBeenCalled());
         expect(network.post.mock.calls[0]![0].replyTarget).toEqual({ kind: 'message', messageId: 'older-parent' });
+    });
+
+    it('shows a message\'s reactions as pills and withdraws the viewer\'s own through the thread repository', async () => {
+        const token = (seed: string) => `${seed.repeat(42).slice(0, 42)}A`;
+        const network = installNetwork(() => [{ ...message(1, true), reactions: [
+            { actorId: 'viewer', equalityToken: token('a'), reaction: { kind: 'unicode', emoji: '🚀' } },
+            { actorId: 'alice', equalityToken: token('b'), reaction: { kind: 'unicode', emoji: '🚀' } },
+        ] }]);
+        network.mutateReaction.mockResolvedValue({ kind: 'succeeded', value: [
+            { actorId: 'alice', equalityToken: token('b'), reaction: { kind: 'unicode', emoji: '🚀' } },
+        ] });
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-reactions-message-1:pill:unicode:🚀')).not.toBeNull());
+        expect(screen.findByTestId('session-discussion-reactions-message-1:pill:unicode:🚀')?.props['aria-pressed']).toBe(true);
+        await act(async () => { await screen.findByTestId('session-discussion-reactions-message-1:pill:unicode:🚀')?.props.onPress(); });
+        expect(network.mutateReaction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'discussion-a' }), 'message-1',
+            { operation: 'remove', equalityToken: token('a') }, undefined);
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-reactions-message-1:pill:unicode:🚀')?.props['aria-pressed']).toBe(false));
     });
 
     it('replies to a message only through its explicit Reply action, and the Replying-to line clears it', async () => {

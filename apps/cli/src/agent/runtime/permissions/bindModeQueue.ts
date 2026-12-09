@@ -3,6 +3,7 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1, readFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readAdmittedSessionReactionWakeV1, renderSessionReactionWakeV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -274,7 +275,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
     opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
 
-    const text = message.content.text;
+    const wake = readAdmittedSessionReactionWakeV1(message.meta, receipt.success ? receipt.data : undefined);
+    const text = wake ? renderSessionReactionWakeV1(wake.reaction, wake) : message.content.text;
     // The queue consumes the canonical envelope Message admission persisted.
     // It must not rerun ingress local-path trust; alias-only legacy metadata is
     // the sole path that still reaches the compatibility reader below.

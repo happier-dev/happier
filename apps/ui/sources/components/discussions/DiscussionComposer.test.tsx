@@ -451,7 +451,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
     it('offers people and admitted Session references with no agent setup chip or agent history', async () => {
         const screen = await render(<Harness />);
 
-        expect(composer().autocompleteKinds).toEqual(['accountMention', 'session', 'composerReference']);
+        expect(composer().autocompleteKinds).toEqual(['accountMention', 'session', 'composerReference', 'expression']);
         expect(composer().engineControls).toBe('none');
         // Dictation only writes words into the field; no conversational Voice is mounted here.
         expect(composer().voiceAffordance).toBe('dictation');

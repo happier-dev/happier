@@ -24,7 +24,7 @@ import {
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { composerReferencesFromStructuredMentions } from '@/components/sessions/composer/composerScopeAdapters';
 import type { StoredAttachmentPayloadV1 } from '@happier-dev/protocol/transfers/attachments/attachmentPayloadV1';
-import type { PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { readComposerExpressionV1, type PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { readTriageEntryComposerAttachmentRefV1 } from '@happier-dev/triage-protocol/v1';
 import { isComposerTokenBoundaryChar, parseComposerSuggestionQuery, parseComposerTokenEnd } from '@/components/autocomplete/composerSuggestionGrammar';
 
@@ -153,9 +153,16 @@ export function resolveDiscussionCreationTitle(input: Readonly<{
     return derived || null;
 }
 
+type DiscussionEntryPart = Extract<DiscussionTextMessageContentV1['parts'][number], { t: 'triage_entry' | 'expression' }>;
+
+/** Draft attachments that travel as their own message parts: shared Task entries and expressions. */
 export function projectDiscussionEntryParts(attachments: readonly PortableComposerAttachmentV1[] | undefined, viewerAccountId: string) {
-    const parts: Extract<DiscussionTextMessageContentV1['parts'][number], { t: 'triage_entry' }>[] = [];
+    const parts: DiscussionEntryPart[] = [];
     for (const attachment of attachments ?? []) {
+        if (readComposerExpressionV1(attachment)) {
+            parts.push({ t: 'expression', attachment });
+            continue;
+        }
         const entry = readTriageEntryComposerAttachmentRefV1(attachment, viewerAccountId);
         if (!entry) return null;
         parts.push({ t: 'triage_entry', entry });
@@ -168,7 +175,7 @@ export function buildDiscussionContent(
     mentions: readonly ComposerStructuredInputMention[],
     resolvedModelSessions?: ReadonlyMap<string, string>,
     attachments: readonly StoredAttachmentPayloadV1[] = [],
-    entries: readonly Extract<DiscussionTextMessageContentV1['parts'][number], { t: 'triage_entry' }>[] = [],
+    entries: readonly DiscussionEntryPart[] = [],
 ): DiscussionTextMessageContentV1 {
     const parts: DiscussionTextMessageContentV1['parts'][number][] = [];
     let offset = 0;

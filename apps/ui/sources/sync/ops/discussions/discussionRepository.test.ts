@@ -5,13 +5,17 @@ import type {
     DiscussionOpenedMessageV1,
     DiscussionOpenedSummaryV1,
 } from '@happier-dev/protocol/discussions/actions';
+import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionDraftSubmission } from './discussionRepository';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionListResultV1Schema, DiscussionDetailsResultV1Schema,
-    DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+    DiscussionReadResultV1Schema, DiscussionReactionMutationResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createDiscussionActionAdapter, readDiscussionAttentionPage, readDiscussionSummaries, type DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
+import { createDiscussionActionAdapter, readDiscussionExactMessages, readDiscussionAttentionPage, readDiscussionSummaries, type DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
 import { Encryption } from '@/sync/encryption/encryption';
+import { encodeBase64 } from '@/encryption/base64';
+import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
@@ -97,6 +101,113 @@ it.each(['focused', 'secondary'] as const)('refreshes only the mounted settings 
         await hooks.unmount();
         leaveA();
         leaveB();
+        repository.clear();
+    }
+});
+
+it.each(['plain', 'task'] as const)('settles a %s reaction toggle on the retained message from the server fact set', async mode => {
+    const id = 'discussion-a';
+    const requests: string[] = [];
+    let facts: unknown[] = [];
+    let discussion = storedSummary(id);
+    const initialRow = storedMessage(id, 1);
+    let row: { content: unknown } & Omit<typeof initialRow, 'content'> = initialRow;
+    const encryption = mode === 'task' ? await Encryption.create(new Uint8Array(32).fill(7)) : null;
+    if (encryption) {
+        const taskKey = new Uint8Array(32).fill(8);
+        const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: value => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) });
+        if (!key?.dataKey) throw new Error('Expected Discussion data key');
+        const context = resourceStoredContentContext(key);
+        const title = await sealSessionStoredContent(context, { v: 1, title: 'Task discussion' });
+        const content = await sealSessionStoredContent(context, initialRow.content.v);
+        if (title.status !== 'ready' || content.status !== 'ready') throw new Error('Expected sealed Task Discussion');
+        const encryptedTaskKey = await encryption.encryptEncryptionKey(taskKey, { suite: 'legacy', purpose: 'task' });
+        if (!encryptedTaskKey) throw new Error('Expected Task key envelope');
+        discussion = DiscussionSummaryV1Schema.parse({ ...discussion, encryptionMode: 'e2ee', titleContent: title.content,
+            anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a', scope.accountId) } },
+            dataEncryptionKey: null, taskKey: {
+                encryptedTaskKey: encodeBase64(encryptedTaskKey),
+                wrappedDiscussionKey: await createUiTaskResourceCrypto(encryption).seal(encodeBase64(key.dataKey), taskKey),
+            },
+        });
+        row = { ...row, content: content.content };
+    }
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        requests.push(`${init?.method ?? 'GET'} ${path}`);
+        if (path === `/v1/discussions/${id}`) return response({ discussion });
+        if (path === `/v1/discussions/${id}/messages/message-1/reactions`) {
+            const body = JSON.parse(String(init?.body));
+            if (body.operation === 'add') expect(body.encryptedPayload.t).toBe(encryption ? 'encrypted' : 'plain');
+            facts = body.operation === 'add' ? [{ targetKind: 'discussion_message', targetId: 'message-1', actorId: scope.accountId,
+                equalityToken: body.equalityToken, encryptedPayload: body.encryptedPayload }] : [];
+            return response({ facts });
+        }
+        return response({ messages: [row], keyContext: { encryptionMode: discussion.encryptionMode, keyReadiness: discussion.keyReadiness,
+            dataEncryptionKey: discussion.dataEncryptionKey, taskKey: discussion.taskKey }, hasMoreOlder: false, messageSeq: 1 });
+    }, { encryption, accountMode: encryption ? 'e2ee' : 'plain' }) });
+    await repository.refreshDiscussion(id);
+    const untouched = repository.getSnapshot().threads[id]!.messages;
+    requests.length = 0;
+
+    const added = await repository.mutateReaction(id, 'message-1', { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } });
+    expect(added.kind).toBe('succeeded');
+    const reacted = repository.getSnapshot().threads[id]!.messages[0]!;
+    expect(reacted.reactions).toMatchObject([{ actorId: scope.accountId, reaction: { kind: 'unicode', emoji: '👍' } }]);
+    expect(requests).toEqual([...(encryption ? [`GET /v1/discussions/${id}`] : []), `PUT /v1/discussions/${id}/messages/message-1/reactions`]);
+    expect(untouched[0]?.reactions).toBeUndefined();
+
+    const token = reacted.reactions![0]!.equalityToken;
+    expect((await repository.mutateReaction(id, 'message-1', { operation: 'remove', equalityToken: token })).kind).toBe('succeeded');
+    expect(repository.getSnapshot().threads[id]!.messages[0]!.reactions).toEqual([]);
+});
+
+it('carries a mode refusal and retires the stale Discussion key while preserving retained messages', async () => {
+    const id = 'discussion-a';
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
+        if (path === `/v1/discussions/${id}`) return response({ discussion: storedSummary(id) });
+        if (path.endsWith('/reactions')) return response({ error: 'reaction_content_mode_mismatch' }, 409);
+        return response({ messages: [storedMessage(id, 1)], hasMoreOlder: false, messageSeq: 1 });
+    }) });
+    await repository.refreshDiscussion(id);
+    const before = repository.getSnapshot().threads[id]!.messages;
+    const outcome = await repository.mutateReaction(id, 'message-1', { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } });
+    expect(outcome).toEqual({ kind: 'failed', errorCode: 'reaction_content_mode_mismatch' });
+    const thread = repository.getSnapshot().threads[id]!;
+    expect(thread.summary?.keyReadiness).toBe(false);
+    expect(thread.messages).toBe(before);
+});
+
+it('reads retained targets in one exact request when multiple reactions change', async () => {
+    const id = 'discussion-a';
+    const requests: string[] = [];
+    const rows = [1, 2].map(seq => storedMessage(id, seq));
+    const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = storedSummary(id);
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        requests.push(path);
+        if (path === '/v1/discussions/messages/read') {
+            expect(new Headers(init?.headers).get('accept')).toBe(DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1);
+            expect(JSON.parse(String(init?.body))).toEqual({ messages: rows.map(row => ({ discussionId: id, messageId: row.id })) });
+            return response({ discussions: [{ discussionId: id, titleContent,
+                keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+                messages: rows.map(row => ({ ...row, reactions: [] })) }] });
+        }
+        if (path === `/v1/discussions/${id}`) return response({ discussion: { ...storedSummary(id), messageSeq: 2 } });
+        return response({ messages: rows, hasMoreOlder: false, messageSeq: 2 });
+    }) });
+    const unmount = repository.mount({ discussionId: id });
+    try {
+        await repository.refreshDiscussion(id);
+        expect(repository.getSnapshot().threads[id]?.messages).toHaveLength(2);
+        requests.length = 0;
+        publishMountedDiscussionChanges({ ...scope, afterCursor: 1, changes: [{
+            cursor: 3, kind: 'discussion', entityId: id, changedAt: 3,
+            hint: { v: 1, discussions: true, changes: { resource: true },
+                messageChanges: { latestSeq: 2, previous: [{ cursor: 2, seq: 1 }], previousResourceCursor: 1 } },
+        }] });
+        await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.messages.map(row => row.reactions)).toEqual([[], []]));
+        expect(requests).toEqual(['/v1/discussions/messages/read']);
+    } finally {
+        unmount();
         repository.clear();
     }
 });
@@ -1025,6 +1136,15 @@ function httpClient(request: (path: string, init?: RequestInit) => Promise<Respo
         opened(DiscussionAccessGrantMutationResponseV1Schema, await execute({ actionId, input, context, signal }));
     return client({
         attention: (input, signal) => readDiscussionAttentionPage(adapter, input, signal),
+        exactMessages: (messages, signal, representation) => readDiscussionExactMessages(adapter, messages, signal, representation),
+        mutateReaction: async (discussion, messageId, change, signal) => {
+            const mutate = createDiscussionActionAdapter({ ...adapter, mutationKeyContext: discussion });
+            const outcome = opened(DiscussionReactionMutationResultV1Schema, await mutate({ actionId: 'discussion.reaction.mutate',
+                input: { discussionId: discussion.id, messageId, change }, context, signal }));
+            if (outcome.kind !== 'succeeded') return outcome;
+            return outcome.value.ok ? { kind: 'succeeded', value: outcome.value.reactions }
+                : { kind: 'failed', errorCode: outcome.value.errorCode };
+        },
         readBatch: (ids, signal) => readDiscussionSummaries(adapter, ids, signal),
         list: async (input = {}, signal) => opened(DiscussionListResultV1Schema, await execute({ actionId: 'discussion.list', input, context, signal })),
         get: async (discussionId, signal) => opened(DiscussionDetailsResultV1Schema, await execute({ actionId: 'discussion.get', input: { discussionId }, context, signal })),

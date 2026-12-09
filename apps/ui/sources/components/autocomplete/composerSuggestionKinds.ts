@@ -39,6 +39,7 @@ import type {
 import type { AutocompleteSuggestion } from './autocompleteTypes';
 import { reopenLastSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import { getCommandSuggestions } from './commandSuggestions';
+import type { ComposerReferenceTriggerV1 } from '@happier-dev/protocol/plugins/contributions/composer-reference-providers';
 import {
     matchesComposerSuggestionQuery,
     resolveComposerSuggestionSkillIdentity,
@@ -98,6 +99,7 @@ export const SESSION_COMPOSER_SUGGESTION_KINDS = [
     'composerReference',
     'skill',
     'slashCommand',
+    'expression',
 ] as const satisfies readonly ComposerSuggestionKindId[];
 
 /**
@@ -117,6 +119,7 @@ export const NEW_SESSION_COMPOSER_SUGGESTION_KINDS = [
     'composerReference',
     'skill',
     'slashCommand',
+    'expression',
 ] as const satisfies readonly ComposerSuggestionKindId[];
 
 /**
@@ -127,6 +130,7 @@ export const DISCUSSION_COMPOSER_SUGGESTION_KINDS = [
     'accountMention',
     'session',
     'composerReference',
+    'expression',
 ] as const satisfies readonly ComposerSuggestionKindId[];
 
 /**
@@ -488,7 +492,7 @@ function collectComposerReferenceRows(
 function buildComposerReferenceRows(params: Readonly<{
     contribution: CurrentComposerReference;
     page: readonly Readonly<{ id: string; label: string; description?: string }>[];
-    trigger: ComposerSuggestionTrigger;
+    trigger: ComposerReferenceTriggerV1;
     limit: number;
 }>): readonly AutocompleteSuggestion[] {
     const { contribution } = params;
@@ -535,8 +539,10 @@ async function resolveComposerReferenceSuggestions(
 ): Promise<readonly AutocompleteSuggestion[]> {
     const host = context.composerReferenceHost;
     const machineId = host?.machineId.trim();
+    const trigger = context.trigger;
     if (
-        !host
+        trigger === ':'
+        || !host
         || !machineId
         || context.signal?.aborted
         || !isComposerReferenceHostCurrent(host)
@@ -545,7 +551,7 @@ async function resolveComposerReferenceSuggestions(
     }
 
     const references = listCurrentComposerReferences(host.projection).filter((contribution) => (
-        contribution.presentation.triggers.includes(context.trigger)
+        contribution.presentation.triggers.includes(trigger)
         && (!host.contributorPluginId || contribution.reference.pluginId === host.contributorPluginId)
     ));
     if (references.length === 0) return [];
@@ -565,7 +571,7 @@ async function resolveComposerReferenceSuggestions(
             machineId: string;
             expectedOccurrenceId: string;
             reference: PluginContributionIdentityV1;
-            trigger: ComposerSuggestionTrigger;
+            trigger: ComposerReferenceTriggerV1;
             query: string;
         }>>({
             machineId,
@@ -575,7 +581,7 @@ async function resolveComposerReferenceSuggestions(
                 machineId,
                 expectedOccurrenceId: contribution.occurrenceId,
                 reference,
-                trigger: context.trigger,
+                trigger,
                 query: context.scopedQuery,
             },
             signal: providerAbort.signal,
@@ -593,7 +599,7 @@ async function resolveComposerReferenceSuggestions(
         const rows = buildComposerReferenceRows({
             contribution,
             page: response.data.page,
-            trigger: context.trigger,
+            trigger,
             limit: context.limit,
         });
         if (context.signal?.aborted || !isComposerReferenceHostCurrent(host)) return null;
@@ -987,6 +993,19 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         sectionTitleKey: 'agentInput.suggestionGroups.people',
         resolve: resolveAccountMentionSuggestions,
         applySelection: applyAccountMentionSelection,
+    },
+    expression: {
+        id: 'expression',
+        limit: 12,
+        sectionTitleKey: 'agentInput.expressions.typeEmoji',
+        // Loaded on the first `:` query, like the other kinds' row components: the catalog and its glyph rows stay out of startup.
+        resolve: async (context) => {
+            const [{ resolveExpressionShortcodeSuggestions }, { readInstalledAssetPacksSnapshot }] = await Promise.all([
+                import('@/components/expressions/expressionShortcodeSuggestions'),
+                import('@/components/store/catalog/storeAssetsInstalled'),
+            ]);
+            return resolveExpressionShortcodeSuggestions(context.query, context.limit, readInstalledAssetPacksSnapshot());
+        },
     },
 } as const satisfies Record<ComposerSuggestionKindId, ComposerSuggestionKindDefinition>;
 

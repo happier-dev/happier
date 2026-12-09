@@ -73,6 +73,7 @@ import type {
   PluginTargetedContributionV1,
 } from '@happier-dev/protocol';
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+import type { PluginMediaSourceContributionV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { AccessProviderContributionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import type { HostStructuredMessageDescriptorV1 } from '@/plugins/runtime/invocation/services/structuredMessageDescriptor';
@@ -164,6 +165,7 @@ export type ResolvedDropTargetContribution = ResolvedClientExecutableContributio
 export type ResolvedSearchProviderContribution = ResolvedTargetUiContribution<
     PluginSearchProviderContributionV1
 >;
+export type ResolvedMediaSourceContribution = ResolvedTargetUiContribution<PluginMediaSourceContributionV1>;
 export type ResolvedComposerControlContribution = ResolvedTargetUiContribution<
     PluginComposerControlContributionV1
 >;
@@ -847,6 +849,7 @@ export type ResolvedContributionInputs = Readonly<{
     uiTranslationsV2?: readonly ResolvedUiTranslationBundleV2Contribution[];
     composerReferences?: readonly ResolvedComposerReferenceContribution[];
     searchProviders?: readonly ResolvedSearchProviderContribution[];
+    mediaSource?: readonly ResolvedMediaSourceContribution[];
     composerAttachments?: readonly ResolvedComposerAttachmentContribution[];
     composerControls?: readonly ResolvedComposerControlContribution[];
     composerRegions?: readonly ResolvedComposerRegionContribution[];
@@ -926,6 +929,7 @@ export type ResolvedContributionRegistry = Readonly<{
     uiTranslationsV2?: readonly ResolvedUiTranslationBundleV2Contribution[];
     composerReferences?: readonly ResolvedComposerReferenceContribution[];
     searchProviders?: readonly ResolvedSearchProviderContribution[];
+    mediaSource?: readonly ResolvedMediaSourceContribution[];
     composerAttachments?: readonly ResolvedComposerAttachmentContribution[];
     composerControls?: readonly ResolvedComposerControlContribution[];
     composerRegions?: readonly ResolvedComposerRegionContribution[];

@@ -4801,7 +4801,13 @@ const committedMessageActionTranslations = { "de": {
             "pinHint": "Nachrichten anheften, um zu ihnen zurückzukehren. Angeheftete bleiben angeheftet.",
             "savePromptSettingHint": "Eine gesendete Nachricht als Prompt in der Bibliothek behalten.",
             "pluginsHint": "Aktionen, die deine Plugins unter Nachrichten hinzufügen.",
-            "showActions": "Nachrichtenaktionen anzeigen"
+            "showActions": "Nachrichtenaktionen anzeigen",
+            "react": "Reaktion hinzufügen",
+            "reactions": "Reaktionen",
+            "moreReactions": "Weitere Reaktionen",
+            "reactionsAll": "Alle",
+            "removeOwnReaction": "Drücke deine Reaktion, um sie zu entfernen",
+            "reactionFailed": "Deine Reaktion konnte nicht gespeichert werden. Versuche es erneut."
         }
     } };
 

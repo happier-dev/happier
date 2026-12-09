@@ -4788,7 +4788,13 @@ const committedMessageActionTranslations = { "ca": {
             "pinHint": "Fixa missatges per tornar-hi. Els missatges fixats es mantenen.",
             "savePromptSettingHint": "Desa un missatge enviat com a prompt de la biblioteca.",
             "pluginsHint": "Accions que els connectors afegeixen sota els missatges.",
-            "showActions": "Mostra les accions del missatge"
+            "showActions": "Mostra les accions del missatge",
+            "react": "Afegeix una reacció",
+            "reactions": "Reaccions",
+            "moreReactions": "Més reaccions",
+            "reactionsAll": "Totes",
+            "removeOwnReaction": "Prem la teva reacció per treure-la",
+            "reactionFailed": "No s’ha pogut desar la reacció. Torna-ho a provar."
         }
     } };
 

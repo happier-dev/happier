@@ -4806,7 +4806,13 @@ const committedMessageActionTranslations = { "fr": {
             "pinHint": "Épingle des messages pour y revenir. Les messages épinglés le restent.",
             "savePromptSettingHint": "Garder un message envoyé comme prompt de la bibliothèque.",
             "pluginsHint": "Actions que tes plugins ajoutent sous les messages.",
-            "showActions": "Afficher les actions du message"
+            "showActions": "Afficher les actions du message",
+            "react": "Ajouter une réaction",
+            "reactions": "Réactions",
+            "moreReactions": "Plus de réactions",
+            "reactionsAll": "Toutes",
+            "removeOwnReaction": "Appuyez sur votre réaction pour la retirer",
+            "reactionFailed": "Votre réaction n’a pas pu être enregistrée. Réessayez."
         }
     } };
 

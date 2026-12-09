@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { Encryption } from '@/sync/encryption/encryption';
 import { buildAccountEncryptionDiscussionsDirective } from './buildAccountEncryptionDiscussionsDirective';
 import { hashBinaryContent, openBinaryContent, createBinaryContentEncryption } from '@/sync/encryption/binaryContent';
@@ -8,6 +9,41 @@ import type { BinaryBlobStoredContentV1 } from '@happier-dev/protocol/storage/bi
 import { decodeBase64 } from '@/encryption/base64';
 
 describe('Account Discussion conversion client', () => {
+    it('opens and reseals a teammate reaction and changes its equality token with the Discussion key', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const scope = { scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true };
+        const titleContent = { t: 'plain' as const, v: { v: 1, title: 'Reactions' } };
+        const content = { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Discuss' }] } };
+        const reaction = { kind: 'unicode' as const, emoji: '👍' };
+        const identity = { targetKind: 'discussion_message' as const, targetId: 'message', actorId: 'teammate' };
+        const source = { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+            encryptedPayload: { t: 'plain' as const, v: reaction } };
+        const item = { discussionId: 'discussion', titleContent, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            messages: [{ id: 'message', content, reactions: [source] }], recipients: {
+                discussionId: 'discussion', ownerAccountId: 'owner', encryptionMode: 'plain' as const, access: 'owner' as const,
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+            } };
+        const encrypted = await buildAccountEncryptionDiscussionsDirective({ inventory: { items: [item] }, fromMode: 'plain', toMode: 'e2ee',
+            sourceEncryption: null, targetEncryption: encryption, scope });
+        const converted = encrypted.items[0]!;
+        const [change] = converted.messages[0]!.reactions ?? [];
+        expect(change?.expected).toEqual(source);
+        expect(change?.replacement).toMatchObject({ targetKind: 'discussion_message', targetId: 'message', actorId: 'teammate',
+            encryptedPayload: { t: 'encrypted' } });
+        expect(change?.replacement.equalityToken).not.toBe(source.equalityToken);
+        expect(JSON.stringify(change?.replacement)).not.toContain(reaction.emoji);
+
+        const reverseInventory = DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [{ ...item,
+            titleContent: converted.titleContent, dataEncryptionKey: converted.dataEncryptionKey,
+            messages: [{ id: 'message', content: converted.messages[0]!.content, reactions: [change?.replacement] }],
+            recipients: { ...item.recipients, encryptionMode: 'e2ee', dataEncryptionKey: converted.dataEncryptionKey,
+                callerDataEncryptionKey: converted.dataEncryptionKey },
+        }] });
+        const plain = await buildAccountEncryptionDiscussionsDirective({ inventory: reverseInventory, fromMode: 'e2ee', toMode: 'plain',
+            sourceEncryption: encryption, targetEncryption: null, scope });
+        expect(plain.items[0]!.messages[0]!.reactions).toEqual([{ expected: change?.replacement, replacement: source }]);
+    });
+
     it('reseals folder leaf bytes through staged custody and retains empty directories in both directions', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const scope = { scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true };

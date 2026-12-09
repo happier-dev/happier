@@ -71,6 +71,7 @@ import { themeSurfaces } from './features/themeSurfaces.en';
 import { terminalWorkspaceKeyboardTranslations } from './terminalWorkspaceTranslations.shared';
 
 import { promptPickerTranslations as feature_promptPickerTranslations } from './features/en';
+import { expressionTranslations } from './expressionTranslations';
 
 import { pendingNavigationTranslations as feature_pendingNavigationTranslations } from './features/en';
 
@@ -12385,6 +12386,7 @@ const enAgentInput = {
         hint: "Hold to choose how to send",
     },
   promptPicker: promptPickerTranslations['en'],
+  expressions: expressionTranslations['en'],
   chipPicker: {
     selectedOptionAccessibilityLabel: ({ option }: { option: string }) =>
       `${option}. Selected.`,
@@ -16350,6 +16352,8 @@ const enSettingsSession = {
     agentHtmlNetworkAllowedSubtitle: 'New agent visuals use the network they declare, without asking.',
     agentHtmlNetworkAskSubtitle: 'You approve each new agent visual that wants the network.',
     agentHtmlNetworkOffSubtitle: 'New agent visuals run without network access.',
+    askBeforeLoadingExternalGifs: 'Ask before loading external GIFs',
+    askBeforeLoadingExternalGifsSubtitle: 'GIFs from an external provider load only after you tap them.',
     showToolCallsSubtitle: "Default for sessions without their own choice. Bots hide them by default.",
     toolCallsGroupTitle: 'Group tool calls',
     toolCallsGroupSubtitle:

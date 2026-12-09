@@ -127,7 +127,7 @@ describe('composer control catalog', () => {
         expect(descriptors.find(control => control.id === 'delivery:reset')).toMatchObject({ controlId: 'delivery', defaultPlacement: 'overflow' });
         expect(descriptors.map(control => control.id)).not.toContain('delivery');
         expect(descriptors.map(control => control.id)).not.toContain('stop');
-        expect(descriptors.filter(control => control.slot === 'fieldAccessory').map(control => control.id)).toEqual(['promptLibrary', 'dictate']);
+        expect(descriptors.filter(control => control.slot === 'fieldAccessory').map(control => control.id)).toEqual(['promptLibrary', 'dictate', 'expression']);
         expect(buildAgentInputPlacementDescriptors({ coreControls: [] })).toEqual([]);
     });
 

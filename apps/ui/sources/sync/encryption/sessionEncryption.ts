@@ -4,6 +4,7 @@ import {
     SessionToolOutputBodyV1Schema,
     type SessionToolOutputBodyV1,
 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
+import type { MessageReactionV1, ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readStoredSessionMessageDeliveryResolutionV1, SessionMessageAcceptedDeliveryFactsV1StoredSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { deriveSessionMutationEqualityTagV1, SESSION_DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1, SESSION_INPUT_EQUALITY_HKDF_LABEL_V1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
@@ -14,10 +15,11 @@ import type { RawRecord } from "@happier-dev/session-core/raw";
 import { DecryptedMessage } from '../domains/state/storageTypes';
 import { Metadata, MetadataSchema, AgentState, AgentStateSchema } from '@happier-dev/session-core/state';
 import { EncryptionCache } from './encryptionCache';
-import { Decryptor, Encryptor, type DecryptOptions } from './encryptor';
+import { Decryptor, Encryptor, SecretBoxEncryption, type DecryptOptions } from './encryptor';
 import { runWithInFlightDedupe } from '../runtime/orchestration/runWithInFlightDedupe';
 import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
 import { decryptBase64Payloads } from './decryptBase64Payloads';
+import { openReactionWithContentContext, sealReactionWithContentContext } from './messageReactionContent';
 
 type EncryptedApiMessage = SessionMessageV1 & { content: { t: 'encrypted'; c: string } };
 
@@ -67,11 +69,42 @@ export class SessionEncryption {
         equalityKeyMaterial: Uint8Array | null = null,
         private readonly isCurrent: () => boolean = () => true,
         readonly historicalReadOnly: boolean = false,
+        private readonly readHistoricalSecretbox?: (
+            read: (key: Uint8Array, signal: AbortSignal) => Promise<MessageReactionV1 | null>,
+        ) => Promise<MessageReactionV1 | null>,
     ) {
         this.sessionId = sessionId;
         this.encryptor = encryptor;
         this.cache = cache;
         this.equalityKeyMaterial = equalityKeyMaterial;
+    }
+
+    sealMessageReaction(targetId: string, actorId: string, reaction: MessageReactionV1) {
+        if (!this.isCurrent() || this.historicalReadOnly) return Promise.resolve(null);
+        return sealReactionWithContentContext(
+            { targetKind: 'session_message', targetId, actorId }, reaction,
+            { mode: 'e2ee', encryption: this }, this.equalityKeyMaterial,
+        );
+    }
+
+    openMessageReaction(fact: ReactionFactV1) {
+        if (!this.isCurrent() || fact.targetKind !== 'session_message') return Promise.resolve(null);
+        if (this.readHistoricalSecretbox) {
+            if (fact.encryptedPayload.t !== 'encrypted') return Promise.resolve(null);
+            return this.readHistoricalSecretbox((key, signal) => openReactionWithContentContext(fact, {
+                mode: 'e2ee',
+                encryption: {
+                    encryptRaw: data => this.encryptRaw(data),
+                    decryptRaw: async encrypted => {
+                        const [opened] = await decryptBase64Payloads(new SecretBoxEncryption(key), [encrypted], {
+                            decryptName: 'sync.encryption.decryptRaw', decryptFields: { items: 1 },
+                        }, { signal });
+                        return opened ?? null;
+                    },
+                },
+            }, key)).catch(() => null);
+        }
+        return openReactionWithContentContext(fact, { mode: 'e2ee', encryption: this }, this.equalityKeyMaterial);
     }
 
     /**

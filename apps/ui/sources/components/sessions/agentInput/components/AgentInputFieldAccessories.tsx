@@ -13,12 +13,14 @@ const FIELD_EDGE_INSET = 6;
 export function resolveAgentInputFieldAccessoryGeometry(input: Readonly<{
     library: boolean;
     accessory: boolean;
+    /** The ☺ Expression tool. */
+    expression?: boolean;
     belowToggle: boolean;
 }>) {
     // The accessories are drawn at their design square under every pointer; a finger reaches them
     // through each button's hit area, never through a wider reservation in the field.
     const targetSize = VISUAL_SIZE;
-    const width = (Number(input.library) + Number(input.accessory)) * targetSize;
+    const width = (Number(input.library) + Number(input.accessory) + Number(input.expression === true)) * targetSize;
     return {
         targetSize,
         width,
@@ -35,6 +37,8 @@ export function AgentInputFieldAccessories(props: Readonly<{
     /** The library picker is open: its trigger's tooltip steps aside, as every popover trigger's does. */
     libraryOpen?: boolean;
     accessory?: React.ReactNode;
+    /** The ☺ Expression tool (`ExpressionComposerControl`), drawn at the accessory square. */
+    expression?: React.ReactNode;
     orderedIds?: readonly string[];
     belowToggle: boolean;
     /**
@@ -46,6 +50,7 @@ export function AgentInputFieldAccessories(props: Readonly<{
     const geometry = resolveAgentInputFieldAccessoryGeometry({
         library: props.showLibrary,
         accessory: props.accessory != null,
+        expression: props.expression != null,
         belowToggle: props.belowToggle,
     });
     if (!geometry.width) return null;
@@ -73,6 +78,11 @@ export function AgentInputFieldAccessories(props: Readonly<{
             {props.accessory}
         </View>
     ) : null;
+    const expression = props.expression != null ? (
+        <View key="expression" style={[styles.target, slot, inline ? styles.inlineSlot : null]}>
+            {props.expression}
+        </View>
+    ) : null;
     const dictateIndex = props.orderedIds?.indexOf('dictate') ?? -1;
     const libraryIndex = props.orderedIds?.indexOf('promptLibrary') ?? -1;
     const accessoryFirst = dictateIndex >= 0 && (libraryIndex < 0 || dictateIndex < libraryIndex);
@@ -80,7 +90,7 @@ export function AgentInputFieldAccessories(props: Readonly<{
         <View testID="agent-input-field-accessories" style={inline
             ? [styles.inlineCluster, { width: geometry.width, height: geometry.targetSize }]
             : [styles.cluster, { width: geometry.width, height: geometry.targetSize, top: geometry.top, right: geometry.right }]}>
-            {accessoryFirst ? [accessory, library] : [library, accessory]}
+            {accessoryFirst ? [expression, accessory, library] : [expression, library, accessory]}
         </View>
     );
 }

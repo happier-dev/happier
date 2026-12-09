@@ -173,6 +173,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     const searchProviders: readonly ResolvedSearchProviderContribution[] = freezeQualifiedContributions(
         inputs.searchProviders ?? [],
     );
+    const mediaSource = freezeQualifiedContributions(inputs.mediaSource ?? []);
     const composerAttachments: readonly ResolvedComposerAttachmentContribution[] = freezeQualifiedContributions(
         inputs.composerAttachments ?? [],
     );
@@ -502,6 +503,7 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         uiTranslationsV2,
         composerReferences,
         searchProviders,
+        mediaSource,
         composerAttachments,
         composerControls,
         composerRegions,
@@ -1063,6 +1065,7 @@ export function createMergedContributionRegistry(
             ...(builtIn.searchProviders ?? []),
             ...(plugin.searchProviders ?? []),
         ]),
+        mediaSource: Object.freeze([...(builtIn.mediaSource ?? []), ...(plugin.mediaSource ?? [])]),
         composerAttachments: Object.freeze([
             ...(builtIn.composerAttachments ?? []),
             ...(plugin.composerAttachments ?? []),

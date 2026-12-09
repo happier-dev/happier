@@ -17,8 +17,9 @@
 
 import { isComposerTokenBoundaryChar, isComposerTokenWhitespaceChar } from '@happier-dev/protocol/runtime/input/composerSuggestionTokenV1';
 export { formatComposerSuggestionToken, isComposerTokenBoundaryChar } from '@happier-dev/protocol/runtime/input/composerSuggestionTokenV1';
+import { COMPOSER_REFERENCE_TRIGGER_CHARACTERS_V1 } from '@happier-dev/protocol/plugins/contributions/composer-reference-providers';
 
-export const COMPOSER_SUGGESTION_TRIGGERS = ['@', '$', '/'] as const;
+export const COMPOSER_SUGGESTION_TRIGGERS = ['@', '$', '/', ':'] as const;
 
 export type ComposerSuggestionTrigger = (typeof COMPOSER_SUGGESTION_TRIGGERS)[number];
 
@@ -38,6 +39,8 @@ const COMPOSER_SUGGESTION_TOKEN_GRAMMAR = {
     '@': { quoting: true },
     $: { quoting: true },
     '/': { quoting: true },
+    // `:shortcode:` names are single words; a quote after `:` is prose.
+    ':': { quoting: false },
 } as const satisfies Record<ComposerSuggestionTrigger, ComposerSuggestionTokenGrammar>;
 
 export function isComposerSuggestionTrigger(value: string): value is ComposerSuggestionTrigger {
@@ -132,6 +135,7 @@ export const COMPOSER_SUGGESTION_KIND_IDS = [
     'skill',
     'slashCommand',
     'accountMention',
+    'expression',
 ] as const;
 
 export type ComposerSuggestionKindId = (typeof COMPOSER_SUGGESTION_KIND_IDS)[number];
@@ -145,10 +149,12 @@ const COMPOSER_SUGGESTION_KIND_TRIGGERS = {
     file: ['@'],
     vendorPlugin: ['@'],
     session: ['@'],
-    composerReference: COMPOSER_SUGGESTION_TRIGGERS,
+    // Composer references use Protocol's reference triggers; `:` belongs to expressions alone.
+    composerReference: COMPOSER_REFERENCE_TRIGGER_CHARACTERS_V1,
     skill: ['$'],
     slashCommand: ['/'],
     accountMention: ['@'],
+    expression: [':'],
 } as const satisfies Record<ComposerSuggestionKindId, readonly ComposerSuggestionTrigger[]>;
 
 export function resolveComposerSuggestionTriggersForKind(

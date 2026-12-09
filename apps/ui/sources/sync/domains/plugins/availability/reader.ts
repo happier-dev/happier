@@ -33,6 +33,7 @@ import { projectPluginReactNativeArtifactEntryV1 } from '@happier-dev/protocol/p
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import { PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
 import { samePluginUiMaterializationFacts, normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginMachineMaterializations } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
@@ -2373,6 +2374,15 @@ function deriveAccountUiProjection(input: Readonly<{
             const action = actions[buildQualifiedPluginContributionKey(provider.action)];
             return action ? [[key, Object.freeze({ ...provider, occurrenceId: action.occurrenceId,
                 hostAccountOrigin: action.hostAccountOrigin })]] : [];
+        }))),
+        mediaSourcesById: Object.freeze(Object.fromEntries(Object.entries(projection.mediaSourcesById).map(([key, source]) => {
+            const hostAccountOrigin = accountUiOrigins.get(source.pluginId);
+            const usesAccountActions = hostAccountOrigin && PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1.every(role =>
+                actions[buildQualifiedPluginContributionKey({ pluginId: source.pluginId, localId: source.mediaSource[role] })]
+                    ?.hostAccountOrigin === hostAccountOrigin);
+            return [key, usesAccountActions
+                ? Object.freeze({ ...source, occurrenceId: hostAccountOrigin.custodyId, hostAccountOrigin })
+                : source];
         }))),
         surfacePlacementsById: Object.freeze(Object.fromEntries(Object.entries(projection.surfacePlacementsById)
             .map(([key, entry]) => {

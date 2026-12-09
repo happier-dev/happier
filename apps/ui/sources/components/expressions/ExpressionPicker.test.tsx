@@ -1,0 +1,305 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
+import { resolvePluginMediaSources } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+
+const { ExpressionPickerView, buildEmojiRows } =
+  await import('./ExpressionPicker');
+const { searchExpressions } = await import('./expressionCatalog');
+
+const fixtures: Array<() => void> = [];
+afterEach(() => {
+  fixtures.splice(0).forEach((cleanup) => cleanup());
+  standardCleanup();
+});
+
+function gifSource(
+  options?: Parameters<typeof createGifMediaSourceFixture>[0],
+) {
+  const fixture = createGifMediaSourceFixture(options);
+  fixtures.push(fixture.cleanup);
+  const [source] = resolvePluginMediaSources({
+    ...fixture.context,
+    kind: 'gif',
+  });
+  return { ...fixture, source: source ?? null };
+}
+
+const noop = () => {};
+const pack = {
+  packId: 'happier-crew',
+  title: 'Happier Crew',
+  pack: {
+    kind: 'asset',
+    version: '1.0.0',
+    itemType: 'emoji',
+    items: [
+      {
+        id: 'ship',
+        label: 'ship',
+        mediaType: 'image/png',
+        contentBase64: 'iVBORw0KGgo=',
+      },
+    ],
+  },
+} as const;
+const stickers = {
+  packId: 'crew-stickers',
+  title: 'Crew stickers',
+  pack: {
+    kind: 'asset',
+    version: '2.0.0',
+    itemType: 'sticker',
+    items: [
+      {
+        id: 'ship-it',
+        label: 'Ship it',
+        mediaType: 'image/png',
+        contentBase64: 'iVBORw0KGgo=',
+      },
+    ],
+  },
+} as const;
+
+function hostTestIds(
+  screen: Awaited<ReturnType<typeof renderScreen>>,
+): string[] {
+  return screen
+    .findAll(
+      (node) =>
+        typeof node.type === 'string' && typeof node.props.testID === 'string',
+    )
+    .map((node) => node.props.testID as string);
+}
+
+describe('ExpressionPicker', () => {
+  it('offers GIFs only when a GIF source resolves, and React shows no tabs', async () => {
+    const { source } = gifSource();
+    expect(source).not.toBeNull();
+    const withGifs = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        gifSource={source}
+        askBeforeLoadingExternalGifs
+        onAlwaysLoadGifs={noop}
+        onManagePacks={noop}
+      />,
+    );
+    expect(withGifs.findByTestId('expression-picker-tab:gifs')).not.toBeNull();
+    expect(
+      withGifs.findByTestId('expression-picker-tab:stickers'),
+    ).not.toBeNull();
+
+    const withoutSource = gifSource({ withSource: false });
+    expect(withoutSource.source).toBeNull();
+    const noGifs = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        gifSource={null}
+        askBeforeLoadingExternalGifs
+        onAlwaysLoadGifs={noop}
+        onManagePacks={noop}
+      />,
+    );
+    expect(noGifs.findByTestId('expression-picker-tab:gifs')).toBeNull();
+    expect(
+      noGifs.findByTestId('expression-picker-tab:stickers'),
+    ).not.toBeNull();
+
+    const react = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="react"
+        onPick={noop}
+        onClose={noop}
+        gifSource={source}
+        askBeforeLoadingExternalGifs
+        onAlwaysLoadGifs={noop}
+        onManagePacks={noop}
+      />,
+    );
+    expect(
+      hostTestIds(react).some((id) => id.startsWith('expression-picker-tab')),
+    ).toBe(false);
+  });
+
+  it('sends no search and loads no image before GIF consent, then searches once after "Load GIFs"', async () => {
+    const { source, execute } = gifSource();
+    const alwaysLoad = vi.fn();
+    const screen = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        gifSource={source}
+        askBeforeLoadingExternalGifs
+        onAlwaysLoadGifs={alwaysLoad}
+        onManagePacks={noop}
+        initialTab="gifs"
+      />,
+    );
+    await flushHookEffects();
+    expect(screen.findByTestId('expression-picker-gif-consent')).not.toBeNull();
+    expect(execute).not.toHaveBeenCalled();
+    expect(
+      screen.findAll(
+        (node) =>
+          typeof node.props.uri === 'string' &&
+          node.props.uri.startsWith('https://'),
+      ),
+    ).toHaveLength(0);
+
+    await screen.pressByTestIdAsync('expression-picker-gif-load-once');
+    await flushHookEffects();
+    expect(screen.findByTestId('expression-picker-gif-consent')).toBeNull();
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0]?.[1]).toMatchObject({
+      qualifiedActionId: 'acme.gifs/search',
+      input: { kind: 'gif', query: '' },
+    });
+    expect(alwaysLoad).not.toHaveBeenCalled();
+    expect(
+      screen.findByTestId('expression-picker-gif-attribution'),
+    ).not.toBeNull();
+  });
+
+  it('"Always load" turns the setting off and searches without asking', async () => {
+    const { source, execute } = gifSource();
+    const alwaysLoad = vi.fn();
+    const screen = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        gifSource={source}
+        askBeforeLoadingExternalGifs
+        onAlwaysLoadGifs={alwaysLoad}
+        onManagePacks={noop}
+        initialTab="gifs"
+      />,
+    );
+    await screen.pressByTestIdAsync('expression-picker-gif-always-load');
+    await flushHookEffects();
+    expect(alwaysLoad).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the Store way in when no sticker pack is installed', async () => {
+    const manage = vi.fn();
+    const screen = await renderScreen(
+      <ExpressionPickerView
+        recentsScope={null}
+        mode="compose"
+        onPick={noop}
+        onClose={noop}
+        gifSource={null}
+        askBeforeLoadingExternalGifs
+        onAlwaysLoadGifs={noop}
+        onManagePacks={manage}
+        initialTab="stickers"
+      />,
+    );
+    expect(
+      screen.findByTestId('expression-picker-stickers-empty'),
+    ).not.toBeNull();
+  });
+});
+
+describe('expression search', () => {
+  it('orders custom pack emoji, then Unicode, then pack stickers', () => {
+    const results = searchExpressions(':shi', [pack, stickers], 10);
+    expect(results.customEmoji.map((item) => item.ref)).toEqual([
+      {
+        kind: 'pack_asset',
+        packId: 'happier-crew',
+        assetId: 'ship',
+        version: '1.0.0',
+        label: 'ship',
+      },
+    ]);
+    expect(results.unicode[0]?.emoji).toBe('🚢');
+    expect(results.stickers.map((item) => item.ref.assetId)).toEqual([
+      'ship-it',
+    ]);
+    expect(searchExpressions('  ', [pack], 10)).toEqual({
+      customEmoji: [],
+      unicode: [],
+      stickers: [],
+    });
+  });
+
+  it('browses recents, custom packs and every Unicode category, and searches into one grid', () => {
+    const browse = buildEmojiRows(
+      '',
+      [pack],
+      [{ kind: 'unicode', emoji: '🎉' }],
+    );
+    expect(browse.rows[0]).toMatchObject({ kind: 'title', key: 'recent' });
+    expect(browse.rows.some((row) => row.key === 'pack:happier-crew')).toBe(
+      true,
+    );
+    expect(browse.categoryRowIndex.size).toBe(8);
+    const search = buildEmojiRows('ship', [pack], []);
+    expect(search.rows.every((row) => row.kind === 'emoji')).toBe(true);
+  });
+});
+
+describe('installed pack members', () => {
+  // Store payload labels may carry padding, and a member can be unusable as a portable reference.
+  const padded = {
+    packId: 'padded',
+    title: 'Padded',
+    pack: {
+      kind: 'asset',
+      version: '3',
+      itemType: 'emoji',
+      items: [
+        { id: 'ship', label: '  ship  ', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' },
+        { id: 'blank', label: '   ', mediaType: 'image/png', contentBase64: 'iVBORw0KGgo=' },
+      ],
+    },
+  } as const;
+  const ship = { kind: 'pack_asset', packId: 'padded', assetId: 'ship', version: '3', label: 'ship' } as const;
+
+  it('shows, searches and remembers only exact references from the Store installed-member projection', () => {
+    expect(searchExpressions('ship', [padded], 10).customEmoji.map((item) => item.ref)).toEqual([ship]);
+    const browse = buildEmojiRows('', [padded], [
+      { ...ship, label: 'old name' },
+      { ...ship, version: '2' },
+      { kind: 'unicode', emoji: '🎉' },
+    ]);
+    const cells = browse.rows.flatMap((row) => (row.kind === 'emoji' ? row.cells : []));
+    const packRefs = cells.flatMap((cell) => (cell.kind === 'pack' ? [cell.item.ref] : []));
+    // One recent (current label, current version) plus the pack section's one valid member.
+    expect(packRefs).toEqual([ship, ship]);
+    const recentRow = browse.rows.find((row) => row.key === 'recent:0');
+    expect(recentRow?.kind === 'emoji' ? recentRow.cells.map((cell) => cell.kind) : []).toEqual(['pack', 'unicode']);
+  });
+});
+
+describe('expressions dev specimen', () => {
+    it('mounts every Design Lab state with the real picker', async () => {
+        const { ExpressionsSpecimen } = await import('@/components/dev/expressions/ExpressionsSpecimen');
+        for (const state of ['emoji', 'stickers', 'consent', 'noGifs', 'react', 'noPacks', 'postedGif'] as const) {
+            const screen = await renderScreen(<ExpressionsSpecimen state={state} />);
+            expect(screen.findByTestId(state === 'postedGif' ? 'dev-expressions-posted-gif' : `dev-expressions-${state}`)).not.toBeNull();
+        }
+    });
+});

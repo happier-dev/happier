@@ -14,6 +14,7 @@ import {
     type PluginUiSettingsPageProjection,
     type PluginUiSessionHeaderActionProjection,
     type PluginUiSearchProviderProjection,
+    type PluginUiMediaSourceProjection,
     type PluginUiPhysicalSurfacePlacementProjection,
     type PluginUiOpenableContentViewerProjection,
     type PluginUiTranslationsProjection,
@@ -334,6 +335,7 @@ function deriveInstalledPluginUiProjection(
         searchProvidersById: Object.freeze(Object.assign({}, runtime?.searchProvidersById,
             ...installed.map(model => Object.fromEntries(Object.entries(model.searchProvidersById)
                 .filter(([, provider]) => readPluginUiAccountExecutableOrigin(provider)))))),
+        mediaSourcesById: merge(model => model.mediaSourcesById, { uiCensus: true }),
         hostedWebById: merge(model => model.hostedWebById, { artifactFacts: true, uiCensus: true }),
         reactNativeBundlesById: merge(model => model.reactNativeBundlesById, { artifactFacts: true, uiCensus: true }),
         surfacePlacementsById: merge(model => model.surfacePlacementsById, { hostDeclarations: true, uiCensus: true }),
@@ -1962,6 +1964,7 @@ function derivePluginUiProjectionUnion(
     const installedPackagesById: Record<string, PluginProjectionInstalledPackageV2> = {};
     const sessionHeaderActionsById: Record<string, PluginUiSessionHeaderActionProjection> = {};
     const searchProvidersById: Record<string, PluginUiSearchProviderProjection> = {};
+    const mediaSourcesById: Record<string, PluginUiMediaSourceProjection> = {};
     const hostedWebById: Record<string, PluginUiHostedWebProjection> = {};
     const reactNativeBundlesById: Record<string, PluginUiReactNativeBundleProjection> = {};
     const surfacePlacementsById: Record<string, PluginUiPhysicalSurfacePlacementProjection> = {};
@@ -2035,6 +2038,10 @@ function derivePluginUiProjectionUnion(
         for (const [id, entry] of families.searchProvidersById) {
             const origin = originFor(entry, 'searchProvidersById');
             if (origin) publishFirstAdmitted(member, searchProvidersById, id, entry, origin);
+        }
+        for (const [id, entry] of families.mediaSourcesById) {
+            const origin = originFor(entry, 'mediaSourcesById');
+            if (origin) publishFirstAdmitted(member, mediaSourcesById, id, entry, origin);
         }
         for (const [id, entry] of families.composerControlsById) {
             const origin = originFor(entry, 'composerControlsById');
@@ -2239,7 +2246,7 @@ function derivePluginUiProjectionUnion(
 
     // A selected source can settle absence only for fields it has answered.
     // Other rows retain their declaration and supplies while that source establishes.
-    const publishedMaps: readonly Record<string, unknown>[] = [translationsByPluginId, sessionHeaderActionsById, searchProvidersById,
+    const publishedMaps: readonly Record<string, unknown>[] = [translationsByPluginId, sessionHeaderActionsById, searchProvidersById, mediaSourcesById,
         hostedWebById, reactNativeBundlesById, surfacePlacementsById, openableContentViewersById, settingsGroupsById, settingsPagesById, actionsById,
         voiceProvidersById, dragSourcesById, workItemsById, dropTargetsById, atmospherePicturesById, themesById, soundsById, registrySourcesById, subjectKindsById, storeKindsById, backupDestinationsById, machineRecipesById, machineSetupPresetsById, notificationCategoriesById, skillsById, listExtensionsById, unknownEntriesById, inputTypesById,
         composerControlsById, composerRegionsById, composerReferencesById, resourcesById];
@@ -2265,6 +2272,7 @@ function derivePluginUiProjectionUnion(
     const entryCount = Object.keys(translationsByPluginId).length
         + Object.keys(sessionHeaderActionsById).length
         + Object.keys(searchProvidersById).length
+        + Object.keys(mediaSourcesById).length
         + Object.keys(hostedWebById).length
         + Object.keys(reactNativeBundlesById).length
         + Object.keys(surfacePlacementsById).length
@@ -2327,6 +2335,7 @@ function derivePluginUiProjectionUnion(
         translationsByPluginId: Object.freeze(translationsByPluginId),
         sessionHeaderActionsById: Object.freeze(sessionHeaderActionsById),
         searchProvidersById: Object.freeze(searchProvidersById),
+        mediaSourcesById: Object.freeze(mediaSourcesById),
         hostedWebById: Object.freeze(hostedWebById),
         reactNativeBundlesById: Object.freeze(reactNativeBundlesById),
         surfacePlacementsById: Object.freeze(surfacePlacementsById),

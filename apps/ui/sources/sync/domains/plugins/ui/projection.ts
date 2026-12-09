@@ -8,6 +8,7 @@ import type { ConnectedAccountUiProjectionEntryV1 } from '@happier-dev/protocol/
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginProjectedWorkItemsEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginDeclaredUiEntriesV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { PluginMediaSourceContributionV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { PluginCollectionListExtensionV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { PluginContributionIntrospectionPresentationV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import type { PluginProjectedActionReviewPresentation } from './actionPresentation';
@@ -169,6 +170,14 @@ export type PluginUiSearchProviderProjection = UnknownRecord & Readonly<{
     descriptorId: string;
     identity: PluginContributionIdentityV1;
     action: PluginContributionIdentityV1;
+}>;
+
+export type PluginUiMediaSourceProjection = UnknownRecord & Readonly<{
+    id: string;
+    pluginId: string;
+    occurrenceId?: string;
+    contributionKind: 'mediaSource';
+    mediaSource: PluginMediaSourceContributionV1;
 }>;
 
 export type PluginUiHostedWebProjection = UnknownRecord & Readonly<{
@@ -451,6 +460,7 @@ export type PluginUiProjectionModel = Readonly<{
     translationsByPluginId: Readonly<Record<string, PluginUiTranslationsProjection>>;
     sessionHeaderActionsById: Readonly<Record<string, PluginUiSessionHeaderActionProjection>>;
     searchProvidersById: Readonly<Record<string, PluginUiSearchProviderProjection>>;
+    mediaSourcesById: Readonly<Record<string, PluginUiMediaSourceProjection>>;
     hostedWebById: Readonly<Record<string, PluginUiHostedWebProjection>>;
     reactNativeBundlesById: Readonly<Record<string, PluginUiReactNativeBundleProjection>>;
     surfacePlacementsById: Readonly<Record<string, PluginUiPhysicalSurfacePlacementProjection>>;
@@ -500,6 +510,7 @@ export const EMPTY_PLUGIN_UI_PROJECTION: PluginUiProjectionModel = Object.freeze
     translationsByPluginId: Object.freeze({}),
     sessionHeaderActionsById: Object.freeze({}),
     searchProvidersById: Object.freeze({}),
+    mediaSourcesById: Object.freeze({}),
     hostedWebById: Object.freeze({}),
     reactNativeBundlesById: Object.freeze({}),
     surfacePlacementsById: Object.freeze({}),
@@ -1225,6 +1236,7 @@ export function normalizePluginUiProjection(
     const translationsByPluginId: Record<string, PluginUiTranslationsProjection> = retainedUi?.translationsByPluginId ?? {};
     const sessionHeaderActionsById: Record<string, PluginUiSessionHeaderActionProjection> = retainedUi?.sessionHeaderActionsById ?? {};
     const searchProvidersById: Record<string, PluginUiSearchProviderProjection> = retainedUi?.searchProvidersById ?? {};
+    const mediaSourcesById: Record<string, PluginUiMediaSourceProjection> = retainedUi?.mediaSourcesById ?? {};
     const hostedWebById: Record<string, PluginUiHostedWebProjection> = retainedUi?.hostedWebById ?? {};
     const reactNativeBundlesById: Record<string, PluginUiReactNativeBundleProjection> = retainedUi?.reactNativeBundlesById ?? {};
     const surfacePlacementsById: Record<string, PluginUiPhysicalSurfacePlacementProjection> = retainedUi?.surfacePlacementsById ?? {};
@@ -1248,6 +1260,7 @@ export function normalizePluginUiProjection(
             if (id) {
                 retainProjectionEntry(previous.sessionHeaderActionsById, sessionHeaderActionsById, id);
                 retainProjectionEntry(previous.searchProvidersById, searchProvidersById, id);
+                retainProjectionEntry(previous.mediaSourcesById, mediaSourcesById, id);
                 retainProjectionEntry(previous.hostedWebById, hostedWebById, id);
                 retainProjectionEntry(previous.reactNativeBundlesById, reactNativeBundlesById, id);
                 retainProjectionEntry(previous.surfacePlacementsById, surfacePlacementsById, id);
@@ -1281,6 +1294,10 @@ export function normalizePluginUiProjection(
             if (provider) {
                 searchProvidersById[provider.id] = provider;
             }
+        } else if (entry.contributionKind === 'mediaSource') {
+            // Both the daemon and portable declaration producers use the closed wire arm.
+            const source = Object.freeze(entry) as PluginUiMediaSourceProjection;
+            mediaSourcesById[source.id] = source;
         } else if (isHostedWeb(entry)) {
             hostedWebById[entry.id] = Object.freeze(entry);
         } else if (isReactNativeBundle(entry)) {
@@ -1388,6 +1405,7 @@ export function normalizePluginUiProjection(
         translationsByPluginId: Object.freeze(translationsByPluginId),
         sessionHeaderActionsById: Object.freeze(sessionHeaderActionsById),
         searchProvidersById: Object.freeze(searchProvidersById),
+        mediaSourcesById: Object.freeze(mediaSourcesById),
         hostedWebById: Object.freeze(hostedWebById),
         reactNativeBundlesById: Object.freeze(reactNativeBundlesById),
         surfacePlacementsById: Object.freeze(surfacePlacementsById),
