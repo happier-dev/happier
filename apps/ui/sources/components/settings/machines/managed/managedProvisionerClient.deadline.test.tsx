@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 // Substitute only Home HTTP: real custody, authorization and cancellation owners execute.
-const installationPublicKey = encodeBase64(nacl.box.keyPair().publicKey, 'base64');
+const installationPublicKey = encodeBase64(nacl.sign.keyPair().publicKey, 'base64');
 function controllerHttp(path: string, homeId: string, init?: RequestInit): Response | null {
     if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === 'controller'
         ? { ...createPlainMachineRowFixture({ id, accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id, installationId: 'installation', installationPublicKey }) }), installationId: 'installation', installationPublicKey } : null);
