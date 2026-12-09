@@ -10,10 +10,11 @@ import {
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { findAndClaimStoppedHostedPresetMachineInTx } from '@/app/machines/managed/hostedPresetController';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { readAccountPlanEntitlementInTx, readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
-import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
+import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
@@ -200,6 +201,8 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             }),
             stopHostedMachine: stopSpy,
             archiveHostedMachine: archiveSpy,
+            restoreHostedMachine: async () => undefined,
+            deleteHostedArchive: async () => true,
             destroyHostedMachine: destroySpy,
             onError,
         });
@@ -341,6 +344,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             restoreHostedMachine: restoreSpy,
             stopHostedMachine: stopSpy,
             archiveHostedMachine: archiveSpy,
+            deleteHostedArchive: async () => true,
             onError,
         });
 
@@ -492,6 +496,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             stopHostedMachine: stopSpy,
             archiveHostedMachine: archiveSpy,
             restoreHostedMachine: restoreSpy,
+            deleteHostedArchive: async () => true,
             destroyHostedMachine: destroySpy,
         });
 
@@ -676,6 +681,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             stopHostedMachine: stopSpy,
             archiveHostedMachine: archiveSpy,
             restoreHostedMachine: restoreSpy,
+            deleteHostedArchive: async () => true,
             destroyHostedMachine: destroySpy,
         });
 
@@ -796,6 +802,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 releaseVm: async () => undefined,
             }),
             restoreHostedMachine: restoreSpy,
+            deleteHostedArchive: async () => true,
             onError,
         });
 
@@ -990,6 +997,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 recoveryRef: `snap-f3f6-${managedId}`,
                 releaseVm: async () => { throw new Error('vm release failed transiently'); },
             }),
+            restoreHostedMachine: async () => undefined,
             releaseArchivedMachineVm: releaseRetrySpy,
             deleteHostedArchive: deleteArchiveSpy,
             destroyHostedMachine: destroySpy,
@@ -1214,6 +1222,8 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 recoveryRef: `snap-w21b-${managedId}`,
                 releaseVm: async () => undefined,
             }),
+            restoreHostedMachine: async () => undefined,
+            deleteHostedArchive: async () => true,
         });
         let managedId = '';
         try {
@@ -1252,7 +1262,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                 .toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
             expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).desired).toBe('stop');
 
-            // W21B-3: Simulate an interrupted mid-restore (desired='start', state='archived', reserved lease, no active job).
+            // W21B-3: Simulate an interrupted mid-restore (desired='start', state='archived', reserved lease, terminal Run, no active job).
             await db.managedMachine.update({
                 where: { id: managedId },
                 data: { desired: 'start', desiredWhen: 'now' },
@@ -1363,6 +1373,189 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: run2.id } }))
                 .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
             expect((await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).desired).toBe('stop');
+        } finally {
+            await worker.stop();
+        }
+    });
+
+    it('W21C-1: replayed queued Run for an archived Machine on worker restart routes through restoreHostedMachine and never power-starts destroyed VM', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-w21c1:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run: run1 } = await admitRunForPreset(account.id, presetId);
+
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const setupWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: async () => undefined,
+            archiveHostedMachine: async ({ managedId }) => ({
+                recoveryRef: `snap-w21c1-${managedId}`,
+                releaseVm: async () => undefined,
+            }),
+            restoreHostedMachine: async () => undefined,
+            deleteHostedArchive: async () => true,
+        });
+        let managedId = '';
+        try {
+            await setupWorker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            managedId = managed.id;
+            clockMs += 5 * 60_000;
+            const idleSince = new Date(Date.now() - 120_000);
+            await db.managedMachine.update({ where: { id: managed.id }, data: { createdAt: idleSince } });
+            await db.machine.update({
+                where: { id: managed.enrolledMachineId! },
+                data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: idleSince },
+            });
+            await db.automationRun.update({ where: { id: run1.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+            setupWorker.wake();
+            await setupWorker.settled();
+            clockMs += HOSTED_SANDBOX_ARCHIVE_AFTER_MS;
+            setupWorker.wake();
+            await setupWorker.settled();
+        } finally {
+            await setupWorker.stop();
+        }
+
+        // Simulate worker restart right after real billed lease reservation + claim (before restore executes).
+        const { run: replayedRun } = await admitRunForPreset(account.id, presetId);
+        const reserved = await reserveHostedSandboxLease({
+            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+            accountId: account.id,
+            managedMachineId: managedId,
+            provider: 'e2b',
+            resourceTier: 'standard_2vcpu_4gb',
+            now: new Date(clockMs),
+            maxLeaseSeconds: 3600,
+            globalDailyLimitUsd: 10,
+            providerRates: { e2b: 0.4 },
+            allowReopenHibernated: true,
+        });
+        const claimed = await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, {
+            homeId,
+            requesterAccountId: account.id,
+            presetId,
+            runId: replayedRun.id,
+            managedId,
+            fundedLease: { leaseId: reserved.id, fenceToken: reserved.fenceToken },
+            now: new Date(clockMs),
+        }));
+        expect(claimed?.managedId).toBe(managedId);
+
+        const wakeStoppedSpy = vi.fn(async () => undefined);
+        const restoreSpy = vi.fn(async ({ managedId: id }: { managedId: string }) => ({
+            nativeResource: { sandboxId: `sbx-replayed-${id}` },
+        }));
+        const restartWorker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            wakeStoppedMachine: wakeStoppedSpy,
+            restoreHostedMachine: restoreSpy,
+            deleteHostedArchive: async () => true,
+        });
+        try {
+            await restartWorker.settled();
+            expect(wakeStoppedSpy).not.toHaveBeenCalled();
+            expect(restoreSpy).toHaveBeenCalledWith(expect.objectContaining({
+                managedId,
+                recoveryRef: `snap-w21c1-${managedId}`,
+            }));
+            const restored = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+            expect(restored.resource).toEqual({ sandboxId: `sbx-replayed-${managedId}` });
+            expect(projectManagedMachine(restored).hostedLifecycle).toEqual({
+                state: 'running',
+                archiveAt: null,
+                deleteAt: null,
+            });
+            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } }))
+                .toMatchObject({ status: 'running' });
+        } finally {
+            await restartWorker.stop();
+        }
+    });
+
+    it('W21C-2 + W21C-5: without archive hooks, +7d retains stopped with zero errors/5s retry storm, and Team expired >30d ago still gets 30d retention', async () => {
+        let clockMs = Date.parse('2026-12-09T10:00:00Z');
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant-w21c25:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 5_000,
+        }));
+
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        const { run } = await admitRunForPreset(account.id, presetId);
+
+        const onError = vi.fn();
+        const stopSpy = vi.fn(async () => undefined);
+        const destroySpy = vi.fn(async () => true);
+
+        // Worker with NO archiveHostedMachine/restoreHostedMachine/deleteHostedArchive (production default).
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { globalDailyLimitUsd: 10, providerRates: { e2b: 0.4 }, now: () => new Date(clockMs) },
+            provisionSandbox: async ({ managed }) => ({
+                nativeResource: { sandboxId: `sbx-${managed.id}` },
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            stopHostedMachine: stopSpy,
+            destroyHostedMachine: destroySpy,
+            onError,
+        });
+
+        try {
+            await worker.settled();
+            const managed = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+
+            // W21C-5: Join a Team whose planEndsAt expired 120 days ago -> MUST NOT delete immediately; MUST stop and grant full 30d retention from now!
+            const pastGraceTeam = await db.team.create({
+                data: {
+                    name: 'Old Lapsed Team',
+                    paidSeats: 3,
+                    planEndsAt: new Date(clockMs - 120 * 24 * 60 * 60 * 1000),
+                    planVoiceBillingBlocked: false,
+                },
+            });
+            await db.teamMembership.create({
+                data: { teamId: pastGraceTeam.id, accountId: account.id, role: 'member', status: 'active' },
+            });
+            await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
+
+            const lapseObservedAt = clockMs;
+            worker.wake();
+            await worker.settled();
+
+            expect(stopSpy).toHaveBeenCalledTimes(1);
+            expect(destroySpy).not.toHaveBeenCalled();
+            expect(onError).not.toHaveBeenCalled();
+            const afterLapse = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
+            expect(afterLapse.archivedAt).toBeNull();
+            expect(projectManagedMachine(afterLapse).hostedLifecycle).toMatchObject({
+                state: 'stopped',
+                archiveAt: null,
+                deleteAt: lapseObservedAt + HOSTED_SANDBOX_DELETE_AFTER_MS,
+            });
+
+            // W21C-2: Advance past +7d (to +10d) -> still retained cleanly with ZERO errors (no 5s retry storm!).
+            clockMs = lapseObservedAt + 10 * 24 * 60 * 60 * 1000;
+            worker.wake();
+            await worker.settled();
+            expect(destroySpy).not.toHaveBeenCalled();
+            expect(onError).not.toHaveBeenCalled();
         } finally {
             await worker.stop();
         }

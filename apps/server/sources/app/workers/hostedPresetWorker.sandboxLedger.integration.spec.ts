@@ -503,6 +503,8 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             }),
             stopHostedMachine: stopSpy,
             archiveHostedMachine: archiveSpy,
+            restoreHostedMachine: async () => undefined,
+            deleteHostedArchive: async () => true,
             destroyHostedMachine: destroySpy,
             onError: error => { throw error; },
         });
