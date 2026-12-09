@@ -4,14 +4,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { expect, it, onTestFailed, vi } from 'vitest';
+import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import type { ManagedServiceHandle } from '@happier-dev/plugin-sdk/managed-services';
 
 import { waitForProcessExit } from '@/testkit/process/spawn';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { readPluginRegistryCommitRecord } from '@/plugins/store/registry/commitRecord';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { createMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
+import { resolvePluginStorePaths } from '@/plugins/store/paths';
 
-import type { ResolvedManagedProviderRuntimeInvocationServices } from './resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type ResolvedManagedProviderRuntimeInvocationServices } from './resolveExecutablePluginRuntimeRegistry';
 import type { PluginRuntimeRegistryLease } from './reload/controller';
 import { createDaemonPluginRegistryRuntimeLifecycle } from './reload/registryRuntimeLifecycle';
 import { createSharedGatewayRegistryTestkit } from './sharedGatewayRegistry.testkit';
@@ -26,6 +33,129 @@ vi.mock('node:fs/promises', async importOriginal => {
         await filesystemBoundary.beforeStat?.(args[0]);
         return await Reflect.apply(actual.lstat, undefined, args);
     } };
+});
+
+it('keeps an external managed Provider bootstrap after unrelated scoped publication', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-scoped-retained-provider-'));
+    const fixture = createSharedGatewayRegistryTestkit({ directory });
+    const { pluginId, peerId, controller, install, createRegistry } = fixture;
+    let successor: Awaited<ReturnType<typeof createRegistry>> | undefined;
+    let activeLease: PluginRuntimeRegistryLease | undefined;
+    let successorLease: PluginRuntimeRegistryLease | undefined;
+    try {
+        await install(pluginId, '1.0.0', true);
+        await install(peerId, '1.0.0', false);
+        activeLease = await controller.acquireRuntimeRegistry({
+            resolveRuntimeRegistry: () => createRegistry(new Set()),
+        });
+        const initialContributes = createMergedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir: fixture.happyHomeDir }),
+            provenance: 'external',
+            existingAgentIds: new Set(),
+        }), {});
+        const provider = initialContributes.providers.find(candidate => (
+            candidate.identity.pluginId === pluginId && candidate.identity.localId === fixture.identity.localId
+        ));
+        if (!provider?.definition.managedRuntime) throw new Error('Expected external managed Provider declaration');
+        const runtimeBindingBasis = ProviderRuntimeBindingBasisV1Schema.parse({
+            v: 1,
+            agentTargetKey: 'backend:unrelated-agent',
+            connectionId: ProviderConnectionIdSchema.parse('pc_scoped_retained'),
+            contributionKey: `${pluginId}/gateway`,
+            runtimeCredentialTransport: null,
+            prepared: { v: 1, materialization: 'spawnEnv' },
+            adapterVersion: 1,
+            agentSupport: {
+                acceptsProtocols: ['openai-responses'],
+                required: { streaming: true },
+                credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+                authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+                materialization: 'spawnEnv',
+                applyPolicy: 'restart_session',
+                supportsFreeformModelIds: true,
+            },
+            deployment: {
+                kind: 'managedLocal',
+                implementationIdentity: fixture.identity,
+                managedRuntime: resolveProviderManagedRuntimeFromContributionV1({
+                    implementationIdentity: fixture.identity,
+                    definition: provider.definition,
+                }),
+                purposeBindings: { v: 1, bindings: [] },
+            },
+            endpoint: {
+                endpointTemplateId: 'api',
+                protocol: 'openai-responses',
+                publicHeaders: {},
+            },
+            credentialAuthorization: {
+                connectionSecurityFingerprint: 'connection-security:scoped-retained',
+                grantFingerprint: 'grant:scoped-retained',
+            },
+        });
+        const prepareBootstrap = async (registry: PluginRuntimeRegistryLease['registry']) => {
+            const prepare = registry.prepareManagedProviderSessionBootstrap;
+            if (!prepare) throw new Error('Expected managed Provider bootstrap owner');
+            return await prepare({
+                sessionId: 'scoped-retained-session',
+                runtimeBindingBasis,
+                signal: new AbortController().signal,
+                isCurrent: () => true,
+            });
+        };
+        await expect(prepareBootstrap(activeLease.registry)).resolves.toMatchObject({
+            identity: fixture.identity,
+            manifestAuthority: 'external',
+        });
+        await activeLease.release();
+        activeLease = undefined;
+
+        // An unrelated publication rebuilds only its own installation while
+        // this external Provider remains in the serving activation lease.
+        await install(peerId, '1.0.1', false);
+        const retained = controller.retainServingSlots?.(new Set([peerId]));
+        if (!retained) throw new Error('Expected retained serving Provider activation');
+        const contributes = createMergedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir: fixture.happyHomeDir }),
+            provenance: 'external',
+            existingAgentIds: new Set(),
+        }), {});
+        const generationAuthority = await readCurrentCommittedPluginGenerations(
+            resolvePluginStorePaths({ happyHomeDir: fixture.happyHomeDir }),
+            {},
+        );
+        if (!generationAuthority) throw new Error('Expected committed generation authority');
+        successor = await resolveExecutablePluginRuntimeRegistry({
+            happyHomeDir: fixture.happyHomeDir,
+            contributes,
+            generationAuthority,
+            pluginIds: [peerId],
+            retainedActivationRegistryLeases: retained.leases,
+            servingPluginOccurrences: retained.occurrencesByPluginId,
+            connectedAccounts: fixture.purposeBindingOwner,
+            managedProviderOperationAuthority: fixture.operationAuthority,
+            resolveCurrentMachineId: () => 'machine',
+        });
+        await controller.adoptPreparedRuntimeRegistry({
+            registry: successor,
+            changedPluginIds: [peerId],
+            runningSessionDisposition: 'retainRunningSessions',
+        });
+        successor = undefined;
+        successorLease = controller.tryAcquireRuntimeRegistry() ?? undefined;
+        if (!successorLease) throw new Error('Expected scoped successor registry');
+        await expect(prepareBootstrap(successorLease.registry)).resolves.toMatchObject({
+            identity: fixture.identity,
+            manifestAuthority: 'external',
+        });
+    } finally {
+        await successorLease?.release();
+        await activeLease?.release();
+        await successor?.dispose();
+        await controller.shutdown();
+        fixture.disposeCredentialBoundary();
+        await rm(directory, { recursive: true, force: true });
+    }
 });
 
 it.each(['serving', 'resolving', 'explicitStart', 'withdrawn', 'withdrawnResolving', 'trustWithdrawnResolving', 'unbound'] as const)('G1 retains one real gateway across registry publication and original lease disposal (%s)', async stage => {

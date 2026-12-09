@@ -161,7 +161,6 @@ describe('plugin author runtime staging authority', () => {
         committed: null,
         resolveBundledActivationSource: createBundledActivationSourceResolver({ bundledPackageNames: [] }),
         preparedDevelopmentActivationGraphsByPluginId: graphs,
-        activatedManifestAuthorityByPluginId: new Map(),
       });
       const source = resolveSource({
         provenance: 'external', source: { kind: 'path' }, pluginId,

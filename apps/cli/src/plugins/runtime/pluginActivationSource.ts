@@ -44,15 +44,8 @@ export function createPluginActivationSourceResolver(deps: Readonly<{
         rootPath: string;
     }>) => Extract<PluginRuntimeSourceAuthority, DevelopmentPluginSourceCustody> | null;
     happyHomeDir?: string;
-    /** Records which manifest authority each activated plugin was admitted under. */
-    activatedManifestAuthorityByPluginId: Map<string, 'external' | 'bundled_first_party'>;
 }>) {
-    return (
-        target: ResolvedActivationTarget,
-        options: Readonly<{
-            recordActivatedManifestAuthority?: boolean;
-        }> = {},
-    ): PluginActivationSource<PluginDaemonModuleNamespace> | null => {
+    return (target: ResolvedActivationTarget): PluginActivationSource<PluginDaemonModuleNamespace> | null => {
         const development = deps.preparedDevelopmentActivationGraphsByPluginId?.get(target.pluginId);
         const sourceSpec = target.sourceSpec;
         // Source-in-place installations have no immutable generation. Cold
@@ -127,15 +120,7 @@ export function createPluginActivationSourceResolver(deps: Readonly<{
                 : { ...sharedSource, kind: 'bundled', moduleId: entryPath, load: async () => (await readGraph()).module };
         }
         const bundled = deps.resolveBundledActivationSource(target);
-        if (bundled) {
-            if (options.recordActivatedManifestAuthority !== false) {
-                deps.activatedManifestAuthorityByPluginId.set(
-                    target.pluginId,
-                    'bundled_first_party',
-                );
-            }
-            return bundled;
-        }
+        if (bundled) return bundled;
         if (!deps.committed) return null;
         const admitted = deps.committed.generations.get(target.pluginId);
         if (!admitted?.installation?.trust) return null;
@@ -290,12 +275,6 @@ export function createPluginActivationSourceResolver(deps: Readonly<{
                 loadMode: resolvedLoadMode,
             });
         };
-        if (options.recordActivatedManifestAuthority !== false) {
-            deps.activatedManifestAuthorityByPluginId.set(
-                target.pluginId,
-                'external',
-            );
-        }
         if (preparedActivationGraph) {
             return {
                 kind: 'prepared',

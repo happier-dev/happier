@@ -127,6 +127,14 @@ type ActivatedHandlerRegistry = Readonly<{
     hookHandlersByHookId: ReadonlyMap<string, readonly ResolvedPluginHookHandler[]>;
 }>;
 
+type ActivatedTargetRegistration = Readonly<{
+    pluginId: string;
+    occurrenceId: PluginRuntimeOccurrenceId;
+    manifestAuthority: NonNullable<Parameters<typeof activateContributionModule>[0]['manifestAuthority']>;
+    registration: ContributionRuntimeRegistration;
+    agentSessionRunnerFactory?: ValidatedAgentSessionRunnerFactoryFactV1;
+}>;
+
 export type ActivatedPluginRuntimeRegistry = ActivatedHandlerRegistry & Readonly<{
     generation: number;
     readPluginOccurrenceId(pluginId: string): PluginRuntimeOccurrenceId | null;
@@ -135,12 +143,7 @@ export type ActivatedPluginRuntimeRegistry = ActivatedHandlerRegistry & Readonly
         occurrenceId: PluginRuntimeOccurrenceId,
     ): boolean;
     readPluginSourceCustody(pluginId: string): PluginSourceCustody | null;
-    targetRegistrations: readonly Readonly<{
-        pluginId: string;
-        occurrenceId: PluginRuntimeOccurrenceId;
-        registration: ContributionRuntimeRegistration;
-        agentSessionRunnerFactory?: ValidatedAgentSessionRunnerFactoryFactV1;
-    }>[];
+    targetRegistrations: readonly ActivatedTargetRegistration[];
     targetActivationFacts: readonly PluginTargetActivationFact[];
     agentRuntimesByAgentId: ReadonlyMap<string, AgentRuntimeRegistrationLease>;
     scmHostingProvidersById: ReadonlyMap<string, Readonly<{
@@ -357,12 +360,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
     const activatedPluginSourceCustodies: Array<readonly [string, PluginSourceCustody]> = [];
     const allowedPluginIds = params.pluginIds ? new Set(params.pluginIds) : null;
     const activationTargets = params.accountActivationTargets ?? collectActivationTargets(params.contributes);
-    const targetRegistrations: Array<{
-        pluginId: string;
-        occurrenceId: PluginRuntimeOccurrenceId;
-        registration: ContributionRuntimeRegistration;
-        agentSessionRunnerFactory?: ValidatedAgentSessionRunnerFactoryFactV1;
-    }> = [];
+    const targetRegistrations: ActivatedTargetRegistration[] = [];
     const occurrenceIdsByPluginId = new Map(params.occurrenceIdsByPluginId ?? []);
     const readOrCreateOccurrenceId = (pluginId: string): PluginRuntimeOccurrenceId => {
         const existing = occurrenceIdsByPluginId.get(pluginId);
@@ -508,13 +506,12 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
         }
 
         {
+            const manifestAuthority = target.provenance === 'first_party' && target.source.kind === 'bundled'
+                ? 'bundled_first_party'
+                : 'external';
             const activated = await activateContributionModule({
                 pluginId: target.pluginId,
-                manifestAuthority:
-                    target.provenance === 'first_party'
-                    && target.source.kind === 'bundled'
-                        ? 'bundled_first_party'
-                        : 'external',
+                manifestAuthority,
                 occurrenceId: targetOccurrenceId,
                 manifest: target.manifest,
                 ...(target.account ? {
@@ -560,6 +557,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 targetRegistrations.push(...activated.registrations.map((registration) => Object.freeze({
                     pluginId: target.pluginId,
                     occurrenceId: targetOccurrenceId,
+                    manifestAuthority,
                     registration,
                     ...(registration.family === 'agents'
                         ? { agentSessionRunnerFactory: runnerFactoriesByAgentId.get(registration.localId) }

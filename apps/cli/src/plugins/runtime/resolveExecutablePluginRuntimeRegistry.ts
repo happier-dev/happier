@@ -802,10 +802,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
         resolveDevelopmentSourceAuthority: params?.resolveDevelopmentSourceAuthority,
         packagedRuntime: packagedRuntimeRoot,
     });
-    const activatedManifestAuthorityByPluginId = new Map<
-        string,
-        'external' | 'bundled_first_party'
-    >();
     const accountActivationSources = params?.accountExecution
         ? await resolveAccountPluginActivationSources({
             ...params.accountExecution, contributes, paths: pluginStorePaths,
@@ -828,7 +824,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ? { preparedDevelopmentActivationGraphsByPluginId: params.preparedDevelopmentActivationGraphsByPluginId }
             : {}),
         ...(params?.happyHomeDir !== undefined ? { happyHomeDir: params.happyHomeDir } : {}),
-        activatedManifestAuthorityByPluginId,
     });
     const resolveCommittedActivationSource: typeof resolveInstalledActivationSource = accountActivationSources
         ? (target) => accountActivationSources.sourcesByPluginId.get(target.pluginId) ?? null
@@ -867,7 +862,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ?.registry.readPluginSourceCustody(pluginId) ?? null
             : null;
         const activationSource = retainedSourceCustody ? null : accountActivationSources?.sourcesByPluginId.get(pluginId)
-            ?? (target ? resolveCommittedActivationSource(target, { recordActivatedManifestAuthority: false }) : null);
+            ?? (target ? resolveCommittedActivationSource(target) : null);
         let candidateSourceCustody = retainedSourceCustody ?? (activationSource?.sourceAuthority
             ? resolvePluginSourceCustody(activationSource.sourceAuthority)
             : null);
@@ -941,13 +936,6 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (retainedIdentity) {
             admittedPluginSourceCustodiesByPluginId.set(pluginId, retainedIdentity.sourceCustody);
             if (retainedIdentity.daemonDatabase) retainedDatabaseBindings.set(pluginId, retainedIdentity.daemonDatabase);
-            // Retained activation does not load this source again. Its exact
-            // admitted manifest authority still belongs to the source resolver,
-            // rather than disappearing with the predecessor's private map.
-            if (target && activationSource?.sourceAuthority
-                && pluginSourceCustodyEqual(resolvePluginSourceCustody(activationSource.sourceAuthority), retainedIdentity.sourceCustody)) {
-                resolveCommittedActivationSource(target);
-            }
             continue;
         }
         if (activationSource?.sourceAuthority) {
@@ -1296,7 +1284,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!occurrenceId || !custody) continue;
             const target = resolveCanonicalResourceActivationTarget(pluginId);
             const authority = (target
-                ? resolveCommittedActivationSource(target, { recordActivatedManifestAuthority: false })
+                ? resolveCommittedActivationSource(target)
                 : resolveBundledActivationSource(declaration))?.sourceAuthority;
             if (!authority) continue;
             const rootPath = authority.kind === 'bundled_first_party' ? authority.resolvedRoot
@@ -1372,7 +1360,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const declaration = releaseLessDeclarationsByPluginId.get(pluginId)?.manifest;
             const target = resolveExactActivationTarget(pluginId);
             if (scopedActionRuntime || !declaration || !target) return null;
-            const source = resolveCommittedActivationSource(target, { recordActivatedManifestAuthority: false });
+            const source = resolveCommittedActivationSource(target);
             if (!source) return null;
             const projected = await loadCollectionMigrationModule(source, target);
             if (target.sourceSpec?.kind === 'bundled') {
@@ -2137,9 +2125,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
 
         let projected: ReturnType<typeof projectPluginAuthorModule>;
         try {
-            const source = resolveCommittedActivationSource(target, {
-                recordActivatedManifestAuthority: false,
-            });
+            const source = resolveCommittedActivationSource(target);
             if (!source) return unavailable('candidate_preparation_unavailable');
             const sourceCustody = source.sourceAuthority
                 ? resolvePluginSourceCustody(source.sourceAuthority)
@@ -6348,12 +6334,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 && entry.registration.family === 'providers'
                 && entry.registration.localId === input.identity.localId
             ));
-        if (!input.retained && !activeProviderRegistration) return refuse('active_provider_registration');
-        const manifestAuthority = input.retained?.manifestAuthority
-            ?? activatedManifestAuthorityByPluginId.get(
-                input.identity.pluginId,
-            );
-        if (!manifestAuthority) return refuse('manifest_authority');
+        const admittedProvider = input.retained ?? activeProviderRegistration;
+        if (!admittedProvider) return refuse('active_provider_registration');
+        const { manifestAuthority } = admittedProvider;
         const readsInvocationCurrent = (): boolean => {
             try {
                 return !input.signal.aborted
@@ -7016,9 +6999,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     verifiedBinding.pluginId,
                 );
                 const sourceAuthority = target
-                    ? resolveCommittedActivationSource(target, {
-                        recordActivatedManifestAuthority: false,
-                    })?.sourceAuthority
+                    ? resolveCommittedActivationSource(target)?.sourceAuthority
                     : undefined;
                 const declaredAgent = target?.manifest.contributes.agents.find(
                     (candidate) => candidate.id === verifiedBinding.localAgentId,
@@ -7421,7 +7402,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const occurrenceId = readCurrentPluginOccurrenceId(pluginId);
                 const sourceCustody = readCurrentPluginSourceCustody(pluginId);
                 const source = target
-                    ? resolveCommittedActivationSource(target, { recordActivatedManifestAuthority: false })
+                    ? resolveCommittedActivationSource(target)
                     : null;
                 if (!target || !occurrenceId || !sourceCustody || !source
                     || !isCurrentPluginOccurrence(pluginId, occurrenceId)) {

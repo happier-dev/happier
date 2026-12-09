@@ -259,7 +259,6 @@ export async function createTargetAgentRuntimeRegistry(params: TargetRegistryFix
         preparedActivationGraphsByPluginId: fixture.preparedActivationGraphsByPluginId,
         happyHomeDir: fixture.happyHomeDir,
         resolveBundledActivationSource: createBundledActivationSourceResolver({ bundledPackageNames: BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES }),
-        activatedManifestAuthorityByPluginId: new Map(),
     });
     const targetRegistrations: TargetRegistryParams['targetRegistrations'][number][] = [];
     for (const target of targets) {
