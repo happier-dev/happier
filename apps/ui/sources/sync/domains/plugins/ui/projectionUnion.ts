@@ -1023,6 +1023,11 @@ function prepareUnionPublicationSource(members: readonly PluginUiProjectionUnion
         if (index && (previous?.modelIndexes.has(model)
             || (before?.projection && UNION_MAP_KEYS.every(key => before.projection![key] === model[key])))) {
             comparisons.projections.set(model, index.declarationComparison);
+            // A changed source can converge on this retained declaration. Its
+            // families must participate in the current publication's interning.
+            for (const [pluginId, families] of index.declarationComparison.familiesByPluginId) {
+                registerCanonicalComparisonFamilies(comparisons.canonicalFamiliesByPluginId, pluginId, families);
+            }
         }
     }
     for (const member of sortedMembers) {

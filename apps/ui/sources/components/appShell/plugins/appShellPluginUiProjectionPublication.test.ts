@@ -59,12 +59,6 @@ describe('AppShell projection source publication', () => {
         const machines = Array.from({ length: 32 }, (_, index) => `machine-${index}`);
         const materializations = machines.map((machineId, index) => ({ ...seed, machineId, materializationId: `replica-${index}` }));
         const indexPreparation = vi.spyOn(projectionIndex, 'prepareProjectionPluginIndex');
-        const values = Object.values;
-        let declarationVectors = 0;
-        const countValues = vi.spyOn(Object, 'values').mockImplementation(value => {
-            if (Object.hasOwn(value, 'acme.replicas/skills')) declarationVectors++;
-            return values(value);
-        });
         try {
             store.replace({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations, snapshots: [] } });
             const availabilityInputs = store.bind(scope).readUiProjectionInputs();
@@ -73,7 +67,9 @@ describe('AppShell projection source publication', () => {
             expect(replicaModels.size).toBe(machines.length);
             expect(new Set(installations.map(row =>
                 row.uiModel.installedPackagesById['acme.replicas']?.source?.locator)).size).toBe(machines.length);
-            expect(declarationVectors).toBe(1);
+            // d00e543ce7a indexes declarations with for-in; measure the canonical index owner.
+            expect(indexPreparation.mock.calls.filter(([model, previous]) =>
+                !previous && Object.hasOwn(model.registrySourcesById, 'acme.replicas/skills'))).toHaveLength(1);
             owner.publishSources({ accountLifetime: null, availabilityInputs, hostBundledUiEnabled: false,
                 activeServerId: scope.serverId, serverProfilesGeneration: 0, activeInventoryLoaded: true,
                 onlineMachineIds: machines, selectableMachineIds: machines });
@@ -94,7 +90,6 @@ describe('AppShell projection source publication', () => {
             });
             expect(new Set(publishedDeclarations).size).toBe(1);
         } finally {
-            countValues.mockRestore();
             indexPreparation.mockRestore(); owner.dispose(); store.clear();
         }
     });

@@ -1,9 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
-import { createArtifactStoreBoundary } from './artifactStoreBoundary';
+import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from './artifactStoreBoundary';
+
+function encryptedKey(purpose: 'artifact' | 'artifact-provenance' = 'artifact'): string {
+    return Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose,
+        contentRoot: new Uint8Array(32).fill(7), dataKey: new Uint8Array(32).fill(9),
+        randomBytes: length => new Uint8Array(length).fill(3),
+    })).toString('base64');
+}
 
 describe('Artifact store HTTP boundary', () => {
     it('persists a semantic Team grant without manufacturing Account access or recipient keys', async () => {
@@ -35,15 +42,17 @@ describe('Artifact store HTTP boundary', () => {
                 header: mode === 'plain' ? encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Private title' }) : 'encrypted-header',
                 body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'Private body' }) : 'encrypted-body',
                 dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                    : Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, 1).toString('base64'),
+                    : encryptedKey(),
             };
             const created = await boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify(input) });
             expect(created?.status).toBe(200);
             const served = await created!.json();
             expect(served).toMatchObject({ id: input.id, kind: 'prompt', kindHint: 'prompt_doc.v2',
                 header: input.header, body: input.body });
-            expect(boundary.read(input.id)).toEqual(served);
-            expect(await (await boundary.handle(`/v1/artifacts/${input.id}`))!.json()).toEqual(served);
+            const { created: wasCreated, ...readRow } = served;
+            expect(wasCreated).toBe(true);
+            expect(projectArtifactBoundaryReadRow(boundary.read(input.id)!)).toEqual(readRow);
+            expect(await (await boundary.handle(`/v1/artifacts/${input.id}`))!.json()).toEqual(boundary.read(input.id));
             if (mode === 'e2ee') {
                 const legacy = await boundary.handle('/v1/artifacts', { method: 'POST',
                     body: JSON.stringify({ ...input, id: 'legacy-prompt', kind: 'prompt' }) });
@@ -63,7 +72,7 @@ describe('Artifact store HTTP boundary', () => {
                 await boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
                     id, header: 'private-header-' + id, body: 'private-body-' + id,
                     dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                        : Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, 1).toString('base64'),
+                        : encryptedKey(),
                 }) });
             }
             const before = boundary.list();
@@ -80,7 +89,7 @@ describe('Artifact store HTTP boundary', () => {
                 const item = result.items[index];
                 expect(item?.ok).toBe(true);
                 if (!item?.ok) throw new Error('Expected an authorized selected Artifact read');
-                expect(item.artifact).toEqual(boundary.read(id));
+                expect(item.artifact).toEqual(projectArtifactBoundaryReadRow(boundary.read(id)!));
                 if (mode === 'plain') expect(item.recipientCensus).toBeNull();
                 else expect(item.recipientCensus).toMatchObject({ artifactId: id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee' });
             }
@@ -93,7 +102,7 @@ describe('Artifact store HTTP boundary', () => {
             boundary.seedAccountGrant('first', 'foreign', 'view');
             const granted = ArtifactReadBatchResponseV1Schema.parse(await (await read(['first']))!.json());
             if (mode === 'plain') expect(granted.items).toEqual([{ artifactId: 'first', ok: true,
-                artifact: { ...boundary.read('first'), access: 'view' }, recipientCensus: null }]);
+                artifact: { ...projectArtifactBoundaryReadRow(boundary.read('first')!), access: 'view' }, recipientCensus: null }]);
             else expect(granted.items).toEqual([{ artifactId: 'first', ok: false,
                 error: 'artifact_content_unavailable', status: 409, retryable: false }]);
             accountId = null;
@@ -149,7 +158,7 @@ describe('Artifact store HTTP boundary', () => {
         accountId = 'owner';
         const encrypted = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'e2ee' });
         await encrypted.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ ...input,
-            dataEncryptionKey: Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, 1).toString('base64'),
+            dataEncryptionKey: encryptedKey(),
         }) });
         encrypted.seedAccountGrant('shared', 'grantee', 'edit');
         accountId = 'grantee';
@@ -199,7 +208,7 @@ describe('Artifact store HTTP boundary', () => {
             expect(boundary.read('artifact-a'), attempt.path).toEqual(before);
         }
         accountId = 'account-a';
-        expect(await (await boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify(createInput) }))!.json()).toEqual(before);
+        expect(await (await boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify(createInput) }))!.json()).toEqual({ ...projectArtifactBoundaryReadRow(before!), created: false });
         expect(await (await boundary.handle('/v1/artifacts/artifact-a'))!.json()).toEqual(before);
         expect((await boundary.handle('/v1/artifacts/artifact-a/revision/1/1', { method: 'DELETE' }))?.status).toBe(409);
         expect(boundary.read('artifact-a')).toEqual(before);
@@ -232,8 +241,8 @@ describe('Artifact store HTTP boundary', () => {
         let accountId: string | null = 'account-a';
         const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'e2ee' });
         // The HTTP boundary stores opaque envelope bytes; opening them belongs to the real codec.
-        const dataEncryptionKey = Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, 1).toString('base64');
-        const provenanceDataEncryptionKey = Buffer.alloc(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, 2).toString('base64');
+        const dataEncryptionKey = encryptedKey();
+        const provenanceDataEncryptionKey = encryptedKey('artifact-provenance');
         await boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
             id: 'artifact-a', header: 'header', body: 'body', dataEncryptionKey,
             provenance: 'private-metadata', provenanceDataEncryptionKey,

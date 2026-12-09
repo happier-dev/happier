@@ -148,7 +148,6 @@ describe('composer control catalog', () => {
             'shortcuts:mention',
             'shortcuts:browser-context',
             'shortcuts:session-source-context',
-            'shortcuts:workflow-step-options',
             'reviewComments:review-comments',
             'delivery:resetStart',
             'delivery:execution-run-requested-action',
@@ -175,7 +174,8 @@ describe('composer control catalog', () => {
         expect(sessionIds).not.toContain('machine:workflow-start-where');
         expect(sessionIds).not.toContain('automation:new-session-triggers');
         expect(sessionIds).not.toContain('shortcuts:mention');
-        expect(buildAgentInputPlacementCatalog({ context: 'workflow' }).map(control => control.id)).toContain('shortcuts:workflow-step-options');
+        // 108dbd3d566 removed the obsolete workflow step-options placement.
+        expect(buildAgentInputPlacementCatalog({ context: 'workflow' }).map(control => control.id)).not.toContain('shortcuts:workflow-step-options');
         expect(buildAgentInputPlacementCatalog({ context: 'discussion' }).map(control => control.id)).toContain('shortcuts:mention');
         const newSession = buildAgentInputPlacementCatalog({ context: 'newSession' });
         expect(newSession.map(control => control.id)).not.toContain('connectedServices');

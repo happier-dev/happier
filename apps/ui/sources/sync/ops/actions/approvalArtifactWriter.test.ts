@@ -13,6 +13,8 @@ import {
     type ApprovalRequestV2,
 } from '@happier-dev/protocol';
 
+import { getActionSpec } from '@happier-dev/protocol';
+
 import type { ArtifactHeader, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerFetch } from '@/sync/http/client';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -413,7 +415,7 @@ describe('UI approval Artifact writer', () => {
         const canonical = basis?.header && typeof basis.body === 'string'
             ? approvalArtifactBodyMatchesHeaderV1(basis.header, basis.body) : null;
         if (!canonical || canonical.family !== 'built_in') throw new Error('Expected the canonical built-in approval read');
-        await expect(uiWriter()({ ...canonical.request, status: 'canceled', updatedAtMs: 2 })).resolves.toEqual({ ok: true });
+        await expect(uiWriter()({ ...settleApprovalRequestReplayInputs(canonical.request), status: 'canceled', updatedAtMs: 2 })).resolves.toEqual({ ok: true });
 
         const row = home.artifacts.read(ARTIFACT_ID)!;
         expect(decodePlainArtifactStoredContent(row.header)).toMatchObject({
@@ -501,14 +503,15 @@ describe('UI approval Artifact writer', () => {
     });
 
     it('does not let an approval built from an open read overwrite a committed rejection', async () => {
-        const open = openRequest();
+        const proposed = openRequest();
+        // Live-only Actions persist the owner's value-free review, never the secret operand.
+        const open = { ...proposed, actionArgs: getActionSpec('identity.providers.secret.replace').projectObservationInput!(proposed.actionArgs) };
         await seed(open);
         const approver = uiWriter();
         const rejecter = uiWriter();
         home.artifacts.beforeNextUpdate(async () => {
             await expect(rejecter({
-                ...open, status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 },
-                actionArgs: { owner: { kind: 'home' }, id: 'provider-1', expectedRevision: 3 },
+                ...settleApprovalRequestReplayInputs(open), status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 },
             })).resolves.toEqual({ ok: true });
         });
 
@@ -518,13 +521,14 @@ describe('UI approval Artifact writer', () => {
     });
 
     it('cannot overwrite a committed rejection using the invocation acquisition as its CAS basis', async () => {
-        const open = openRequest();
+        const proposed = openRequest();
+        // Live-only Actions persist the owner's value-free review, never the secret operand.
+        const open = { ...proposed, actionArgs: getActionSpec('identity.providers.secret.replace').projectObservationInput!(proposed.actionArgs) };
         await seed(open);
         const acquired = await fetchArtifactWithBodyFromApi({ ...params, artifactId: ARTIFACT_ID, fresh: true });
         if (!acquired) throw new Error('Expected acquired approval');
-        await expect(uiWriter()({ ...open, status: 'rejected', updatedAtMs: 2,
+        await expect(uiWriter()({ ...settleApprovalRequestReplayInputs(open), status: 'rejected', updatedAtMs: 2,
             decision: { kind: 'reject', decidedAtMs: 2 },
-            actionArgs: { owner: { kind: 'home' }, id: 'provider-1', expectedRevision: 3 },
         })).resolves.toEqual({ ok: true });
 
         await expect(uiWriter(acquired)(approve(open)))
@@ -534,7 +538,9 @@ describe('UI approval Artifact writer', () => {
     });
 
     it('settles only with the declared input projection and keeps operands immutable before settlement', async () => {
-        const open = openRequest();
+        const proposed = openRequest();
+        // Live-only Actions persist the owner's value-free review, never the secret operand.
+        const open = { ...proposed, actionArgs: getActionSpec('identity.providers.secret.replace').projectObservationInput!(proposed.actionArgs) };
         await seed(open);
         const write = uiWriter();
 
@@ -544,11 +550,10 @@ describe('UI approval Artifact writer', () => {
         const executing = claim(stored());
         await expect(write(executing)).resolves.toEqual({ ok: true });
         // Keeping the raw secret on the terminal write is not the declared projection.
-        await expect(write({ ...executing, status: 'executed', updatedAtMs: 4, execution: { executedAtMs: 4, ok: true, result: {} } }))
+        await expect(write({ ...executing, actionArgs: { ...executing.actionArgs as object, clientSecret: CLIENT_SECRET }, status: 'executed', updatedAtMs: 4, execution: { executedAtMs: 4, ok: true, result: {} } }))
             .resolves.toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
         await expect(write({
-            ...executing, status: 'executed', updatedAtMs: 4, execution: { executedAtMs: 4, ok: true, result: {} },
-            actionArgs: { owner: { kind: 'home' }, id: 'provider-1', expectedRevision: 3 },
+            ...settleApprovalRequestReplayInputs(executing), status: 'executed', updatedAtMs: 4, execution: { executedAtMs: 4, ok: true, result: {} },
         })).resolves.toEqual({ ok: true });
         expect(stored()).toMatchObject({ status: 'executed' });
         expect(storedJson()).not.toContain(CLIENT_SECRET);
