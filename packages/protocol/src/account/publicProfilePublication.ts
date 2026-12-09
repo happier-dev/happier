@@ -70,7 +70,7 @@ export const PublicProfileReadResultV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ kind: z.literal('unavailable') }),
 ]));
 export type PublicProfileReadResultV1 = z.infer<typeof PublicProfileReadResultV1Schema>;
-const selections = z.array(ScmCredentialFreeRepositorySelectorV1Schema);
+const selections = lazyZodSchema(() => z.array(ScmCredentialFreeRepositorySelectorV1Schema));
 const count = z.number().check(z.int(), z.nonnegative());
 export const PublicProfileOwnerRecordV1Schema = lazyZodSchema(() => z.strictObject({
   state: z.enum(['draft', 'published', 'paused']), policy: z.nullable(PublicProfilePolicyV1Schema),
