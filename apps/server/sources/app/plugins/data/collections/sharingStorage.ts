@@ -1,3 +1,5 @@
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import * as privacyKit from 'privacy-kit';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -205,7 +207,7 @@ export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; actorAccountId: string; pluginId: string; collectionId: string; rowIds: readonly string[];
     recipient?: Readonly<{ account: AccountRecipientEnvelopeReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
 }>) {
-    if (!input.rowIds.length || input.recipient?.readiness.status === 'unavailable') return new Map<string, string>();
+    if (!input.rowIds.length) return new Map<string, string>();
     const envelopes = await tx.pluginCollectionKeyEnvelope.findMany({ where: { recipientAccountId: input.actorAccountId,
         row: { accountId: input.ownerAccountId, pluginId: input.pluginId, collectionId: input.collectionId, rowId: { in: [...input.rowIds] } } },
         include: { row: { select: { rowId: true } } } });
@@ -215,8 +217,10 @@ export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     });
     if (!account) return new Map<string, string>();
     const readiness = input.recipient?.readiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    const currentRecipient = envelopes.some(envelope => envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
+        ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
     return new Map(envelopes.flatMap(envelope => {
-        const key = projectResourceRecipientEnvelope(account, envelope, readiness);
+        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient);
         return key ? [[envelope.row.rowId, privacyKit.encodeBase64(key)] as const] : [];
     }));
 }

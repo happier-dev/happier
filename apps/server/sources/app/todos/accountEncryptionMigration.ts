@@ -1,3 +1,4 @@
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as privacyKit from 'privacy-kit';
 import type { AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -74,6 +75,7 @@ export async function validateTaskAccountEncryptionMigrationKeysInTx(tx: Tx, inp
     row: TaskAccountEncryptionMigrationRow;
     toMode: 'plain' | 'e2ee';
     ownerContentPublicKeyFingerprint?: string | null;
+    targetRecipient?: VerifiedOtherResourceRecipientV1;
     recipientKeyEnvelopes?: readonly ResourceRecipientKeyEnvelopeInputV1[];
 }>): Promise<boolean> {
     const envelopes = input.recipientKeyEnvelopes;
@@ -83,7 +85,7 @@ export async function validateTaskAccountEncryptionMigrationKeysInTx(tx: Tx, inp
     if (!census.ok) return false;
     return validateResourceAccountEncryptionMigrationKeysInTx(tx, { ownerAccountId: input.accountId, toMode: input.toMode,
         ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint, recipients: census.value.recipients,
-        recipientKeyEnvelopes: envelopes });
+        targetRecipient: input.targetRecipient, recipientKeyEnvelopes: envelopes });
 }
 
 /** The Account transaction replaces only key tuples after the incumbent row CAS. Grants and identities stay in place. */

@@ -1,6 +1,7 @@
 import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { createTaskResourceClientV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { StoredCredentials } from '@/persistence';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import axios from './credentialAxios';
 import { resolveCliAccountStorageContext, createCliAccountKvJsonCollectionTransport } from './accountKvJsonTransport';
 import { decodeBase64, encodeBase64, getRandomBytes, encryptWithDataKey, decryptWithDataKeyResult } from '@/api/encryption';
@@ -36,13 +37,16 @@ export function createCliTaskResourceOptions(params: Readonly<{
   };
   return {
     accountId: params.accountId, requireCurrent: params.requireCurrent, signal: params.signal,
+    readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
+      serverUrl: base, signal: params.signal,
+    })),
     openAccountRow: createCliAccountKvJsonCollectionTransport({ credentials: params.credentials, serverBaseUrl: base, signal: params.signal,
       shouldContinue: () => { params.requireCurrent(); return true; }, resolveAuthorizationHeaders: headers }).openRow,
     crypto: {
       randomBytes: getRandomBytes, open, seal,
       openAccount: async ciphertext => (await accountCipher('identity')).open(ciphertext),
       sealAccount: async value => (await accountCipher('fresh-authority')).seal(value),
-      openKey: async dataEncryptionKey => (await openResourceDataKey({ credentials: params.credentials, mode: 'e2ee', dataEncryptionKey })).dataKey,
+      openKey: async dataEncryptionKey => (await openResourceDataKey({ credentials: params.credentials, mode: 'e2ee', dataEncryptionKey, purpose: 'task' })).dataKey,
     },
     request: async request => {
       const response = await axios.request<unknown>({ method: request.method, url: `${base}${request.path}`, data: request.body,

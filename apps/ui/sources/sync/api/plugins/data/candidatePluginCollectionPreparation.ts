@@ -335,12 +335,11 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                     const beforeRow = currentness(operation);
                     if (beforeRow) return unavailable(beforeRow);
                     if (row.alreadyStaged) continue;
-                    const source = mergeLogicalRow<Readonly<Record<string, JsonValue>>>({
+                    const source = await mergeLogicalRow<Readonly<Record<string, JsonValue>>>({
                         contract: input.candidate.sourceContract,
                         storedReadSchema: sourceStoredReadSchema,
                         row,
-                        encryptionMode: operation.encryptionMode,
-                        material: operation.material,
+                        operation,
                     });
                     if (!source) return rejected('collection_candidate_preparation_source_invalid');
                     let value: Readonly<Record<string, JsonValue>> = source.value;
@@ -355,14 +354,12 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                     } catch {
                         return rejected('collection_candidate_preparation_callback_failed');
                     }
-                    const encoded = encodePluginCollectionLogicalValue({
+                    const encoded = await encodePluginCollectionLogicalValue({
                         contract: input.candidate.targetContract,
                         validate: targetValidate,
                         sourceRow: row,
                         value,
-                        encryptionMode: operation.encryptionMode,
-                        material: operation.material,
-                        writePolicy: operation.writePolicy,
+                        operation,
                     });
                     if (!encoded) return rejected('collection_candidate_preparation_callback_invalid');
                     const beforeStage = currentness(operation);

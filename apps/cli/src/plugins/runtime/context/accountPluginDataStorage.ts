@@ -67,7 +67,7 @@ import { resolveCliAccountContentStorageForIdentity } from '@/api/client/account
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
-import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -709,7 +709,7 @@ async function openCollectionRowResourceDataKey(row: PluginCollectionRowV1, cred
 
 async function openCollectionResourceDataKey(envelope: string | null, credentials: StoredCredentials): Promise<Uint8Array> {
     try {
-        const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope });
+        const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
         if (opened.mode === 'e2ee') return opened.dataKey;
     } catch {
         // A marked row never falls back to the Account content key.
@@ -2788,6 +2788,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     const writerRefusal = mutation ? await ensureWriterClaim(credentials, operationSignal) : null;
                     return createPluginCollectionSharingClientV1<PluginAccountCollectionValue<TDefinition>>({
                         accountId,
+                        readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
+                            serverUrl: accountBaseUrl(), signal: operationSignal,
+                        })),
                         contract: collection.contract,
                         isValidLogicalValue: (value): value is PluginAccountCollectionValue<TDefinition> => isValidPluginJsonSchemaValue(collection.validate, value),
                         parseStoredLogicalValue: value => parseStoredCollectionValue<PluginAccountCollectionValue<TDefinition>>(collection, value),
@@ -2810,7 +2813,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             randomBytes,
                             openKey: async encryptedDataKey => {
                                 try {
-                                    const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey });
+                                    const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey, purpose: 'collection' });
                                     return opened.mode === 'e2ee' ? opened.dataKey : null;
                                 } catch { return null; }
                             },

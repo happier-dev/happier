@@ -1,5 +1,6 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
-import { prepareOwedResourceRecipientKeysV1, prepareResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
+import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { TodoItemV1StoredSchema, type TodoItemV1, type TodoSessionLinkJsonPortV1 } from './todoSessionLinkV1.js';
@@ -17,6 +18,7 @@ export class TaskResourceClientErrorV1 extends Error {
 /** HTTP and platform crypto are the only adapters; task semantics remain in the Todo owner. */
 export type TaskResourceClientOptionsV1 = Readonly<{
   accountId: string;
+  readHomeId?: () => string | null | undefined | Promise<string | null | undefined>;
   requireCurrent: () => void;
   signal?: AbortSignal;
   request: (request: Readonly<{ method: 'GET' | 'PUT' | 'POST' | 'DELETE'; path: string; body?: unknown }>) => Promise<Readonly<{ status: number; body: unknown }>>;
@@ -142,11 +144,22 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     if (result.ownerAccountId !== address.ownerAccountId || result.taskId !== address.taskId) fail('task_content_invalid');
     return result;
   };
+  const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
+    'dataKey' | 'recipients' | 'replaceExisting'>) => {
+    const homeId = pqcWriterActivationEnabled ? await options.readHomeId?.() : undefined;
+    try {
+      return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
+        purpose: 'task', randomBytes: options.crypto.randomBytes });
+    } catch (error) {
+      if (error instanceof AccountRecipientKeyUnavailableError) fail(error.code);
+      throw error;
+    }
+  };
   const prepareOpened = (current: Pick<OpenedTaskResourceV1, 'resource' | 'dataKey'>) => runResourceRecipientKeyPreparationV1({
     purpose: 'task',
     dataKey: current.dataKey, openedDataEncryptionKey: current.resource.encryptedDataKey,
     randomBytes: options.crypto.randomBytes, readCensus: () => census(current.resource),
-    validateIdentity: () => {}, signal: options.signal,
+    validateIdentity: () => {}, signal: options.signal, prepare: prepareRecipientKeys,
     dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
     commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(current.resource)}/recipients/commit`, body)),
   });
@@ -160,10 +173,9 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     const prospective = await census(resource, principal);
     const dataKey = options.crypto.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
     try {
-      const prepared = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey, recipients: prospective.recipients,
-        randomBytes: options.crypto.randomBytes, replaceExisting: true });
+      const prepared = await prepareRecipientKeys({ dataKey, recipients: prospective.recipients, replaceExisting: true });
       const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === resource.ownerAccountId);
-      if (!ownerKeyEnvelope) fail('resource_encryption_material_unavailable');
+      if (!ownerKeyEnvelope) fail(pqcWriterActivationEnabled ? 'recipient_key_unavailable' : 'resource_encryption_material_unavailable');
       const c = await options.crypto.seal(todo, dataKey);
       options.requireCurrent();
       return { dataKey, promotion: {
@@ -217,6 +229,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       try {
         await runResourceRecipientKeyPreparationV1({ purpose: 'task', dataKey, openedDataEncryptionKey: owed.callerDataEncryptionKey,
           randomBytes: options.crypto.randomBytes, readCensus: async () => owed, validateIdentity: () => {}, signal: options.signal,
+          prepare: prepareRecipientKeys,
           dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
           commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(address)}/recipients/commit`, body)),
         });

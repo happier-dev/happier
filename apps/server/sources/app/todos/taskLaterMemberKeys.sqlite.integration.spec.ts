@@ -4,6 +4,9 @@ import {
   decodeBase64,
   encodeBase64,
 } from '@happier-dev/protocol/crypto/base64';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import { createTaskResourceClientV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
@@ -14,7 +17,10 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
@@ -212,6 +218,43 @@ describe('Task keys for later Team members', () => {
     expect(after).toMatchObject({ ok: true, value: { key: { kind: 'task', encryptedDataKey: prepared.promotion.ownerKeyEnvelope.encryptedDataKey } } });
     expect(await inTx(tx => resolveTaskAnchorInTx(tx, { ...request, actorAccountId: outsider.id }))).toEqual({ ok: false, error: 'task_not_found' });
     expect(await ownerClient.read(address)).toMatchObject({ dataKey: prepared.dataKey, todo });
+  });
+
+  it.skipIf(!pqcWriterActivationEnabled)('persists and projects Task promotion for two rotated Accounts', async () => {
+    const owner = await createRotatedE2eeAccount({ seed: 56 });
+    const peer = await createRotatedE2eeAccount({ seed: 57 });
+    await makeShareEligibleForTest(owner.accountId, [peer.accountId]);
+    const taskId = crypto.randomUUID();
+    const todo = { id: taskId, title: 'Shared after rotation', done: false, createdAt: 1, updatedAt: 1 };
+    await db.userKVStore.create({ data: { accountId: owner.accountId, key: `todo.${taskId}`, version: 1,
+      value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', c: box(todo, accountBoxKey) })) } });
+    const dataKey = tweetnacl.randomBytes(32);
+    const envelopeFor = async (accountId: string) => {
+      const proof = await inReadSnapshot(tx => readCurrentAccountPqBindingInTx(tx, accountId));
+      if (!proof) throw new Error('Expected the rotated Account current binding');
+      return sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(proof.binding) },
+        purpose: 'task', dataKey, randomBytes: tweetnacl.randomBytes });
+    };
+    const ownerKeyEnvelope = await envelopeFor(owner.accountId);
+    const peerKeyEnvelope = await envelopeFor(peer.accountId);
+    const url = `/v1/tasks/${owner.accountId}/${taskId}`;
+    const promoted = await app.inject({ method: 'PUT', url: `${url}/grants`, headers: { 'x-test-user-id': owner.accountId },
+      payload: { principal: { kind: 'account', accountId: peer.accountId }, accessLevel: 'view', promotion: {
+        expectedVersion: 1, content: { t: 'encrypted', k: 'task', c: box(todo, dataKey) },
+        ownerKeyEnvelope, recipientKeyEnvelopes: [peerKeyEnvelope],
+      } } });
+    expect(promoted.statusCode, promoted.body).toBe(200);
+    const kem = await loadXWingDraft11();
+    for (const account of [owner, peer]) {
+      const response = await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': account.accountId } });
+      expect(response.statusCode, response.body).toBe(200);
+      const task = response.json();
+      const envelope = decodeBase64(task.encryptedDataKey);
+      expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: account.retiredContent.secretKey })).toBeNull();
+      const opened = openEncryptedDataKeyEnvelopeV1({ envelope, recipient: account.currentRecipient, purpose: 'task', kem });
+      expect(opened).toEqual(dataKey);
+      expect(unbox(task.content.c, opened!)).toEqual(todo);
+    }
   });
 
   it('seals an existing shared Task key for a later member, never for an outsider or a removed member', async () => {

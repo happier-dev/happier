@@ -1,5 +1,6 @@
 import { type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { type AccountJsonKvNamespace, ACCOUNT_JSON_KV_PREFIXES } from '@happier-dev/protocol/account/accountJsonKv';
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as privacyKit from "privacy-kit";
 
 import type { Tx } from "@/storage/inTx";
@@ -191,6 +192,7 @@ export async function migrateAccountJsonKvEncryptionInTx(params: Readonly<{
     directive: AccountEncryptionMigrateTodosDirective | AccountEncryptionMigrateWorkspaceDirective;
     mutate?: AccountJsonKvMigrationMutationOwner;
     ownerContentPublicKeyFingerprint?: string | null;
+    targetRecipient?: VerifiedOtherResourceRecipientV1;
 }>): Promise<AccountJsonKvEncryptionMigrationResult> {
     const rows =
         await readAccountJsonKvEncryptionMigrationRowsInTx(
@@ -236,7 +238,8 @@ export async function migrateAccountJsonKvEncryptionInTx(params: Readonly<{
         }
         if (managed && row.task && !await validateTaskAccountEncryptionMigrationKeysInTx(params.tx, {
             accountId: params.accountId, row: row.task, toMode: params.toMode,
-            ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint, recipientKeyEnvelopes: envelopes,
+            ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint,
+            targetRecipient: params.targetRecipient, recipientKeyEnvelopes: envelopes,
         })) return { status: 'migration_incomplete' };
     }
 

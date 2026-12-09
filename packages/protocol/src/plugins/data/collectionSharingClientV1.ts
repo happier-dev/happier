@@ -3,7 +3,8 @@ export { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientE
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
-import { prepareResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
+import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
   type PluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
 import { PluginCollectionRowIdV1Schema, type NormalizedPluginAccountCollectionContractV1 } from './collectionsV1.js';
@@ -32,6 +33,7 @@ type ListOptions = Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' 
 /** Transport and key custody belong to each realm; logical sharing has one owner. */
 export type PluginCollectionSharingClientOptionsV1<TValue extends PluginCollectionLogicalValueV1> = Readonly<{
   accountId: string;
+  readHomeId?: () => string | null | undefined | Promise<string | null | undefined>;
   contract: NormalizedPluginAccountCollectionContractV1;
   isValidLogicalValue: (value: PluginCollectionLogicalValueV1) => value is TValue;
   parseStoredLogicalValue: (value: PluginCollectionLogicalValueV1) => TValue | null;
@@ -117,6 +119,17 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     return { resource, dataKey, logical: { ownerAccountId: resource.ownerAccountId, access: resource.access,
       rowId: decoded.rowId, revision: decoded.revision, value: decoded.value } };
   };
+  const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
+    'dataKey' | 'recipients' | 'replaceExisting'>) => {
+    const homeId = pqcWriterActivationEnabled ? await options.readHomeId?.() : undefined;
+    try {
+      return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
+        purpose: 'collection', randomBytes: options.crypto.randomBytes });
+    } catch (cause) {
+      if (cause instanceof AccountRecipientKeyUnavailableError) throw error(cause.code);
+      throw cause;
+    }
+  };
   /**
    * Keyholder-read repair (the Artifact pattern): an editor who holds the row key seals it for every
    * recipient the live census still owes, such as a member who joined the Team after the share.
@@ -131,11 +144,18 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
         randomBytes: options.crypto.randomBytes,
         readCensus: async () => parse(PluginCollectionSharingCensusResponseV1Schema, await request(paths.census, target)),
         validateIdentity: census => validateIdentity(census, target),
+        prepare: prepareRecipientKeys,
         dataKeyChangedError: () => error('collection_revision_conflict'),
         commit: async body => parse(PluginCollectionSharingCommitKeysResponseV1Schema,
           await request(paths.commitKeys, { ...target, ...body }, 'mutation'), 'mutation'),
       });
-    } catch { /* Retried on the next keyholder read. */ }
+    } catch (cause) {
+      // The next keyholder can retry. Report a declined write without withholding the authorized row.
+      if (pqcWriterActivationEnabled && cause && typeof cause === 'object'
+        && 'code' in cause && cause.code === 'recipient_key_unavailable') {
+        console.warn('Collection recipient key repair refused', cause.code);
+      }
+    }
   };
   const read = async (input: Readonly<{ ownerAccountId: string; rowId: string }>) => {
     const resource = parse(PluginCollectionSharingResourceV1Schema,
@@ -209,16 +229,17 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
           await request(paths.census, { ...target, principal: input.principal }));
         validateIdentity(census, target);
         const dataKey = current.dataKey ?? options.crypto.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
-        const prepared = prepareResourceRecipientKeyEnvelopesV1({ purpose: 'collection', dataKey, recipients: census.recipients,
-          randomBytes: options.crypto.randomBytes, replaceExisting: !current.dataKey });
-        if (current.dataKey) body.recipientKeyEnvelopes = prepared;
-        else {
-          const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === options.accountId);
-          if (!ownerKeyEnvelope) throw error('collection_content_unavailable');
-          const encoded = await encode(current.logical.value, { resource: current.resource, dataKey });
-          body.promotion = { expectedRevision: input.expectedRevision, content: encoded.content, ownerKeyEnvelope,
-            recipientKeyEnvelopes: prepared.filter(item => item.recipientAccountId !== options.accountId) };
-        }
+        try {
+          const prepared = await prepareRecipientKeys({ dataKey, recipients: census.recipients, replaceExisting: !current.dataKey });
+          if (current.dataKey) body.recipientKeyEnvelopes = prepared;
+          else {
+            const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === options.accountId);
+            if (!ownerKeyEnvelope) throw error(pqcWriterActivationEnabled ? 'recipient_key_unavailable' : 'collection_content_unavailable');
+            const encoded = await encode(current.logical.value, { resource: current.resource, dataKey });
+            body.promotion = { expectedRevision: input.expectedRevision, content: encoded.content, ownerKeyEnvelope,
+              recipientKeyEnvelopes: prepared.filter(item => item.recipientAccountId !== options.accountId) };
+          }
+        } finally { if (!current.dataKey) dataKey.fill(0); }
       }
       return parse(PluginCollectionSharingMutationResponseV1Schema, await request(paths.setGrant, body, 'mutation'), 'mutation');
     },

@@ -1,3 +1,5 @@
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import * as privacyKit from 'privacy-kit';
 import type { Prisma } from '@prisma/client';
 import type { PluginCollectionSharingAddressV1, PluginCollectionSharingErrorV1, PluginCollectionSharingGetRequestV1,
@@ -60,7 +62,8 @@ function assertCurrentCollectionSharingRow(
 
 /** A grant is admitted before contract, body or revision disclosure. */
 export async function readSharedCollectionResourceInTx(tx: Tx, input: CollectionActorInput & Readonly<{ request: PluginCollectionSharingGetRequestV1 }>,
-    context?: Pick<CollectionSharingContext, 'row' | 'access'>, current?: Awaited<ReturnType<typeof resolveCurrentContract>>, caller?: RecipientReadinessRow | null): Promise<PluginCollectionSharingResourceV1> {
+    context?: Pick<CollectionSharingContext, 'row' | 'access'>, current?: Awaited<ReturnType<typeof resolveCurrentContract>>, caller?: Readonly<{ account: RecipientReadinessRow;
+        currentRecipient?: Parameters<typeof projectResourceRecipientEnvelope>[3] }> | null): Promise<PluginCollectionSharingResourceV1> {
     const admitted = context ?? await resolveCollectionSharingContextInTx(tx, input);
     const { row, access } = admitted;
     const resolved = current ?? await resolveCurrentContract({ accountId: input.ownerAccountId, request: input.request }, tx);
@@ -71,9 +74,13 @@ export async function readSharedCollectionResourceInTx(tx: Tx, input: Collection
         if (materialized.content.k !== 'collection') {
             if (access.level !== 'owner') throw new CollectionSharingError('collection_content_unavailable');
         } else {
-            const account = caller === undefined ? await tx.account.findUnique({ where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT }) : caller;
             const envelope = row.keyEnvelopes[0];
-            const key = account && envelope && projectResourceRecipientEnvelope(account, envelope);
+            const account = caller === undefined ? await tx.account.findUnique({
+                where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT,
+            }) : caller?.account;
+            const currentRecipient = caller === undefined && envelope?.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG
+                ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : caller?.currentRecipient;
+            const key = account && envelope && projectResourceRecipientEnvelope(account, envelope, undefined, currentRecipient);
             if (!key) throw new CollectionSharingError('collection_content_unavailable');
             encryptedDataKey = privacyKit.encodeBase64(key);
         }
@@ -177,6 +184,8 @@ export function listSharedCollectionResources(actorAccountId: string, request: P
             const access = resolveResourceGrantAccessFromFacts(collectionGrantFacts(row), actorAccountId);
             return access ? [{ row, access }] : [];
         });
+        const currentRecipient = caller && admittedRows.some(({ row }) => row.keyEnvelopes?.[0]?.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
+            ? (await readCurrentAccountResourceRecipientsInTx(tx, [actorAccountId])).get(actorAccountId) : undefined;
         const resolveOwnerContract = await prepareCurrentContractsForAccountsInTx({
             accountIds: admittedRows.map(({ row }) => row.accountId),
             request,
@@ -202,7 +211,7 @@ export function listSharedCollectionResources(actorAccountId: string, request: P
                 identities.push({ ownerAccountId: row.accountId, rowId: row.rowId, ...scopeField });
             } else {
                 const resource = await readSharedCollectionResourceInTx(tx, { actorAccountId, ...address,
-                    request: readRequest }, { row, access }, current, caller);
+                    request: readRequest }, { row, access }, current, caller && { account: caller, currentRecipient });
                 resources.push({ ...resource, ...scopeField });
             }
         }

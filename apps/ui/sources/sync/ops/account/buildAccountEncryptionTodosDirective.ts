@@ -1,13 +1,16 @@
 import type { AccountEncryptionMigrateTodosDirective, AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { prepareResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey,
+    type AdmittedAccountSealRecipient, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { TaskResourceContentV1Schema, type TaskResourceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { openTaskResourceContentV1, sealTaskResourceContentV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { decodeTodoStoredContent, encodeTodoStoredContent } from '@/sync/domains/todos/todoStoredContent';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import type { Encryption } from '@/sync/encryption/encryption';
 
@@ -20,6 +23,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
     rows: readonly AccountEncryptionMigrateTodosInventoryResponse['items'][number][];
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     scope: AccountEncryptionMigrationScope;
     withTaskDataKeys?: (key: string, keys: TaskDiscussionMigrationDataKeys) => void;
 }>): Promise<AccountEncryptionMigrateTodosDirective> {
@@ -48,20 +52,33 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
         const opened = await openTaskResourceContentV1(resource, { accountId: input.scope.scope.accountId, requireCurrent, crypto: sourceCrypto });
         let targetDataKey: Uint8Array | null = null;
         try {
-            const targetKey = await createResourceDataKey({ mode: input.toMode,
-                encryptDataEncryptionKey: dataKey => input.targetEncryption?.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'task' }) ?? Promise.resolve(null) });
-            if (!targetKey) throw new Error('Task migration target key unavailable');
-            targetDataKey = targetKey.dataKey;
+            const recipientKeyEnvelopes: NonNullable<(typeof items)[number]['recipientKeyEnvelopes']> = [];
+            if (input.toMode === 'e2ee') {
+                let recipient: AdmittedAccountSealRecipient;
+                if (pqcWriterActivationEnabled) {
+                    const target = input.targetAccountRecipient;
+                    if (target?.recipientAccountId !== resource.ownerAccountId) {
+                        throw new AccountRecipientKeyUnavailableError('update_required');
+                    }
+                    recipient = { kind: 'other', recipient: target };
+                } else {
+                    const contentPublicKey = input.targetEncryption?.contentDataKey;
+                    if (!contentPublicKey) throw new Error('Task migration target key unavailable');
+                    recipient = { kind: 'legacy', recipientAccountId: resource.ownerAccountId, contentPublicKey,
+                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) };
+                }
+                const recipients = row.resource.recipients.filter(item => item.recipientAccountId !== resource.ownerAccountId);
+                targetDataKey = getRandomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
+                recipientKeyEnvelopes.push(await sealAccountRecipientDataKey({ recipient, purpose: 'task',
+                    dataKey: targetDataKey, randomBytes: getRandomBytes }));
+                recipientKeyEnvelopes.push(...await sealResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey: targetDataKey,
+                    recipients, randomBytes: getRandomBytes, replaceExisting: true,
+                    homeId: pqcWriterActivationEnabled
+                        ? resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined : undefined }));
+            }
             const content = await sealTaskResourceContentV1({ resource: { ...resource, encryptionMode: input.toMode,
-                encryptedDataKey: targetKey.dataEncryptionKey }, dataKey: targetKey.dataKey }, opened.todo, targetCrypto);
+                encryptedDataKey: recipientKeyEnvelopes[0]?.encryptedDataKey ?? null }, dataKey: targetDataKey }, opened.todo, targetCrypto);
             requireCurrent();
-            const recipientKeyEnvelopes = targetKey.mode === 'plain' ? [] : [
-                { recipientAccountId: resource.ownerAccountId, encryptedDataKey: targetKey.dataEncryptionKey,
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(input.targetEncryption!.contentDataKey) },
-                ...prepareResourceRecipientKeyEnvelopesV1({ purpose: 'task', dataKey: targetKey.dataKey,
-                    recipients: row.resource.recipients.filter(recipient => recipient.recipientAccountId !== resource.ownerAccountId),
-                    randomBytes: getRandomBytes, replaceExisting: true }),
-            ];
             items.push({ key: row.key, expectedVersion: row.version,
                 value: encodeBase64(new TextEncoder().encode(JSON.stringify(content)), 'base64'), recipientKeyEnvelopes });
             input.withTaskDataKeys?.(row.key, { source: opened.dataKey, target: targetDataKey });

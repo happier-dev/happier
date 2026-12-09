@@ -1,3 +1,5 @@
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import * as privacyKit from 'privacy-kit';
 import type { Prisma } from '@prisma/client';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/actions/internalTaskActions';
@@ -182,6 +184,9 @@ export async function resolveTaskAnchorsInTx(
     const needsRecipient = input.includeKey && rows.some(row => admissions.get(row.id)?.ok && row.keyEnvelopes?.length);
     const caller = needsRecipient ? await tx.account.findUnique({ where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT }) : null;
     const readiness = caller ? deriveAccountRecipientEnvelopeReadinessFromRow(caller) : undefined;
+    const needsCurrentRecipient = input.includeKey && rows.some(row => admissions.get(row.id)?.ok
+        && row.keyEnvelopes?.[0]?.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG);
+    const currentRecipient = needsCurrentRecipient ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
     for (const { ref, address, key: lookup } of targets) {
         const row = byAddress.get(lookup);
         const admission = row ? admissions.get(row.id) : undefined;
@@ -208,7 +213,7 @@ export async function resolveTaskAnchorsInTx(
         if (encryptionMode === 'plain') result.set(ref, { ok: true, value: { ...value, key: { kind: 'plain' } } });
         else if (body.domain !== 'generic' && body.representation === 'current_resource_encrypted') {
             const envelope = row.keyEnvelopes[0];
-            const key = caller && envelope ? projectResourceRecipientEnvelope(caller, envelope, readiness) : null;
+            const key = caller && envelope ? projectResourceRecipientEnvelope(caller, envelope, readiness, currentRecipient) : null;
             result.set(ref, { ok: true, value: { ...value, key: { kind: 'task', encryptedDataKey: key ? privacyKit.encodeBase64(key) : null } } });
         } else if (value.access.level === 'owner') {
             result.set(ref, { ok: true, value: { ...value, key: { kind: 'promotion_required' } } });

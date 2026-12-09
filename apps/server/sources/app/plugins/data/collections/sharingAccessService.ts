@@ -1,3 +1,6 @@
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import * as privacyKit from 'privacy-kit';
 import { PluginCollectionProjectionV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -13,7 +16,7 @@ import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { mayManageResourceGrants, projectResourceGrantRows, validateResourceGrantPrincipalInTx, readResourceGrantPrincipalAudienceInTx,
-    projectResourceRecipientCensus, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope,
+    projectResourceRecipientCensus, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, projectCurrentResourceRecipientEnvelope,
     validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes, applyResourceRecipientKeyEnvelopesInTx } from '@/app/teams/resourceGrantAccess';
 import { collectionRecipientEnvelopeStorageAdapter, resolveCollectionAudienceInTx, publishCollectionSharingChangedInTx } from './sharingStorage';
 import { CollectionSharingError, collectionIdentityWhere, resolveCollectionSharingContextInTx, type CollectionSharingContext, type CollectionActorInput } from './sharingResourceService';
@@ -95,16 +98,21 @@ export async function readCollectionRecipientCensusInTx(tx: Tx, input: Collectio
             accounts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
         }
         const envelopes = await tx.pluginCollectionKeyEnvelope.findMany({ where: { rowDbId: row.id } });
-        const projectedAccounts = accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }));
+        const currentEnvelopeAccounts = new Set(envelopes.filter(envelope => envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
+            .map(envelope => envelope.recipientAccountId));
+        const eligibleAccountIds = audience.filter(accountId => pqcWriterActivationEnabled || currentEnvelopeAccounts.has(accountId));
+        const currentRecipients = eligibleAccountIds.length ? await readCurrentAccountResourceRecipientsInTx(tx, eligibleAccountIds) : undefined;
+        const projectedAccounts = accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account),
+            currentRecipient: currentRecipients?.get(account.id) }));
         const owner = envelopes.find(envelope => envelope.recipientAccountId === input.ownerAccountId);
         const ownerKey = owner?.encryptedDataKey ?? new Uint8Array();
         const caller = accounts.find(account => account.id === actorAccountId);
         const callerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
-        const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller, callerEnvelope) : null;
+        const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller, callerEnvelope, undefined, currentRecipients?.get(actorAccountId)) : null;
         if (access.encryptionMode === 'e2ee' && !owner && access.level === 'owner') {
             return { ...address(input), access: access.level, encryptionMode: 'e2ee', dataEncryptionKey: null, callerDataEncryptionKey: null,
-                recipients: projectedAccounts.map(({ account, readiness }) => projectResourceRecipientCensusRow({ access,
-                    ownerDataEncryptionKey: ownerKey, account, readiness })) };
+                recipients: projectedAccounts.map(({ account, readiness, currentRecipient }) => projectResourceRecipientCensusRow({ access,
+                    ownerDataEncryptionKey: ownerKey, account, readiness, currentRecipient })) };
         }
         const result = projectResourceRecipientCensus({ access, ownerDataEncryptionKey: ownerKey,
             callerDataEncryptionKey: callerKey, accounts: projectedAccounts, envelopes });
@@ -156,9 +164,15 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
                 || promotion.ownerKeyEnvelope.recipientAccountId !== input.ownerAccountId) throw new CollectionSharingError('collection_invalid_recipient_envelope');
             if (promotion.expectedRevision !== input.expectedRevision) throw new CollectionSharingError('collection_revision_conflict');
             validEnvelopes([promotion.ownerKeyEnvelope, ...promotion.recipientKeyEnvelopes]);
-            const owner = await tx.account.findUnique({ where: { id: input.ownerAccountId, ...classicalRecipientEnvelopeWriteFilter() }, select: RECIPIENT_READINESS_SELECT });
-            if (!owner || !projectResourceRecipientEnvelope(owner, { ...promotion.ownerKeyEnvelope,
-                encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) })) throw new CollectionSharingError('collection_invalid_recipient_envelope');
+            const owner = await tx.account.findUnique({ where: { id: input.ownerAccountId,
+                ...(!pqcWriterActivationEnabled && classicalRecipientEnvelopeWriteFilter()) }, select: RECIPIENT_READINESS_SELECT });
+            const currentRecipient = pqcWriterActivationEnabled
+                ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.ownerAccountId])).get(input.ownerAccountId) : undefined;
+            if (!owner || (pqcWriterActivationEnabled && !currentRecipient)
+                || !projectCurrentResourceRecipientEnvelope(owner, { ...promotion.ownerKeyEnvelope,
+                    encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) }, undefined, currentRecipient)) {
+                throw new CollectionSharingError('collection_invalid_recipient_envelope');
+            }
             const projection = Object.fromEntries(row.projections.map(field => [field.fieldId, JSON.parse(field.typedEncodedValue) as unknown]));
             const result = await mutatePluginCollectionInTx({ tx, accountId: input.ownerAccountId,
                 request: { pluginId: input.pluginId, collectionId: input.collectionId,

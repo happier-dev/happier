@@ -1892,6 +1892,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         toMode,
                         directive: todos,
                         namespace: 'todo',
+                        targetRecipient,
                         ownerContentPublicKeyFingerprint: contentKeyBinding?.contentPublicKeyFingerprint,
                     });
                 if (todoMigration.status !== "applied") {

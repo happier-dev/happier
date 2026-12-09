@@ -2,6 +2,7 @@ import { createTaskResourceClientV1, TaskResourceClientErrorV1, type TaskResourc
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createUiTaskResourceCrypto, type TaskResourceEncryption } from '@/sync/encryption/taskResourceCrypto';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveTodoAccountStorageContext } from './todoOps';
 import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
@@ -26,6 +27,7 @@ export function createUiTaskResourceOptions(args: Readonly<{
   };
   return {
     accountId: args.accountId, requireCurrent: args.requireCurrent, signal: args.signal,
+    readHomeId: () => resolvePortableServerIdentityForRoutingId(args.serverId),
     openAccountRow: async row => openUiAccountKvJsonRow({ credentials: args.credentials, row,
       context: await accountCipher('identity'), requireCurrent: args.requireCurrent }),
     crypto: { ...crypto,

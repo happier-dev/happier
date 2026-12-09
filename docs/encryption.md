@@ -9052,6 +9052,17 @@ fenced commit sequence. Artifact's client adapter composes its independent
 provenance key around that owner. Resource identity checks and authorized
 recipient-census reads remain with each resource's transport adapter.
 
+While protected writers are active, Task and Collection promotion, shared key
+delivery, and later-member repair use the signed current Account recipient from
+the admitted resource census. The client verifies the Home and recipient before
+sealing. Home admits the same binding under the resource grant and content
+fences. Authorized historical reads still accept predecessor envelopes. Managed
+Tasks use the admitted target Account binding during Plain-to-E2EE conversion.
+
+Unpromoted Collection private payloads use the admitted Account storage policy
+and content material. Promoted Collection rows retain their private payload
+format under the row data key.
+
 `GET`/`PATCH /v2/sessions/:sessionId/data-key/envelopes` is the one surface for
 preparing recipient envelopes. The server's `sessionDataKeyEnvelopeService.ts` owns its
 behavior and `registerSessionDataKeyEnvelopeRoutes.ts` is a thin transport that maps one

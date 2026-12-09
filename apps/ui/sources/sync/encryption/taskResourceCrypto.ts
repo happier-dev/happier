@@ -17,7 +17,7 @@ export function createUiTaskResourceCrypto(encryption: TaskResourceEncryption | 
     randomBytes: getRandomBytes,
     openAccount: async ciphertext => ({ value: await (await requireEncryption()).decryptRaw(ciphertext) }),
     sealAccount: async value => (await requireEncryption()).encryptRaw(value),
-    openKey: async envelope => (await requireEncryption()).decryptEncryptionKey(envelope, scope),
+    openKey: async envelope => (await requireEncryption()).decryptEncryptionKey(envelope, { ...scope, dataKeyPurpose: 'task', workClass: 'interactive' }),
     open: async (ciphertext, key) => (await new AES256Encryption(key).decrypt([decodeBase64(ciphertext, 'base64')]))[0],
     seal: async (value, key) => encodeBase64((await new AES256Encryption(key).encrypt([value]))[0]!, 'base64'),
   };

@@ -1,3 +1,4 @@
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent, encodePlainMachineStoredContent, isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -736,6 +737,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         resolveSession?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['resolveSession'];
         sessionSourceCredentials: AuthCredentials;
         sessionTargetCredentials: AuthCredentials | null;
+        targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
         sourceAccountCurrentness?: AccountEncryptionCurrentnessResponse;
         scope: AccountEncryptionMigrationScope;
         /** The network reader captured for this exact Home/Account transition. */
@@ -872,6 +874,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         todos = await buildAccountEncryptionTodosDirective({
             fromMode: params.fromMode, toMode: params.toMode, rows: params.todos,
             sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope,
+            targetAccountRecipient: params.targetAccountRecipient,
             withTaskDataKeys: (key, keys) => {
                 if (discussionTaskKeys.has(key)) taskDataKeys.set(key, { source: keys.source?.slice() ?? null, target: keys.target?.slice() ?? null });
             },

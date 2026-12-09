@@ -11,8 +11,17 @@ import {
 } from '@happier-dev/protocol';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionSharingListResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
@@ -142,6 +151,65 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             const outsiderSeq = (await db.account.findUniqueOrThrow({ where: { id: outsider.id }, select: { seq: true } })).seq;
             expect(await readRecent(member)).toMatchObject({ changeCursor: memberSeq, resources: [expect.any(Object)] });
             expect(await readRecent(outsider)).toEqual({ changeCursor: outsiderSeq, resources: [], nextCursor: null });
+        } finally { await app.close(); }
+    });
+
+    it.skipIf(!pqcWriterActivationEnabled)('promotes and opens Collection data for two rotated Accounts through the sharing client', async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 58 });
+        const peer = await createRotatedE2eeAccount({ seed: 59 });
+        await makeShareEligibleForTest(owner.accountId, [peer.accountId]);
+        await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.accountId, input: { manifest } });
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id,
+            contribution: manifest.contributes!.accountCollections![0]! });
+        const writerContext = { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
+        const row = { id: randomUUID(), title: 'Visible title', privateNote: 'Collection private body' };
+        const policy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+        const material = { type: 'contentRoot' as const, contentRoot: owner.rotatedRoot };
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        pluginDataRoutes(app);
+        await app.ready();
+        try {
+            const kem = await loadXWingDraft11();
+            const homeId = await getOrCreateServerIdentityId();
+            const makeRequest = async (accountId: string) => {
+                const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+                return (url: string, payload: unknown) => app.inject({ method: 'POST', url, payload,
+                    headers: { authorization: `Bearer ${token}`,
+                        'x-happier-account-stored-content-protocol': String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION) } });
+            };
+            const ownerRequest = await makeRequest(owner.accountId);
+            const created = await ownerRequest('/v1/plugins/data/mutate', { pluginId: contract.pluginId, collectionId: contract.collectionId,
+                writerContext, operations: [{ kind: 'put', rowId: row.id, expectedRevision: 'absent', expectedAbsenceEpoch: 0,
+                    content: { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({ writeRule: policy.writeRule, material,
+                        payload: { privateNote: row.privateNote }, randomBytes }) }, projection: { title: row.title } }] });
+            expect(created.statusCode, created.body).toBe(200);
+            const isValid = (input: unknown): input is typeof row => input !== null && typeof input === 'object'
+                && 'id' in input && typeof input.id === 'string' && 'title' in input && typeof input.title === 'string'
+                && 'privateNote' in input && typeof input.privateNote === 'string';
+            const client = async (account: typeof owner) => {
+                const request = await makeRequest(account.accountId);
+                return createPluginCollectionSharingClientV1<typeof row>({ accountId: account.accountId, contract,
+                    isValidLogicalValue: isValid, parseStoredLogicalValue: input => isValid(input) ? input : null,
+                    requireCurrent: () => {}, readHomeId: () => homeId,
+                    request: async (url, body) => {
+                        const result = await request(url, body);
+                        return { status: result.statusCode, body: result.json() };
+                    },
+                    crypto: { accountMaterial: { type: 'contentRoot', contentRoot: account.rotatedRoot },
+                        readWritePolicy: async () => policy, randomBytes, openKey: async encryptedDataKey => {
+                            const envelope = decodeBase64(encryptedDataKey);
+                            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: account.retiredContent.secretKey })).toBeNull();
+                            return openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: account.currentRecipient, kem });
+                        } },
+                });
+            };
+            const ownerClient = await client(owner);
+            expect(await ownerClient.setGrant(row.id, {
+                principal: { kind: 'account', accountId: peer.accountId }, accessLevel: 'view', expectedRevision: 1,
+            })).toEqual({ changed: true });
+            expect(await ownerClient.get({ ownerAccountId: owner.accountId, rowId: row.id })).toMatchObject({ value: row });
+            const peerClient = await client(peer);
+            expect(await peerClient.get({ ownerAccountId: owner.accountId, rowId: row.id })).toMatchObject({ value: row });
         } finally { await app.close(); }
     });
 

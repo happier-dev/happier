@@ -5,7 +5,8 @@ import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@h
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { doesPluginCollectionContractMatchRefV1 as contractMatchesRef, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
@@ -21,7 +22,6 @@ import type {
 } from '@happier-dev/plugin-sdk/collections';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { decodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
@@ -35,6 +35,7 @@ import {
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailabilityCursor } from '@/sync/domains/plugins/availability/availabilityCursor';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     resolveAccountStoredContentCompatibilityHeaders,
@@ -632,25 +633,23 @@ export type EncodedPluginCollectionLogicalValueV1 = Readonly<{
  * exact codec so its non-authoritative target rows cannot drift from ordinary
  * Account Collection writes.
  */
-export function encodePluginCollectionLogicalValue<TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(input: Readonly<{
+export async function encodePluginCollectionLogicalValue<TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(input: Readonly<{
     contract: NormalizedPluginAccountCollectionContractV1;
     validate: ReturnType<typeof compilePluginJsonSchema>;
     value: TValue;
-    encryptionMode: 'plain' | 'e2ee';
-    material: AccountScopedContentCryptoMaterial | null;
-    writePolicy: AdmittedAccountWritePolicy | null;
+    operation: PreparedCollectionOperation;
     sourceRow?: PluginCollectionRowV1;
-}>): EncodedPluginCollectionLogicalValueV1 | null {
+}>): Promise<EncodedPluginCollectionLogicalValueV1 | null> {
     const resourceDataKey = input.sourceRow?.encryptedDataKey
-        ? openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.material) : null;
+        ? await openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.operation) : null;
     if (input.sourceRow?.content.t === 'encrypted' && input.sourceRow.content.k === 'collection' && !resourceDataKey) return null;
     const encoded = encodePluginCollectionLogicalValueV1({
         contract: input.contract,
         isValidLogicalValue: (value) => isValidPluginJsonSchemaValue(input.validate, value),
         value: input.value,
-        encryptionMode: input.encryptionMode,
-        material: input.material,
-        writePolicy: input.writePolicy,
+        encryptionMode: input.operation.encryptionMode,
+        material: input.operation.material,
+        writePolicy: input.operation.writePolicy,
         randomBytes: getRandomBytes,
         ...(resourceDataKey ? { resourceDataKey } : {}),
     });
@@ -664,13 +663,12 @@ export function encodePluginCollectionLogicalValue<TValue extends PluginAccountC
 }
 
 /** Shared direct-UI logical-row decoder for ordinary and candidate-bound reads. */
-export function mergeLogicalRow<TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(input: Readonly<{
+export async function mergeLogicalRow<TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(input: Readonly<{
     contract: NormalizedPluginAccountCollectionContractV1;
     storedReadSchema: ReturnType<typeof createPluginJsonSchemaZodValueAdapter>;
     row: PluginCollectionRowV1;
-    encryptionMode: 'plain' | 'e2ee';
-    material: AccountScopedContentCryptoMaterial | null;
-}>): ActivePluginCollectionLogicalRowV1<TValue> | null {
+    operation: PreparedCollectionOperation;
+}>): Promise<ActivePluginCollectionLogicalRowV1<TValue> | null> {
     const decoded = decodePluginCollectionLogicalRowV1<TValue>({
         contract: input.contract,
         parseStoredLogicalValue: (value) => {
@@ -680,10 +678,10 @@ export function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plug
             return parsed.data as TValue;
         },
         row: input.row,
-        encryptionMode: input.encryptionMode,
-        material: input.material,
+        encryptionMode: input.operation.encryptionMode,
+        material: input.operation.material,
         resourceDataKey: input.row.encryptedDataKey
-            ? openCollectionResourceKey(input.row.encryptedDataKey, input.material) ?? undefined : undefined,
+            ? (await openCollectionResourceKey(input.row.encryptedDataKey, input.operation)) ?? undefined : undefined,
     });
     return decoded.status === 'decoded'
         ? Object.freeze({
@@ -695,12 +693,28 @@ export function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plug
 }
 
 /** Resource wraps use the Account's existing recipient identity and envelope codec. */
-function openCollectionResourceKey(envelope: string, material: AccountScopedContentCryptoMaterial | null): Uint8Array | null {
-    if (!material || material.type === 'contentRoot') return null;
+async function openCollectionResourceKey(envelope: string, operation: PreparedCollectionOperation): Promise<Uint8Array | null> {
+    const boxed = decodeEncryptedDataKeyEnvelopeV1Base64(envelope);
+    if (!boxed) return null;
+    const { material } = operation;
+    if (boxed[0] === ENCRYPTED_DATA_KEY_OTHER_TAG || material?.type === 'contentRoot') {
+        const { credentials, targetServerUrl } = operation.authority.context;
+        if (!credentials) return null;
+        const { serverId, accountId } = operation.lifetime.scope;
+        try {
+            const encryption = await resolveScopedAccountEncryption({ serverId, serverUrl: targetServerUrl, credentials,
+                observedIdentity: operation.encryptionIdentity });
+            return await encryption?.decryptEncryptionKey(envelope, {
+                serverId, accountId, signal: operation.signal, workClass: 'interactive', dataKeyPurpose: 'collection',
+                shouldContinue: () => !getPreparedCollectionOperationCurrentness(operation),
+            }) ?? null;
+        } catch { return null; }
+    }
+    if (!material) return null;
+    const secret = resolveAccountContentSecretKey(material);
     try {
-        return openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope, 'base64'),
-            recipientSecretKeyOrSeed: resolveAccountContentSecretKey(material) });
-    } catch { return null; }
+        return openEncryptedDataKeyEnvelopeV1({ envelope: boxed, recipientSecretKeyOrSeed: secret });
+    } finally { secret.fill(0); }
 }
 
 function isLogicalCollectionValue<TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(
@@ -914,12 +928,11 @@ export function createActivePluginCollectionClient<
             if (!result.success) return unavailable('response-invalid');
             const row = result.data.row === null
                 ? null
-                : mergeLogicalRow<TValue>({
+                : await mergeLogicalRow<TValue>({
                     contract: params.contract,
                     storedReadSchema: contractSchema().storedReadSchema,
                     row: result.data.row,
-                    encryptionMode: prepared.operation.encryptionMode,
-                    material: prepared.operation.material,
+                    operation: prepared.operation,
                 });
             return result.data.row !== null && !row
                 ? unavailable('account-content-mismatch')
@@ -961,12 +974,11 @@ export function createActivePluginCollectionClient<
             if (!result.success) return unavailable('response-invalid');
             const rows: ActivePluginCollectionLogicalRowV1<TValue>[] = [];
             for (const row of result.data.rows) {
-                const materialized = mergeLogicalRow<TValue>({
+                const materialized = await mergeLogicalRow<TValue>({
                     contract: params.contract,
                     storedReadSchema: contractSchema().storedReadSchema,
                     row,
-                    encryptionMode: prepared.operation.encryptionMode,
-                    material: prepared.operation.material,
+                    operation: prepared.operation,
                 });
                 if (!materialized) return unavailable('account-content-mismatch');
                 rows.push(materialized);
@@ -1024,7 +1036,7 @@ export function createActivePluginCollectionClient<
             const result = PluginCollectionGetResultV1Schema.safeParse(response.body);
             if (!result.success) return unavailable('response-invalid');
             if (result.data.row?.encryptedDataKey) {
-                const key = openCollectionResourceKey(result.data.row.encryptedDataKey, operation.material);
+                const key = await openCollectionResourceKey(result.data.row.encryptedDataKey, operation);
                 if (!key) return unavailable('account-content-mismatch');
                 keys.set(rowId, key);
             } else if (result.data.row?.content.t === 'encrypted' && result.data.row.content.k === 'collection') {
@@ -1260,6 +1272,7 @@ export function createActivePluginCollectionClient<
         try {
             const client = createPluginCollectionSharingClientV1<TValue>({
                 accountId: operation.lifetime.scope.accountId,
+                readHomeId: () => resolvePortableServerIdentityForRoutingId(operation.lifetime.scope.serverId),
                 contract: params.contract,
                 isValidLogicalValue: (value): value is TValue => isLogicalCollectionValue<TValue>(contractSchema().validate, value),
                 parseStoredLogicalValue: value => {
@@ -1279,7 +1292,7 @@ export function createActivePluginCollectionClient<
                     return { status: response.httpStatus, body: response.body };
                 },
                 crypto: { accountMaterial: operation.material, readWritePolicy: async () => operation.writePolicy, randomBytes: getRandomBytes,
-                    openKey: async envelope => openCollectionResourceKey(envelope, operation.material) },
+                    openKey: envelope => openCollectionResourceKey(envelope, operation) },
                 createError: (code, outcome, details) => new PluginError({ code, message: 'Collection sharing operation failed', details: { ...details, outcome } }),
                 isTypedError: isPluginError,
             });

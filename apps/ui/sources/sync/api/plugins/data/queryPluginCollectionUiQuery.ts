@@ -244,7 +244,7 @@ async function executePrivatePluginCollectionUiQuery(
             if (!row.logicalRow || !storedReadSchema) {
                 throw new Error('Plugin Collection UI query omitted its private logical row.');
             }
-            const logical = mergeLogicalRow<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>({
+            const logical = await mergeLogicalRow<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>({
                 contract,
                 storedReadSchema,
                 row: {
@@ -254,8 +254,7 @@ async function executePrivatePluginCollectionUiQuery(
                     projection: row.logicalRow.projection,
                     encryptedDataKey: row.logicalRow.encryptedDataKey,
                 },
-                encryptionMode: prepared.operation.encryptionMode,
-                material: prepared.operation.material,
+                operation: prepared.operation,
             });
             if (!logical) {
                 return { status: 'unavailable', reason: 'account-content-mismatch' };

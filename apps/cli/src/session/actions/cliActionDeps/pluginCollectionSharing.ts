@@ -12,6 +12,7 @@ import type { PluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugi
 import axios from '@/api/client/credentialAxios';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { getRandomBytes } from '@/api/encryption';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -71,6 +72,9 @@ export function createCliPluginCollectionSharingActionDeps(
       const schema = preparePluginJsonSchema(parsed.data.contract.schema);
       const storedSchema = createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(schema.jsonSchema));
       return createPluginCollectionSharingClientV1({ accountId, contract: parsed.data.contract, requireCurrent, request,
+        readHomeId: async () => readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
+          serverUrl: ports.serverHttpBaseUrl, signal: args.signal,
+        })),
         isValidLogicalValue: (value): value is PluginCollectionLogicalValueV1 => isValidPluginJsonSchemaValue(schema.validate, value),
         parseStoredLogicalValue: value => {
           const parsed = storedSchema.safeParse(value);
@@ -83,7 +87,7 @@ export function createCliPluginCollectionSharingActionDeps(
           randomBytes: getRandomBytes,
           openKey: async encryptedDataKey => {
             try {
-              const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey });
+              const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey, purpose: 'collection' });
               return opened.mode === 'e2ee' ? opened.dataKey : null;
             } catch { return null; }
           } },

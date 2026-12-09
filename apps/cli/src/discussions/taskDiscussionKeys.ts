@@ -10,7 +10,7 @@ import type { StoredCredentials } from '@/persistence';
 
 export async function openCliDiscussionTaskKey(credentials: StoredCredentials, wrappedDiscussionKey: string,
   encryptedTaskKey: string): Promise<ResourceDataKey> {
-  const task = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedTaskKey });
+  const task = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedTaskKey, purpose: 'task' });
   if (task.mode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
   return openUsingTaskKey(wrappedDiscussionKey, task.dataKey);
 }

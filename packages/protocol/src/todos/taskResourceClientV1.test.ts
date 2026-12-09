@@ -6,6 +6,7 @@ import { createTaskResourceClientV1, executeInternalTaskAction, executeInternalT
 import { TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
 import { packSessionDataKeyBundleV0, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -79,6 +80,16 @@ function fixture(mode: 'plain' | 'e2ee') {
 }
 
 describe('resource-aware task operations', () => {
+  it.skipIf(!pqcWriterActivationEnabled)('refuses Task promotion when the owner census only has a predecessor recipient', async () => {
+    const state = fixture('e2ee');
+    const client = createTaskResourceClientV1(state.options('owner'));
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    await expect(client.read(address)).resolves.toMatchObject({ todo: state.todo, dataKey: null });
+    await expect(client.share(address, { kind: 'account', accountId: 'peer' }, 'view'))
+      .rejects.toMatchObject({ code: 'recipient_key_unavailable', outcome: 'refused' });
+    expect(state.writes).toEqual([]);
+  });
+
   it.each([false, true])('preserves Task grant readiness and owner display through one HTTP read and the real Action (metadata=%s)', async metadata => {
     const state = fixture('plain'), requests: { method: string; path: string }[] = [];
     const readiness = { readyCount: 2, pendingCount: 1,

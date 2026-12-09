@@ -15,6 +15,7 @@ import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBi
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
+import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 
 const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'example.documents', contribution: {
   id: 'documents', schemaVersion: 1, rowIdField: 'id', identityFields: [],
@@ -40,6 +41,46 @@ function recipient(accountId: string) {
 }
 
 describe('Collection sharing client through authenticated transport', () => {
+  it('refuses to promote an encrypted Collection row without a current owner recipient after writer activation', async () => {
+    const owner = recipient('owner');
+    const peer = recipient('peer');
+    const material = { type: 'legacy' as const, secret: randomBytes(32) };
+    const value = { id: 'document', title: 'Visible title', note: 'Private note' };
+    const encoded = encodePluginCollectionLogicalValueV1({
+      contract, isValidLogicalValue: valid, value, encryptionMode: 'e2ee', material, writePolicy: historicalWritePolicy, randomBytes,
+    });
+    if (encoded.status !== 'encoded') throw new Error(encoded.reason);
+    const address = { ownerAccountId: 'owner', pluginId: contract.pluginId, collectionId: contract.collectionId,
+      rowId: 'document', access: 'owner', encryptionMode: 'e2ee' };
+    const mutations: unknown[] = [];
+    const client = createPluginCollectionSharingClientV1<Document>({
+      accountId: 'owner', contract, isValidLogicalValue: valid,
+      parseStoredLogicalValue: input => valid(input) ? input : null,
+      requireCurrent: () => {}, crypto: { accountMaterial: material, readWritePolicy: async () => historicalWritePolicy, randomBytes, openKey: async () => null },
+      request: async (path, body) => {
+        if (path.endsWith('/census')) return { status: 200, body: {
+          ...address, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [owner.row, peer.row],
+        } };
+        if (path.endsWith('/set-grant')) {
+          mutations.push(PluginCollectionSharingSetGrantRequestV1Schema.parse(body));
+          return { status: 200, body: { changed: true } };
+        }
+        return { status: 200, body: { ...address, encryptedDataKey: null,
+          row: { rowId: encoded.rowId, content: encoded.content, projection: encoded.projection, revision: 1 } } };
+      },
+    });
+    const grant = client.setGrant('document', {
+      principal: { kind: 'account', accountId: 'peer' }, accessLevel: 'edit', expectedRevision: 1,
+    });
+    if (pqcWriterActivationEnabled) {
+      await expect(grant).rejects.toMatchObject({ code: 'recipient_key_unavailable', outcome: 'refused' });
+      expect(mutations).toEqual([]);
+    } else {
+      await expect(grant).resolves.toEqual({ changed: true });
+      expect(mutations).toHaveLength(1);
+    }
+  });
+
   it.each([
     { error: 'collection_quota_exceeded' },
     { error: 'collection_quota_incompatible', dimension: 'maxRowEncodedBytes', effectiveMaximum: 4096 },

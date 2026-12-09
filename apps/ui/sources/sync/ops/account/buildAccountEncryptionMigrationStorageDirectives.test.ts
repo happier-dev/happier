@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { HappyError } from '@/utils/errors/errors';
 import { createHash, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ArtifactBlobStoredContentV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -367,6 +369,44 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const stored = JSON.parse(Buffer.from(replacement.value, 'base64').toString());
         expect(stored).toMatchObject({ t: 'encrypted', k: 'task' });
         expect((await new AES256Encryption(ownerKey).decrypt([Buffer.from(stored.c, 'base64')]))[0]).toEqual(task);
+    });
+
+    it.skipIf(!pqcWriterActivationEnabled)('converts Task content only to the admitted target Account key', async () => {
+        const targetEncryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const target = await createXWingDraft11Recipient(randomBytes(32));
+        const task = { id: 'shared', title: 'Private after conversion', done: false, createdAt: 1, updatedAt: 1 };
+        const content = Buffer.from(JSON.stringify({ t: 'plain', v: task })).toString('base64');
+        const inputs = {
+            ...emptyTransitionInventories,
+            sourceAccountCurrentness: { ...emptyTransitionInventories.sourceAccountCurrentness, mode: 'plain', contentKeyFingerprint: null },
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption,
+            machines: [], artifacts: [], sessions: [], sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            todos: [{ key: 'todo.shared', version: 4, value: content,
+                resource: { ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain',
+                    dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } }],
+        } satisfies Parameters<typeof buildAccountEncryptionMigrationStorageDirectives>[0];
+        await expect(buildAccountEncryptionMigrationStorageDirectives(inputs))
+            .rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+        const bindingFingerprint = computeContentPublicKeyFingerprint(target.publicKey);
+        const admitted = { publicKey: target.publicKey, bindingFingerprint };
+        await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
+            targetAccountRecipient: { ...admitted, recipientAccountId: 'another-account' },
+        })).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+        const result = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
+            targetAccountRecipient: { ...admitted, recipientAccountId: 'account-a' },
+        });
+        if (result.todos.action !== 'migrate') throw new Error('Expected the managed Task conversion');
+        const replacement = result.todos.items[0]!;
+        expect(replacement.recipientKeyEnvelopes).toEqual([{ recipientAccountId: 'account-a',
+            recipientContentPublicKeyFingerprint: bindingFingerprint, encryptedDataKey: expect.any(String) }]);
+        const envelope = replacement.recipientKeyEnvelopes![0]!.encryptedDataKey;
+        expect(await targetEncryption.decryptEncryptionKey(envelope)).toBeNull();
+        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(envelope, 'base64'),
+            recipient: target, purpose: 'task', kem: await loadXWingDraft11() });
+        if (!dataKey) throw new Error('Expected the admitted target to open the Task data key');
+        const stored = JSON.parse(Buffer.from(replacement.value, 'base64').toString());
+        expect(stored).toMatchObject({ t: 'encrypted', k: 'task' });
+        expect((await new AES256Encryption(dataKey).decrypt([Buffer.from(stored.c, 'base64')]))[0]).toEqual(task);
     });
 
     it.each(['plain', 'e2ee'] as const)('reseals owner display from full owner content for a %s Account target while retaining Session mode', async (toMode) => {
