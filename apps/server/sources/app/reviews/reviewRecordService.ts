@@ -44,7 +44,10 @@ async function readSourceSessionPosition(tx: Tx, input: Readonly<{ metadata: Rev
 export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?: true; reviewId: string; metadata: ReviewMetadataWriteV1;
     actorAccountId: string; authentication?: SessionAccessAuthentication }>): Promise<boolean> {
     const { reviewId, metadata } = input;
-    const current = input.isCreate ? null : await tx.reviewMetadata.findUnique({ where: { artifactId: reviewId } });
+    const current = input.isCreate ? null : await tx.reviewMetadata.findUnique({
+        where: { artifactId: reviewId },
+        select: { currentRoundOrdinal: true, workflowRunId: true, state: true, startedAt: true, finishedAt: true },
+    });
     if ('startedAt' in metadata) {
         if (current?.currentRoundOrdinal === metadata.currentRoundOrdinal) {
             // A direct Review publishes before its composed Workflow exists. Attach

@@ -20,6 +20,8 @@ import {
     type ResourceRecipientEnvelopeRow,
 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 
 /** The persisted Account mode, rather than a caller's claimed mode, admits a label. */
@@ -295,48 +297,71 @@ export async function migrateAccountPrivateLabelsForModeInTx(
         });
     }
 
+    const apiTokenRewrites: Array<typeof rewrites[number]> = [];
+    const directoryHomeRewrites: Array<typeof rewrites[number]> = [];
+    const poolNameRewrites: Array<typeof rewrites[number]> = [];
+    const poolDescriptionRewrites: Array<typeof rewrites[number]> = [];
     for (const rewrite of rewrites) {
-        let result: Readonly<{ count: number }>;
-        if (rewrite.entity === "account_api_token") {
-            result = await tx.accountApiToken.updateMany({
-                where: {
-                    id: rewrite.id,
-                    accountId: input.accountId,
-                    label: rewrite.sourceSerialized,
-                },
-                data: { label: rewrite.targetSerialized },
-            });
-        } else if (rewrite.entity === "account_directory_home") {
-            result = await tx.accountHomeDirectoryEntry.updateMany({
-                where: {
-                    accountId: input.accountId,
-                    homeServerIdentityId: rewrite.id,
-                    label: rewrite.sourceSerialized,
-                },
-                data: { label: rewrite.targetSerialized },
-            });
-        } else if (rewrite.field === "name") {
-            result = await tx.machinePool.updateMany({
-                where: {
-                    id: rewrite.id,
-                    accountId: input.accountId,
-                    teamId: null,
-                    name: rewrite.sourceSerialized,
-                },
-                data: { name: rewrite.targetSerialized },
-            });
-        } else {
-            result = await tx.machinePool.updateMany({
-                where: {
-                    id: rewrite.id,
-                    accountId: input.accountId,
-                    teamId: null,
-                    description: rewrite.sourceSerialized,
-                },
-                data: { description: rewrite.targetSerialized },
-            });
+        if (rewrite.entity === "account_api_token") apiTokenRewrites.push(rewrite);
+        else if (rewrite.entity === "account_directory_home") directoryHomeRewrites.push(rewrite);
+        else if (rewrite.field === "name") poolNameRewrites.push(rewrite);
+        else poolDescriptionRewrites.push(rewrite);
+    }
+
+    const { sql, identifier } = storageSql();
+    const updatedAt = new Date();
+    const accountIdCol = identifier("accountId");
+
+    if (apiTokenRewrites.length > 0) {
+        const idCol = identifier("id");
+        const labelCol = identifier("label");
+        for (const chunk of portableQueryChunks({ values: apiTokenRewrites, bindingsPerValue: 4, fixedBindings: 1 })) {
+            const cases = sql.join(chunk.map((r) => sql.sql`WHEN ${r.id} THEN ${r.targetSerialized}`), " ");
+            const predicates = sql.join(chunk.map((r) => sql.sql`(${idCol} = ${r.id} AND ${labelCol} = ${r.sourceSerialized})`), " OR ");
+            const updated = await tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("AccountApiToken")}
+                SET ${labelCol} = CASE ${idCol} ${cases} ELSE ${labelCol} END
+                WHERE ${accountIdCol} = ${input.accountId}
+                    AND (${predicates})
+            `);
+            if (updated !== chunk.length) return { status: "migration_incomplete" };
         }
-        if (result.count !== 1) return { status: "migration_incomplete" };
+    }
+
+    if (directoryHomeRewrites.length > 0) {
+        const keyCol = identifier("homeServerIdentityId");
+        const labelCol = identifier("label");
+        for (const chunk of portableQueryChunks({ values: directoryHomeRewrites, bindingsPerValue: 4, fixedBindings: 2 })) {
+            const cases = sql.join(chunk.map((r) => sql.sql`WHEN ${r.id} THEN ${r.targetSerialized}`), " ");
+            const predicates = sql.join(chunk.map((r) => sql.sql`(${keyCol} = ${r.id} AND ${labelCol} = ${r.sourceSerialized})`), " OR ");
+            const updated = await tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("AccountHomeDirectoryEntry")}
+                SET ${labelCol} = CASE ${keyCol} ${cases} ELSE ${labelCol} END,
+                    ${identifier("updatedAt")} = ${updatedAt}
+                WHERE ${accountIdCol} = ${input.accountId}
+                    AND (${predicates})
+            `);
+            if (updated !== chunk.length) return { status: "migration_incomplete" };
+        }
+    }
+
+    for (const [columnName, bucket] of [["name", poolNameRewrites], ["description", poolDescriptionRewrites]] as const) {
+        if (bucket.length === 0) continue;
+        const idCol = identifier("id");
+        const fieldCol = identifier(columnName);
+        for (const chunk of portableQueryChunks({ values: bucket, bindingsPerValue: 4, fixedBindings: 2 })) {
+            const cases = sql.join(chunk.map((r) => sql.sql`WHEN ${r.id} THEN ${r.targetSerialized}`), " ");
+            const predicates = sql.join(chunk.map((r) => sql.sql`(${idCol} = ${r.id} AND ${fieldCol} = ${r.sourceSerialized})`), " OR ");
+            const updated = await tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("MachinePool")}
+                SET ${fieldCol} = CASE ${idCol} ${cases} ELSE ${fieldCol} END,
+                    ${identifier("updatedAt")} = ${updatedAt}
+                WHERE ${accountIdCol} = ${input.accountId}
+                    AND ${identifier("teamId")} IS NULL
+                    AND (${predicates})
+            `);
+            if (updated !== chunk.length) return { status: "migration_incomplete" };
+        }
     }
     return { status: "applied" };
 }

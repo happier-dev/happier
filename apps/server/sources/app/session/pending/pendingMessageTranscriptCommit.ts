@@ -68,11 +68,7 @@ export type PendingTranscriptMessage = {
     authorAccountId: string | null;
 };
 
-/** Server-internal committed receipt read; a malformed stored value projects no actor. */
-function parseCommittedInputAdmissionReceipt(value: unknown): SessionInputAdmissionReceiptV1 | null {
-    const parsed = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(value);
-    return parsed.success ? parsed.data : null;
-}
+const STORED_INPUT_ADMISSION_RECEIPT_SCHEMA = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
 
 export async function createSessionMessageFromPending(tx: Tx, params: {
     sessionId: string;
@@ -111,8 +107,12 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
     const { sessionId, localId, messageRole } = params;
     const content = normalizeSessionMessageContentForStorage(params.content);
     if (!content) return { ok: false, error: "transcript-conflict", conflict: "content" };
-    const authoredTiming = UsageTimingBoundsV1Schema.safeParse(params.usageTimingV1).data ?? null;
-    const deliveryTiming = UsageTimingBoundsV1Schema.safeParse(params.deliveryUsageTimingV1).data ?? null;
+    const authoredTiming = params.usageTimingV1 == null
+        ? null
+        : UsageTimingBoundsV1Schema.safeParse(params.usageTimingV1).data ?? null;
+    const deliveryTiming = params.deliveryUsageTimingV1 == null
+        ? null
+        : UsageTimingBoundsV1Schema.safeParse(params.deliveryUsageTimingV1).data ?? null;
     const targetExecutionRunId = params.targetExecutionRunId ?? null;
     const inputAdmissionReceipt = params.inputAdmissionReceipt === undefined
         ? undefined
@@ -223,7 +223,7 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         // this localId and stays a conflict.
         const existingInputAdmissionReceipt = existing.inputAdmissionReceipt == null
             ? null
-            : createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(existing.inputAdmissionReceipt);
+            : STORED_INPUT_ADMISSION_RECEIPT_SCHEMA.safeParse(existing.inputAdmissionReceipt);
         if (
             inputAdmissionReceipt !== undefined
             && existingInputAdmissionReceipt !== null
@@ -262,7 +262,9 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
 
         const needsRoleUpdate = compatibility.backfillsRole;
         const needsDeliveryResolutionUpdate = params.deliveryResolution !== undefined && existingDeliveryResolution === null;
-        const existingTiming = UsageTimingBoundsV1Schema.safeParse(existing.usageTimingV1).data ?? null;
+        const existingTiming = existing.usageTimingV1 == null
+            ? null
+            : UsageTimingBoundsV1Schema.safeParse(existing.usageTimingV1).data ?? null;
         // Once a receipt is admitted, stored timing covers both protected
         // inputs. Repeating Pending's original-content proof cannot replace
         // that combined proof or certify a previously unknown receipt.
@@ -286,6 +288,12 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
         const settledInputAdmissionReceipt = existing.inputAdmissionReceipt != null
             ? existing.inputAdmissionReceipt
             : inputAdmissionReceipt?.data;
+        const committedInputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null = existingInputAdmissionReceipt !== null
+            ? (existingInputAdmissionReceipt.success ? existingInputAdmissionReceipt.data : null)
+            : (inputAdmissionReceipt?.data ?? null);
+        const committedDeliveryResolution = needsDeliveryResolutionUpdate
+            ? (params.deliveryResolution ?? null)
+            : existingDeliveryResolution;
         const settledAuthorAccountId = deriveSessionMessageAuthorAccountIdV1({
             messageRole: needsRoleUpdate ? messageRole : parseSessionMessageRole(existing.messageRole),
             inputAdmissionReceipt: settledInputAdmissionReceipt,
@@ -346,10 +354,10 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
                 sidechainId: existing.sidechainId,
                 messageRole: parseSessionMessageRole(row.messageRole),
                 content: row.content as PrismaJson.SessionMessageContent,
-                deliveryResolution: readStoredSessionMessageDeliveryResolutionV1(row.deliveryResolution),
+                deliveryResolution: committedDeliveryResolution,
                 createdAt: row.createdAt,
                 updatedAt: row.updatedAt,
-                inputAdmissionReceipt: parseCommittedInputAdmissionReceipt(settledInputAdmissionReceipt),
+                inputAdmissionReceipt: committedInputAdmissionReceipt,
                 authorAccountId: survivingAuthorAccountId,
             },
         };
@@ -402,10 +410,10 @@ export async function createSessionMessageFromPending(tx: Tx, params: {
             sidechainId: created.sidechainId,
             messageRole: parseSessionMessageRole(created.messageRole),
             content: created.content as PrismaJson.SessionMessageContent,
-            deliveryResolution: readStoredSessionMessageDeliveryResolutionV1(created.deliveryResolution),
+            deliveryResolution: params.deliveryResolution ?? null,
             createdAt: created.createdAt,
             updatedAt: created.updatedAt,
-            inputAdmissionReceipt: parseCommittedInputAdmissionReceipt(created.inputAdmissionReceipt),
+            inputAdmissionReceipt: inputAdmissionReceipt?.data ?? null,
             authorAccountId: created.authorAccountId,
         },
     };

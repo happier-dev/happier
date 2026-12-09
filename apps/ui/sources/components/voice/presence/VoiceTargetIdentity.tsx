@@ -7,7 +7,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
-import { useSession } from '@/sync/domains/state/storage';
+import { useSession, useSessionSelector } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { t } from '@/text';
 import {
@@ -21,14 +22,18 @@ import {
 export function useVoiceTargetName(
   address: SessionAddress | null | undefined,
 ): string | null {
-  const session = useSession(
-    address?.sessionId ?? '',
-    address?.serverId ?? null,
+  const sessionId = address?.sessionId ?? '';
+  const serverId = address?.serverId ?? undefined;
+  const selectSessionName = React.useCallback(
+    (session: Session | null): string | null =>
+      session ? getSessionName(session, serverId) : null,
+    [serverId],
   );
+  const sessionName = useSessionSelector(sessionId, serverId, selectSessionName);
   const isSessionVisible = useSessionRecordingVisibility();
-  if (!address || !session) return null;
+  if (!address || sessionName === null) return null;
   if (!isSessionVisible(address)) return t('message.provenanceSession');
-  return getSessionName(session, address.serverId);
+  return sessionName;
 }
 
 /**

@@ -7,6 +7,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { automationActionTriggerConfigurationSelect, decodeAutomationActionTriggerConfiguration,
     type AutomationActionTriggerColumns } from '@/app/automations/automationActionTriggerConfiguration';
 import { assertAutomationActionDefinitionStructuralMatch, readAutomationActionDefinitionEnvelope } from '@/app/automations/automationActionTriggerWrite';
@@ -72,11 +73,40 @@ export function artifactActionTriggerDefinitionsReplacementValid(source: Definit
 /** The enclosing Artifact migration transaction commits the key and each exact retained carrier together. */
 export async function writeArtifactActionTriggerDefinitionsInTx(tx: Tx, artifactId: string,
     rows: readonly ArtifactActionTriggerDefinitionMigrationRow[], target: Definitions, revision: ArtifactRevisionV1): Promise<boolean> {
-    for (const [index, row] of rows.entries()) {
-        const updated = await tx.automationTrigger.updateMany({ where: { id: row.id, automationId: row.automationId,
-            revision: row.revision, definitionEnvelope: row.definitionEnvelope, automation: { workflowDefinitionId: artifactId } },
-            data: { definitionEnvelope: JSON.stringify({ t: 'workflow', revision, content: target[index]!.content }) } });
-        if (updated.count !== 1) return false;
+    if (rows.length === 0) return true;
+    const { sql, identifier } = storageSql();
+    const idCol = identifier('id');
+    const automationIdCol = identifier('automationId');
+    const revisionCol = identifier('revision');
+    const defEnvCol = identifier('definitionEnvelope');
+    const updatedAt = new Date();
+    const entries = rows.map((row, index) => ({
+        id: row.id,
+        automationId: row.automationId,
+        revision: row.revision,
+        expectedDefinitionEnvelope: row.definitionEnvelope,
+        nextDefinitionEnvelope: JSON.stringify({ t: 'workflow', revision, content: target[index]!.content }),
+    }));
+    for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue: 6, fixedBindings: 2 })) {
+        const cases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.nextDefinitionEnvelope}`), ' ');
+        const predicates = sql.join(chunk.map(entry => sql.sql`(
+            ${idCol} = ${entry.id}
+            AND ${automationIdCol} = ${entry.automationId}
+            AND ${revisionCol} = ${entry.revision}
+            AND ${entry.expectedDefinitionEnvelope === null ? sql.sql`${defEnvCol} IS NULL` : sql.sql`${defEnvCol} = ${entry.expectedDefinitionEnvelope}`}
+        )`), ' OR ');
+        const updated = await tx.$executeRaw(sql.sql`
+            UPDATE ${identifier('AutomationTrigger')}
+            SET ${defEnvCol} = CASE ${idCol} ${cases} ELSE ${defEnvCol} END,
+                ${identifier('updatedAt')} = ${updatedAt}
+            WHERE (${predicates})
+                AND EXISTS (
+                    SELECT 1 FROM ${identifier('Automation')}
+                    WHERE ${identifier('Automation')}.${idCol} = ${identifier('AutomationTrigger')}.${automationIdCol}
+                        AND ${identifier('Automation')}.${identifier('workflowDefinitionId')} = ${artifactId}
+                )
+        `);
+        if (updated !== chunk.length) return false;
     }
     return true;
 }

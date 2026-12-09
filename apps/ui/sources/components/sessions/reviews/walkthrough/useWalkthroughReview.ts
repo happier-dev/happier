@@ -64,6 +64,38 @@ export type WalkthroughReviewState = Readonly<{
 }>;
 
 const NO_READS: readonly ReviewRunRead[] = Object.freeze([]);
+const NO_PRODUCER_RUNS: readonly ScmDiffSummaryReviewRun[] = Object.freeze([]);
+
+export function indexWalkthroughReviewEntries<
+    TRead extends Readonly<{ runId: string }>,
+    TRecorded extends Readonly<{ runId: string }>,
+>(input: Readonly<{
+    runIds: readonly string[];
+    runReads: readonly TRead[];
+    producerRuns: readonly TRecorded[];
+    commentRunIds: readonly string[];
+}>): Readonly<{
+    readByRunId: ReadonlyMap<string, TRead>;
+    recordedByRunId: ReadonlyMap<string, TRecorded>;
+    commentIndexByRunId: ReadonlyMap<string, number>;
+}> {
+    const readByRunId = new Map<string, TRead>();
+    for (const read of input.runReads) {
+        const id = read.runId;
+        if (!readByRunId.has(id)) readByRunId.set(id, read);
+    }
+    const recordedByRunId = new Map<string, TRecorded>();
+    for (const run of input.producerRuns) {
+        const id = run.runId;
+        if (!recordedByRunId.has(id)) recordedByRunId.set(id, run);
+    }
+    const commentIndexByRunId = new Map<string, number>();
+    for (let index = 0; index < input.commentRunIds.length; index += 1) {
+        const id = input.commentRunIds[index]!;
+        if (!commentIndexByRunId.has(id)) commentIndexByRunId.set(id, index);
+    }
+    return { readByRunId, recordedByRunId, commentIndexByRunId };
+}
 
 /**
  * A walkthrough's review (Walkthrough lab WT5): the reviewer Runs a review-produced result names (or the
@@ -155,12 +187,18 @@ export function useWalkthroughReview(params: Readonly<{
     const reviewIdsByRunId = React.useMemo(() => Object.fromEntries(runReads.flatMap(read => read.payload
         ? [[read.runId, reviewRunCommentsTargetFromFindings(read.payload).reviewId]] : [])), [runReads]);
 
+    const producerRuns = producer?.kind === 'review' ? producer.reviewedRuns ?? NO_PRODUCER_RUNS : NO_PRODUCER_RUNS;
+    const reviewEntriesIndex = React.useMemo(
+        () => indexWalkthroughReviewEntries({ runIds, runReads, producerRuns, commentRunIds }),
+        [runIds, runReads, producerRuns, commentRunIds],
+    );
+
     const commentIdsByRunId = React.useMemo(() => Object.fromEntries(runIds.map(runId => [
         runId, [...new Set([
-            ...(producer?.kind === 'review' ? producer.reviewedRuns?.find(run => run.runId === runId)?.commentIds ?? [] : []),
-            ...(runReads.find(read => read.runId === runId)?.payload?.findings ?? []).flatMap(finding => finding.comment ? [finding.comment.id] : []),
+            ...(reviewEntriesIndex.recordedByRunId.get(runId)?.commentIds ?? []),
+            ...(reviewEntriesIndex.readByRunId.get(runId)?.payload?.findings ?? []).flatMap(finding => finding.comment ? [finding.comment.id] : []),
         ])],
-    ])), [runIds, runReads, producer]);
+    ])), [runIds, reviewEntriesIndex]);
     const comments = useReviewRunsComments({ scope: sessionId ? scope : null, sessionId, runIds: commentRunIds, reviewIdsByRunId, commentIdsByRunId, enabled: Boolean(sessionId) && commentRunIds.length > 0 });
     // Effective findings read structured follow-up meta, never streamed text.
     const { messages } = useSessionMessages(sessionId, { enabled: Boolean(sessionId) && runIds.length > 0, textUpdates: false });
@@ -173,13 +211,12 @@ export function useWalkthroughReview(params: Readonly<{
 
     return React.useMemo(() => {
         if (runIds.length === 0) return null;
-        const producerRuns = producer?.kind === 'review' ? producer.reviewedRuns ?? [] : [];
         const reviewerLabelByRunId: Record<string, string> = {};
         const readStateByRunId: Record<string, ReviewRunRead['state']> = {};
         const outputReadStateByRunId: Record<string, 'ready' | 'loading' | 'unavailable'> = {};
         const reviews = runIds.map((runId): ReviewFindingsOverlayReview => {
-            const read = runReads.find((entry) => entry.runId === runId);
-            const recorded = producerRuns.find((run) => run.runId === runId);
+            const read = reviewEntriesIndex.readByRunId.get(runId);
+            const recorded = reviewEntriesIndex.recordedByRunId.get(runId);
             const payload = read?.payload ?? null;
             const readState = read?.state ?? 'loading';
             readStateByRunId[runId] = readState;
@@ -187,7 +224,8 @@ export function useWalkthroughReview(params: Readonly<{
             reviewerLabelByRunId[runId] = resolveExecutionRunBackendLabel(backendTarget)
                 ?? payload?.runRef.backendId ?? recorded?.backendId ?? runId;
             const runRef = payload?.runRef ?? { runId, callId: read?.run?.callId ?? recorded?.callId ?? runId, backendId: recorded?.backendId ?? '' };
-            const snapshot = comments[commentRunIds.indexOf(runId)];
+            const commentIdx = reviewEntriesIndex.commentIndexByRunId.get(runId);
+            const snapshot = commentIdx === undefined ? undefined : comments[commentIdx];
             const output = resolveReviewRunOutput({ payload, recorded, comments: snapshot });
             outputReadStateByRunId[runId] = output.readState;
             const findings = payload ? resolveEffectiveReviewFindings({ runRef, initialFindings: payload.findings, messages }).findings : output.findings;
@@ -240,5 +278,5 @@ export function useWalkthroughReview(params: Readonly<{
             comparisonFreshness: producer?.kind === 'review' ? producer.comparisonFreshness ?? null : null,
             retry,
         };
-    }, [comments, commentRunIds, comparison, messages, producer, runIds, runReads, walkthrough, retry]);
+    }, [comments, comparison, messages, producer, reviewEntriesIndex, runIds, runReads, walkthrough, retry]);
 }

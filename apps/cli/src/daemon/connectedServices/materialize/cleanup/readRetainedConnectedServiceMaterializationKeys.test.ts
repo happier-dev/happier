@@ -113,24 +113,28 @@ describe('readRetainedConnectedServiceMaterializationKeys', () => {
         } } : {}),
       })),
     });
-    const fetchSessionsPage = vi
-      .fn()
-      .mockResolvedValue({ sessions: [], nextCursor: null, hasNext: false })
-      .mockResolvedValueOnce({
-        sessions: [
-          row('inactive-1', 'identity-one'),
-          row('without-identity'),
-        ],
-        nextCursor: 'cursor-2',
-        hasNext: true,
-      })
-      .mockResolvedValueOnce({
+    const fetchSessionsPage = vi.fn(async (params: Readonly<{ token: string; cursor?: string; limit?: number; archivedOnly?: boolean }>) => {
+      if (params.archivedOnly) {
+        return { sessions: [], nextCursor: null, hasNext: false };
+      }
+      if (!params.cursor) {
+        return {
+          sessions: [
+            row('inactive-1', 'identity-one'),
+            row('without-identity'),
+          ],
+          nextCursor: 'cursor-2',
+          hasNext: true,
+        };
+      }
+      return {
         sessions: [
           row('inactive-2', 'identity-two'),
         ],
         nextCursor: null,
         hasNext: false,
-      });
+      };
+    });
     await expect(readRetainedConnectedServiceMaterializationKeys({
       credentials,
       fetchSessionsPage,
@@ -138,15 +142,16 @@ describe('readRetainedConnectedServiceMaterializationKeys', () => {
       pageLimit: 2,
     })).resolves.toEqual(['identity-one', 'identity-two']);
 
-    expect(fetchSessionsPage).toHaveBeenNthCalledWith(1, {
+    expect(fetchSessionsPage).toHaveBeenCalledTimes(3);
+    expect(fetchSessionsPage).toHaveBeenCalledWith({
       token: 'token',
       limit: 2,
     });
-    expect(fetchSessionsPage).toHaveBeenNthCalledWith(2, {
+    expect(fetchSessionsPage).toHaveBeenCalledWith({
       token: 'token',
       cursor: 'cursor-2',
       limit: 2,
     });
-    expect(fetchSessionsPage).toHaveBeenNthCalledWith(3, { token: 'token', limit: 2, archivedOnly: true });
+    expect(fetchSessionsPage).toHaveBeenCalledWith({ token: 'token', limit: 2, archivedOnly: true });
   });
 });

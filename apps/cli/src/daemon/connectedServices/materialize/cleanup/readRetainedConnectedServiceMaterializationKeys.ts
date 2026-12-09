@@ -62,7 +62,8 @@ export async function readRetainedConnectedServiceMaterializationKeys(params: Re
     ?? (async () => await readAccountEncryptionCurrentnessForRead({ credentials: params.credentials, token: params.credentials.token }))
   )();
 
-  for (const archivedOnly of [false, true]) {
+  const collectKeysForBucket = async (archivedOnly: boolean): Promise<string[]> => {
+    const bucketKeys: string[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     while (true) {
@@ -82,15 +83,29 @@ export async function readRetainedConnectedServiceMaterializationKeys(params: Re
         if (!metadata) throw retentionUnavailable();
         const identity = readConnectedServiceMaterializationIdentityV1FromMetadata(metadata);
         const key = typeof identity?.id === 'string' ? identity.id.trim() : '';
-        if (!key || seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        retainedKeys.push(key);
+        if (key) bucketKeys.push(key);
       }
       if (!page.hasNext) break;
       if (!page.nextCursor || seenCursors.has(page.nextCursor)) throw retentionUnavailable();
       seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
+    return bucketKeys;
+  };
+
+  const [activeKeys, archivedKeys] = await Promise.all([
+    collectKeysForBucket(false),
+    collectKeysForBucket(true),
+  ]);
+  for (const key of activeKeys) {
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    retainedKeys.push(key);
+  }
+  for (const key of archivedKeys) {
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    retainedKeys.push(key);
   }
 
   return retainedKeys;

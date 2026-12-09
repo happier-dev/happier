@@ -3,6 +3,8 @@ import { projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import type { Prisma } from '@prisma/client';
 import type { AutomationListItem } from './automationTypes';
 import { reconstructAutomationSessionLifecycleLegacySelection } from './automationSessionLifecycleConfigurationCodec';
@@ -43,6 +45,15 @@ export async function migrateLegacyAutomationSessionSelectionsTx(tx: Tx, params:
         throw new AutomationValidationError('Session selection repair requires the complete retained registration set');
     }
     const migrated = new Map<string, { definitionEnvelope: string; subjectKind: string | null; subjectKey: string | null; sourceSessionId: string | null }>();
+    const updates: Array<{
+        id: string;
+        expectedRevision: number;
+        definitionEnvelope: string;
+        subjectKind: string | null;
+        subjectKey: string | null;
+        sourceSessionId: string | null;
+        updatedAt: Date;
+    }> = [];
     for (const trigger of legacy) {
         const migration = submitted.get(trigger.id);
         if (!migration || migration.expectedRevision !== trigger.revision) {
@@ -67,14 +78,44 @@ export async function migrateLegacyAutomationSessionSelectionsTx(tx: Tx, params:
         }
         const projection = { definitionEnvelope: raw, subjectKind: structural.subjectKind ?? null,
             subjectKey: structural.subjectKey ?? null, sourceSessionId: structural.sourceSessionId ?? null };
-        const updated = await tx.automationTrigger.updateMany({
-            where: { id: trigger.id, automationId: params.automation.id, revision: migration.expectedRevision,
-                kind: 'sessionLifecycle', deletedAt: null, definitionEnvelope: null,
-                automation: { accountId: params.automation.accountId, templateVersion: params.automation.templateVersion } },
-            data: { ...projection, updatedAt: trigger.updatedAt },
-        });
-        if (updated.count !== 1) throw new AutomationValidationError('Session selection repair revision no longer matches');
+        updates.push({ id: trigger.id, expectedRevision: migration.expectedRevision, ...projection, updatedAt: trigger.updatedAt });
         migrated.set(trigger.id, projection);
+    }
+    const { sql, identifier } = storageSql();
+    const idCol = identifier('id');
+    const revisionCol = identifier('revision');
+    const defEnvCol = identifier('definitionEnvelope');
+    const subjectKindCol = identifier('subjectKind');
+    const subjectKeyCol = identifier('subjectKey');
+    const sourceSessionIdCol = identifier('sourceSessionId');
+    const updatedAtCol = identifier('updatedAt');
+    for (const chunk of portableQueryChunks({ values: updates, bindingsPerValue: 12, fixedBindings: 3 })) {
+        const defEnvCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.definitionEnvelope}`), ' ');
+        const subjectKindCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.subjectKind}`), ' ');
+        const subjectKeyCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.subjectKey}`), ' ');
+        const sourceSessionIdCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.sourceSessionId}`), ' ');
+        const updatedAtCases = sql.join(chunk.map(entry => sql.sql`WHEN ${entry.id} THEN ${entry.updatedAt}`), ' ');
+        const predicates = sql.join(chunk.map(entry => sql.sql`(${idCol} = ${entry.id} AND ${revisionCol} = ${entry.expectedRevision})`), ' OR ');
+        const updated = await tx.$executeRaw(sql.sql`
+            UPDATE ${identifier('AutomationTrigger')}
+            SET ${defEnvCol} = CASE ${idCol} ${defEnvCases} ELSE ${defEnvCol} END,
+                ${subjectKindCol} = CASE ${idCol} ${subjectKindCases} ELSE ${subjectKindCol} END,
+                ${subjectKeyCol} = CASE ${idCol} ${subjectKeyCases} ELSE ${subjectKeyCol} END,
+                ${sourceSessionIdCol} = CASE ${idCol} ${sourceSessionIdCases} ELSE ${sourceSessionIdCol} END,
+                ${updatedAtCol} = CASE ${idCol} ${updatedAtCases} ELSE ${updatedAtCol} END
+            WHERE ${identifier('automationId')} = ${params.automation.id}
+                AND ${identifier('kind')} = 'sessionLifecycle'
+                AND ${identifier('deletedAt')} IS NULL
+                AND ${defEnvCol} IS NULL
+                AND (${predicates})
+                AND EXISTS (
+                    SELECT 1 FROM ${identifier('Automation')}
+                    WHERE ${identifier('Automation')}.${idCol} = ${identifier('AutomationTrigger')}.${identifier('automationId')}
+                        AND ${identifier('Automation')}.${identifier('accountId')} = ${params.automation.accountId}
+                        AND ${identifier('Automation')}.${identifier('templateVersion')} = ${params.automation.templateVersion}
+                )
+        `);
+        if (updated !== chunk.length) throw new AutomationValidationError('Session selection repair revision no longer matches');
     }
     return { ...params.automation, triggers: params.automation.triggers.map(trigger => ({ ...trigger, ...migrated.get(trigger.id) })) };
 }

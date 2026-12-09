@@ -5,10 +5,12 @@ import { type ActionExecuteResult} from '@happier-dev/protocol/actions/actionExe
 import { type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
 import * as React from 'react';
 
+import { useShallow } from 'zustand/react/shallow';
 import { getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import type { BrowserAutomationControlService } from '@/sync/domains/browser/automation';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { useSession } from '@/sync/domains/state/storage';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { readBrowserAgentPoint, selectBrowserAgentPoint, selectBrowserCopresence } from '@/sync/domains/browser/automation/copresence';
@@ -50,6 +52,19 @@ function resolveAgentName(agentId: string | null | undefined): Readonly<{ name: 
     return core ? { name: formatAgentLikeIdForDisplay(core.id), agentless: false } : { name: t('browserPresence.agentFallbackName'), agentless: true };
 }
 
+type BrowserSessionAgentFacts = Readonly<{
+    agentId: string | null;
+    turnActive: boolean | undefined;
+}>;
+
+function selectBrowserSessionAgentFacts(session: Session | null): BrowserSessionAgentFacts {
+    if (!session) return { agentId: null, turnActive: undefined };
+    return {
+        agentId: readSessionPresentationAgentId(session),
+        turnActive: session.thinking === true,
+    };
+}
+
 /**
  * The session's agent as the browser surfaces name it: its catalog id (for the mark), its display
  * name, and whether its turn is running (`thinking`, the session's canonical activity). Read in the
@@ -62,15 +77,10 @@ export function useBrowserSessionAgentIdentity(agent: BrowserShellAgentPresence 
     agentless: boolean;
     turnActive: boolean | undefined;
 }> {
-    const session = useSession(agent?.sessionId ?? '', agent?.serverId ?? null);
-    const turnActive = session ? session.thinking === true : undefined;
-    const sessionMetadata = session?.metadata;
-    const sessionLayoutVersion = session?.metadataLayoutVersion;
-    const agentId = React.useMemo(
-        () => (session ? readSessionPresentationAgentId(session) : null),
-        // The agent identity changes only with the session's metadata.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [sessionMetadata, sessionLayoutVersion],
+    const { agentId, turnActive } = useSessionSelector(
+        agent?.sessionId ?? '',
+        agent?.serverId ?? undefined,
+        useShallow(selectBrowserSessionAgentFacts),
     );
     const resolvedAgentId = agentId ?? agent?.knownAgentId ?? null;
     return React.useMemo(

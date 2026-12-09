@@ -97,52 +97,73 @@ function fieldValueCompletion(
 }
 
 function acceptedSpellings(field: ActionCliField): readonly string[] {
+  const flag = field.flag;
   if (field.kind === 'boolean') {
-    return [field.flag, ...field.aliases, `--no-${field.flag.slice(2)}`];
+    return [flag, ...field.aliases, `--no-${flag.slice(2)}`];
   }
   return field.kind === 'json'
-    ? [`${field.flag}-json`, ...field.aliases]
-    : [field.flag, ...field.aliases, `${field.flag}-json`];
+    ? [`${flag}-json`, ...field.aliases]
+    : [flag, ...field.aliases, `${flag}-json`];
 }
 
-function usedFlags(
+function buildFieldSpellingIndex(fields: readonly ActionCliField[]): Readonly<{
+  spellingsByField: ReadonlyMap<ActionCliField, readonly string[]>;
+  fieldBySpelling: ReadonlyMap<string, ActionCliField>;
+}> {
+  const spellingsByField = new Map<ActionCliField, readonly string[]>();
+  const fieldBySpelling = new Map<string, ActionCliField>();
+  for (const field of fields) {
+    const spellings = acceptedSpellings(field);
+    spellingsByField.set(field, spellings);
+    for (const spelling of spellings) {
+      if (!fieldBySpelling.has(spelling)) fieldBySpelling.set(spelling, field);
+    }
+  }
+  return { spellingsByField, fieldBySpelling };
+}
+
+function collectUsedFlagsAndFieldStates(
   command: ActionCliParseTarget,
   committed: readonly string[],
   draftInput: Readonly<Record<string, unknown>>,
-): ReadonlySet<string> {
+): Readonly<{
+  used: ReadonlySet<string>;
+  spellingsByField: ReadonlyMap<ActionCliField, readonly string[]>;
+  fieldStates: ReadonlyMap<ActionCliField, ReturnType<typeof resolveActionCliFieldState>>;
+}> {
+  const { spellingsByField, fieldBySpelling } = buildFieldSpellingIndex(command.fields);
   const used = new Set<string>();
   const committedFlagNames = new Set<string>();
   for (const token of committed) {
     if (!token.startsWith('--')) continue;
-    const name = token.includes('=') ? token.slice(0, token.indexOf('=')) : token;
+    const equalsAt = token.indexOf('=');
+    const name = equalsAt >= 0 ? token.slice(0, equalsAt) : token;
     committedFlagNames.add(name);
-    const field = command.fields.find((candidate) => (
-      acceptedSpellings(candidate).includes(name)
-    ));
+    const field = fieldBySpelling.get(name);
     // A repeated list flag stays available only when the list came from its
     // repeatable scalar spelling. The field-JSON spelling is a complete source
     // and cannot be combined with another spelling at execution.
     if (field && (field.kind !== 'string_list' || name === `${field.flag}-json`)) {
-      for (const spelling of acceptedSpellings(field)) used.add(spelling);
+      for (const spelling of spellingsByField.get(field)!) used.add(spelling);
     }
   }
   // A field already supplied positionally or by whole-input JSON is a source
   // the parser will refuse to combine with its flag, so its flag is not offered.
   // Only a list collected through its own repeatable spelling stays open.
+  const fieldStates = new Map<ActionCliField, ReturnType<typeof resolveActionCliFieldState>>();
   for (const field of command.fields) {
-    if (!resolveActionCliFieldState(field, draftInput).present) continue;
-    if (
+    const state = resolveActionCliFieldState(field, draftInput);
+    fieldStates.set(field, state);
+    const hitMaxSelections = field.maxSelections !== null && state.selectionCount >= field.maxSelections;
+    const blockedByPresent = state.present && !(
       field.kind === 'string_list'
-      && [field.flag, ...field.aliases].some((spelling) => committedFlagNames.has(spelling))
-    ) continue;
-    for (const spelling of acceptedSpellings(field)) used.add(spelling);
+      && (committedFlagNames.has(field.flag) || field.aliases.some((spelling) => committedFlagNames.has(spelling)))
+    );
+    if (blockedByPresent || hitMaxSelections) {
+      for (const spelling of spellingsByField.get(field)!) used.add(spelling);
+    }
   }
-  for (const field of command.fields) {
-    if (field.maxSelections === null) continue;
-    if (resolveActionCliFieldState(field, draftInput).selectionCount < field.maxSelections) continue;
-    for (const spelling of acceptedSpellings(field)) used.add(spelling);
-  }
-  return used;
+  return { used, spellingsByField, fieldStates };
 }
 
 function readDraftInput(
@@ -192,11 +213,15 @@ export function resolveActionCliInputCompletionCandidates(params: Readonly<{
   }
 
   if (params.prefix === '' || params.prefix.startsWith('-')) {
-    const used = usedFlags(params.target, params.committed, draftInput);
+    const { used, spellingsByField, fieldStates } = collectUsedFlagsAndFieldStates(
+      params.target,
+      params.committed,
+      draftInput,
+    );
     for (const field of params.target.fields) {
-      const state = resolveActionCliFieldState(field, draftInput);
+      const state = fieldStates.get(field)!;
       if (!state.visible || state.disabled) continue;
-      for (const flag of acceptedSpellings(field)) {
+      for (const flag of spellingsByField.get(field)!) {
         if (!used.has(flag) && flag.startsWith(params.prefix)) candidates.add(flag);
       }
     }

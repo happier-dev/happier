@@ -13,7 +13,7 @@ import { SourceControlUnavailableState } from '@/components/workspaces/scm/state
 import { SourceControlStaleSnapshotNotice } from '@/components/workspaces/scm/states/SourceControlStaleSnapshotNotice';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { useScmReviewLimits } from '@/scm/review/useScmReviewLimits';
-import { useSession, useSetting, useWorkspaceRefs, useWorkspaceReviewCommentsDrafts, useWorkspaceScmCommitSelectionPatches, useWorkspaceScmCommitSelectionPaths } from '@/sync/domains/state/storage';
+import { useSessionSelector, useSetting, useWorkspaceRefs, useWorkspaceReviewCommentsDrafts, useWorkspaceScmCommitSelectionPatches, useWorkspaceScmCommitSelectionPaths } from '@/sync/domains/state/storage';
 import { ChangedFilesReview } from '@/components/workspaces/scm/review/ChangedFilesReview';
 import { fetchWorkspaceUnifiedDiffForPath } from '@/scm/diff/fetchWorkspaceUnifiedDiffForPath';
 import type { ScmReviewUnifiedDiffFetcher } from '@/components/workspaces/scm/review/scmReviewDiffFetcher';
@@ -73,6 +73,7 @@ const NO_WORKSPACE_SESSION_ATTRIBUTION: SessionAttributedFile[] = [];
 const PENDING_REVIEW_VIEWS: readonly SessionScmReviewView[] = ['files', 'walkthrough', 'commits'];
 const CAPTURED_REVIEW_VIEWS: readonly SessionScmReviewView[] = ['files', 'walkthrough'];
 const MANAGED_REVIEW_VIEWS: readonly SessionScmReviewView[] = ['files'];
+const hasSessionRecord = (session: unknown): boolean => Boolean(session);
 
 export type WorkspaceScmReviewDetailsViewProps = WorkspaceScopeBase & Readonly<{
     scopeId: string;
@@ -119,11 +120,15 @@ export const WorkspaceScmReviewDetailsView = React.memo((props: WorkspaceScmRevi
         setPersistedReviewTabState({ workspaceReviewHost: hostKey, workspaceReviewRouteKey: routeKey, workspaceReviewTarget: next });
         props.onSelectTarget?.(next);
     }, [hostKey, routeKey, props.onSelectTarget, setPersistedReviewTabState]);
-    const session = useSession(target.evidenceSessionId ?? '', props.serverId);
+    const hasEvidenceSession = useSessionSelector(
+        props.evidenceSessions ? '' : (target.evidenceSessionId ?? ''),
+        props.serverId ?? undefined,
+        hasSessionRecord,
+    );
     const sessionMachine = useSessionMachineTarget(target.evidenceSessionId ?? null, props.serverId);
     const privateEvidence = target.comparison.kind === 'session' || target.comparison.kind === 'turnCheckpoint';
     const admittedChoice = props.evidenceSessions?.some(choice => choice.sessionId === target.evidenceSessionId);
-    const evidenceSessionId = (props.evidenceSessions ? admittedChoice : Boolean(session)) && sessionMachine?.machineId === props.machineId
+    const evidenceSessionId = (props.evidenceSessions ? admittedChoice : hasEvidenceSession) && sessionMachine?.machineId === props.machineId
         && normalizeWorkspaceRootPath(sessionMachine.basePath) === normalizeWorkspaceRootPath(props.rootPath) ? target.evidenceSessionId : undefined;
     if (props.workspace) return <MachineBoundWorkspaceReview {...props}
         comparison={{ kind: 'workingTree' }} view="files" evidenceSessionId={undefined} evidenceSessions={undefined} />;

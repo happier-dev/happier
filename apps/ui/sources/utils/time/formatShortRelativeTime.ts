@@ -1,5 +1,60 @@
 import { t } from '@/text';
 
+const MAX_CACHED_FORMATTERS = 32;
+let cachedRelativeTimeFormatCtor: typeof Intl.RelativeTimeFormat | undefined;
+const relativeTimeFormatCache = new Map<string, Intl.RelativeTimeFormat>();
+let cachedMediumDateFormatCtor: typeof Intl.DateTimeFormat | undefined;
+const mediumDateFormatCache = new Map<string, Intl.DateTimeFormat>();
+
+function localeCacheKey(locales?: Intl.LocalesArgument): string {
+    if (locales === undefined) return '__default__';
+    if (typeof locales === 'string') return locales;
+    if (Array.isArray(locales)) return locales.map(String).join(',');
+    return String(locales);
+}
+
+function getCachedRelativeTimeFormat(
+    locales: Intl.LocalesArgument | undefined,
+    numeric: 'auto' | 'always',
+): Intl.RelativeTimeFormat {
+    const Ctor = Intl.RelativeTimeFormat;
+    if (typeof Ctor !== 'function') {
+        throw new TypeError('Intl.RelativeTimeFormat is unavailable');
+    }
+    if (cachedRelativeTimeFormatCtor !== Ctor) {
+        relativeTimeFormatCache.clear();
+        cachedRelativeTimeFormatCtor = Ctor;
+    }
+    const key = `${localeCacheKey(locales)}|${numeric}`;
+    const cached = relativeTimeFormatCache.get(key);
+    if (cached) return cached;
+    const formatter = new Ctor(locales, { numeric });
+    if (relativeTimeFormatCache.size >= MAX_CACHED_FORMATTERS) {
+        const oldestKey = relativeTimeFormatCache.keys().next().value;
+        if (oldestKey !== undefined) relativeTimeFormatCache.delete(oldestKey);
+    }
+    relativeTimeFormatCache.set(key, formatter);
+    return formatter;
+}
+
+function getCachedMediumDateFormat(locales: Intl.LocalesArgument | undefined): Intl.DateTimeFormat {
+    const Ctor = Intl.DateTimeFormat;
+    if (cachedMediumDateFormatCtor !== Ctor) {
+        mediumDateFormatCache.clear();
+        cachedMediumDateFormatCtor = Ctor;
+    }
+    const key = localeCacheKey(locales);
+    const cached = mediumDateFormatCache.get(key);
+    if (cached) return cached;
+    const formatter = new Ctor(locales, { dateStyle: 'medium' });
+    if (mediumDateFormatCache.size >= MAX_CACHED_FORMATTERS) {
+        const oldestKey = mediumDateFormatCache.keys().next().value;
+        if (oldestKey !== undefined) mediumDateFormatCache.delete(oldestKey);
+    }
+    mediumDateFormatCache.set(key, formatter);
+    return formatter;
+}
+
 /** Locale-aware relative label with an absolute-date fallback for Hermes builds without RelativeTimeFormat. */
 export function formatRelativeTimeOrAbsolute(
     atMs: number,
@@ -8,9 +63,10 @@ export function formatRelativeTimeOrAbsolute(
     locales?: Intl.LocalesArgument,
 ): string {
     try {
-        return new Intl.RelativeTimeFormat(locales, { numeric: value === 1 || value === -1 ? 'auto' : 'always' }).format(value, unit);
+        const numeric = value === 1 || value === -1 ? 'auto' : 'always';
+        return getCachedRelativeTimeFormat(locales, numeric).format(value, unit);
     } catch {
-        return new Intl.DateTimeFormat(locales, { dateStyle: 'medium' }).format(new Date(atMs));
+        return getCachedMediumDateFormat(locales).format(new Date(atMs));
     }
 }
 
