@@ -17,6 +17,7 @@ export type { SessionFileStoreProductDescriptor } from '../fileStores/index.js';
 export type { SessionFileStoreResolution } from '../fileStores/index.js';
 export type { SessionFileStoreResolutionInput } from '../fileStores/index.js';
 export type { SessionFileStoreRootDescriptorV1 } from '../fileStores/sessionRootDescriptor.js';
+export { crc32c } from '../fileStores/crc32c.js';
 export { decodeIndexCursor } from '../fileStores/indexCursor.js';
 export { decodeJsonlByteCursor } from '../fileStores/boundedJsonlScanner.js';
 export { encodeIndexCursor } from '../fileStores/indexCursor.js';

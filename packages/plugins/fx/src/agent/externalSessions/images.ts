@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 
-import { FX_IO_CONCURRENCY, fxFile, isFxRecord } from './source.js';
+import { FX_IO_CONCURRENCY, fxFile, isFxRecord, readFxSessionBlob } from './source.js';
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -62,11 +62,21 @@ function image(mimeType: unknown, bytes: Buffer): Image {
 }
 
 /** Hydrate only the session-owned snapshot, never the original attachment path. */
-export async function readFxUserImages(dir: string, values: unknown, signal: AbortSignal): Promise<Images> {
+export async function readFxUserImages(dir: string, values: unknown, signal: AbortSignal, journal = false): Promise<Images> {
   if (!Array.isArray(values)) return { media: [], partial: true };
   const outcomes = await mapWithConcurrency(values, FX_IO_CONCURRENCY, async value => {
     signal.throwIfAborted();
     try {
+      if (journal && isFxRecord(value)) {
+        if (typeof value.blob === 'string') {
+          return { ok: true as const, image: image(value.media_type, await readFxSessionBlob(dir, value.blob, signal)) };
+        }
+        if (typeof value.inline_data === 'string') {
+          const bytes = Buffer.from(value.inline_data, 'base64');
+          if (bytes.toString('base64') !== value.inline_data) throw new Error('Invalid image encoding');
+          return { ok: true as const, image: image(value.media_type, bytes) };
+        }
+      }
       const source = await userImageSource(dir, value);
       const bytes = await readFile(source.path);
       signal.throwIfAborted();
@@ -86,14 +96,20 @@ export async function readFxUserImages(dir: string, values: unknown, signal: Abo
   return { media, partial };
 }
 
+export function fxJournalToolImageBlob(handle: unknown): string | undefined {
+  return typeof handle === 'string' ? /^image-result-([a-f0-9]{64})$/u.exec(handle)?.[1] : undefined;
+}
+
 /** v0.0.14 result_store.zig:257–288 authenticates the raw JSON pack by handle. */
-export async function readFxToolImages(dir: string, handle: unknown, signal: AbortSignal): Promise<Images> {
+export async function readFxToolImages(dir: string, handle: unknown, signal: AbortSignal, journal = false): Promise<Images> {
   signal.throwIfAborted();
   if (handle === undefined || handle === null) return { media: [], partial: false };
   try {
-    const bytes = await readFile(await toolImagePath(dir, handle));
+    const digest = journal ? fxJournalToolImageBlob(handle) : undefined;
+    if (journal && !digest) throw new Error('Unsupported native image pack');
+    const bytes = digest ? await readFxSessionBlob(dir, digest, signal) : await readFile(await toolImagePath(dir, handle));
     signal.throwIfAborted();
-    if (typeof handle !== 'string' || !handle.endsWith(`-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.txt`)) {
+    if (!digest && (typeof handle !== 'string' || !handle.endsWith(`-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.txt`))) {
       throw new Error('Changed native image pack');
     }
     const values: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(bytes));

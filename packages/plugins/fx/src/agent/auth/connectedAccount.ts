@@ -5,7 +5,8 @@ import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV, type RequestAuthHea
 import { createConnectedAccountRequestAuthClient } from '@happier-dev/plugin-sdk/connected-accounts/request-auth';
 import { writeAtomicJsonFile } from '@happier-dev/plugin-sdk/fs';
 import type { AgentLaunchEnvironment, AgentConnectedAccountNativeAuthCodecV1, AgentConnectedAccountStateSharingDescriptorV1, AgentConnectedAccountResumeReachabilityInputV1, AgentConnectedAccountRuntimeAuthAdapterV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isFxSessionId } from '../externalSessions/source.js';
+import { FX_CURRENT_SESSION_NAMESPACE, FX_CURRENT_TRANSCRIPT, FX_LEGACY_METADATA, FX_LEGACY_TRANSCRIPT,
+  FX_SESSION_ROOT, isFxSessionId } from '../externalSessions/layout.js';
 
 import {
   KIMI_CONNECTED_ACCOUNT_SERVICE,
@@ -161,13 +162,13 @@ export async function verifyFxResumeReachable(input: AgentConnectedAccountResume
   if (!id || !isFxSessionId(id)) return { ok: false as const, reason: 'fx_session_not_found' };
   // FX481104fdbc24 uses sessions v2 for ACP. The log and its whole
   // session directory (including blobs) are the retained native state.
-  const currentRoot = `.fx/sessions/v2/${id}`;
+  const currentRoot = `${FX_SESSION_ROOT}/${FX_CURRENT_SESSION_NAMESPACE}/${id}`;
   const current = await input.sessionFiles.verifyDeclaredPaths({ paths: [
-    { path: `${currentRoot}/log.jsonl`, kind: 'file' }, { path: currentRoot, kind: 'directory' },
+    { path: `${currentRoot}/${FX_CURRENT_TRANSCRIPT}`, kind: 'file' }, { path: currentRoot, kind: 'directory' },
   ] });
   if (current.found) return { ok: true as const };
   // Released v0.0.14 sessions remain resumable through the same owner.
-  const root = `.fx/sessions/${id}`;
-  const result = await input.sessionFiles.verifyDeclaredPaths({ paths: [{ path: `${root}/events.jsonl`, kind: 'file' }, { path: `${root}/session.json`, kind: 'json_object' }, { path: root, kind: 'directory' }] });
+  const root = `${FX_SESSION_ROOT}/${id}`;
+  const result = await input.sessionFiles.verifyDeclaredPaths({ paths: [{ path: `${root}/${FX_LEGACY_TRANSCRIPT}`, kind: 'file' }, { path: `${root}/${FX_LEGACY_METADATA}`, kind: 'json_object' }, { path: root, kind: 'directory' }] });
   return result.found ? { ok: true as const } : { ok: false as const, reason: 'fx_session_not_found', proof: 'conversation_gone' as const };
 }

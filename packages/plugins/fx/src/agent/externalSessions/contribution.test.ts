@@ -56,6 +56,66 @@ async function fixture() {
 }
 
 describe('FX v0.0.14 native External Sessions reader', () => {
+  it('browses FX 0.0.19 history and publishes its appended turn only after the native commit', async () => {
+    const { contribution, invocation, source, sessionDir } = await fixture();
+    const remoteSessionId = 'w59GjpYn-yqg';
+    const currentPath = join(sessionDir, '..', 'v2', remoteSessionId, 'log.jsonl');
+    await mkdir(join(currentPath, '..'), { recursive: true });
+    await mkdir(join(sessionDir, '..', 'v2', '.tmp'));
+    const initial = await readFile(new URL('./__fixtures__/fx-0.0.19-initial.jsonl', import.meta.url), 'utf8');
+    const appended = await readFile(new URL('./__fixtures__/fx-0.0.19-append.jsonl', import.meta.url), 'utf8');
+    await writeFile(currentPath, initial);
+    const request = { ...invocation, source, remoteSessionId, maxItems: 40 };
+    expect(await contribution.listCandidates(request)).toMatchObject({ ok: true, value: {
+      candidates: expect.arrayContaining([expect.objectContaining({ remoteSessionId, cwd: '/native-fixture/work' })]),
+      searchIncomplete: false,
+    } });
+    expect(await contribution.resolveLinkIdentity?.(request)).toMatchObject({ ok: true, value: { remoteSessionId } });
+    const current = await contribution.pageTranscript({ ...request, direction: 'older' });
+    if (!current.ok || !current.value.tailCursor) throw new Error('Expected the current FX transcript');
+    expect(current.value.items.map(item => item.messageRole)).toEqual(['user', 'agent']);
+    expect(JSON.stringify(current.value.items)).toContain('EXTERNAL_READER_REPLY_FIRST');
+    const commit = appended.indexOf('\n', appended.indexOf('"kind":"turn_committed"')) + 1;
+    const uncommitted = appended.lastIndexOf('\n', appended.indexOf('"kind":"turn_committed"')) + 1;
+    expect(uncommitted).toBeGreaterThan(0);
+    await appendFile(currentPath, appended.slice(0, uncommitted));
+    const followRequest = { ...request, cursor: current.value.tailCursor };
+    expect(await contribution.readAfterTranscript(followRequest)).toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+    await appendFile(currentPath, appended.slice(uncommitted, commit).replace('"turn":2', '"turn":9'));
+    expect(await contribution.readAfterTranscript(followRequest)).toMatchObject({ ok: true, value: { outcome: 'read_failed' } });
+    const damagedPage = await contribution.pageTranscript({ ...request, direction: 'older' });
+    expect(damagedPage).toMatchObject({ ok: true, value: { items: [
+      { messageRole: 'user' }, { messageRole: 'agent' }, { messageRole: 'agent' },
+    ] } });
+    expect(JSON.stringify(damagedPage)).toContain('unsupported content block');
+    await writeFile(currentPath, initial + appended);
+    const follow = await contribution.readAfterTranscript(followRequest);
+    expect(follow).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [{ messageRole: 'user' }, { messageRole: 'agent' }] } });
+    expect(JSON.stringify(follow)).toContain('EXTERNAL_READER_REPLY_SECOND');
+    expect(await contribution.resolveSource?.(request)).toMatchObject({ ok: true, value: { accountingSource: {
+      watchFileChanges: { files: expect.arrayContaining([currentPath]) },
+    } } });
+  });
+
+  it('hydrates the read_file result from the FX 0.0.19 session blob and keeps it searchable', async () => {
+    const { contribution, invocation, source, sessionDir } = await fixture();
+    const remoteSessionId = 'plV7L06BJVqd';
+    const currentDir = join(sessionDir, '..', 'v2', remoteSessionId);
+    const events = await readFile(new URL('./__fixtures__/fx-0.0.19-tool.jsonl', import.meta.url));
+    const body = await readFile(new URL('./__fixtures__/fx-0.0.19-tool-result.txt', import.meta.url));
+    await mkdir(join(currentDir, 'blobs'), { recursive: true });
+    await writeFile(join(currentDir, 'log.jsonl'), events);
+    await writeFile(join(currentDir, 'blobs', createHash('sha256').update(body).digest('hex')), body);
+    const request = { ...invocation, source, remoteSessionId, maxItems: 40 };
+    const page = await contribution.pageTranscript({ ...request, direction: 'older' });
+    if (!page.ok) throw new Error(page.code);
+    expect(page.value.items.map(item => item.messageRole)).toEqual(['user', 'agent', 'user', 'event', 'event', 'agent']);
+    expect(JSON.stringify(page.value.items[4])).toContain('EXTERNAL_READER_TOOL_OUTPUT');
+    expect(await contribution.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'EXTERNAL_READER_TOOL_OUTPUT' }))
+      .toMatchObject({ ok: true, value: { contentCoverage: 'complete',
+        candidates: [expect.objectContaining({ remoteSessionId, messageCount: 6 })] } });
+  });
+
   it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
     const { contribution, invocation, source, eventsPath, events } = await fixture();
     const request = { ...invocation, source, remoteSessionId: 'native-session', maxItems: 100 };

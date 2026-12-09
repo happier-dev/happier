@@ -363,6 +363,11 @@ missing native state directories privately and sets real-directory destination
 roots to `0700` on POSIX when importing them, including on rematerialization;
 it does not recursively change existing native homes.
 
+The FX External Sessions contribution reads the stable 0.0.19 journal from that
+same native layout. It projects committed turns and resolves referenced blobs
+within the session directory. The 0.0.14 conversation reader remains available
+for history written in the earlier layout.
+
 In 0.3 development, FX Provider bindings also use a private
 `HOME/.fx/settings.json` to select an `openai-chat-completions` endpoint and model.
 Bearer credentials use a child-only environment key; credential-free endpoints

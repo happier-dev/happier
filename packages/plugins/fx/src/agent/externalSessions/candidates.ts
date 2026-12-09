@@ -1,8 +1,8 @@
-import { realpath } from 'node:fs/promises';
 import { createExternalSessionContentSearchControl, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 
-import { FX_IO_CONCURRENCY, FxSourceError, isFxRecord, listFxSessionIds, readFxMetadata, type FxSessionMetadata } from './source.js';
+import { FX_IO_CONCURRENCY, FxSourceError, isFxRecord, listFxSessionIds, readFxJournalIndex, readFxMetadata,
+  resolveFxSessionStore, type FxSessionMetadata } from './source.js';
 import { fxPrefix, readFxTranscript } from './transcript.js';
 
 type NativeProgress = Readonly<{ id: string; throughSeq: number; count: number; identity: string; prefix: string; reported: boolean }>;
@@ -33,11 +33,13 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
   const cursorFor = (after: string, active?: NativeProgress) => Buffer.from(JSON.stringify({ v: 1,
     root, query, target, includeThreads, after, ...(active ? { active } : {}) })).toString('base64url');
   const inventory = await listFxSessionIds(root, request.signal);
-  const canonicalRoot = await realpath(root);
+  const { canonicalRoot } = inventory;
+  const journalIndex = inventory.journalRoot ? await readFxJournalIndex(inventory.journalRoot, request.signal) : undefined;
+  const readMetadata = async (id: string) => readFxMetadata(await resolveFxSessionStore(root, id, canonicalRoot), id, request.signal, journalIndex?.get(id));
   const ids = inventory.ids.filter(id => id > after);
   if (active && !ids.includes(active.id)) throw new FxSourceError('source_invalid');
   const candidates: AgentExternalSessionCandidate[] = [];
-  let partial = inventory.unsupported;
+  let partial = false;
   let nextCursor: string | null = null;
   const deadline = request.scanDeadlineAtMs ?? request.deadlineAtMs;
   const envelopeBytes = Buffer.byteLength(JSON.stringify({ ok: true, value: { candidates: [], nextCursor: null } }));
@@ -49,7 +51,7 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
       request.signal.throwIfAborted();
       const batch = ids.slice(batchStart, batchStart + FX_IO_CONCURRENCY);
       const metas = await Promise.all(batch.map(async id => {
-        try { return { ok: true as const, id, metadata: await readFxMetadata(root, id, canonicalRoot) }; }
+        try { return { ok: true as const, id, metadata: await readMetadata(id) }; }
         catch (error) {
           request.signal.throwIfAborted();
           if (error instanceof FxSourceError && error.code === 'unsupported') return { ok: false as const, id };
@@ -106,7 +108,7 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
 
   const scanOneContentSession = async (id: string, prior: NativeProgress | null): Promise<ContentScanOutcome> => {
     try {
-      const metadata = await readFxMetadata(root, id, canonicalRoot);
+      const metadata = await readMetadata(id);
       if (metadata.child && !request.includeThreads) return { kind: 'skipped', id };
       const candidate: AgentExternalSessionCandidate = { remoteSessionId: id,
         ...(metadata.title ? { title: metadata.title } : {}), cwd: metadata.cwd,

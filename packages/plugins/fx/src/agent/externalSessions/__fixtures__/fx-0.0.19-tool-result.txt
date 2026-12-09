@@ -1,0 +1,4 @@
+<path>fixture.txt</path>
+<content>
+1	EXTERNAL_READER_TOOL_OUTPUT
+</content>

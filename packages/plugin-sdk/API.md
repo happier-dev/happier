@@ -4112,6 +4112,7 @@
 | `./sessions/file-stores` | `SessionFileStoreResolutionInput` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreRootDescriptorV1` | type | daemon |
 | `./sessions/file-stores` | `computeFileAppendWitness` | value | daemon |
+| `./sessions/file-stores` | `crc32c` | value | any |
 | `./sessions/file-stores` | `createExternalSessionContentSearchControl` | value | daemon |
 | `./sessions/file-stores` | `createExternalSessionUnsupportedTranscriptItem` | value | any |
 | `./sessions/file-stores` | `decodeIndexCursor` | value | daemon |

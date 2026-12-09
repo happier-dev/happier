@@ -1,0 +1,10 @@
+{"v":1,"seq":18,"ts":1796812633211,"kind":"set","key":"prefs","value":{"provider":{"name":"local","binding":"9557c826465cfb3fed8738824190b9bceccb1a65648b2a8f1877dbc90db49602"},"model":"fixture-model","effort":"auto","fast_mode":false},"crc":"3955787c"}
+{"v":1,"seq":19,"ts":1796812633211,"kind":"turn_started","turn":2,"crc":"df5772e7"}
+{"v":1,"seq":20,"ts":1796812633211,"kind":"item","turn":2,"type":"user","data":{"text":"EXTERNAL_READER_QUERY_SECOND","images":[],"work_id":null},"crc":"54c71fbb"}
+{"v":1,"seq":21,"ts":1796812633213,"kind":"item","turn":2,"type":"recovery","data":{"record":"0101000001000000000000000000000000000000af90035d000000005a0edeb4"},"crc":"2abe8a54"}
+{"v":1,"seq":22,"ts":1796812633215,"kind":"item","turn":2,"type":"model_call","data":{"at_ms":1796812633215,"elapsed_ms":2,"purpose":"turn","outcome":"completed","provider":"local","model":"fixture-model","served_by":null,"served_model":null,"generation_id":"chat-fixture","finish":"stop","failure":null,"retry_after_s":null,"next_try":null,"retry_cause":null,"recovered_on_try":null,"resent_as_try":null,"resent_cause":null,"showed_text":true,"input_tokens":null,"output_tokens":null,"after_tool_step_count":0,"after_steering_count":0,"request_estimate":{"serialized_bytes":21294,"text_tokens":5597,"estimated_input_tokens":5597,"image_identity":null,"compaction_count":0}},"crc":"926459c2"}
+{"v":1,"seq":23,"ts":1796812633215,"kind":"item","turn":2,"type":"recovery","data":{"record":null},"crc":"7c3a8bca"}
+{"v":1,"seq":24,"ts":1796812633215,"kind":"item","turn":2,"type":"assistant","data":{"text":"EXTERNAL_READER_REPLY_SECOND","provider_replay":null,"standalone_response":false},"crc":"a5554930"}
+{"v":1,"seq":25,"ts":1796812633215,"kind":"item","turn":2,"type":"turn_end","data":{"files":[],"turn_summary":{"started_at_ms":1796812633211,"completed_at_ms":1796812633215,"thinking_duration_ms":1,"turn_duration_ms":4,"token_progress":{"input_tokens":7,"output_tokens":7,"input_exact":false,"output_exact":false}}},"crc":"c9eb7c00"}
+{"v":1,"seq":26,"ts":1796812633215,"kind":"turn_committed","turn":2,"crc":"8accf41c"}
+{"v":1,"seq":27,"ts":1796812633216,"kind":"closed","crc":"06736497"}

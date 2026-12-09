@@ -83,6 +83,13 @@ The terminal action launches ordinary `fx` through Happier's existing terminal
 host. It is an auxiliary interactive surface; it does not create a second
 Happier session runtime or promise that terminal and ACP session IDs match.
 
+## External sessions
+
+In 0.3 development, use [Browse external sessions](/sessions/direct-sessions)
+to open completed text and tool history written by FX 0.0.19 on the Agent
+machine. When FX appends another turn, the history updates after FX commits
+that turn. Happier also reads the earlier FX 0.0.14 conversation format.
+
 ## Troubleshooting
 
 - Run `fx --version` on the Agent machine if FX is not detected.

@@ -850,8 +850,8 @@ export async function readJsonlFileForwardLines(params: Readonly<{
   maxOversizeLineBytes?: number;
   fileSystem?: JsonlScannerFileSystemV1;
   signal?: AbortSignal;
-  /** Consume each parsed line immediately without retaining source bodies. */
-  onLine?: (line: JsonlForwardLineV1) => void;
+  /** Consume each parsed line before advancing, without retaining source bodies. */
+  onLine?: (line: JsonlForwardLineV1) => void | Promise<void>;
   onDiagnostic?: (diagnostic: JsonlSourceDiagnosticV1) => void;
 }>): Promise<Readonly<{
   items: readonly JsonlForwardLineV1[];
@@ -892,7 +892,7 @@ async function scanJsonlForwardLines(
   let itemCount = 0;
   const acceptLine = (line: JsonlForwardLineV1) => {
     itemCount += 1;
-    if (params.onLine) params.onLine(line);
+    if (params.onLine) return params.onLine(line);
     else items.push(line);
   };
   const malformedPositions: number[] = [];
@@ -948,12 +948,13 @@ async function scanJsonlForwardLines(
       }
       const rawLine = decoded.value.trim();
       if (rawLine.length > 0) {
-        acceptLine({
+        const consumption = acceptLine({
           rawLine,
           value: parseJsonLine(rawLine),
           startOffsetBytes: lineOffset,
           endOffsetBytes: chunkStartOffset + index,
         });
+        if (consumption) await consumption;
       }
       lineStartIndex = index + 1;
     }
@@ -980,12 +981,13 @@ async function scanJsonlForwardLines(
     } else {
       const rawLine = decoded.value.trim();
       if (rawLine.length > 0) {
-        acceptLine({
+        const consumption = acceptLine({
           rawLine,
           value: parseJsonLine(rawLine),
           startOffsetBytes: carryStartOffset,
           endOffsetBytes: carryStartOffset + carry.length,
         });
+        if (consumption) await consumption;
         carryChunks = [];
         carryLength = 0;
         carryStartOffset = fileSize;

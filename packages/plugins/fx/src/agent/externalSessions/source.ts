@@ -1,9 +1,16 @@
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
+import { readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
+
+import { isFxRecord, readFxCheckedJournalRecord, readFxJournalFrame, readFxJournalHeader } from './journal.js';
+import { FX_CURRENT_SESSION_NAMESPACE, FX_CURRENT_TRANSCRIPT, FX_JOURNAL_BLOBS, FX_JOURNAL_INDEX, FX_LEGACY_METADATA,
+  FX_LEGACY_TRANSCRIPT, FX_SESSION_ROOT, isFxJournalSessionId, isFxSessionId } from './layout.js';
+
+export { isFxRecord };
 
 export const FX_IO_CONCURRENCY = 16;
 
@@ -11,31 +18,37 @@ export class FxSourceError extends Error {
   constructor(readonly code: AgentExternalSessionsFailureCode) { super(`FX native history: ${code}`); }
 }
 
-export function isFxRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 export function fxSessionsRoot(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): string {
   if (source.kind !== 'fxHome' || Object.keys(source).some(key => key !== 'kind')) throw new FxSourceError('source_invalid');
-  return join(resolveHomeDirFromEnvironment(env), '.fx', 'sessions');
+  return join(resolveHomeDirFromEnvironment(env), FX_SESSION_ROOT);
 }
 
-export function isFxSessionId(id: string): boolean {
-  // Vendor session_layout.zig:20–34. v2 is a separate opt-in store, not a v1 id.
-  return /^[A-Za-z0-9._-]+$/.test(id) && id !== '.' && id !== '..' && id.toLowerCase() !== 'v2' && id.length <= 255;
-}
-
-export async function fxSessionDir(root: string, id: string, preResolvedRoot?: string): Promise<string> {
-  if (!isFxSessionId(id)) throw new FxSourceError('invalid_request');
-  const canonicalRoot = preResolvedRoot ?? await realpath(root);
-  const target = join(canonicalRoot, id);
+async function fxDirectory(root: string, name: string): Promise<string> {
+  const target = join(root, name);
   const info = await lstat(target);
   const physical = await realpath(target);
-  if (!info.isDirectory() || info.isSymbolicLink() || !isCanonicalAbsolutePathInsideRoot(canonicalRoot, physical)) {
+  if (!info.isDirectory() || info.isSymbolicLink() || !isCanonicalAbsolutePathInsideRoot(root, physical)) {
     throw new FxSourceError('source_invalid');
   }
   return physical;
 }
+
+export async function resolveFxSessionStore(root: string, id: string, preResolvedRoot?: string) {
+  if (!isFxSessionId(id)) throw new FxSourceError('invalid_request');
+  const canonicalRoot = preResolvedRoot ?? await realpath(root);
+  if (isFxJournalSessionId(id)) {
+    try {
+      const journalRoot = await fxDirectory(canonicalRoot, FX_CURRENT_SESSION_NAMESPACE);
+      return { dir: await fxDirectory(journalRoot, id), transcript: FX_CURRENT_TRANSCRIPT, kind: 'journal' as const };
+    } catch (error) {
+      if (!isFxRecord(error) || error.code !== 'ENOENT') throw error;
+    }
+  }
+  return { dir: await fxDirectory(canonicalRoot, id), transcript: FX_LEGACY_TRANSCRIPT, kind: 'legacy' as const };
+}
+
+export type FxSessionStore = Awaited<ReturnType<typeof resolveFxSessionStore>>;
+type FxSidecarDirectory = 'tool-results' | 'images' | typeof FX_JOURNAL_BLOBS;
 
 export async function fxFile(dir: string, ...parts: string[]): Promise<string> {
   const target = join(dir, ...parts);
@@ -47,7 +60,19 @@ export async function fxFile(dir: string, ...parts: string[]): Promise<string> {
   return physical;
 }
 
-export async function fxSidecarFiles(dir: string, kind: 'tool-results' | 'images'): Promise<Readonly<{ directory: string; files: readonly string[] }>> {
+export async function readFxSessionBlob(dir: string, digest: string, signal: AbortSignal): Promise<Buffer> {
+  if (!/^[a-f0-9]{64}$/u.test(digest)) throw new FxSourceError('unsupported');
+  const blobRoot = await fxDirectory(dir, FX_JOURNAL_BLOBS);
+  const bytes = await readFile(await fxFile(blobRoot, digest), { signal });
+  if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new FxSourceError('unsupported');
+  return bytes;
+}
+
+export function fxSidecarDirectories(store: FxSessionStore): readonly FxSidecarDirectory[] {
+  return store.kind === 'journal' ? [FX_JOURNAL_BLOBS] : ['tool-results', 'images'];
+}
+
+export async function fxSidecarFiles(dir: string, kind: FxSidecarDirectory): Promise<Readonly<{ directory: string; files: readonly string[] }>> {
   const directory = join(dir, kind);
   let info;
   try { info = await lstat(directory); }
@@ -74,11 +99,11 @@ export type FxSessionMetadata = Readonly<{
 const METADATA_FIELDS = new Set(['schema_version', 'id', 'origin_workspace_root', 'workspace_root', 'created_at_ms',
   'updated_at_ms', 'conversation_language', 'provider', 'model', 'effort', 'fast_mode', 'ultrafast_mode', 'title', 'subagent_child']);
 
-export async function fxSidecarWitness(dir: string, signal: AbortSignal, excludeNames?: ReadonlySet<string>): Promise<string> {
+export async function fxSidecarWitness(store: FxSessionStore, signal: AbortSignal, excludeNames?: ReadonlySet<string>): Promise<string> {
   signal.throwIfAborted();
   const entries: { key: string; path: string }[] = [];
-  for (const kind of ['tool-results', 'images'] as const) {
-    const directory = join(dir, kind);
+  for (const kind of fxSidecarDirectories(store)) {
+    const directory = join(store.dir, kind);
     const dirents = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
       if (isFxRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
       throw error;
@@ -107,8 +132,19 @@ export async function fxSidecarWitness(dir: string, signal: AbortSignal, exclude
   return digest.digest('base64url');
 }
 
-export async function readFxMetadata(root: string, id: string, preResolvedRoot?: string): Promise<FxSessionMetadata> {
-  const metadata = await readFxJson(await fxSessionDir(root, id, preResolvedRoot), 'session.json');
+export async function readFxMetadata(store: FxSessionStore, id: string, signal: AbortSignal, indexed?: FxSessionMetadata): Promise<FxSessionMetadata> {
+  if (store.kind === 'journal') {
+    const path = await fxFile(store.dir, store.transcript);
+    const info = await stat(path);
+    const lines = await readJsonlFileForwardLines({ filePath: path, offsetBytes: 0, maxBytes: Math.max(1, info.size),
+      maxItems: 1, maxOversizeLineBytes: info.size, signal });
+    const first = lines.items[0];
+    const header = first && first.startOffsetBytes === 0 && first.endOffsetBytes < info.size && readFxJournalHeader(readFxJournalFrame(first), id);
+    if (!header) throw new FxSourceError('unsupported');
+    return { ...header, cwd: indexed?.cwd ?? header.cwd, updatedAtMs: indexed?.updatedAtMs ?? Math.trunc(info.mtimeMs),
+      ...(indexed?.title ? { title: indexed.title } : {}) };
+  }
+  const metadata = await readFxJson(store.dir, FX_LEGACY_METADATA);
   if (!isFxRecord(metadata) || metadata.schema_version !== 4 || Object.keys(metadata).some(key => !METADATA_FIELDS.has(key))) {
     throw new FxSourceError('unsupported');
   }
@@ -122,10 +158,41 @@ export async function readFxMetadata(root: string, id: string, preResolvedRoot?:
 
 export async function listFxSessionIds(root: string, signal: AbortSignal) {
   signal.throwIfAborted();
-  const entries = await readdir(root, { withFileTypes: true });
+  const canonicalRoot = await realpath(root);
+  const entries = await readdir(canonicalRoot, { withFileTypes: true });
   signal.throwIfAborted();
-  return { ids: entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && isFxSessionId(entry.name))
-    .map(entry => entry.name).sort(), unsupported: entries.some(entry => entry.name.toLowerCase() === 'v2') };
+  const ids = new Set(entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && isFxSessionId(entry.name)).map(entry => entry.name));
+  if (!entries.some(entry => entry.name === FX_CURRENT_SESSION_NAMESPACE)) return { canonicalRoot, ids: [...ids].sort() };
+  const journalRoot = await fxDirectory(canonicalRoot, FX_CURRENT_SESSION_NAMESPACE);
+  for (const entry of await readdir(journalRoot, { withFileTypes: true })) {
+    if (entry.isDirectory() && !entry.isSymbolicLink() && isFxJournalSessionId(entry.name)) ids.add(entry.name);
+  }
+  signal.throwIfAborted();
+  return { canonicalRoot, ids: [...ids].sort(), journalRoot };
+}
+
+export async function readFxJournalIndex(root: string, signal: AbortSignal) {
+  const metadata = new Map<string, FxSessionMetadata>();
+  let path: string;
+  try { path = await fxFile(root, FX_JOURNAL_INDEX); } catch (error) {
+    if (isFxRecord(error) && error.code === 'ENOENT') return metadata;
+    throw error;
+  }
+  const { size } = await stat(path);
+  const result = await readJsonlFileForwardLines({ filePath: path, offsetBytes: 0, maxBytes: Math.max(1, size),
+    maxItems: Math.max(1, size), maxOversizeLineBytes: size, signal, onLine(line) {
+      if (line.endOffsetBytes >= size) return;
+      const row = readFxCheckedJournalRecord(line);
+      if (!row || typeof row.id !== 'string') return;
+      if (row.op === 'del') metadata.delete(row.id);
+      if (row.op !== 'put' || typeof row.workspace !== 'string' || (row.role !== 'root' && row.role !== 'child')
+        || typeof row.created !== 'number' || !Number.isSafeInteger(row.created) || row.created < 0
+        || typeof row.updated !== 'number' || !Number.isSafeInteger(row.updated) || row.updated < 0) return;
+      metadata.set(row.id, { id: row.id, cwd: row.workspace, createdAtMs: row.created, updatedAtMs: row.updated,
+        child: row.role === 'child', ...(typeof row.title === 'string' ? { title: row.title } : {}) });
+    } });
+  if (result.truncated || !result.reachedEnd) metadata.clear();
+  return metadata;
 }
 
 export function fxFailureCode(error: unknown): AgentExternalSessionsFailureCode {

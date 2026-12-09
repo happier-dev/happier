@@ -7,7 +7,9 @@ import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation
   AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { listFxCandidates } from './candidates.js';
-import { FX_IO_CONCURRENCY, fxFailureCode, fxSidecarFiles, fxSessionDir, fxSessionsRoot, FxSourceError, isFxRecord as isRecord, listFxSessionIds, readFxMetadata } from './source.js';
+import { FX_JOURNAL_INDEX, FX_LEGACY_METADATA } from './layout.js';
+import { FX_IO_CONCURRENCY, fxFailureCode, fxSidecarDirectories, fxSidecarFiles, fxSessionsRoot, FxSourceError,
+  isFxRecord as isRecord, listFxSessionIds, readFxMetadata, resolveFxSessionStore } from './source.js';
 import { fxPrefix, readFxTranscript, readFxTranscriptIncremental } from './transcript.js';
 
 type Cursor = Readonly<{
@@ -69,7 +71,7 @@ async function guarded<T>(request: AgentExternalSessionsInvocation, operation: (
 export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEnv = () => process.env): AgentExternalSessionsContribution {
   const identity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => guarded(request, async () => {
     const root = fxSessionsRoot(request.source, env());
-    await readFxMetadata(root, request.remoteSessionId);
+    await readFxMetadata(await resolveFxSessionStore(root, request.remoteSessionId), request.remoteSessionId, request.signal);
     return { source: { kind: 'fxHome' }, remoteSessionId: request.remoteSessionId, linkData: {} };
   });
   return {
@@ -83,30 +85,33 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       });
       const files = new Set<string>();
       const directories = new Set<string>([root, canonicalRoot]);
-      const { ids } = await listFxSessionIds(canonicalRoot, request.signal);
+      const { ids, journalRoot } = await listFxSessionIds(canonicalRoot, request.signal);
+      if (journalRoot) {
+        directories.add(journalRoot);
+        files.add(join(journalRoot, FX_JOURNAL_INDEX));
+      }
       const observed = await mapWithConcurrency(ids, FX_IO_CONCURRENCY, async id => {
         request.signal.throwIfAborted();
-        const dir = await fxSessionDir(root, id, canonicalRoot);
-        const eventsPath = join(dir, 'events.jsonl');
-        const [eventsInfo, toolSidecars, imageSidecars] = await Promise.all([
+        const store = await resolveFxSessionStore(root, id, canonicalRoot);
+        const eventsPath = join(store.dir, store.transcript);
+        const [eventsInfo, sidecars] = await Promise.all([
           lstat(eventsPath).catch((error: unknown) => {
             if (isRecord(error) && error.code === 'ENOENT') return null;
             throw error;
           }),
-          fxSidecarFiles(dir, 'tool-results'),
-          fxSidecarFiles(dir, 'images'),
+          Promise.all(fxSidecarDirectories(store).map(kind => fxSidecarFiles(store.dir, kind))),
         ]);
         request.signal.throwIfAborted();
-        return { dir, eventsPath: eventsInfo?.isFile() && !eventsInfo.isSymbolicLink() ? eventsPath : null, toolSidecars, imageSidecars };
+        return { store, eventsPath: eventsInfo?.isFile() && !eventsInfo.isSymbolicLink() ? eventsPath : null, sidecars };
       });
       for (const entry of observed) {
-        directories.add(entry.dir);
-        files.add(join(entry.dir, 'session.json'));
+        directories.add(entry.store.dir);
+        if (entry.store.kind === 'legacy') files.add(join(entry.store.dir, FX_LEGACY_METADATA));
         if (entry.eventsPath) files.add(entry.eventsPath);
-        directories.add(entry.toolSidecars.directory);
-        for (const path of entry.toolSidecars.files) files.add(path);
-        directories.add(entry.imageSidecars.directory);
-        for (const path of entry.imageSidecars.files) files.add(path);
+        for (const sidecar of entry.sidecars) {
+          directories.add(sidecar.directory);
+          for (const path of sidecar.files) files.add(path);
+        }
       }
       return { source, accountingSource: { rootPath: root,
         resourceKey: `fx:transcripts:${createHash('sha256').update(root).digest('base64url')}`,

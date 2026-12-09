@@ -1,5 +1,18 @@
 # FX conversation fixture provenance
 
+## Installed FX 0.0.19
+
+The [stable vendor CLI](https://github.com/vercel-labs/fx/releases/tag/v0.0.19)
+wrote these journals in an isolated profile using `fx ask --json` against a
+local model fixture. `--resume last` appended the second turn to the exact
+initial bytes. `fx-0.0.19-tool.jsonl` captures a separate turn that reads a
+fixture file and stores the result in `blobs/<sha256>`. The result bytes are
+preserved in `fx-0.0.19-tool-result.txt`. Prompts and local paths were sanitized
+before resealing the affected CRC-32C frames. The native commit markers, event
+order and result references are preserved.
+
+## Source-derived FX 0.0.14
+
 Sanitized source-derived v0.0.14 fixture, not an installed-CLI capture. Exact
 vendor tag commit: `vercel-labs/fx@1a070af32cdfaf8cd0da6de3dc7f053302828b17`.
 
@@ -25,9 +38,6 @@ vendor tag commit: `vercel-labs/fx@1a070af32cdfaf8cd0da6de3dc7f053302828b17`.
   authority to read another path. The fixture pack's trailing newline is removed
   by the test to match the vendor writer's exact array serialization.
 
-Only prose, identifiers, timestamps and paths were replaced. No vendor writer,
-migration, export, server, or Agent turn was run. The opt-in sessions-v2 backend
-(`session_adapter.zig:1–27,76–84`) is a distinct dialect and needs explicit
-unsupported coverage until separately characterized; it must not become an
-empty successful search. Likewise schema-3 metadata/event-log storage is not
-schema-4 conversation-frame storage.
+Only prose, identifiers, timestamps and paths were replaced in these legacy
+fixtures. Schema-3 metadata and event logs remain a distinct dialect from the
+schema-4 conversation frames covered here.
