@@ -29,9 +29,10 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('pla
     beforeAll(async () => { directory = await mkdtemp('/tmp/placed-runner-source-'); });
     afterAll(async () => { await rm(directory, { recursive: true, force: true }); });
 
-    it('reads and runs Git in the target for the Session path, and stays local for an unplaced Session', async () => {
-        const guestRoot = join(directory, 'guest');
+    it.each(['workspace', 'controller'] as const)('reads and runs Git in the target with the Agent on %s', async mode => {
+        const guestRoot = join(directory, `guest-${mode}`);
         const hostRoot = '/host/placed-runner-workspace';
+        const controller = mode === 'controller';
         execFileSync('sh', ['-c', `mkdir -p "${guestRoot}" && cd "${guestRoot}" && git init -q && printf 'guest only\\n' > guest.txt`]);
         const lifetime = new AbortController();
         const socketPath = join(directory, 'primary.sock');
@@ -51,20 +52,25 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('pla
                 return channel;
             },
         };
-        const agent = spawnSessionHolderChild({ executablePath: holderPath!, socketPath, command: '/bin/sleep', args: ['600'], cwd: guestRoot, target });
-        await new Promise<void>((resolve, reject) => { agent.once('spawn', resolve); agent.once('error', reject); });
+        const agent = controller ? undefined : spawnSessionHolderChild({
+            executablePath: holderPath!, socketPath, command: '/bin/sleep', args: ['600'], cwd: guestRoot, target,
+        });
+        if (agent) await new Promise<void>((resolve, reject) => { agent.once('spawn', resolve); agent.once('error', reject); });
         try {
-            const relay = await serveSessionTargetRelay({ lifetime: lifetime.signal, socketPath: join(directory, 'relay.sock'),
+            const relay = await serveSessionTargetRelay({ lifetime: lifetime.signal, socketPath: join(directory, `relay-${mode}.sock`),
                 operations: target, readTrustedCallerPid: () => process.pid,
+                ...(controller ? { workspaceOnly: { holderPath: holderPath!, rootPath: guestRoot } } : {}),
                 observePeer: async () => ({ pid: process.pid, uid: process.getuid!() }) });
             const placement = { id: target.id, holderPath, helperPath, socketDirectory: directory, relaySocketPath: relay.socketPath,
-                primarySocketPath: socketPath, launch: { executables: {}, env: {}, workspace: { hostRoot, targetRoot: guestRoot } } };
+                ...(controller ? { controllerWorkspace: { rootPath: guestRoot, toolPolicy: { allowedTools: [], unlistedTools: 'deny' } } }
+                    : { primarySocketPath: socketPath, launch: { executables: {}, env: {}, workspace: { hostRoot, targetRoot: guestRoot } } }) };
             await runAddedHostedSession({ workingDirectory: hostRoot, end: () => {},
                 environment: { ...process.env, [SESSION_TARGET_PLACEMENT_ENV_KEY]: JSON.stringify(placement) } }, async () => {
                 bindPlacedSessionWorkspaceSource();
                 expect(currentWorkspaceSource().kind).toBe('target');
-                expect((await currentWorkspaceSource().readFile(join(hostRoot, 'guest.txt'))).toString('utf8')).toBe('guest only\n');
-                expect(await readWorktreeChangeFingerprint(hostRoot)).toMatchObject({ kind: 'available' });
+                const workspaceRoot = controller ? guestRoot : hostRoot;
+                expect((await currentWorkspaceSource().readFile(join(workspaceRoot, 'guest.txt'))).toString('utf8')).toBe('guest only\n');
+                expect(await readWorktreeChangeFingerprint(workspaceRoot)).toMatchObject({ kind: 'available' });
             });
             await runAddedHostedSession({ workingDirectory: directory, end: () => {}, environment: { ...process.env } }, async () => {
                 bindPlacedSessionWorkspaceSource();
@@ -72,7 +78,7 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('pla
             });
         } finally {
             lifetime.abort();
-            await agent.terminateGroup({ graceMs: 100 });
+            await agent?.terminateGroup({ graceMs: 100 });
         }
     }, 60_000);
 });

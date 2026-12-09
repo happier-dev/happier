@@ -1,8 +1,8 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { bindHostedSessionWorkspaceSource, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { openSessionHolderWorkspaceClient, type SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
-import { connectSessionTarget, readSessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
+import { openSessionHolderWorkspaceChannel, openSessionHolderWorkspaceClient, type SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
+import { connectSessionTarget, readSessionTargetWorkspacePlacement, sessionTargetWorkspaceHolderArgs } from '@/subprocess/supervision/sessionTargetRelay';
 
 import { createHolderWorkspaceSource } from './holderWorkspaceSource';
 
@@ -14,11 +14,13 @@ import { createHolderWorkspaceSource } from './holderWorkspaceSource';
  * Machine's path of the same name. An unplaced Session keeps this Machine's disk.
  */
 export function bindPlacedSessionWorkspaceSource(): void {
-    const placement = readSessionTargetPlacement(sessionProcessEnvironment());
+    const placement = readSessionTargetWorkspacePlacement(sessionProcessEnvironment());
     if (!placement) return;
-    const workspace = placement.launch?.workspace;
-    const { primarySocketPath, helperPath } = placement;
-    if (!workspace || !primarySocketPath || !helperPath) {
+    const { controllerWorkspace, primarySocketPath, helperPath } = placement;
+    const workspace = controllerWorkspace
+        ? { hostRoot: controllerWorkspace.rootPath, targetRoot: controllerWorkspace.rootPath }
+        : placement.launch?.workspace;
+    if (!workspace || (!controllerWorkspace && !primarySocketPath) || !helperPath) {
         throw new PluginError({ code: 'agent_cli_target_unavailable', retryable: false,
             message: 'The placed Session has no target workspace for its runner' });
     }
@@ -30,7 +32,11 @@ export function bindPlacedSessionWorkspaceSource(): void {
         holder: () => {
             if (!client || client.holderConnectionFailed) {
                 client?.detach();
-                client = openSessionHolderWorkspaceClient(primarySocketPath, target);
+                client = controllerWorkspace
+                    ? openSessionHolderWorkspaceChannel(target.openChannel(
+                        sessionTargetWorkspaceHolderArgs(placement.holderPath, controllerWorkspace.rootPath),
+                    ))
+                    : openSessionHolderWorkspaceClient(primarySocketPath!, target);
             }
             return client;
         },

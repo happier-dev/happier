@@ -19,7 +19,7 @@ import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resource
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createSessionHolderSocketPath, isSessionHolderSocketPath, readAdoptableHolderHello, type SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
 import { readSessionTargetHolderArtifacts } from '@/subprocess/supervision/sessionHolderTargetArtifacts';
-import { assertSessionTargetWorkspaceUnambiguous, createTargetHolderSocketPath, serveSessionTargetRelay, type SessionTargetLaunch, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
+import { assertSessionTargetWorkspaceUnambiguous, createTargetHolderSocketPath, serveSessionTargetRelay, type ControllerSessionWorkspace, type SessionTargetLaunch, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { logger } from '@/ui/logger';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { TrackedSession } from '@/daemon/types';
@@ -30,7 +30,7 @@ import type { ResolvedSessionProjectFilesV1 as SessionProjectFilesV1 } from '@ha
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1, WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 export type OpenManagedSessionTarget = (request: ManagedSessionTargetRequest) => Promise<ManagedSessionTarget>;
@@ -47,6 +47,12 @@ export function projectSessionTargetLaunchFailure(error?: unknown): Extract<Spaw
             ...(cause ? { failureCause: { ...cause, ...(failure.requestId ? { requestId: failure.requestId } : {}) } } : {}) } };
 }
 
+export function projectControllerWorkspaceAgentUnavailable(): Extract<SpawnSessionResult, { type: 'error' }> {
+    return projectSessionTargetLaunchFailure(
+        refusal('controller_workspace_agent_unavailable', 'Controller Agent workspace tools are unavailable'),
+    );
+}
+
 /**
  * Spawn step for a Session placed on a managed target (no daemon inside it):
  * the target's custody stays with this daemon (the managed driver), the runner
@@ -57,7 +63,8 @@ export function projectSessionTargetLaunchFailure(error?: unknown): Extract<Spaw
  * `onSessionEnd` steps, then the authority, every channel and the relay end.
  */
 export async function prepareSessionTargetPlacement(input: Readonly<{
-    request: Readonly<{ managedId: string; agent?: 'workspace' | 'controller' }>;
+    request: Readonly<{ managedId: string; agent?: 'workspace' | 'controller'; workspaceRoot?: string }>;
+    controllerWorkspaceToolPolicy?: ControllerSessionWorkspace['toolPolicy'];
     /** Stable for this spawn (the tracking key / nonce); names the authority. */
     sessionKey: string;
     committedSessionId?: ManagedSessionTargetRequest['committedSessionId'];
@@ -80,8 +87,11 @@ export async function prepareSessionTargetPlacement(input: Readonly<{
     onSessionEnd(step: () => Promise<void>): void }> | Readonly<{ ok: false; result: Extract<SpawnSessionResult, { type: 'error' }> }>> {
     const sessionKey = plainSessionTargetKey(input.sessionKey);
     const refused = (error?: unknown) => ({ ok: false as const, result: projectSessionTargetLaunchFailure(error) });
-    if (input.request.agent === 'controller') {
-        return refused(refusal('controller_workspace_agent_unavailable', 'Controller Agent workspace tools are unavailable'));
+    const controllerWorkspace = input.request.agent === 'controller' && input.controllerWorkspaceToolPolicy
+        && input.request.workspaceRoot && posix.isAbsolute(input.request.workspaceRoot)
+        ? { rootPath: input.request.workspaceRoot, toolPolicy: input.controllerWorkspaceToolPolicy } : undefined;
+    if (input.request.agent === 'controller' && !controllerWorkspace) {
+        return { ok: false, result: projectControllerWorkspaceAgentUnavailable() };
     }
     if (!input.openManagedSessionTarget || !input.requesterAccountId) return refused();
     const lifetime = new AbortController();
@@ -105,9 +115,11 @@ export async function prepareSessionTargetPlacement(input: Readonly<{
             ...(input.operation ? { operation: input.operation } : {}),
             holder: { version: input.holderVersion, resolveArtifacts: readSessionTargetHolderArtifacts } });
         const relay = await serveSessionTargetRelay({ operations: target, lifetime: lifetime.signal, readTrustedCallerPid: input.readTrustedCallerPid,
+            ...(controllerWorkspace ? { workspaceOnly: { holderPath: target.holderPath, rootPath: controllerWorkspace.rootPath } } : {}),
             socketPath: input.socketPath ?? createSessionHolderSocketPath() });
         return { ok: true, target, signal: lifetime.signal, sessionKey, onSessionEnd: step => { endSteps.push(step); }, placement: { id: target.id, holderPath: target.holderPath, helperPath: target.helperPath,
-            socketDirectory: target.socketDirectory, relaySocketPath: relay.socketPath, primarySocketPath: input.primarySocketPath ?? createTargetHolderSocketPath(target) } };
+            socketDirectory: target.socketDirectory, relaySocketPath: relay.socketPath,
+            ...(controllerWorkspace ? { controllerWorkspace } : { primarySocketPath: input.primarySocketPath ?? createTargetHolderSocketPath(target) }) } };
     } catch (error) {
         lifetime.abort();
         return refused(error);
@@ -218,6 +230,7 @@ export async function restoreSessionTargetRelay(input: SessionTargetAuthorityReq
     socketPath: string;
     readTrustedCallerPid(): number | null;
     onRestored?(target: ManagedSessionTarget): void;
+    controllerWorkspace?: Parameters<typeof registerManagedWorkspaceTarget>[0]['workspace'];
     workspace?: Readonly<{ sessionId: string; primarySocketPath: string;
         roots: Readonly<{ hostRoot: string; targetRoot: string }>;
         readBaseline?(signal: AbortSignal): Promise<WorkspaceManifest | null> }>;
@@ -227,7 +240,13 @@ export async function restoreSessionTargetRelay(input: SessionTargetAuthorityReq
     try {
         const target = await openSessionTargetAuthority(input, lifetime.signal);
         if (!target) return null;
-        await serveSessionTargetRelay({ operations: target, lifetime: lifetime.signal, readTrustedCallerPid: input.readTrustedCallerPid, socketPath: input.socketPath });
+        const controllerWorkspace = input.controllerWorkspace;
+        await serveSessionTargetRelay({ operations: target, lifetime: lifetime.signal, readTrustedCallerPid: input.readTrustedCallerPid,
+            socketPath: input.socketPath, ...(controllerWorkspace
+                ? { workspaceOnly: { holderPath: target.holderPath, rootPath: controllerWorkspace.rootPath } } : {}) });
+        if (controllerWorkspace && input.requesterAccountId) {
+            registerManagedWorkspaceTarget({ workspace: controllerWorkspace, requesterAccountId: input.requesterAccountId, target });
+        }
         if (input.workspace) {
             const { sessionId, primarySocketPath, roots, readBaseline } = input.workspace;
             const baseline = await readBaseline?.(lifetime.signal);

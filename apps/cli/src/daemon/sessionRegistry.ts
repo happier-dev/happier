@@ -87,6 +87,8 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   agentRuntimeDaemonServiceAuthorityFilePath:
     z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(32_768))),
   activeTurnId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
+  // The trusted runner's own workspace-only relay address. No workspace authority is stored here.
+  controllerWorkspaceRelaySocketPath: z.optional(z.string().check(z.minLength(1), z.maxLength(4096))),
   // Agents the runner's per-Session holders keep, by role. A crashed runner's
   // live primary Agent is spared and handed to its respawned runner.
   heldAgentsV1: z.optional(z.array(z.strictObject({
@@ -552,10 +554,17 @@ async function writeSessionMarkerUnlocked(
     })
       ? existingMarkerFromDisk.heldAgentsV1
       : undefined;
+  const controllerWorkspaceRelaySocketPath = marker.controllerWorkspaceRelaySocketPath
+    ?? (existingMarkerFromDisk?.controllerWorkspaceRelaySocketPath
+      && marker.processStartTimeMs !== undefined
+      && sessionMarkerProcessOwnershipMatches(existingMarkerFromDisk, {
+        happySessionId: marker.happySessionId, processStartTimeMs: marker.processStartTimeMs,
+      }) ? existingMarkerFromDisk.controllerWorkspaceRelaySocketPath : undefined);
   const { trackingKey: _trackingKey, ...markerBody } = marker;
   const payload: StoredDaemonSessionMarker = DaemonSessionMarkerSchema.parse({
     ...(preservedHeldAgents ? { heldAgentsV1: preservedHeldAgents } : {}),
     ...markerBody,
+    ...(controllerWorkspaceRelaySocketPath ? { controllerWorkspaceRelaySocketPath } : {}),
     ...(marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
     ...(preservedConnectedServiceRestartIntent

@@ -1,3 +1,4 @@
+import { SESSION_WORKSPACE_FILE_ACTIONS } from './sessionWorkspaceFileActions';
 import { projectSessionActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput, type ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
@@ -80,10 +81,6 @@ type SessionActionOperation = Extract<AgentRuntimeDaemonServiceRequestV1['operat
 type SessionActionAuthority = Readonly<{ sessionId: string; isCurrent(): Promise<boolean>; signal?: AbortSignal;
   actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 }>;
 
-const SESSION_WORKSPACE_FILE_ACTIONS = new Set<ActionId>([
-  'daemon.filesystem.readFile', 'daemon.filesystem.writeFile', 'daemon.filesystem.listFiles',
-  'workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace', 'workspace.files.exec',
-]);
 type DiscussionAgentPublisher = NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>;
 type SessionAccountActionRefusalReason =
   | 'runtime_authority_unavailable'

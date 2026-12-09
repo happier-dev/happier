@@ -48,6 +48,15 @@ export type SessionTargetLaunch = Readonly<{
     lockExecutable?: string;
 }>;
 
+export type ControllerSessionWorkspace = Readonly<{
+    rootPath: string;
+    toolPolicy: Readonly<{ allowedTools: readonly string[]; unlistedTools: 'deny' }>;
+}>;
+
+export function sessionTargetWorkspaceHolderArgs(holderPath: string, rootPath: string): readonly string[] {
+    return [holderPath, 'workspace', '--root', rootPath];
+}
+
 /** What a target Session's runner needs to place its Agents (the runner env carries it). */
 export type SessionTargetPlacement = Readonly<{
     id: string;
@@ -59,6 +68,7 @@ export type SessionTargetPlacement = Readonly<{
     /** The digest-checked custody helper in the target: the runner's workspace operations run through it. */
     helperPath?: string;
     launch?: SessionTargetLaunch;
+    controllerWorkspace?: ControllerSessionWorkspace;
 }>;
 
 function targetLaunchError(code: string, message: string): Error {
@@ -262,6 +272,8 @@ function readRequest(socket: Socket): Promise<Readonly<{ request: RelayRequest; 
  */
 export async function serveSessionTargetRelay(input: Readonly<{
     operations: SessionTargetOperations;
+    /** A local Agent receives only the admitted guest holder channel over this relay. */
+    workspaceOnly?: Readonly<{ holderPath: string; rootPath: string }>;
     lifetime: AbortSignal;
     /** A path in a private (0700) directory; on Windows mapped to an owner-only named pipe. */
     socketPath: string;
@@ -290,6 +302,17 @@ export async function serveSessionTargetRelay(input: Readonly<{
         socket.once('close', () => connection.abort());
         socket.on('error', () => connection.abort());
         void readRequest(socket).then(async ({ request, rest }) => {
+            if (input.workspaceOnly) {
+                const { holderPath, rootPath } = input.workspaceOnly;
+                const workspaceArgv = sessionTargetWorkspaceHolderArgs(holderPath, rootPath);
+                if (request.op !== 'channel' || request.argv.length !== workspaceArgv.length
+                    || request.argv.some((argument, index) => argument !== workspaceArgv[index])) {
+                    const error = { code: 'session_target_workspace_only', message: 'The relay only serves the admitted workspace holder' };
+                    if (request.op === 'exec') socket.end(`${JSON.stringify({ error })}\n`);
+                    else socket.destroy();
+                    return;
+                }
+            }
             if (request.op === 'exec') {
                 const reply = await input.operations.exec(request.command, signal).then(
                     result => ({ status: result.status, stdout: result.stdout, stderr: result.stderr }),
@@ -307,7 +330,7 @@ export async function serveSessionTargetRelay(input: Readonly<{
             channel.once('close', () => socket.destroy());
             channel.once('error', () => socket.destroy());
             socket.once('close', () => channel.destroy());
-        }, () => socket.destroy());
+        }).catch(() => socket.destroy());
     };
     // A file channel closes stdin before guest publication completes. Keep its
     // stdout half alive until the provider closes it, as for every duplex channel.
@@ -378,6 +401,12 @@ export function createTargetHolderSocketPath(placement: Pick<SessionTargetPlacem
 
 /** The Session's placement handed to its runner by the daemon (null: this Machine). */
 export function readSessionTargetPlacement(environment: NodeJS.ProcessEnv): SessionTargetPlacement | null {
+    const placement = readSessionTargetWorkspacePlacement(environment);
+    return placement?.controllerWorkspace ? null : placement;
+}
+
+/** Workspace routing exists for both Agent placements. Agent process routing is guest-only. */
+export function readSessionTargetWorkspacePlacement(environment: NodeJS.ProcessEnv): SessionTargetPlacement | null {
     const raw = environment[SESSION_TARGET_PLACEMENT_ENV_KEY];
     if (raw === undefined) return null;
     const parsed: unknown = JSON.parse(raw);
@@ -385,6 +414,13 @@ export function readSessionTargetPlacement(environment: NodeJS.ProcessEnv): Sess
     if (!placement || typeof placement !== 'object' || ![placement.id, placement.holderPath, placement.socketDirectory, placement.relaySocketPath]
         .every(value => typeof value === 'string' && value.length > 0)) {
         throw Object.assign(new Error('The Session target placement is malformed'), { code: 'session_target_unavailable' });
+    }
+    const workspace = placement.controllerWorkspace;
+    if (workspace !== undefined && (!workspace || typeof workspace.rootPath !== 'string'
+        || !posix.isAbsolute(workspace.rootPath) || workspace.toolPolicy?.unlistedTools !== 'deny'
+        || !Array.isArray(workspace.toolPolicy.allowedTools)
+        || workspace.toolPolicy.allowedTools.some(tool => typeof tool !== 'string'))) {
+        throw Object.assign(new Error('The controller Session workspace placement is malformed'), { code: 'session_target_unavailable' });
     }
     return placement;
 }

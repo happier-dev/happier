@@ -105,6 +105,8 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
         }
       : {}),
     respawn,
+    ...(trackedSession.controllerWorkspaceRelaySocketPath
+      ? { controllerWorkspaceRelaySocketPath: trackedSession.controllerWorkspaceRelaySocketPath } : {}),
     ...(trackedSession.materializedStateObservationBinding
       ? { materializedStateObservationBinding: trackedSession.materializedStateObservationBinding }
       : {}),

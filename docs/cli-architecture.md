@@ -1988,8 +1988,18 @@ The retained attachment by itself opens no channel, and stopped or idle
 managed Projects perform zero background provider polls or retry timers; a
 stopped provider refusal (`managed_power_required`) settles after that single
 demand attempt until an explicit user action or active-surface reconnect. An in-place Session
-uses its own Agent holder in the guest, independently of the Project's
-panel channel.
+with workspace Agent placement uses its own holder in the guest, independently
+of the Project's panel channel.
+
+With controller Agent placement, the provider process and its credentials stay
+on the selected Machine. The admitted Session recipe supplies the guest
+checkout address. The daemon gives the runner a relay bound to that exact
+workspace holder command and root. The Agent's provider adapter admits only
+the Session workspace file Actions and denies unlisted tools. A provider with
+no enforceable tool policy returns `controller_workspace_agent_unavailable`
+before guest acquisition. After a daemon restart the runner marker identifies
+the local holder and relay socket, and the accepted recipe supplies the address
+again.
 
 Applying a saved Session workspace Return to a managed Project reads the
 requester's accepted workspace row, then uses that Account's registered

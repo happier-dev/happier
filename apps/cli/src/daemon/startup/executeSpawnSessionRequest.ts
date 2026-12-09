@@ -20,10 +20,11 @@ import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
 import { prepareManagedSessionProjectFilesSeed, prepareManagedSessionProjectFilesSync } from './prepareManagedSessionProjectFilesSync';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
-import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectSessionTargetLaunchFailure, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
+import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectControllerWorkspaceAgentUnavailable, projectSessionTargetLaunchFailure, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
 import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
 import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
-import { registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
+import { readControllerWorkspaceActionToolNames } from '@/daemon/agentRuntime/sessionWorkspaceFileActions';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin,
     retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from '@/daemon/sessions/sessionProjectFilesOrigin';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
@@ -1251,13 +1252,27 @@ export async function executeSpawnSessionRequest(
             const inPlaceWorkspace = retainedRecipe?.inPlaceWorkspace
                 ?? prepared.retainedInPlaceWorkspace
                 ?? launchOptions.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
+            const managedTargetPlacement = optionsWithProviderIsolation.managedTargetPlacement;
+            const controllerWorkspace = inPlaceWorkspace?.agent === 'controller' ? inPlaceWorkspace : undefined;
+            if (controllerWorkspace && (controllerWorkspace.managedId !== managedTargetPlacement?.managedId
+                || controllerWorkspace.rootPath !== managedTargetPlacement.workspaceRoot)) {
+                return await refuseSpawn(projectSessionTargetLaunchFailure());
+            }
+            const controllerWorkspaceToolPolicy = controllerWorkspace && catalogAgentId
+                ? (await appliedPluginRuntimeLease.registry.acquireAgentCatalogEntry?.(catalogAgentId))
+                    ?.resolveControllerWorkspaceToolPolicy?.(readControllerWorkspaceActionToolNames())
+                : undefined;
+            if (controllerWorkspace && !controllerWorkspaceToolPolicy) {
+                return await refuseSpawn(projectControllerWorkspaceAgentUnavailable());
+            }
             // The Home has exclusively associated a fresh shared target before guest preparation.
             // Start guest target placement concurrently with host requester custody & connected-services materialization.
-            const sessionTargetPlacementPromise = optionsWithProviderIsolation.managedTargetPlacement
+            const sessionTargetPlacementPromise = managedTargetPlacement
                 ? prepareSessionTargetPlacement({ request: {
-                    ...optionsWithProviderIsolation.managedTargetPlacement,
+                    ...managedTargetPlacement,
                     ...(inPlaceWorkspace?.agent ? { agent: inPlaceWorkspace.agent } : {}),
                 },
+                    ...(controllerWorkspaceToolPolicy ? { controllerWorkspaceToolPolicy } : {}),
                     sessionKey: sessionTargetKey,
                     ...(launchExistingSessionId ? { committedSessionId: launchExistingSessionId } : {}),
                     requesterAccountId,
@@ -1380,6 +1395,10 @@ export async function executeSpawnSessionRequest(
             if (placed) {
                 if (!placed.ok) return await refuseSpawn(placed.result);
                 sessionTarget = placed;
+                if (controllerWorkspace && requesterAccountId) {
+                    const { agent: _agent, ...workspace } = controllerWorkspace;
+                    registerManagedWorkspaceTarget({ workspace, requesterAccountId, target: placed.target });
+                }
             }
             if (!connectedServices.ok) {
                 return await refuseSpawn(connectedServices.result);
@@ -1654,7 +1673,7 @@ export async function executeSpawnSessionRequest(
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,
                 managedPurpose: daemonProviderLaunch.managedPurpose,
-                managedTarget: sessionTarget?.target,
+                managedTarget: controllerWorkspace ? undefined : sessionTarget?.target,
                 providerAgentTargetKey,
                 providerDiagnosticRedactionLease,
                 launchResourceScope,
@@ -1698,7 +1717,9 @@ export async function executeSpawnSessionRequest(
                 launchResourceScope.register(runnerAgentSessionBootstrap.cleanupBootstrapFile);
             }
             const { spawnEnvironment, extraEnv, extraEnvForChild, trackedSpawnOptions, terminalRequest } = childEnvironment;
-            if (sessionTarget && effectiveOptionsForSpawn.managedTargetPlacement) {
+            if (sessionTarget?.placement.controllerWorkspace) {
+                extraEnvForChild[SESSION_TARGET_PLACEMENT_ENV_KEY] = JSON.stringify(sessionTarget.placement);
+            } else if (sessionTarget && effectiveOptionsForSpawn.managedTargetPlacement) {
                 // The launch step: this Session's own Agent material and CLI into the target, then the placement to the runner.
                 try {
                     let cloneAccountSelection: Awaited<ReturnType<ConnectedAccountPurposeBindingOwner['prepareOperationSelection']>> | undefined;
@@ -1943,13 +1964,17 @@ export async function executeSpawnSessionRequest(
                 onTrackedSessionRegistered: (trackedSession) => {
                     // This is the runtime's admitted Account and OS placement, not a
                     // Session metadata or a later Action caller's path selection.
-                    if (catalogAgentId && requesterAccountId && !sessionTarget) {
+                    if (catalogAgentId && requesterAccountId && (!sessionTarget || controllerWorkspace)) {
                         trackedSession.commandSecretCustody = projectSessionCommandSecretCustody({ accountId: requesterAccountId,
                             daemonAccountId: credentialAccountId, native: preparedAgentIsolationIdentity.requesterNativeIdentity,
                             nativeStateRoot: agentLaunchMaterials?.runtimeHome });
                     }
                     if (pluginRuntimeLease.projectRefusals) trackedSession.pluginProjectRefusals = pluginRuntimeLease.projectRefusals;
-                    if (sessionTarget) trackedSession.sessionProviderTarget = sessionTarget.target;
+                    if (sessionTarget?.placement.controllerWorkspace) {
+                        trackedSession.controllerWorkspaceRelaySocketPath = sessionTarget.placement.relaySocketPath;
+                    } else if (sessionTarget) {
+                        trackedSession.sessionProviderTarget = sessionTarget.target;
+                    }
                     sessionTargetRunner = trackedSession;
                     void observeSessionTargetRunnerExit(trackedSession).then(settleSessionTargetRunnerExit);
                     childLaunchSubmitted = true;

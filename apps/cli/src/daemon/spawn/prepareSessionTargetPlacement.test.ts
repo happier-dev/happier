@@ -212,6 +212,40 @@ describe('Session placement on a managed target at spawn', () => {
         } } });
         expect(guestAuthorityRequested).toBe(false);
     });
+    it('admits a confined controller Agent using only the admitted workspace holder', async () => {
+        const custody = fakeCustody();
+        const scope = createProviderLaunchResourceScope({ onCleanupError: () => undefined });
+        const request = { managedId: 'managed', agent: 'controller' as const, workspaceRoot: '/guest/checkout' };
+        const controllerWorkspaceToolPolicy = { allowedTools: ['mcp__happier__workspace_files_exec'], unlistedTools: 'deny' as const };
+        const guestExec = vi.fn(async () => ({ status: 0, stdout: '', stderr: '' }));
+        const workspaceChannel = new PassThrough();
+        const guestOpenChannel = vi.fn(() => workspaceChannel);
+        try {
+            const result = await prepareSessionTargetPlacement({ request, controllerWorkspaceToolPolicy,
+                sessionKey: 'controller-prepare', requesterAccountId: 'owner', holderVersion: 'v',
+                readTrustedCallerPid: () => process.pid, runnerExit: Promise.resolve(),
+                launchResourceScope: scope, openManagedSessionTarget: async request => ({
+                    ...(await custody.open(request)), exec: guestExec, openChannel: guestOpenChannel,
+                }) });
+            expect(result).toMatchObject({ ok: true, placement: { controllerWorkspace: {
+                rootPath: '/guest/checkout', toolPolicy: controllerWorkspaceToolPolicy,
+            } } });
+            if (!result.ok) throw new Error(result.result.errorMessage);
+            expect(custody.requests).toHaveLength(1);
+            const target = connectSessionTarget(result.placement);
+            await expect(target.exec('true')).rejects.toThrow();
+            expect(guestExec).not.toHaveBeenCalled();
+            const denied = target.openChannel([result.placement.holderPath, 'workspace', '--root', '/guest/sibling']);
+            await once(denied, 'close');
+            expect(guestOpenChannel).not.toHaveBeenCalled();
+            const allowed = target.openChannel([result.placement.holderPath, 'workspace', '--root', request.workspaceRoot]);
+            await expect.poll(() => guestOpenChannel.mock.calls.length).toBe(1);
+            allowed.destroy();
+        } finally {
+            workspaceChannel.destroy();
+            await scope.release();
+        }
+    });
     it.each(['copy_once', 'sync'] as const)('retains the exact %s native workspace identity even when kept reuse has no baseline in memory', async kind => {
         const target = await fakeCustody().open({} as ManagedSessionTargetRequest);
         const sourceWorkspace = { serverId: 'home', machineId: 'original', workspaceId: 'source', rootPath: 'C:\\Users\\person\\project' };

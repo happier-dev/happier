@@ -33,6 +33,7 @@ export type DisconnectedTerminalHostCandidate = Readonly<{
   terminalMode?: TerminalMode;
   controlDescriptorAvailable?: boolean;
   spawnOptions?: TrackedSession['spawnOptions'];
+  controllerWorkspaceRelaySocketPath?: TrackedSession['controllerWorkspaceRelaySocketPath'];
   metadata?: TrackedSession['happySessionMetadataFromLocalWebhook'];
   /** The Session holder's record of the primary Agent: a `pty` host's only liveness source. */
   heldAgent?: SessionHeldAgentV1;
@@ -128,6 +129,9 @@ export async function resolveTrackedSessionTerminalHostExitCandidate(input: Read
   return { sessionId, trackingKey: tracked.trackingKey, pid: input.pid, happyHomeDir: input.happyHomeDir,
     attachmentId: attachmentInfo.attachmentId, handle: attachmentInfo.handle, terminalMode,
     ...(tracked.spawnOptions ? { spawnOptions: tracked.spawnOptions } : {}),
+    ...(tracked.controllerWorkspaceRelaySocketPath ? {
+      controllerWorkspaceRelaySocketPath: tracked.controllerWorkspaceRelaySocketPath,
+    } : {}),
     ...(tracked.happySessionMetadataFromLocalWebhook ? { metadata: tracked.happySessionMetadataFromLocalWebhook } : {}),
     ...(heldAgentOf(tracked) ? { heldAgent: heldAgentOf(tracked)! } : {}),
     ...(tracked.publishedTerminalControlServiceabilityAttachmentId === attachmentInfo.attachmentId
@@ -207,7 +211,11 @@ async function probeHeldAgentForRecovery(
 ): Promise<Readonly<{ status: 'alive' | 'dead' | 'inconclusive' }>> {
   const held = candidate.heldAgent;
   if (!held) return { status: 'inconclusive' };
-  const owner = { happySessionId: candidate.sessionId, ...(candidate.spawnOptions ? { spawnOptions: candidate.spawnOptions } : {}) };
+  const owner = {
+    happySessionId: candidate.sessionId,
+    spawnOptions: candidate.spawnOptions,
+    controllerWorkspaceRelaySocketPath: candidate.controllerWorkspaceRelaySocketPath,
+  };
   return { status: await isAlive(owner, held) ? 'alive' : 'dead' };
 }
 

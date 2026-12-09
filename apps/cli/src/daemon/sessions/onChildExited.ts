@@ -1,3 +1,4 @@
+import { sessionAgentRunsInManagedTarget } from '@/daemon/processSupervision/sparedHeldAgents';
 import type { SparedHeldAgentTransaction } from '@/daemon/processSupervision/sparedHeldAgents';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import type { ApiMachineClient } from '@/api/apiMachine';
@@ -389,7 +390,7 @@ export function createOnChildExited(params: Readonly<{
         if (spared) tracked.sparedHeldAgentV1 = { ...spared, ...(spare.transaction?.turnId ? { turnId: spare.transaction.turnId } : {}) };
         else if (shouldReportSessionEnd) await params.endStrandedHeldAgent?.(tracked);
         // A target-held Agent's pids are the target's: nothing on this Machine to spare.
-        const sparedLocalHolder = spared && !tracked.spawnOptions?.managedTargetPlacement ? spared.holderPid : null;
+        const sparedLocalHolder = spared && !sessionAgentRunsInManagedTarget(tracked) ? spared.holderPid : null;
         const remainder = await params.ownerRemainder.end({ kind: 'session', sessionId: finalSessionId }, tracked.ownerRemainderCapture,
           sparedLocalHolder !== null ? { spare: [sparedLocalHolder] } : undefined);
         tracked.ownerRemainderResult = remainder;

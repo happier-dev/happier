@@ -126,6 +126,28 @@ describe('spared held Agent custody through the respawn owner', () => {
         expect(ended).toEqual(['row-1:4102']);
     });
 
+    it('spares the local primary Agent of a controller Session with a guest workspace', async () => {
+        const local: string[] = [];
+        const remote: string[] = [];
+        const custody = createSparedHeldAgentCustody({
+            ownerRemainder: { end: async () => ({ status: 'complete', outcomes: [] }) },
+            endTurn: async () => undefined,
+            probe: async candidate => { local.push(candidate.socketPath); return true; },
+            target: {
+                probe: async (_tracked, candidate) => { remote.push(candidate.socketPath); return false; },
+                end: async () => undefined,
+            },
+        });
+        const tracked: TrackedSession & { controllerWorkspaceRelaySocketPath: string } = {
+            trackingKey: legacyPidSessionTrackingKey(4201), pid: 4201, happySessionId: 'controller',
+            startedBy: 'daemon', heldAgentsV1: [held],
+            spawnOptions: { directory: '/tmp/work', managedTargetPlacement: { managedId: 'row-1', workspaceRoot: '/workspace' } },
+            controllerWorkspaceRelaySocketPath: '/run/user/1/happier-holders-1/workspace-relay.sock',
+        };
+        expect((await custody.spare(tracked))?.held).toEqual(held);
+        expect({ local, remote }).toEqual({ local: [held.socketPath], remote: [] });
+    });
+
     it('ends the target-held Agent of a reattached placed runner that leaves without a spare (its relay ended with the previous daemon)', async () => {
         const ended: string[] = [];
         const custody = createSparedHeldAgentCustody({
@@ -152,7 +174,7 @@ describe('spared held Agent custody through the respawn owner', () => {
             ownerRemainder: { end: async () => ({ status: 'complete', outcomes: [] }) },
             endTurn: async () => undefined,
             target: { probe: async () => true, end: async (tracked, candidate) => { ended.push(`${tracked.happySessionId}:${candidate.agentPid}`); },
-                serveRelay: async (tracked, candidate) => { served.push(`${tracked.happySessionId}:${candidate.relaySocketPath}`);
+                serveRelay: async (tracked, candidate) => { served.push(`${tracked.happySessionId}:${candidate.socketPath}`);
                     return () => { released.push(tracked.happySessionId!); }; } },
         });
         const placement = { managedId: 'row-1', workspaceRoot: '/workspace' };
@@ -175,6 +197,34 @@ describe('spared held Agent custody through the respawn owner', () => {
         // A crash of a restored runner: the respawn places the Session anew, so the restored relay is released.
         await custody.spare(crashed);
         expect(released).toEqual(['reattached', 'crashed']);
+    });
+
+    it('restores a reattached controller runner’s workspace relay independently of its local Agent', async () => {
+        const restored: string[] = [];
+        const released: string[] = [];
+        const custody = createSparedHeldAgentCustody({
+            ownerRemainder: { end: async () => ({ status: 'complete', outcomes: [] }) },
+            endTurn: async () => undefined,
+            target: {
+                probe: async () => false,
+                end: async () => undefined,
+                serveRelay: async tracked => {
+                    restored.push(tracked.happySessionId!);
+                    return () => { released.push(tracked.happySessionId!); };
+                },
+            },
+        });
+        const tracked: TrackedSession & { controllerWorkspaceRelaySocketPath: string } = {
+            trackingKey: legacyPidSessionTrackingKey(4650), pid: 4650, happySessionId: 'controller',
+            startedBy: 'daemon', reattachedFromDiskMarker: true,
+            spawnOptions: { directory: '/tmp/work', managedTargetPlacement: { managedId: 'row-1', workspaceRoot: '/workspace' } },
+            controllerWorkspaceRelaySocketPath: '/run/user/1/happier-holders-1/workspace-relay.sock',
+        };
+        await custody.restoreRelays([tracked]);
+        await custody.restoreRelays([tracked]);
+        expect(restored).toEqual(['controller']);
+        await custody.endStranded(tracked);
+        expect(released).toEqual(['controller']);
     });
 
     it('spares nothing when the holder is not the recorded adoptable one', async () => {

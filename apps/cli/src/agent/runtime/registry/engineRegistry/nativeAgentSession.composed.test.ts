@@ -7055,6 +7055,54 @@ describe('native Agent session host adapter', () => {
         expect(subscribers.size).toBe(0);
     });
 
+    it('keeps the controller workspace tool policy when metadata allows native file and shell tools', async () => {
+        const agentId = 'acme-controller-workspace';
+        const contributions = createExternalContributionFixtures(agentId);
+        const open = vi.fn(async () => ({
+            send: async () => ({ status: 'admitted' as const }),
+            watch: () => ({ dispose: () => undefined }),
+            dispose: async () => undefined,
+        }));
+        const workspacePolicy = { allowedTools: [], unlistedTools: 'deny' };
+        const { SESSION_TARGET_PLACEMENT_ENV_KEY } = await import('@/subprocess/supervision/sessionTargetRelay');
+        await runAddedHostedSession({
+            environment: {
+                ...process.env,
+                [SESSION_TARGET_PLACEMENT_ENV_KEY]: JSON.stringify({
+                    id: 'guest', holderPath: '/guest/holder', socketDirectory: '/guest/run', relaySocketPath: '/controller/relay',
+                    controllerWorkspace: { rootPath: '/guest/checkout', toolPolicy: workspacePolicy },
+                }),
+            },
+            workingDirectory: '/controller/runtime',
+            end: () => {},
+        }, async () => {
+            const plan = await createNativeAgentRuntimeSessionPlan({
+                runtime: { sessions: { open } }, lease: createLease(agentId), backend: contributions.backend, agent: contributions.agent,
+                createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+                sessionInput: buildPluginSessionBindingInput({
+                    credentials, directory: '/controller/runtime', backendTarget: { kind: 'backend', backendId: agentId },
+                }),
+            });
+            if (!plan.config.createSessionRuntime) throw new Error('expected a session runtime factory');
+            const created = await plan.config.createSessionRuntime({
+                directory: '/controller/runtime',
+                metadata: { allowedTools: ['Read', 'Bash'], unlistedTools: 'ask' },
+                machineId: 'machine-1',
+                session: createNativeSessionClientTestPort('controller-workspace'),
+                transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+                getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+            } as never);
+            try {
+                expect(open).toHaveBeenCalledWith(
+                    expect.objectContaining({ cwd: '/controller/runtime', configuration: expect.objectContaining(workspacePolicy) }),
+                    expect.anything(),
+                );
+            } finally {
+                await created?.operations.resetOrDisposeRuntime();
+            }
+        });
+    });
+
     it('attests the MCP catalog refusal before opening Codex for a nonempty exclusive recipe', async () => {
         const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
             agent: { id: 'codex' }, signal: new AbortController().signal });

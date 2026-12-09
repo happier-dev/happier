@@ -28,6 +28,7 @@ import { AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schem
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readSessionTargetWorkspacePlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
 import { issueAgentNativeLaunchQualifierForHost, captureAgentNativeLaunchAuthorityForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { ScmCommandRunner } from '@/scm/runtime';
@@ -1233,9 +1234,12 @@ function buildNativeAgentSessionOpenInputs(
             .map(({ configId, valueId, updatedAt }) => [configId, { value: valueId, updatedAtMs: updatedAt }]),
     );
     const workspaceWrites = getWorkspaceWrites ? getWorkspaceWrites() : readSessionWorkspaceWritesV1(metadata);
+    const controllerToolPolicy = readSessionTargetWorkspacePlacement(sessionProcessEnvironment())?.controllerWorkspace?.toolPolicy;
     const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
-        ...(metadata.allowedTools === undefined ? {} : { allowedTools: metadata.allowedTools }),
-        ...(metadata.unlistedTools === undefined ? {} : { unlistedTools: metadata.unlistedTools }),
+        ...(controllerToolPolicy ?? {
+            ...(metadata.allowedTools === undefined ? {} : { allowedTools: metadata.allowedTools }),
+            ...(metadata.unlistedTools === undefined ? {} : { unlistedTools: metadata.unlistedTools }),
+        }),
         ...(metadata.nativeSandbox === undefined ? {} : { nativeSandbox: metadata.nativeSandbox }),
         ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
         mode: {

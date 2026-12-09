@@ -898,14 +898,33 @@ describe('executeSpawnSessionRequest', () => {
     }
   });
 
-  it.each(['workspace', 'controller'] as const)('resumes the exact accepted guest checkout in %s mode', async agent => {
+  it.each([
+    { agent: 'workspace', provider: 'codex' },
+    { agent: 'controller', provider: 'codex' },
+    { agent: 'controller', provider: 'claude' },
+  ] as const)('resumes the exact accepted guest checkout in $agent mode with $provider', async ({ agent, provider }) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-spawn-in-place-'));
     hoisted.activeServerDir = activeServerDir;
     try {
       const { createManagedSessionDirectories } = await import('@/session/creation/managedSessionDirectories');
       const { buildSessionCreationCorrespondence } = await import('@/session/shared/sessionCreationCorrespondence');
-      const { resolveSessionAgentPath } = await import('@/subprocess/supervision/sessionTargetRelay');
+      const { readSessionTargetWorkspacePlacement, resolveSessionAgentPath } = await import('@/subprocess/supervision/sessionTargetRelay');
       const { runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+      if (provider === 'claude') {
+        const { resolveClaudeControllerWorkspaceToolPolicy } = await import(
+          '../../../../../packages/plugins/claude/src/agent/runtime/launchSettings'
+        );
+        // Model the admitted Plugin lease while exercising the vendor's actual policy.
+        hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
+          registry: {
+            ...createAdmittedRuntimeRegistry({ claude: 'happier.agent.claude' }),
+            acquireAgentCatalogEntry: vi.fn(async () => ({
+              resolveControllerWorkspaceToolPolicy: resolveClaudeControllerWorkspaceToolPolicy,
+            })),
+          },
+          source: 'active', release: vi.fn(async () => undefined),
+        });
+      }
       const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'fixture-home',
         workspaceId: 'checkout', managedId: 'guest', rootPath: '/home/coder/project',
         controller: { machineId: 'controller', installationId: 'controller-installation' } };
@@ -913,7 +932,7 @@ describe('executeSpawnSessionRequest', () => {
         identity: { callerCreationNamespace: 'spawn-test', creationKey: 'in-place' },
         recipe: { execution: { machineId: workspace.controller.machineId, directory: { kind: 'managed' } },
           organization: { folderId: null, tagIds: [] }, inPlaceWorkspace: { ...workspace, agent },
-          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+          agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${provider}`, localId: provider } } },
       });
       const owner = createManagedSessionDirectories({ activeServerDir });
       const sessionId = 'accepted-in-place-session';
@@ -926,11 +945,11 @@ describe('executeSpawnSessionRequest', () => {
       hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
         ok: true, normalizedExistingSessionId: sessionId, effectiveResume: '',
         existingSessionWorkspacePath: allocation.directory, ownerMetadata,
-        effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
+        effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: provider },
         sessionAttachPayload: { v: 2, encryptionMode: 'plain', snapshot: {
           metadata: { v: 1 }, metadataVersion: 1, agentState: null, agentStateVersion: 1, ownerMetadata,
         } },
-        catalogAgentId: 'codex',
+        catalogAgentId: provider,
       });
       const { createSessionAttachFile } = await import('../sessionAttachFile');
       vi.mocked(createSessionAttachFile).mockResolvedValueOnce({
@@ -955,23 +974,26 @@ describe('executeSpawnSessionRequest', () => {
       const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
       const params = createParams();
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'host-account' })).toString('base64url')}.signature`;
+      const targetExec = vi.fn(async () => ({ status: 0, stdout: '', stderr: '' }));
+      const putTargetFile = vi.fn(async () => { throw new Error('An in-place launch must not copy project files'); });
       const openTarget: NonNullable<Parameters<typeof executeSpawnSessionRequest>[0]['openManagedSessionTarget']> = async ({ lifetime }) => ({
         id: 'managed:guest', lifetime, holderPath: '/guest/holder', helperPath: '/guest/helper',
         socketDirectory: '/guest/run', home: '/home/coder',
         platform: { os: 'linux', arch: 'x64', home: '/home/coder' },
-        exec: async () => ({ status: 0, stdout: '', stderr: '' }),
-        putFile: async () => { throw new Error('An in-place launch must not copy project files'); },
+        exec: targetExec,
+        putFile: putTargetFile,
         ensureWorkspaceRuntime: async () => ({ binaryPath: '/guest/happier' }),
         openChannel: () => { throw new Error('The test stops at the runner boundary'); },
       });
       const openManagedSessionTarget = vi.fn(openTarget);
       const result = await executeSpawnSessionRequest({
         ...params, credentials: { ...params.credentials, token },
-        options: { ...params.options, resume: undefined, existingSessionId: sessionId, directory: allocation.directory },
+        options: { ...params.options, resume: undefined, existingSessionId: sessionId, directory: allocation.directory,
+          runtimeDescriptorV1: { v: 1, agentId: provider, agent: provider === 'claude' ? {} : { backendMode: 'acp' } } },
         organizationPolicy: { status: 'absent' },
         openManagedSessionTarget,
       });
-      if (agent === 'controller') {
+      if (agent === 'controller' && provider === 'codex') {
         expect(result).toMatchObject({ type: 'error', errorDetail: { code: 'controller_workspace_agent_unavailable' } });
         expect(openManagedSessionTarget).not.toHaveBeenCalled();
         expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
@@ -979,6 +1001,19 @@ describe('executeSpawnSessionRequest', () => {
       }
       expect(result).toMatchObject({ type: 'error', errorMessage: 'fixture runner boundary' });
       expect(runnerCwd).toBe(allocation.directory);
+      if (agent === 'controller') {
+        expect(openManagedSessionTarget).toHaveBeenCalledOnce();
+        expect(targetExec).not.toHaveBeenCalled();
+        expect(putTargetFile).not.toHaveBeenCalled();
+        expect(readSessionTargetWorkspacePlacement(runnerEnvironment)).toMatchObject({
+          controllerWorkspace: { rootPath: workspace.rootPath, toolPolicy: {
+            unlistedTools: 'deny', allowedTools: expect.arrayContaining(['mcp__happier__workspace_files_exec']),
+          } },
+        });
+        expect(runInHostedSessionScope({ environment: runnerEnvironment },
+          () => resolveSessionAgentPath(runnerCwd ?? ''))).toBe(allocation.directory);
+        return;
+      }
       expect(runInHostedSessionScope({ environment: runnerEnvironment },
         () => resolveSessionAgentPath(runnerCwd ?? ''))).toBe(workspace.rootPath);
     } finally {

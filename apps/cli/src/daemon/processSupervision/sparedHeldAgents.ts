@@ -10,8 +10,16 @@ import { logger } from '@/ui/logger';
  * other way out of that observation (an early return, a thrown failure), the
  * spared tree is ended (`abandon`). No timer: the observation's own end settles it.
  */
-/** Whose held Agent: a Session placed on a target (`managedTargetPlacement`) holds it there. */
-export type HeldAgentOwner = Pick<TrackedSession, 'happySessionId' | 'spawnOptions'>;
+export type HeldAgentOwner = Pick<TrackedSession, 'happySessionId' | 'spawnOptions' | 'controllerWorkspaceRelaySocketPath'>;
+
+/** Unmarked managed occurrences predate controller placement and have a guest Agent. */
+export function sessionAgentRunsInManagedTarget(owner: HeldAgentOwner): boolean {
+    return owner.spawnOptions?.managedTargetPlacement !== undefined && !owner.controllerWorkspaceRelaySocketPath;
+}
+
+export type SessionTargetRelayRecovery =
+    | Readonly<{ kind: 'controller'; socketPath: string }>
+    | Readonly<{ kind: 'workspace'; socketPath: string; held: SessionHeldAgentV1 }>;
 
 export type SparedHeldAgentTransaction = Readonly<{
     held: SessionHeldAgentV1;
@@ -51,7 +59,7 @@ export function createSparedHeldAgentCustody(input: Readonly<{
          * (the previous daemon's relay ended with it); returns its release, or `null`
          * when the target could not be reached.
          */
-        serveRelay?(tracked: TrackedSession, held: SessionHeldAgentV1): Promise<(() => void) | null>;
+        serveRelay?(tracked: TrackedSession, recovery: SessionTargetRelayRecovery): Promise<(() => void) | null>;
     }>;
 }>) {
     type Spared = Pick<TrackedSession, 'pid' | 'sessionRunnerPid' | 'happySessionId' | 'activeTurnId'>
@@ -71,7 +79,7 @@ export function createSparedHeldAgentCustody(input: Readonly<{
      * Agent identity (PIDs alone are reused, quickly on Windows), through the target for a placed Session.
      */
     const isHeldAgentAlive = async (owner: HeldAgentOwner, held: SessionHeldAgentV1): Promise<boolean> =>
-        owner.spawnOptions?.managedTargetPlacement !== undefined
+        sessionAgentRunsInManagedTarget(owner)
             ? input.target !== undefined && await input.target.probe(owner, held)
             : await probe(held);
     const end = async (sessionId: string): Promise<void> => {
@@ -95,11 +103,16 @@ export function createSparedHeldAgentCustody(input: Readonly<{
             const serveRelay = input.target?.serveRelay;
             if (!serveRelay) return;
             await Promise.all([...trackedSessions].map(async tracked => {
+                if (!tracked.reattachedFromDiskMarker || !tracked.spawnOptions?.managedTargetPlacement || restoredRelays.has(tracked)) return;
                 const held = tracked.heldAgentsV1?.find(agent => agent.role === 'primary');
-                if (!held?.relaySocketPath || !tracked.reattachedFromDiskMarker || !tracked.spawnOptions?.managedTargetPlacement || restoredRelays.has(tracked)) return;
-                const release = await serveRelay(tracked, held);
+                const controllerSocket = tracked.controllerWorkspaceRelaySocketPath;
+                const recovery = controllerSocket ? { kind: 'controller' as const, socketPath: controllerSocket }
+                    : held?.relaySocketPath ? { kind: 'workspace' as const, socketPath: held.relaySocketPath, held } : null;
+                if (!recovery) return;
+                const release = await serveRelay(tracked, recovery);
                 if (release) restoredRelays.set(tracked, release);
-                else logger.warn('[DAEMON RUN] Session target relay not restored for a reattached runner; its target Agent is ended at its exit', { sessionId: tracked.happySessionId });
+                else logger.warn('[DAEMON RUN] Session target relay not restored for a reattached runner',
+                    { sessionId: tracked.happySessionId, agentPlacement: recovery.kind });
             }));
         },
         async spare(tracked: TrackedSession): Promise<SparedHeldAgentTransaction | null> {
@@ -107,7 +120,7 @@ export function createSparedHeldAgentCustody(input: Readonly<{
             releaseRelay(tracked);
             const held = tracked.heldAgentsV1?.find(agent => agent.role === 'primary');
             const sessionId = tracked.happySessionId?.trim();
-            const placed = tracked.spawnOptions?.managedTargetPlacement !== undefined;
+            const placed = sessionAgentRunsInManagedTarget(tracked);
             if (!held || !sessionId) return null;
             const canRecover = placed
                 ? await isHeldAgentAlive(tracked, held)
@@ -141,14 +154,14 @@ export function createSparedHeldAgentCustody(input: Readonly<{
          * relay it restored, stopped its Agents itself (the restored relay is released).
          */
         async endStranded(tracked: TrackedSession): Promise<void> {
-            if (releaseRelay(tracked)) return;
+            const released = releaseRelay(tracked);
             const held = tracked.heldAgentsV1?.find(agent => agent.role === 'primary');
             if (!held) return;
-            if (!tracked.spawnOptions?.managedTargetPlacement) {
+            if (!sessionAgentRunsInManagedTarget(tracked)) {
                 await stopDetachedLocalSessionHolder(held);
                 return;
             }
-            if (!tracked.reattachedFromDiskMarker || !input.target) return;
+            if (released || !tracked.reattachedFromDiskMarker || !input.target) return;
             await input.target.end(tracked, held);
             logger.infoFile('[DAEMON RUN] Ended the target-held Agent of a reattached runner that left without it', { sessionId: tracked.happySessionId });
         },

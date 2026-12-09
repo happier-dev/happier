@@ -86,7 +86,14 @@ checkout. These tools can run before you start an Agent session.
 
 Start **New session** from the remote Project with its checkout selected.
 Open **Where it runs**. **In** the workspace is the default and runs the Agent
-in the workspace's own files. To run on the controller, pick a mode under
+in the workspace's own files.
+
+In 0.3 development builds, keep **In** the workspace selected and use
+**Run the agent** below the composer to choose **On [Machine]**. For a supported
+Agent, the provider runs on that controller and its workspace file tools read
+and edit the remote checkout. Use the Project **Shell** to run commands there.
+
+To work on a separate controller checkout, pick a mode under
 **On [Machine], in a copy**:
 
 - **Copy once** includes uncommitted changes and leaves ignored files behind.

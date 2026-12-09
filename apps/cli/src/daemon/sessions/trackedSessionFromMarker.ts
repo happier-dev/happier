@@ -93,6 +93,8 @@ export function buildTrackedSessionFromMarker(params: Readonly<{
       ...(marker.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}),
     } } : {}),
     ...(params.vendorResumeId ? { vendorResumeId: params.vendorResumeId } : {}),
+    ...(marker.controllerWorkspaceRelaySocketPath
+      ? { controllerWorkspaceRelaySocketPath: marker.controllerWorkspaceRelaySocketPath } : {}),
     ...(marker.heldAgentsV1?.length ? { heldAgentsV1: marker.heldAgentsV1 } : {}),
     ...(marker.agentRuntimeDaemonServiceAuthorityFilePath
       ? {

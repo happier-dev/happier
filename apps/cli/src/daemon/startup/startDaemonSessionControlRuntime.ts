@@ -7,7 +7,7 @@ import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPrefli
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
-import { createSparedHeldAgentCustody, type HeldAgentOwner } from '@/daemon/processSupervision/sparedHeldAgents';
+import { createSparedHeldAgentCustody, sessionAgentRunsInManagedTarget, type HeldAgentOwner, type SessionTargetRelayRecovery } from '@/daemon/processSupervision/sparedHeldAgents';
 import { reachHeldTargetAgent, restoreSessionTargetRelay, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
 import { exposeManagedTargetProviderConsumer } from '@/machines/managed/providerConsumer';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -3276,28 +3276,38 @@ export async function startDaemonSessionControlRuntime(
       };
       return { probe: (owner: HeldAgentOwner, held: SessionHeldAgentV1) => reach(owner, held, 'probe'),
         end: async (tracked: TrackedSession, held: SessionHeldAgentV1) => { await reach(tracked, held, 'end'); },
-        serveRelay: async (tracked: TrackedSession, held: SessionHeldAgentV1) => {
+        serveRelay: async (tracked: TrackedSession, recovery: SessionTargetRelayRecovery) => {
           const request = authority(tracked, `reattach-${tracked.happySessionId}`);
           const sessionId = tracked.happySessionId;
-          const socketPath = held.relaySocketPath;
-          if (!request || !sessionId || !socketPath) return null;
+          if (!request || !sessionId) return null;
           return await withSessionAccountContext(sessionId, async accountContext =>
             await withSessionAccountHome(accountContext, async () => {
               const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
               const attached = await resolveExistingSessionAttachContext({ sessionId, token: credentials.token, credentials });
               const parsed = SessionCreationCorrespondenceV1ReadSchema.safeParse(attached.ok
-                ? attached.metadata?.sessionCreationCorrespondenceV1 : undefined);
+                ? attached.ownerMetadata?.system?.sessionCreationCorrespondenceV1
+                  ?? attached.metadata?.sessionCreationCorrespondenceV1 : undefined);
               const recipe = parsed.success ? parsed.data.recipe : undefined;
               const origin = recipe?.projectFilesOrigin;
               const inPlaceWorkspace = recipe?.inPlaceWorkspace;
+              // The marker witnesses the runner and socket. Home still owns the admitted address.
+              if (recovery.kind === 'controller') {
+                if (inPlaceWorkspace?.agent !== 'controller' || inPlaceWorkspace.managedId !== request.request.managedId
+                  || inPlaceWorkspace.rootPath !== request.request.workspaceRoot) return null;
+                const { agent: _agent, ...controllerWorkspace } = inPlaceWorkspace;
+                return await restoreSessionTargetRelay({ ...request, committedSessionId: sessionId,
+                  socketPath: recovery.socketPath, controllerWorkspace,
+                  readTrustedCallerPid: () => tracked.sessionRunnerPid ?? tracked.pid });
+              }
+              if (inPlaceWorkspace?.agent === 'controller') return null;
               const roots = inPlaceWorkspace
                 ? { hostRoot: inPlaceWorkspace.rootPath, targetRoot: inPlaceWorkspace.rootPath }
                 : origin ? { hostRoot: origin.sourceWorkspace.rootPath, targetRoot: origin.targetWorkspace.rootPath } : null;
-              return await restoreSessionTargetRelay({ ...request, committedSessionId: sessionId, socketPath,
+              return await restoreSessionTargetRelay({ ...request, committedSessionId: sessionId, socketPath: recovery.socketPath,
                 onRestored: target => {
                   tracked.sessionProviderTarget = target;
                 },
-                ...(roots ? { workspace: { sessionId, primarySocketPath: held.socketPath, roots,
+                ...(roots ? { workspace: { sessionId, primarySocketPath: recovery.held.socketPath, roots,
                   ...(origin ? { readBaseline: async signal => origin.targetWorkspace.kind === 'managed' && origin.contentPolicyDigest
                     ? await params.resolveManagedProjectFilesBaseline?.()?.({ sessionId, targetWorkspace: origin.targetWorkspace, credentials,
                       signal, contentPolicyDigest: origin.contentPolicyDigest }) ?? null
@@ -13976,7 +13986,7 @@ export async function startDaemonSessionControlRuntime(
                   })();
                   if (!binding) throw new SessionTeamCredentialLaunchUnavailableError();
                   const placedBroker = binding.deliveryMode === 'brokered'
-                    && operation.consumer?.kind !== 'execution_run' && tracked.spawnOptions?.managedTargetPlacement;
+                    && operation.consumer?.kind !== 'execution_run' && sessionAgentRunsInManagedTarget(tracked);
                   const providerTarget = placedBroker ? tracked.sessionProviderTarget : undefined;
                   if (placedBroker && !providerTarget) throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable');
                   return await openTeamBinding({
