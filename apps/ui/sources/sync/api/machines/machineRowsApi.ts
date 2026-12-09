@@ -96,8 +96,6 @@ function assertMachineReadResponse(response: Response): void {
 /** Exact selected IDs, not ordinary discovery: ephemeral targets retain exact admission. */
 type MachineRowsReadOptions = Readonly<{
     readTransport: CapturedServerReadTransport;
-    /** Names the Home for protocol negotiation when the transport does not carry it. */
-    serverId?: string;
     signal?: AbortSignal;
     projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 | typeof MACHINE_PREPARED_BIRTH_PROJECTION_V1;
     /** Conditional mutation/readback witnesses must not borrow an older read. */
@@ -125,7 +123,7 @@ export function prepareMachineRows(params: MachineRowsReadOptions) {
 export type PreparedMachineRows = ReturnType<typeof prepareMachineRows>;
 
 type MachineRowsRequest = (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
-type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection' | 'serverId'> & (
+type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection'> & (
     Readonly<{ readTransport: CapturedServerReadTransport; request?: MachineRowsRequest }>
     | Readonly<{ readTransport?: CapturedServerReadTransport; request: MachineRowsRequest }>
 );
@@ -162,7 +160,7 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
     }
     if (batch.length) batches.push(batch);
     const result = new Map<string, MachinePublishedRowV1 | null>();
-    const accessClassHeaders = readMachineAccessClassHeaders(source.serverId ?? source.readTransport?.serverId);
+    const accessClassHeaders = readMachineAccessClassHeaders(source.readTransport?.serverId);
     for (const machineIds of batches) {
         const input = MachineReadBatchRequestV1Schema.parse({ machineIds });
         const init = {
@@ -193,8 +191,6 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
 /** The complete include-revoked census remains a different projection from exact selection. */
 export async function readMachineCensus(params: Readonly<{
     readTransport?: CapturedServerReadTransport;
-    /** Names the Home for protocol negotiation when the transport does not carry it. */
-    serverId?: string;
     request: (path: string, init: RequestInit) => Promise<Response>;
     headers: HeadersInit;
     signal?: AbortSignal;
@@ -228,7 +224,7 @@ export async function readMachineCensus(params: Readonly<{
     };
     const headers = new Headers(params.headers);
     headers.set('Accept', MACHINE_PRESENCE_EVENTS_PROJECTION_V1);
-    for (const [name, value] of Object.entries(readMachineAccessClassHeaders(params.serverId ?? params.readTransport?.serverId))) {
+    for (const [name, value] of Object.entries(readMachineAccessClassHeaders(params.readTransport?.serverId))) {
         headers.set(name, value);
     }
     if (params.validator) headers.set('If-None-Match', params.validator);

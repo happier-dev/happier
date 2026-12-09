@@ -1316,6 +1316,7 @@ class ApiSocket {
             prepared: { ...target, endpointUrl: target.endpoint, scope: controller, request },
         });
         return {
+            serverId: transport.serverId,
             get key() { return transport.key; },
             scope: controller,
             async read(path, init, options, consumeResponse) {
