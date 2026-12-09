@@ -36,7 +36,7 @@ import { readStructuredInputPreparationFailure } from '@/agent/runtime/turns/pre
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
-import { isRetryableMcpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
+import { isRetryableMcpServerCatalogUnavailableError, McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import {
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE,
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_PREVIEW,
@@ -81,6 +81,13 @@ const causeSourceMap = {
   unknown: 'unknown',
 } as const satisfies Record<PrimarySessionRuntimeIssueCause, SessionRuntimeIssueSourceV1>;
 
+function readMcpCatalogStartupFailureCause(error: unknown): NonNullable<SessionRuntimeIssueV1['failureCause']> | undefined {
+  if (!(error instanceof McpServerCatalogUnavailableError)) return undefined;
+  const reason = error.reason;
+  if (reason !== 'scope-retired' && reason !== 'configuration-changed') return undefined;
+  return { phase: 'client_start', code: reason, failureReason: 'unknown' };
+}
+
 /** File diagnostics retain closed preparation facts before public issue classification.
  * Never copy messages, stacks, references, arbitrary codes or accessor values. */
 export function readSessionPreparationFailureDiagnostic(error: unknown): Readonly<{
@@ -99,11 +106,12 @@ export function readSessionPreparationFailureDiagnostic(error: unknown): Readonl
     const field = readDataField(value, key);
     return typeof field === 'string' && allowed.has(field) ? field : 'unknown';
   };
-  const closedCause = readSessionRuntimeFailureCause(error);
-  const causeReason = closedCause && closedCause.failureReason !== 'unknown'
+  const mcpCatalogCause = readMcpCatalogStartupFailureCause(error);
+  const closedCause = readSessionRuntimeFailureCause(error) ?? mcpCatalogCause;
+  const causeReason = mcpCatalogCause?.code ?? (closedCause && closedCause.failureReason !== 'unknown'
     && closedCause.failureReason !== 'unclassified_provider_error' ? closedCause.failureReason
     : closedCause?.code && (ProviderErrorCodeV1Schema.safeParse(closedCause.code).success
-      || readAgentStartupFailureCode(closedCause.code)) ? closedCause.code : null;
+      || readAgentStartupFailureCode(closedCause.code)) ? closedCause.code : null);
   const originalCode = readClosedField(error, 'code', preparationDiagnosticCodes());
   const startupDetails = readAgentStartupFailureDetails({ code: originalCode,
     reason: readDataField(error, 'reason') ?? readDataField(readDataField(error, 'details'), 'reason') });
@@ -558,6 +566,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const privateCause = (typedDiagnostic
     ? projectProviderSessionFailureCause(typedDiagnostic, input.startupPhase ?? 'turn', { diagnosticCode: typedDiagnostic.code })
     : readSessionRuntimeFailureCause(input.error, input.startupPhase))
+    ?? (input.startupPhase === 'client_start' ? readMcpCatalogStartupFailureCause(input.error) : undefined)
     ?? (structuredInputFailure?.preparationCause ? {
       phase: 'turn_start', failureReason: 'unknown', preparationCause: structuredInputFailure.preparationCause,
     } : undefined);
@@ -645,9 +654,11 @@ export function classifyPrimarySessionRuntimeIssue(
   const carriedPreparationCode = errorCode.kind === 'string'
     && errorCode.value === 'native_agent_privileged_effect_authority_unavailable' && failureCause.success
     ? readSessionPreparationFailureCode(failureCause.data.code) : null;
-  const sessionPreparationFailureCode = !teamCredentialDenial && input.cause === 'session_error'
+  const preparationFailureCode = !teamCredentialDenial && input.cause === 'session_error'
     && errorCode.kind === 'string' ? brokerStartupCode ?? carriedPreparationCode
       ?? (brokerCode?.success ? null : readSessionPreparationFailureCode(errorCode.value)) : null;
+  const sessionPreparationFailureCode = preparationFailureCode === 'mcp_catalog_unavailable'
+    && (!failureCause.success || failureCause.data.phase !== 'client_start') ? null : preparationFailureCode;
   const missingCli = !teamCredentialDenial
     && errorCode.kind === 'string'
     && errorCode.value === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
@@ -679,6 +690,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const source = missingCli || catalogUnavailable || metadataPrivacyUpgradeRequired || promptPreparationCode
     || sessionPreparationFailureCode === 'agent_isolation_unavailable'
     || sessionPreparationFailureCode === 'agent_cli_not_runnable'
+    || sessionPreparationFailureCode === 'mcp_catalog_unavailable'
     ? 'dependency_failure' as const
     : teamCredentialReason || brokerStartupCode
     ? 'team_credential' as const

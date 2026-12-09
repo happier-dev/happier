@@ -1,12 +1,19 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { describe, expect, it } from 'vitest';
-import { classifyPrimarySessionRuntimeIssue } from './classifyPrimarySessionRuntimeIssue';
+import { describe, expect, it, vi } from 'vitest';
+import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from './classifyPrimarySessionRuntimeIssue';
 import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { withRetry } from '@/agent/acp/withRetry';
 import { readNativeStartupFailureDetail } from './nativeStartupFailureDetail';
 import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
+import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExitCode';
+import { appendBoundedChildStderr, buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
+import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
+import { logger } from '@/ui/logger';
 
 describe('native startup failure cause retention', () => {
   it.each(['client_start', 'turn_start'] as const)('retains Provider launch causes at the known %s boundary', phase => {
@@ -164,4 +171,52 @@ describe('native startup failure cause retention', () => {
     expect(replay.failureCause).toEqual(issue.failureCause);
   });
 
+});
+
+it.each(['scope-retired', 'configuration-changed'] as const)(
+    'publishes the MCP catalog currentness reason %s through Session startup and the child launch result',
+    async reason => {
+        const error = new McpServerCatalogUnavailableError(reason);
+        const expected = { code: reason, phase: 'client_start', failureReason: 'unknown' } as const;
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'client_start' });
+        const persisted: unknown[] = [];
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId: 'c1234567890123456789012345',
+            enqueueSessionTurnMutation: async mutation => { persisted.push(SessionTurnMutationV1Schema.parse(mutation)); },
+        } });
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const file = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+        const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+        try {
+            const exitCode = reportSessionRunnerFailure(error);
+            const capture = appendBoundedChildStderr({ head: '', tail: '' }, consoleError.mock.calls.flat().join('\n'));
+            const launch = buildChildExitBeforeWebhookFailure({ pid: 1234, code: exitCode, signal: null, failureCause: capture.failureCause });
+            await lifecycle.failTurn({ issue, allocateWhenIdle: true });
+
+            expect(readSessionPreparationFailureDiagnostic(error)).toMatchObject({
+                originalCode: 'mcp_catalog_unavailable', reason, failureCause: expected,
+            });
+            expect(persisted).toContainEqual(expect.objectContaining({ action: 'fail', issue: expect.objectContaining({
+                code: 'mcp_catalog_unavailable', source: 'dependency_failure', failureCause: expected,
+            }) }));
+            expect(SessionSpawnLaunchErrorV1Schema.parse(launch.errorDetail).failureCause).toEqual(expected);
+            expect(exitCode).toBe(1);
+        } finally {
+            lifecycle.dispose();
+            consoleError.mockRestore();
+            file.mockRestore();
+            fatal.mockRestore();
+        }
+    });
+
+it('keeps ordinary MCP runtime failures and retryable Home preparation on their existing paths', () => {
+    expect(classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', error: new McpServerCatalogUnavailableError('scope-retired'),
+    })).toMatchObject({ code: 'agent_session_error', source: 'agent_session_error' });
+    expect(classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', startupPhase: 'client_start', error: new McpServerCatalogUnavailableError('unreachable'),
+    })).toMatchObject({ code: 'preparation_pending', source: 'dependency_failure' });
+    expect(readSessionPreparationFailureDiagnostic(new McpServerCatalogUnavailableError('redaction-sentinel'))).toEqual({
+        originalCode: 'mcp_catalog_unavailable', contextSource: 'unknown', reason: 'unknown',
+    });
 });
