@@ -38,6 +38,12 @@ const FIXTURE = {
     ],
 } as const;
 
+// The released MySQL collation treats NFC and NFD spellings of the same word as equal.
+const MYSQL_FIXTURE_RECORDS = [
+    FIXTURE.records[0],
+    { ...FIXTURE.records[1], localId: "Man\u0303ana" },
+] as const;
+
 function requireProvider(env: NodeJS.ProcessEnv): Provider {
     const value = String(env.HAPPIER_DB_PROVIDER ?? env.HAPPY_DB_PROVIDER ?? "")
         .trim()
@@ -167,15 +173,20 @@ function numeric(value: unknown): number {
     return parsed;
 }
 
-async function assertEmptyFixtureDatabase(database: PrismaClientType, provider: Provider): Promise<void> {
-    const rows = provider === "postgres"
-        ? await database.$queryRawUnsafe<Array<{ tableCount: bigint | number }>>(
-            `SELECT COUNT(*) AS "tableCount" FROM information_schema.tables WHERE table_schema = current_schema()`,
-        )
-        : await database.$queryRawUnsafe<Array<{ tableCount: bigint | number }>>(
-            `SELECT COUNT(*) AS tableCount FROM information_schema.tables WHERE table_schema = DATABASE()`,
-        );
-    assert.equal(numeric(rows[0]?.tableCount), 0, "The provider-upgrade fixture requires a disposable empty database");
+async function assertEmptyFixtureDatabase(provider: Provider, databaseUrl: string): Promise<void> {
+    const database = await createDbMaintenanceClient(provider, databaseUrl);
+    try {
+        const rows = provider === "postgres"
+            ? await database.$queryRawUnsafe<Array<{ tableCount: bigint | number }>>(
+                `SELECT COUNT(*) AS "tableCount" FROM information_schema.tables WHERE table_schema = current_schema()`,
+            )
+            : await database.$queryRawUnsafe<Array<{ tableCount: bigint | number }>>(
+                `SELECT COUNT(*) AS tableCount FROM information_schema.tables WHERE table_schema = DATABASE()`,
+            );
+        assert.equal(numeric(rows[0]?.tableCount), 0, "The provider-upgrade fixture requires a disposable empty database");
+    } finally {
+        await database.$disconnect();
+    }
 }
 
 async function seedRows(database: PrismaClientType, provider: Provider): Promise<void> {
@@ -223,7 +234,7 @@ async function seedRows(database: PrismaClientType, provider: Provider): Promise
         FIXTURE.accountId,
         "{}",
     );
-    for (const record of FIXTURE.records) {
+    for (const record of MYSQL_FIXTURE_RECORDS) {
         await database.$executeRawUnsafe(
             `INSERT INTO \`SessionSystemRecord\`
                 (\`id\`, \`accountId\`, \`sessionId\`, \`namespace\`, \`kind\`, \`localId\`, \`content\`, \`updatedAt\`)
@@ -240,12 +251,9 @@ async function seedRows(database: PrismaClientType, provider: Provider): Promise
 }
 
 async function seed(params: Readonly<{ provider: Provider; databaseUrl: string; serverRoot: string }>): Promise<void> {
-    const database = await createDbMaintenanceClient(params.provider, params.databaseUrl);
+    await assertEmptyFixtureDatabase(params.provider, params.databaseUrl);
     const staged = await stageReleasedPreviewMigrations(params);
     try {
-        await database.$connect();
-        await assertEmptyFixtureDatabase(database, params.provider);
-        await database.$disconnect();
         await runPrismaMigrateCli({
             serverRoot: params.serverRoot,
             schemaPath: staged.schemaPath, args: ['deploy'],
@@ -255,23 +263,26 @@ async function seed(params: Readonly<{ provider: Provider; databaseUrl: string; 
                 HAPPIER_DB_PROVIDER: params.provider,
             },
         });
-        await database.$connect();
-        assert.equal(
-            await hasSessionSystemRecordContractMigration({
-                provider: params.provider,
-                databaseUrl: params.databaseUrl,
-            }),
-            false,
-            "The released preview fixture must remain before the Session System Record CONTRACT migration",
-        );
-        assert.equal(
-            await initializeSessionSystemRecordsProtocolV1Activation(database),
-            false,
-            "Protocol v1 must remain unavailable before the Session System Record CONTRACT migration",
-        );
-        await seedRows(database, params.provider);
+        const database = await createDbMaintenanceClient(params.provider, params.databaseUrl);
+        try {
+            assert.equal(
+                await hasSessionSystemRecordContractMigration({
+                    provider: params.provider,
+                    databaseUrl: params.databaseUrl,
+                }),
+                false,
+                "The released preview fixture must remain before the Session System Record CONTRACT migration",
+            );
+            assert.equal(
+                await initializeSessionSystemRecordsProtocolV1Activation(database),
+                false,
+                "Protocol v1 must remain unavailable before the Session System Record CONTRACT migration",
+            );
+            await seedRows(database, params.provider);
+        } finally {
+            await database.$disconnect();
+        }
     } finally {
-        await database.$disconnect().catch(() => undefined);
         await rm(staged.stageDir, { recursive: true, force: true });
     }
 }
@@ -337,9 +348,10 @@ async function verifyRows(database: PrismaClientType, provider: Provider): Promi
              WHERE \`sessionId\` = ? ORDER BY \`id\``,
             FIXTURE.sessionId,
         );
-    assert.equal(rows.length, FIXTURE.records.length);
+    const records = provider === "postgres" ? FIXTURE.records : MYSQL_FIXTURE_RECORDS;
+    assert.equal(rows.length, records.length);
 
-    for (const record of FIXTURE.records) {
+    for (const record of records) {
         const actual = rows.find((row) => row.id === record.id);
         assert.deepEqual(actual, {
             ...record,
@@ -374,7 +386,26 @@ async function verifyRows(database: PrismaClientType, provider: Provider): Promi
     assert.notEqual(rows[0]?.localId, rows[1]?.localId, "Unicode-distinct legacy identities must remain distinct");
 }
 
-async function verifyProviderIntegrity(database: PrismaClientType, provider: Provider): Promise<void> {
+async function verifyMysqlTableIntegrity(databaseUrl: string): Promise<void> {
+    const { createConnection } = await import("mariadb");
+    const driverUrl = new URL(databaseUrl);
+    driverUrl.protocol = "mariadb:";
+    if (!driverUrl.searchParams.has("allowPublicKeyRetrieval")) {
+        driverUrl.searchParams.set("allowPublicKeyRetrieval", "true");
+    }
+    const connection = await createConnection(driverUrl.toString());
+    try {
+        // MySQL supports CHECK TABLE through the text protocol, while Prisma uses prepared statements.
+        const rows = await connection.query<Array<{ Msg_type: string; Msg_text: string }>>(
+            "CHECK TABLE `SessionSystemRecord`",
+        );
+        assert(rows.some((row) => row.Msg_type.toLowerCase() === "status" && row.Msg_text.toLowerCase() === "ok"));
+    } finally {
+        await connection.end();
+    }
+}
+
+async function verifyProviderIntegrity(database: PrismaClientType, provider: Provider, databaseUrl: string): Promise<void> {
     if (provider === "postgres") {
         const invalidForeignKeys = await database.$queryRawUnsafe<Array<{ count: bigint | number }>>(
             `SELECT COUNT(*) AS count FROM pg_constraint WHERE contype = 'f' AND NOT convalidated`,
@@ -398,11 +429,7 @@ async function verifyProviderIntegrity(database: PrismaClientType, provider: Pro
         return;
     }
 
-    const check = await database.$queryRawUnsafe<Array<{
-        Msg_type: string;
-        Msg_text: string;
-    }>>("CHECK TABLE `SessionSystemRecord`");
-    assert(check.some((row) => row.Msg_type.toLowerCase() === "status" && row.Msg_text.toLowerCase() === "ok"));
+    await verifyMysqlTableIntegrity(databaseUrl);
     const systemRecordForeignKeys = await database.$queryRawUnsafe<Array<{ constraintName: string }>>(
         `SELECT CONSTRAINT_NAME AS constraintName
          FROM information_schema.REFERENTIAL_CONSTRAINTS
@@ -436,7 +463,7 @@ async function verify(params: Readonly<{ provider: Provider; databaseUrl: string
         await database.$connect();
         await verifyMigrationLedger({ database, provider: params.provider, serverRoot: params.serverRoot });
         await verifyRows(database, params.provider);
-        await verifyProviderIntegrity(database, params.provider);
+        await verifyProviderIntegrity(database, params.provider, params.databaseUrl);
         assert.equal(
             await initializeSessionSystemRecordsProtocolV1Activation(database),
             true,

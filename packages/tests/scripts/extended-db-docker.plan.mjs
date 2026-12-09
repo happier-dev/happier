@@ -264,7 +264,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
         'test:session-system-record-upgrade-fixture',
         operation,
       ],
-      env: providerEnv,
+      env: providerEnv(databaseUrl),
     });
     const canonicalMigration = {
       ...migrateStep,

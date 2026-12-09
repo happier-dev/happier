@@ -249,10 +249,13 @@ describe('Session System Record provider upgrade command plan', () => {
       'sources/app/session/systemRecords/sessionSystemRecords.dbcontract.spec.ts',
     ]);
     for (const step of plan) {
+      const stepUrl = db === 'mysql' && step.kind === 'session-system-record-board-contract'
+        ? `${databaseUrl}?connection_limit=16`
+        : databaseUrl;
       expect(step.env).toMatchObject({
         HAPPIER_DB_PROVIDER: db,
-        DATABASE_URL: databaseUrl,
-        [providerUrlKey]: databaseUrl,
+        DATABASE_URL: stepUrl,
+        [providerUrlKey]: stepUrl,
       });
     }
     expect(plan.flatMap((step) => step.args).join(' ')).not.toMatch(/\bprisma\s+migrate\s+deploy\b/u);
