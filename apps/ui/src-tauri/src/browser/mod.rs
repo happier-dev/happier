@@ -626,7 +626,7 @@ impl DesktopBrowserState {
 
     /// Reference-only recording-frame capture (BA-4 `nativeViewCapture` producer). Reuses the same
     /// native snapshot machinery + generation guards as annotation capture, but instead of
-    /// returning inline base64 to the UI it enforces the daemon's recording byte cap and writes the
+    /// returning raw PNG bytes to the UI it enforces the daemon's recording byte cap and writes the
     /// PNG to the app-owned recording root using the daemon-provided root-relative artifact path.
     /// The daemon never receives the pixel buffer and cannot choose an arbitrary filesystem path.
     fn finish_view_recording_frame(
@@ -678,15 +678,7 @@ impl DesktopBrowserState {
             );
         }
 
-        let png_bytes = match decode_snapshot_png_bytes(&snapshot.bytes_base64) {
-            Some(bytes) => bytes,
-            None => {
-                return DesktopBrowserCaptureRecordingFrameResult::unavailable(
-                    self.availability(),
-                    DesktopBrowserCaptureErrorCode::CaptureFailed,
-                );
-            }
-        };
+        let png_bytes = &snapshot.bytes;
 
         let recording_root = recording_frame_root(
             &self
@@ -695,7 +687,7 @@ impl DesktopBrowserState {
                 .expect("browser profile root lock poisoned"),
         );
         let output_path =
-            match write_recording_frame_file(&recording_root, &request.output_path, &png_bytes) {
+            match write_recording_frame_file(&recording_root, &request.output_path, png_bytes) {
                 Ok(path) => path,
                 Err(_) => {
                     return DesktopBrowserCaptureRecordingFrameResult::unavailable(
@@ -1042,19 +1034,39 @@ pub fn desktop_browser_get_page_info(
     state.read_view_page_info(request)
 }
 
+/// Encodes a browser snapshot result as `[u32 LE head_len][UTF-8 JSON head][raw PNG bytes]`
+/// (matching `desktop_http.rs`), eliminating base64 inflation and JSON byte serialization.
+pub(crate) fn encode_snapshot_ipc_frame(
+    result: &DesktopBrowserCaptureSnapshotResult,
+) -> Result<Vec<u8>, String> {
+    let head = serde_json::to_vec(result).map_err(|error| error.to_string())?;
+    let head_len = u32::try_from(head.len()).map_err(|error| error.to_string())?;
+    let body = result
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.bytes.as_slice())
+        .unwrap_or(&[]);
+    let mut frame = Vec::with_capacity(4 + head.len() + body.len());
+    frame.extend_from_slice(&head_len.to_le_bytes());
+    frame.extend_from_slice(&head);
+    frame.extend_from_slice(body);
+    Ok(frame)
+}
+
 #[tauri::command]
 pub async fn desktop_browser_capture_snapshot<R: Runtime>(
     window: Window<R>,
     state: State<'_, DesktopBrowserState>,
     request: DesktopBrowserCaptureSnapshotRequest,
-) -> Result<DesktopBrowserCaptureSnapshotResult, String> {
+) -> Result<tauri::ipc::Response, String> {
     let capture = capture_native_view_pixels(
         window,
         view_key(&request.browser_session_id, &request.view_id),
         request.navigation_generation,
     )
     .await;
-    Ok(state.finish_view_snapshot(request, capture))
+    let result = state.finish_view_snapshot(request, capture);
+    encode_snapshot_ipc_frame(&result).map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -1177,11 +1189,6 @@ fn capture_generation_status(
     }
 }
 
-fn decode_snapshot_png_bytes(bytes_base64: &str) -> Option<Vec<u8>> {
-    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-    BASE64_STANDARD.decode(bytes_base64).ok()
-}
-
 fn recording_frame_root(profile_root: &Path) -> PathBuf {
     profile_root
         .join(".happier")
@@ -1265,7 +1272,8 @@ fn is_valid_native_snapshot(snapshot: &DesktopBrowserCapturedSnapshot) -> bool {
         && snapshot.width > 0
         && snapshot.height > 0
         && snapshot.size_bytes > 0
-        && !snapshot.bytes_base64.is_empty()
+        && !snapshot.bytes.is_empty()
+        && snapshot.bytes.len() == snapshot.size_bytes
 }
 
 #[derive(Clone, Debug)]
@@ -1954,7 +1962,6 @@ fn capture_wry_webview_snapshot(
     webview: &wry::WebView,
     completion: NativeSnapshotCompletion,
 ) -> Result<(), String> {
-    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
     use objc2::{rc::Retained, ClassType, MainThreadMarker};
     use objc2_app_kit::NSImage;
     use objc2_foundation::NSError;
@@ -2002,7 +2009,7 @@ fn capture_wry_webview_snapshot(
                 height: encoded.height,
                 scale_factor: encoded.width as f64 / size.width,
                 size_bytes,
-                bytes_base64: BASE64_STANDARD.encode(encoded.bytes),
+                bytes: encoded.bytes,
             })
         })();
         completion(result);

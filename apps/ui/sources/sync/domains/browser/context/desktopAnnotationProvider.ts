@@ -58,7 +58,8 @@ export function createDesktopBrowserAnnotationCaptureProvider(input: Readonly<{
                             : 'capture_unavailable',
                 };
             }
-            const bytes = decodeBase64ToBytes(result.snapshot.bytesBase64);
+            const bytes = result.snapshot.bytes
+                ?? (result.snapshot.bytesBase64 ? decodeBase64ToBytes(result.snapshot.bytesBase64) : null);
             if (!bytes) {
                 return { ok: false, reasonCode: 'capture_failed' };
             }

@@ -353,7 +353,10 @@ pub struct DesktopBrowserCapturedSnapshot {
     pub height: u32,
     pub scale_factor: f64,
     pub size_bytes: usize,
-    pub bytes_base64: String,
+    /// Raw PNG bytes sent out-of-band in the binary IPC frame `[u32 LE head_len][JSON head][PNG bytes]`
+    /// and written directly by recording-frame capture without base64 round-tripping.
+    #[serde(skip)]
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -394,7 +397,7 @@ impl DesktopBrowserCaptureSnapshotResult {
 }
 
 /// Request for `desktop_browser_capture_recording_frame` (BA-4 `nativeViewCapture` producer). Unlike
-/// `desktop_browser_capture_snapshot` — which returns inline base64 to the UI for an interactive
+/// `desktop_browser_capture_snapshot` — which returns a raw binary IPC frame to the UI for an interactive
 /// screenshot — the recording-frame command writes the captured PNG under the app-owned recording
 /// root using the daemon-provided relative `output_path` artifact and returns ONLY a reference +
 /// metadata (never inline bytes).

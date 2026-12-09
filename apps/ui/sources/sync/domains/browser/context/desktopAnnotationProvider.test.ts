@@ -76,4 +76,37 @@ describe('desktop browser annotation capture provider', () => {
         const result = await provider.captureViewport!(request);
         expect(result.status).toBe('unavailable');
     });
+
+    it('consumes raw binary Uint8Array snapshot bytes directly without invoking atob', async () => {
+        const rawBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+        const atobSpy = vi.spyOn(globalThis, 'atob');
+        try {
+            const captureSnapshot = vi.fn(async () => ({
+                ok: true as const,
+                availability: { available: true } as never,
+                snapshot: {
+                    browserSessionId: 'browser_session_1',
+                    viewId: 'view_1',
+                    navigationGeneration: 2,
+                    captureRequestId: 'req_binary',
+                    capturedAtMs: 1_000,
+                    mimeType: 'image/png' as const,
+                    scaleFactor: 2,
+                    width: 1024,
+                    height: 768,
+                    sizeBytes: rawBytes.byteLength,
+                    bytes: rawBytes,
+                },
+            }));
+            const provider = createDesktopBrowserAnnotationCaptureProvider({ available: true, captureSnapshot });
+            const result = await provider.captureViewport!(request);
+            expect(result).toMatchObject({
+                status: 'captured',
+                source: { uri: `data:image/png;base64,${pngBase64}`, width: 1024, height: 768, scale: 2 },
+            });
+            expect(atobSpy).not.toHaveBeenCalled();
+        } finally {
+            atobSpy.mockRestore();
+        }
+    });
 });

@@ -345,7 +345,7 @@ impl FakeWebViewHost {
                 height: 3,
                 scale_factor: 2.0,
                 size_bytes: 4,
-                bytes_base64: "AQIDBA==".to_string(),
+                bytes: vec![1, 2, 3, 4],
             }))),
             on_capture: None,
             deferred_capture: None,
@@ -1693,7 +1693,7 @@ fn native_state_captures_snapshot_for_matching_view_generation() {
     assert_eq!(snapshot.height, 3);
     assert_eq!(snapshot.scale_factor, 2.0);
     assert_eq!(snapshot.size_bytes, 4);
-    assert_eq!(snapshot.bytes_base64, "AQIDBA==");
+    assert_eq!(snapshot.bytes, vec![1, 2, 3, 4]);
     assert!(result.error_code.is_none());
     assert!(host.log.events().contains(&FakeWebViewEvent::Captured {
         view_id: "view_1".to_string(),
@@ -3233,4 +3233,65 @@ fn native_login_cookie_import_close_invalidates_binding_and_reopen_preserves_loc
         serde_json::json!({"status":"completed", "records":[{"domain":"example.test", "name":"session", "status":"imported"}]})
     );
     assert_eq!(fs::read(&persisted).unwrap(), b"persistent-profile-fixture");
+}
+
+#[test]
+fn browser_snapshot_ipc_frame_transfers_raw_png_bytes_without_base64_bloat() {
+    let raw_png: Vec<u8> = (0..(512 * 1024))
+        .map(|i| ((i * 31 + 17) & 0xff) as u8)
+        .collect();
+    let snap = DesktopBrowserCapturedSnapshot {
+        browser_session_id: "browser_session_1".into(),
+        view_id: "view_1".into(),
+        navigation_generation: 7,
+        capture_request_id: "capture_request_1".into(),
+        captured_at_ms: 123_456,
+        mime_type: "image/png".into(),
+        width: 1440,
+        height: 900,
+        scale_factor: 2.0,
+        size_bytes: raw_png.len(),
+        bytes: raw_png.clone(),
+    };
+    let result = super::DesktopBrowserCaptureSnapshotResult::success(
+        available_test_availability(),
+        snap,
+    );
+    let frame = super::encode_snapshot_ipc_frame(&result).expect("encode binary IPC frame");
+
+    let head_len = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+    let head_json: serde_json::Value =
+        serde_json::from_slice(&frame[4..4 + head_len]).expect("valid JSON head");
+    let body = &frame[4 + head_len..];
+
+
+    assert_eq!(head_json["ok"], true);
+    assert_eq!(head_json["snapshot"]["sizeBytes"], raw_png.len());
+    assert!(
+        head_json["snapshot"].get("bytesBase64").is_none(),
+        "binary IPC head must not carry base64 bytes"
+    );
+    assert!(
+        head_json["snapshot"].get("bytes").is_none(),
+        "binary IPC head must not JSON-serialize raw bytes"
+    );
+    assert_eq!(body, raw_png.as_slice());
+    assert!(
+        frame.len() < raw_png.len() + 1024,
+        "binary frame overhead must stay under 1 KiB (got {} overhead bytes)",
+        frame.len() - raw_png.len()
+    );
+
+    // Error frames carry JSON head + 0 body bytes.
+    let err_result = super::DesktopBrowserCaptureSnapshotResult::unavailable(
+        available_test_availability(),
+        super::DesktopBrowserCaptureErrorCode::StaleNavigation,
+    );
+    let err_frame = super::encode_snapshot_ipc_frame(&err_result).expect("encode error frame");
+    let err_head_len = u32::from_le_bytes(err_frame[..4].try_into().unwrap()) as usize;
+    assert_eq!(err_frame.len(), 4 + err_head_len);
+    let err_head: serde_json::Value =
+        serde_json::from_slice(&err_frame[4..4 + err_head_len]).unwrap();
+    assert_eq!(err_head["ok"], false);
+    assert_eq!(err_head["errorCode"], "staleNavigation");
 }

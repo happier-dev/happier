@@ -302,7 +302,10 @@ export type DesktopBrowserCapturedSnapshot = Readonly<{
     /** Encoded image pixels per logical WebView point, reported by the native snapshot producer. */
     scaleFactor: number;
     sizeBytes: number;
-    bytesBase64: string;
+    /** Raw PNG bytes delivered via binary IPC frame `[u32 LE head_len][JSON head][PNG bytes]`. */
+    bytes?: Uint8Array;
+    /** Legacy base64 PNG payload retained for Electron/JSON compatibility. */
+    bytesBase64?: string;
 }>;
 
 export type DesktopBrowserCaptureSnapshotResult = Readonly<{
@@ -521,9 +524,44 @@ function readCaptureErrorCode(value: unknown): DesktopBrowserCaptureErrorCode | 
         : null;
 }
 
+const sharedSnapshotTextDecoder = new TextDecoder();
+
+function tryReadBinarySnapshotFrameBytes(payload: unknown): Uint8Array | null {
+    if (payload instanceof ArrayBuffer || Object.prototype.toString.call(payload) === '[object ArrayBuffer]') {
+        return new Uint8Array(payload as ArrayBuffer);
+    }
+    if (ArrayBuffer.isView(payload)) {
+        return new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+    }
+    // macOS postMessage IPC fallback can serialize raw host responses as a byte array.
+    if (Array.isArray(payload) && payload.length >= 4 && payload.every((v) => typeof v === 'number')) {
+        return Uint8Array.from(payload as number[]);
+    }
+    return null;
+}
+
+function decodeBinarySnapshotIpcFrame(
+    frame: Uint8Array,
+): Readonly<{ head: unknown; body: Uint8Array }> | null {
+    if (frame.byteLength < 4) {
+        return null;
+    }
+    const headLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(0, true);
+    if (headLength === 0 || 4 + headLength > frame.byteLength) {
+        return null;
+    }
+    try {
+        const head = JSON.parse(sharedSnapshotTextDecoder.decode(frame.subarray(4, 4 + headLength))) as unknown;
+        return { head, body: frame.subarray(4 + headLength) };
+    } catch {
+        return null;
+    }
+}
+
 function normalizeDesktopBrowserCapturedSnapshot(
     payload: unknown,
     request: DesktopBrowserCaptureSnapshotRequest,
+    rawBytes?: Uint8Array,
 ): NormalizedDesktopBrowserCapturedSnapshot {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         return { ok: false, errorCode: 'captureFailed' };
@@ -540,10 +578,6 @@ function normalizeDesktopBrowserCapturedSnapshot(
     const scaleFactor = typeof record.scaleFactor === 'number' && Number.isFinite(record.scaleFactor) && record.scaleFactor > 0
         ? record.scaleFactor : null;
     const sizeBytes = readPositiveInteger(record.sizeBytes);
-    const bytesBase64 = readString(record.bytesBase64);
-    const decodedSizeBytes = bytesBase64
-        ? readCanonicalRawBase64DecodedLength(bytesBase64)
-        : null;
 
     if (
         browserSessionId !== request.browserSessionId
@@ -561,9 +595,37 @@ function normalizeDesktopBrowserCapturedSnapshot(
         || height == null
         || scaleFactor == null
         || sizeBytes == null
-        || !bytesBase64
-        || decodedSizeBytes !== sizeBytes
     ) {
+        return { ok: false, errorCode: 'captureFailed' };
+    }
+
+    if (rawBytes !== undefined) {
+        if (rawBytes.byteLength === 0 || rawBytes.byteLength !== sizeBytes) {
+            return { ok: false, errorCode: 'captureFailed' };
+        }
+        return {
+            ok: true,
+            snapshot: {
+                browserSessionId,
+                viewId,
+                navigationGeneration,
+                captureRequestId,
+                capturedAtMs,
+                mimeType: 'image/png',
+                width,
+                height,
+                scaleFactor,
+                sizeBytes,
+                bytes: rawBytes,
+            },
+        };
+    }
+
+    const bytesBase64 = readString(record.bytesBase64);
+    const decodedSizeBytes = bytesBase64
+        ? readCanonicalRawBase64DecodedLength(bytesBase64)
+        : null;
+    if (!bytesBase64 || decodedSizeBytes !== sizeBytes) {
         return { ok: false, errorCode: 'captureFailed' };
     }
 
@@ -589,14 +651,29 @@ function normalizeDesktopBrowserCaptureSnapshotResult(
     payload: unknown,
     request: DesktopBrowserCaptureSnapshotRequest,
 ): DesktopBrowserCaptureSnapshotResult {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    let rawBytes: Uint8Array | undefined;
+    let normalizedPayload: unknown = payload;
+    const frame = tryReadBinarySnapshotFrameBytes(payload);
+    if (frame !== null) {
+        const decoded = decodeBinarySnapshotIpcFrame(frame);
+        if (!decoded) {
+            return unavailableDesktopBrowserCaptureSnapshotResult(
+                'desktop_webview_native_contract_invalid',
+                'captureFailed',
+            );
+        }
+        normalizedPayload = decoded.head;
+        rawBytes = decoded.body;
+    }
+
+    if (!normalizedPayload || typeof normalizedPayload !== 'object' || Array.isArray(normalizedPayload)) {
         return unavailableDesktopBrowserCaptureSnapshotResult(
             'desktop_webview_native_contract_invalid',
             'captureFailed',
         );
     }
 
-    const record = payload as Readonly<Record<string, unknown>>;
+    const record = normalizedPayload as Readonly<Record<string, unknown>>;
     const availability = normalizeDesktopWebViewNativeAvailability(record.availability);
     if (record.ok !== true) {
         return {
@@ -616,7 +693,7 @@ function normalizeDesktopBrowserCaptureSnapshotResult(
         );
     }
 
-    const snapshot = normalizeDesktopBrowserCapturedSnapshot(record.snapshot, request);
+    const snapshot = normalizeDesktopBrowserCapturedSnapshot(record.snapshot, request, rawBytes);
     if (!snapshot.ok) {
         return unavailableDesktopBrowserCaptureSnapshotResultForAvailability(availability, snapshot.errorCode);
     }

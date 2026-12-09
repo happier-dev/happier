@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(desktop)]
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+#[cfg(desktop)]
 use std::sync::{Arc, Mutex};
 #[cfg(desktop)]
 use std::time::Duration;
@@ -124,8 +126,117 @@ const NATIVE_DISPLAY_CHANGE_DEBOUNCE_MS: u64 = 500;
 const OVERLAY_POINTER_EVENT: &str = "activityOverlay://pointer";
 
 #[cfg(desktop)]
+const MAIN_MOVED_IDLE: u8 = 0;
+#[cfg(desktop)]
+const MAIN_MOVED_RUNNING: u8 = 1;
+#[cfg(desktop)]
+const MAIN_MOVED_DIRTY: u8 = 2;
+
+/// Lock-free trailing-edge coalescer for `WindowEvent::Moved` bursts on the main window.
+/// - Zero mutex locks and zero `spawn_blocking` calls when `display_mode != "main"`.
+/// - When `display_mode == "main"`, collapses bursts to at most 1 active worker while
+///   guaranteeing a trailing pass whenever a move arrives after the current pass started,
+///   so the final window position is never dropped.
+#[cfg(desktop)]
+#[derive(Default)]
+pub(super) struct MainMovedCoalescer {
+    follows_main_display: AtomicBool,
+    state: AtomicU8,
+}
+
+#[cfg(desktop)]
+struct MainMovedPanicGuard<'a> {
+    state: &'a AtomicU8,
+    armed: bool,
+}
+
+#[cfg(desktop)]
+impl Drop for MainMovedPanicGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.state.store(MAIN_MOVED_IDLE, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(desktop)]
+impl MainMovedCoalescer {
+    pub(super) fn set_follows_main_display(&self, follows: bool) {
+        self.follows_main_display.store(follows, Ordering::Release);
+    }
+
+    pub(super) fn request_check(&self) -> bool {
+        if !self.follows_main_display.load(Ordering::Acquire) {
+            return false;
+        }
+        loop {
+            match self.state.load(Ordering::Acquire) {
+                MAIN_MOVED_IDLE => {
+                    if self
+                        .state
+                        .compare_exchange(
+                            MAIN_MOVED_IDLE,
+                            MAIN_MOVED_RUNNING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                }
+                MAIN_MOVED_RUNNING => {
+                    if self
+                        .state
+                        .compare_exchange(
+                            MAIN_MOVED_RUNNING,
+                            MAIN_MOVED_DIRTY,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return false;
+                    }
+                }
+                MAIN_MOVED_DIRTY => return false,
+                _ => unreachable!("invalid MainMovedCoalescer state"),
+            }
+        }
+    }
+
+    pub(super) fn drain(&self, mut run_once: impl FnMut()) {
+        let mut guard = MainMovedPanicGuard {
+            state: &self.state,
+            armed: true,
+        };
+        loop {
+            run_once();
+            if self
+                .state
+                .compare_exchange(
+                    MAIN_MOVED_RUNNING,
+                    MAIN_MOVED_IDLE,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                guard.armed = false;
+                break;
+            }
+            let prev = self.state.swap(MAIN_MOVED_RUNNING, Ordering::AcqRel);
+            debug_assert_eq!(prev, MAIN_MOVED_DIRTY);
+        }
+    }
+}
+
+#[cfg(desktop)]
 #[derive(Clone, Default)]
-pub struct ActivityOverlayState(Arc<Mutex<ActivityOverlayRuntimeState>>);
+pub struct ActivityOverlayState(
+    Arc<Mutex<ActivityOverlayRuntimeState>>,
+    Arc<MainMovedCoalescer>,
+);
 
 #[cfg(desktop)]
 #[derive(Clone, Default)]
@@ -133,6 +244,7 @@ struct ActivityOverlayRuntimeState {
     presentation_request: Option<presentation_request::PresentationRequest>,
     last_sync_payload: Option<DesktopActivityOverlaySyncPayload>,
     last_window_state: Option<DesktopActivityOverlayWindowStatePayload>,
+    last_main_host_failure: Option<String>,
     present: Option<DesktopActivityOverlayPresentPayload>,
     rest_extent: Option<DesktopActivityOverlayExtent>,
     envelope: Option<Rect>,
@@ -247,6 +359,7 @@ pub(crate) fn release_for_menu_bar(app: &AppHandle) {
     let Some(state) = app.try_state::<ActivityOverlayState>() else {
         return;
     };
+    state.1.set_follows_main_display(false);
     if let Ok(mut guard) = state.0.lock() {
         guard.last_sync_payload = None;
         guard.last_window_state = None;
@@ -255,6 +368,16 @@ pub(crate) fn release_for_menu_bar(app: &AppHandle) {
         guard.last_host_settings = None;
         guard.display_change_debounce = Default::default();
     };
+}
+
+#[cfg(desktop)]
+fn dispatch_main_window_moved(
+    owner: &ActivityOverlayState,
+    spawn: impl FnOnce(ActivityOverlayState),
+) {
+    if owner.1.request_check() {
+        spawn(owner.clone());
+    }
 }
 
 #[cfg(desktop)]
@@ -268,9 +391,15 @@ pub fn register<R: Runtime + 'static>(app: &mut App<R>) -> tauri::Result<()> {
         let handle=app.handle().clone();
         let owner=state.inner().clone();
         main.on_window_event(move |event| {
-            if matches!(event,tauri::WindowEvent::Moved(_)) {
-                let handle=handle.clone(); let owner=owner.clone();
-                tauri::async_runtime::spawn_blocking(move || { let _=displays::main_moved(&handle,&owner); });
+            if matches!(event, tauri::WindowEvent::Moved(_)) {
+                dispatch_main_window_moved(&owner, |owner| {
+                    let handle = handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        owner.1.drain(|| {
+                            let _ = displays::main_moved(&handle, &owner);
+                        });
+                    });
+                });
             }
         });
         #[cfg(target_os="windows")]
@@ -464,9 +593,11 @@ pub fn desktop_activity_overlay_sync<R: Runtime>(
             .0
             .lock()
             .map_err(|_| "Desktop activity overlay state mutex poisoned".to_string())?;
+        let follows_main = payload.policy.display_mode == "main";
         let changed = sync_requires_frame(guard.last_sync_payload.as_ref(), &payload, guard.present);
         if changed { guard.envelope = None; }
         guard.last_sync_payload = Some(payload);
+        state.1.set_follows_main_display(follows_main);
         changed
     };
 
@@ -860,5 +991,135 @@ mod tests {
                 height: 864.0,
             },
         );
+    }
+
+    #[test]
+    fn main_window_moved_skips_spawn_when_not_following_main_and_coalesces_bursts_preserving_final_position() {
+        use std::sync::atomic::AtomicUsize;
+
+        // 1) Default ("automatic") mode: 240 drag pixels -> 0 spawns, 0 lock acquisitions.
+        let state = ActivityOverlayState::default();
+        let automatic_spawns = Arc::new(AtomicUsize::new(0));
+        for _ in 0..240 {
+            let spawns = Arc::clone(&automatic_spawns);
+            dispatch_main_window_moved(&state, move |_| {
+                spawns.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        assert_eq!(
+            automatic_spawns.load(Ordering::Relaxed),
+            0,
+            "automatic display mode must spawn 0 blocking tasks on WindowEvent::Moved"
+        );
+
+        // 2) "main" display mode: 240-event drag burst across monitors while first pass is in flight
+        //    -> 1 spawn, trailing-edge re-run observes exact final position (239, never dropped).
+        state.1.set_follows_main_display(true);
+        let live_position = Arc::new(AtomicUsize::new(0));
+        let observed_positions: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let main_spawns = Arc::new(AtomicUsize::new(0));
+        let (first_started_tx, first_started_rx) = mpsc::channel();
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+        let release_first_rx = Arc::new(Mutex::new(Some(release_first_rx)));
+        let worker_handles: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let trigger_move = |pos: usize,
+                            state: &ActivityOverlayState,
+                            live_position: &Arc<AtomicUsize>,
+                            observed_positions: &Arc<Mutex<Vec<usize>>>,
+                            main_spawns: &Arc<AtomicUsize>,
+                            first_started_tx: &mpsc::Sender<()>,
+                            release_first_rx: &Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+                            worker_handles: &Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>| {
+            live_position.store(pos, Ordering::Release);
+            let live_position = Arc::clone(live_position);
+            let observed_positions = Arc::clone(observed_positions);
+            let main_spawns = Arc::clone(main_spawns);
+            let first_started_tx = first_started_tx.clone();
+            let release_first_rx = Arc::clone(release_first_rx);
+            let worker_handles = Arc::clone(worker_handles);
+            dispatch_main_window_moved(state, move |owner| {
+                main_spawns.fetch_add(1, Ordering::Relaxed);
+                let handle = std::thread::spawn(move || {
+                    owner.1.drain(|| {
+                        let observed = live_position.load(Ordering::Acquire);
+                        observed_positions.lock().unwrap().push(observed);
+                        if let Some(rx) = release_first_rx.lock().unwrap().take() {
+                            let _ = first_started_tx.send(());
+                            let _ = rx.recv();
+                        }
+                    });
+                });
+                worker_handles.lock().unwrap().push(handle);
+            });
+        };
+
+        trigger_move(
+            0,
+            &state,
+            &live_position,
+            &observed_positions,
+            &main_spawns,
+            &first_started_tx,
+            &release_first_rx,
+            &worker_handles,
+        );
+        first_started_rx.recv().unwrap();
+
+        for pos in 1..240 {
+            trigger_move(
+                pos,
+                &state,
+                &live_position,
+                &observed_positions,
+                &main_spawns,
+                &first_started_tx,
+                &release_first_rx,
+                &worker_handles,
+            );
+        }
+
+        release_first_tx.send(()).unwrap();
+        for handle in worker_handles.lock().unwrap().drain(..) {
+            handle.join().unwrap();
+        }
+
+        let passes = observed_positions.lock().unwrap().clone();
+        assert_eq!(main_spawns.load(Ordering::Relaxed), 1, "240-event burst must coalesce to 1 spawn");
+        assert_eq!(passes, vec![0, 239], "trailing-edge pass must observe final position 239");
+
+        // 3) After settling back to IDLE, a subsequent drag spawns a fresh worker and observes Monitor C (pos=500).
+        trigger_move(
+            500,
+            &state,
+            &live_position,
+            &observed_positions,
+            &main_spawns,
+            &first_started_tx,
+            &release_first_rx,
+            &worker_handles,
+        );
+        for handle in worker_handles.lock().unwrap().drain(..) {
+            handle.join().unwrap();
+        }
+        assert_eq!(main_spawns.load(Ordering::Relaxed), 2);
+        assert_eq!(observed_positions.lock().unwrap().last(), Some(&500));
+
+        // 4) Switching back to non-"main" mode stops future spawns immediately.
+        state.1.set_follows_main_display(false);
+        for pos in 501..600 {
+            trigger_move(
+                pos,
+                &state,
+                &live_position,
+                &observed_positions,
+                &main_spawns,
+                &first_started_tx,
+                &release_first_rx,
+                &worker_handles,
+            );
+        }
+        assert_eq!(main_spawns.load(Ordering::Relaxed), 2);
     }
 }

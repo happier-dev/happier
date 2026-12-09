@@ -354,8 +354,98 @@ pub(crate) fn configure_app_window(
     Ok(())
 }
 
-/// Records the native normal frame through the single persistence owner. Presentation-only
-/// minimized/fullscreen geometry is ignored; maximize only changes the saved presentation bit.
+/// Single canonical disconnected-monitor retention policy shared by live deferred flush
+/// and close/quit persistence.
+#[cfg(desktop)]
+fn resolve_monitor_name_preserving_disconnected(
+    saved_name: Option<&str>,
+    available_monitors: impl FnOnce() -> Vec<String>,
+    current_monitor: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    // Retain a disconnected monitor's identity until it returns, as before.
+    if let Some(name) = saved_name {
+        let available = available_monitors();
+        if !available.iter().any(|candidate| candidate == name) {
+            return Some(name.to_owned());
+        }
+    }
+    current_monitor()
+}
+
+#[cfg(desktop)]
+fn query_window_monitor_name(
+    window: &tauri::WebviewWindow,
+    saved_name: Option<&str>,
+) -> Option<String> {
+    resolve_monitor_name_preserving_disconnected(
+        saved_name,
+        || {
+            window
+                .available_monitors()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|monitor| monitor.name().cloned())
+                .collect()
+        },
+        || {
+            window
+                .current_monitor()
+                .ok()
+                .flatten()
+                .and_then(|monitor| monitor.name().cloned())
+        },
+    )
+}
+
+#[cfg(desktop)]
+fn window_monitor_resolver(app: AppHandle, label: String) -> MonitorNameResolver {
+    Arc::new(move |saved_name: Option<&str>| {
+        let Some(window) = app.get_webview_window(&label) else {
+            return saved_name.map(str::to_owned);
+        };
+        query_window_monitor_name(&window, saved_name)
+    })
+}
+
+/// Live GUI-thread drag/resize path: records only cheap geometry + maximized state and defers
+/// OS `available_monitors()` / `current_monitor()` enumeration to the debounced persistence worker
+/// (or on-demand cold readers like Reveal), avoiding per-pixel GUI-thread display server queries.
+#[cfg(desktop)]
+fn record_window_frame_deferred(
+    window: &tauri::WebviewWindow,
+    path: &Path,
+    resolver: &MonitorNameResolver,
+) {
+    let presentation =
+        match crate::window_chrome::read_native_window_presentation(&window.as_ref().window()) {
+            Ok(presentation) => presentation,
+            Err(error) => {
+                log::warn!(
+                    "could not read native window presentation for frame persistence: {error}"
+                );
+                return;
+            }
+        };
+    if presentation.minimized || presentation.fullscreen {
+        return;
+    }
+    let owner = window.app_handle().state::<WindowSizingState>();
+    let observation = if presentation.maximized {
+        FrameObservation::Maximized
+    } else {
+        let Ok(frame) = window_frame(window) else {
+            return;
+        };
+        FrameObservation::NormalGeometry {
+            frame,
+            resolver: Arc::clone(resolver),
+        }
+    };
+    owner.frames.record(path.to_path_buf(), observation);
+}
+
+/// Immediate persistence path used on `CloseRequested` and quit, where the window is about to be
+/// destroyed and monitor identity must be captured once before flush.
 #[cfg(desktop)]
 fn record_window_frame(window: &tauri::WebviewWindow) {
     let presentation =
@@ -376,31 +466,17 @@ fn record_window_frame(window: &tauri::WebviewWindow) {
     };
     let owner = window.app_handle().state::<WindowSizingState>();
     let maximized = presentation.maximized;
-    let saved = owner.frames.saved(&path);
     let observation = if maximized {
         FrameObservation::Maximized
     } else {
         let Ok(frame) = window_frame(window) else {
             return;
         };
-        let saved_name = saved.and_then(|saved| saved.monitor_name);
-        // Retain a disconnected monitor's identity until it returns, as before.
-        let monitor_name = match saved_name {
-            Some(name)
-                if !window
-                    .available_monitors()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|monitor| monitor.name().is_some_and(|candidate| candidate == &name)) =>
-            {
-                Some(name)
-            }
-            _ => window
-                .current_monitor()
-                .ok()
-                .flatten()
-                .and_then(|monitor| monitor.name().cloned()),
-        };
+        let saved_name = owner
+            .frames
+            .cached_monitor_name(&path)
+            .or_else(|| read_json(&path).and_then(|saved| saved.monitor_name));
+        let monitor_name = query_window_monitor_name(window, saved_name.as_deref());
         FrameObservation::Normal(PersistedWindowState {
             x: frame.x,
             y: frame.y,
@@ -419,7 +495,7 @@ fn initialize_window_frame(
     window: &tauri::WebviewWindow,
     frame: WindowFrame,
     maximized: bool,
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
     let path =
         frame_path(window.app_handle(), window.label()).map_err(|error| error.to_string())?;
     let saved = saved_window_state(window.app_handle(), window.label());
@@ -443,8 +519,12 @@ fn initialize_window_frame(
         .app_handle()
         .state::<WindowSizingState>()
         .frames
-        .initialize(path, value, crate::desktop_window::is_app_window(window.label()));
-    Ok(())
+        .initialize(
+            path.clone(),
+            value,
+            crate::desktop_window::is_app_window(window.label()),
+        );
+    Ok(path)
 }
 
 #[cfg(desktop)]
@@ -453,18 +533,19 @@ fn track_window_frame(
     normal: WindowFrame,
     maximized: bool,
 ) -> Result<(), String> {
-    initialize_window_frame(window, normal, maximized)?;
+    let path = initialize_window_frame(window, normal, maximized)?;
     let frames = window
         .app_handle()
         .state::<WindowSizingState>()
         .frames
         .clone();
+    let resolver = window_monitor_resolver(window.app_handle().clone(), window.label().to_owned());
     let retained = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::Moved(_)
         | WindowEvent::Resized(_)
         | WindowEvent::ScaleFactorChanged { .. } => {
-            record_window_frame(&retained);
+            record_window_frame_deferred(&retained, &path, &resolver);
         }
         WindowEvent::CloseRequested { .. } => persist_window_frame(&retained),
         WindowEvent::Destroyed => frames.flush(),
@@ -540,15 +621,23 @@ struct FramePersistence {
 }
 
 #[cfg(desktop)]
+type MonitorNameResolver = Arc<dyn Fn(Option<&str>) -> Option<String> + Send + Sync>;
+
+#[cfg(desktop)]
 struct PendingFrame {
     value: PersistedWindowState,
     dirty: bool,
     revision: u64,
+    pending_monitor_resolver: Option<MonitorNameResolver>,
 }
 
 #[cfg(desktop)]
 enum FrameObservation {
     Normal(PersistedWindowState),
+    NormalGeometry {
+        frame: WindowFrame,
+        resolver: MonitorNameResolver,
+    },
     Maximized,
 }
 
@@ -576,14 +665,43 @@ impl Default for FramePersistence {
 
 #[cfg(desktop)]
 impl FramePersistence {
-    fn saved(&self, path: &Path) -> Option<PersistedWindowState> {
-        let cached = self
-            .frames
+    fn cached_monitor_name(&self, path: &Path) -> Option<String> {
+        self.frames
             .lock()
             .ok()?
             .get(path)
-            .map(|frame| frame.value.clone());
-        cached.or_else(|| read_json(path))
+            .and_then(|frame| frame.value.monitor_name.clone())
+    }
+
+    fn saved(&self, path: &Path) -> Option<PersistedWindowState> {
+        let snapshot = {
+            let frames = self.frames.lock().ok()?;
+            frames.get(path).map(|frame| {
+                (
+                    frame.value.clone(),
+                    frame.revision,
+                    frame.pending_monitor_resolver.clone(),
+                )
+            })
+        };
+        if let Some((mut value, revision, resolver)) = snapshot {
+            // Cold readers (e.g., Reveal or app_window_work_area) resolve any pending deferred
+            // monitor identity on demand so multi-monitor placement stays exact before debounce fires.
+            if let Some(resolver) = resolver {
+                let resolved_name = resolver(value.monitor_name.as_deref());
+                value.monitor_name = resolved_name.clone();
+                if let Ok(mut frames) = self.frames.lock() {
+                    if let Some(frame) = frames.get_mut(path) {
+                        if frame.revision == revision {
+                            frame.value.monitor_name = resolved_name;
+                            frame.pending_monitor_resolver = None;
+                        }
+                    }
+                }
+            }
+            return Some(value);
+        }
+        read_json(path)
     }
 
     fn initialize(&self, path: PathBuf, value: PersistedWindowState, persist_initial: bool) {
@@ -596,15 +714,17 @@ impl FramePersistence {
             frames
                 .entry(path)
                 .and_modify(|frame| {
-                    if frame.value != value {
+                    if frame.value != value || frame.pending_monitor_resolver.is_some() {
                         frame.value = value.clone();
                         frame.revision = frame.revision.wrapping_add(1);
+                        frame.pending_monitor_resolver = None;
                     }
                 })
                 .or_insert(PendingFrame {
                     value,
                     dirty: false,
                     revision: 0,
+                    pending_monitor_resolver: None,
                 });
         }
     }
@@ -614,7 +734,7 @@ impl FramePersistence {
             let Ok(mut frames) = self.frames.lock() else {
                 return;
             };
-            let (value, next_revision) = match observation {
+            let (value, next_revision, pending_monitor_resolver) = match observation {
                 FrameObservation::Maximized => {
                     let Some(previous) = frames.get(&path) else {
                         return;
@@ -625,6 +745,7 @@ impl FramePersistence {
                             ..previous.value.clone()
                         },
                         previous.revision.wrapping_add(1),
+                        previous.pending_monitor_resolver.clone(),
                     )
                 }
                 FrameObservation::Normal(value) => (
@@ -632,7 +753,31 @@ impl FramePersistence {
                     frames
                         .get(&path)
                         .map_or(1, |previous| previous.revision.wrapping_add(1)),
+                    None,
                 ),
+                FrameObservation::NormalGeometry { frame, resolver } => {
+                    let (previous_monitor_name, next_revision) = frames
+                        .get(&path)
+                        .map_or((None, 1), |previous| {
+                            (
+                                previous.value.monitor_name.clone(),
+                                previous.revision.wrapping_add(1),
+                            )
+                        });
+                    (
+                        PersistedWindowState {
+                            x: frame.x,
+                            y: frame.y,
+                            width: frame.width,
+                            height: frame.height,
+                            maximized: false,
+                            units: PersistedWindowUnits::Logical,
+                            monitor_name: previous_monitor_name,
+                        },
+                        next_revision,
+                        Some(resolver),
+                    )
+                }
             };
             if frames.get(&path).is_some_and(|frame| frame.value == value) {
                 return;
@@ -643,6 +788,7 @@ impl FramePersistence {
                     value,
                     dirty: true,
                     revision: next_revision,
+                    pending_monitor_resolver,
                 },
             );
         }
@@ -674,33 +820,50 @@ fn flush_frames_with(
         return;
     };
     loop {
-        let pending: Vec<(PathBuf, PersistedWindowState, u64)> = {
+        let pending: Vec<(PathBuf, PersistedWindowState, u64, Option<MonitorNameResolver>)> = {
             let Ok(frames) = frames.lock() else {
                 return;
             };
             frames
                 .iter()
                 .filter(|(_, frame)| frame.dirty)
-                .map(|(path, frame)| (path.clone(), frame.value.clone(), frame.revision))
+                .map(|(path, frame)| {
+                    (
+                        path.clone(),
+                        frame.value.clone(),
+                        frame.revision,
+                        frame.pending_monitor_resolver.clone(),
+                    )
+                })
                 .collect()
         };
         if pending.is_empty() {
             return;
         }
         let mut results = Vec::with_capacity(pending.len());
-        for (path, value, revision) in pending {
+        for (path, mut value, revision, resolver) in pending {
+            let resolved_monitor = resolver.map(|resolve| resolve(value.monitor_name.as_deref()));
+            if let Some(resolved_name) = &resolved_monitor {
+                value.monitor_name = resolved_name.clone();
+            }
             let ok = write(&path, &value);
-            results.push((path, revision, ok));
+            results.push((path, revision, resolved_monitor, ok));
         }
         let mut has_newer_dirty = false;
         {
             let Ok(mut frames) = frames.lock() else {
                 return;
             };
-            for (path, revision, ok) in &results {
+            for (path, revision, resolved_monitor, ok) in &results {
                 if let Some(frame) = frames.get_mut(path) {
-                    if *ok && frame.revision == *revision {
-                        frame.dirty = false;
+                    if frame.revision == *revision {
+                        if let Some(resolved_name) = resolved_monitor {
+                            frame.value.monitor_name = resolved_name.clone();
+                            frame.pending_monitor_resolver = None;
+                        }
+                        if *ok {
+                            frame.dirty = false;
+                        }
                     } else if frame.dirty && frame.revision != *revision {
                         has_newer_dirty = true;
                     }
@@ -708,7 +871,7 @@ fn flush_frames_with(
             }
             if !has_newer_dirty {
                 has_newer_dirty = frames.iter().any(|(path, frame)| {
-                    frame.dirty && !results.iter().any(|(flushed, _, _)| flushed == path)
+                    frame.dirty && !results.iter().any(|(flushed, _, _, _)| flushed == path)
                 });
             }
         }
@@ -1050,7 +1213,7 @@ pub async fn desktop_set_window_mode(
     };
 
     let normal = apply_main_window_rect(&window, monitor_logical, persisted.clone(), scale_factor);
-    initialize_window_frame(
+    let _ = initialize_window_frame(
         &window,
         normal,
         persisted.as_ref().is_some_and(|state| state.maximized),
@@ -1416,5 +1579,138 @@ mod tests {
         assert!((rect.y - 50.0).abs() < 0.01, "y={}", rect.y);
         assert!((rect.width - 1200.0).abs() < 0.01, "width={}", rect.width);
         assert!((rect.height - 800.0).abs() < 0.01, "height={}", rect.height);
+    }
+
+    #[test]
+    fn live_drag_defers_monitor_queries_off_gui_thread_and_preserves_multi_monitor_and_disconnected_identity() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.json");
+        let frames = FramePersistence::default();
+        let initial = PersistedWindowState {
+            x: 100.0,
+            y: 80.0,
+            width: 1000.0,
+            height: 700.0,
+            maximized: false,
+            units: PersistedWindowUnits::Logical,
+            monitor_name: Some("Built-in Retina Display".into()),
+        };
+        frames.initialize(path.clone(), initial, false);
+
+        let available_queries = Arc::new(AtomicUsize::new(0));
+        let current_queries = Arc::new(AtomicUsize::new(0));
+        let available_list = Arc::new(Mutex::new(vec![
+            "Built-in Retina Display".to_string(),
+            "Studio Display".to_string(),
+        ]));
+        let active_monitor = Arc::new(Mutex::new(Some("Studio Display".to_string())));
+
+        let resolver: MonitorNameResolver = {
+            let available_queries = Arc::clone(&available_queries);
+            let current_queries = Arc::clone(&current_queries);
+            let available_list = Arc::clone(&available_list);
+            let active_monitor = Arc::clone(&active_monitor);
+            Arc::new(move |saved_name| {
+                resolve_monitor_name_preserving_disconnected(
+                    saved_name,
+                    || {
+                        available_queries.fetch_add(1, Ordering::Relaxed);
+                        available_list.lock().unwrap().clone()
+                    },
+                    || {
+                        current_queries.fetch_add(1, Ordering::Relaxed);
+                        active_monitor.lock().unwrap().clone()
+                    },
+                )
+            })
+        };
+
+        // Simulate 200 live GUI-thread drag/resize pixels moving onto Studio Display.
+        for step in 1..=200 {
+            frames.record(
+                path.clone(),
+                FrameObservation::NormalGeometry {
+                    frame: WindowFrame {
+                        x: 100.0 + (step as f64) * 7.0,
+                        y: 80.0 + (step as f64) * 0.5,
+                        width: 1000.0,
+                        height: 700.0,
+                    },
+                    resolver: Arc::clone(&resolver),
+                },
+            );
+        }
+
+        let gui_available_calls = available_queries.load(Ordering::Relaxed);
+        let gui_current_calls = current_queries.load(Ordering::Relaxed);
+        assert_eq!(gui_available_calls, 0, "0 available_monitors() calls allowed during live drag");
+        assert_eq!(gui_current_calls, 0, "0 current_monitor() calls allowed during live drag");
+
+        // Flush once after drag settles (mirrors the single 400ms debounced worker flush).
+        frames.flush();
+        let settled_available_calls = available_queries.load(Ordering::Relaxed);
+        let settled_current_calls = current_queries.load(Ordering::Relaxed);
+        assert_eq!(settled_available_calls, 1);
+        assert_eq!(settled_current_calls, 1);
+        assert_eq!(
+            read_json(&path),
+            Some(PersistedWindowState {
+                x: 1500.0,
+                y: 180.0,
+                width: 1000.0,
+                height: 700.0,
+                maximized: false,
+                units: PersistedWindowUnits::Logical,
+                monitor_name: Some("Studio Display".into()),
+            })
+        );
+
+        // Disconnected monitor preservation: unplug "Studio Display" and drag on Built-in.
+        *available_list.lock().unwrap() = vec!["Built-in Retina Display".to_string()];
+        *active_monitor.lock().unwrap() = Some("Built-in Retina Display".to_string());
+        frames.record(
+            path.clone(),
+            FrameObservation::NormalGeometry {
+                frame: WindowFrame {
+                    x: 140.0,
+                    y: 90.0,
+                    width: 1000.0,
+                    height: 700.0,
+                },
+                resolver: Arc::clone(&resolver),
+            },
+        );
+        assert_eq!(available_queries.load(Ordering::Relaxed), 1);
+        frames.flush();
+        assert_eq!(
+            read_json(&path).and_then(|s| s.monitor_name),
+            Some("Studio Display".into()),
+            "disconnected monitor identity must be preserved across drags"
+        );
+
+        // Cold on-demand reader (`saved`) resolves pending monitor before debounce flush.
+        *available_list.lock().unwrap() = vec![
+            "Built-in Retina Display".to_string(),
+            "Studio Display".to_string(),
+            "Dell U2723QE".to_string(),
+        ];
+        *active_monitor.lock().unwrap() = Some("Dell U2723QE".to_string());
+        frames.record(
+            path.clone(),
+            FrameObservation::NormalGeometry {
+                frame: WindowFrame {
+                    x: 3100.0,
+                    y: 120.0,
+                    width: 1000.0,
+                    height: 700.0,
+                },
+                resolver: Arc::clone(&resolver),
+            },
+        );
+        let immediate = frames.saved(&path).expect("saved state");
+        assert_eq!(immediate.x, 3100.0);
+        assert_eq!(immediate.monitor_name, Some("Dell U2723QE".into()));
     }
 }

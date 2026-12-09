@@ -771,6 +771,137 @@ describe('desktop WebView native bridge', () => {
         expect(result.snapshot).toBeUndefined();
     });
 
+    it('decodes raw binary IPC snapshot frames [u32 LE head_len][JSON head][PNG bytes] without base64', async () => {
+        isDesktopHostMock.mockReturnValue(true);
+        const rawPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        const head = new TextEncoder().encode(JSON.stringify({
+            ok: true,
+            availability: {
+                available: true,
+                platform: 'macos',
+                primitive: 'macosNsViewWebKit',
+                renderEngine: 'desktopWebView',
+                producer: 'tauriWryNativeChildView',
+                privilegedIpc: false,
+                supports: {
+                    navigation: true,
+                    goBackForward: false,
+                    reload: false,
+                    stop: false,
+                    pageInfoDiagnostics: true,
+                    nativeDevtools: false,
+                    capture: true,
+                    recording: false,
+                    automation: false,
+                },
+                disabledReasons: [],
+            },
+            snapshot: {
+                browserSessionId: 'browser_session_1',
+                viewId: 'view_1',
+                navigationGeneration: 7,
+                captureRequestId: 'capture_request_1',
+                capturedAtMs: 12_345,
+                mimeType: 'image/png',
+                width: 800,
+                height: 600,
+                scaleFactor: 2,
+                sizeBytes: rawPng.byteLength,
+            },
+        }));
+        const frame = new Uint8Array(4 + head.byteLength + rawPng.byteLength);
+        new DataView(frame.buffer).setUint32(0, head.byteLength, true);
+        frame.set(head, 4);
+        frame.set(rawPng, 4 + head.byteLength);
+        invokeDesktopHostMock.mockResolvedValue(frame.buffer);
+
+        const mod = await import('./desktopWebViewBridge');
+        const result = await mod.captureDesktopBrowserSnapshot({
+            browserSessionId: 'browser_session_1',
+            viewId: 'view_1',
+            navigationGeneration: 7,
+            captureRequestId: 'capture_request_1',
+        });
+
+        expect(result.ok).toBe(true);
+        expect(result.snapshot?.bytes).toBeInstanceOf(Uint8Array);
+        expect(Array.from(result.snapshot?.bytes ?? [])).toEqual(Array.from(rawPng));
+        expect(result.snapshot?.bytesBase64).toBeUndefined();
+    });
+
+    it('preserves error codes from binary IPC snapshot error frames', async () => {
+        isDesktopHostMock.mockReturnValue(true);
+        const head = new TextEncoder().encode(JSON.stringify({
+            ok: false,
+            availability: {},
+            errorCode: 'sensitiveFieldsPresent',
+        }));
+        const frame = new Uint8Array(4 + head.byteLength);
+        new DataView(frame.buffer).setUint32(0, head.byteLength, true);
+        frame.set(head, 4);
+        invokeDesktopHostMock.mockResolvedValue(frame.buffer);
+
+        const mod = await import('./desktopWebViewBridge');
+        expect(await mod.captureDesktopBrowserSnapshot({
+            browserSessionId: 'browser_session_1',
+            viewId: 'view_1',
+            navigationGeneration: 7,
+            captureRequestId: 'capture_request_1',
+        })).toMatchObject({ ok: false, errorCode: 'sensitiveFieldsPresent' });
+    });
+
+    it('rejects binary IPC snapshot frames whose trailing byte length does not match sizeBytes', async () => {
+        isDesktopHostMock.mockReturnValue(true);
+        const head = new TextEncoder().encode(JSON.stringify({
+            ok: true,
+            availability: {
+                available: true,
+                platform: 'macos',
+                primitive: 'macosNsViewWebKit',
+                renderEngine: 'desktopWebView',
+                producer: 'tauriWryNativeChildView',
+                privilegedIpc: false,
+                supports: {
+                    navigation: true,
+                    goBackForward: false,
+                    reload: false,
+                    stop: false,
+                    pageInfoDiagnostics: true,
+                    nativeDevtools: false,
+                    capture: true,
+                    recording: false,
+                    automation: false,
+                },
+                disabledReasons: [],
+            },
+            snapshot: {
+                browserSessionId: 'browser_session_1',
+                viewId: 'view_1',
+                navigationGeneration: 7,
+                captureRequestId: 'capture_request_1',
+                capturedAtMs: 12_345,
+                mimeType: 'image/png',
+                width: 800,
+                height: 600,
+                scaleFactor: 2,
+                sizeBytes: 99,
+            },
+        }));
+        const frame = new Uint8Array(4 + head.byteLength + 4);
+        new DataView(frame.buffer).setUint32(0, head.byteLength, true);
+        frame.set(head, 4);
+        frame.set([1, 2, 3, 4], 4 + head.byteLength);
+        invokeDesktopHostMock.mockResolvedValue(frame.buffer);
+
+        const mod = await import('./desktopWebViewBridge');
+        expect(await mod.captureDesktopBrowserSnapshot({
+            browserSessionId: 'browser_session_1',
+            viewId: 'view_1',
+            navigationGeneration: 7,
+            captureRequestId: 'capture_request_1',
+        })).toMatchObject({ ok: false, errorCode: 'captureFailed' });
+    });
+
     it('captures a reference-only recording frame over the canonical invoke (no inline bytes)', async () => {
         isDesktopHostMock.mockReturnValue(true);
         invokeDesktopHostMock.mockResolvedValue({

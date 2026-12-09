@@ -7,6 +7,7 @@ use super::{
     OVERLAY_STATE_EVENT,
 };
 use super::{OVERLAY_WINDOW_LABEL, OVERLAY_WINDOW_ROUTE};
+use serde::Serialize;
 use tauri::Emitter;
 use tauri::{
     utils::config::Color, AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow,
@@ -36,26 +37,64 @@ pub(super) fn publish_overlay_state<R: Runtime>(
     publish_projection(app, state, frame, diagnostics)
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct MainOverlayAvailabilityPayload {
+    availability: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ProjectionUpdate {
+    overlay_state: DesktopActivityOverlayWindowStatePayload,
+    main_availability: Option<MainOverlayAvailabilityPayload>,
+}
+
+fn publish_projection_with<FOverlay, FMain>(
+    state: &ActivityOverlayState,
+    frame: Option<FramePresentation>,
+    diagnostics: Option<DesktopActivityOverlayPlacementDiagnosticsPayload>,
+    emit_overlay: FOverlay,
+    emit_main: FMain,
+) -> Result<(), String>
+where
+    FOverlay: FnOnce(&DesktopActivityOverlayWindowStatePayload) -> Result<(), String>,
+    FMain: FnOnce(&MainOverlayAvailabilityPayload) -> Result<(), String>,
+{
+    let Some(update) = update_projection(state, frame, diagnostics)? else {
+        return Ok(());
+    };
+    emit_overlay(&update.overlay_state)?;
+    if let Some(main_availability) = &update.main_availability {
+        emit_main(main_availability)?;
+    }
+    Ok(())
+}
+
 fn publish_projection<R: Runtime>(
     app: &AppHandle<R>,
     state: &ActivityOverlayState,
     frame: Option<FramePresentation>,
     diagnostics: Option<DesktopActivityOverlayPlacementDiagnosticsPayload>,
 ) -> Result<(), String> {
-    let Some(window_state) = update_projection(state, frame, diagnostics)? else {
-        return Ok(());
-    };
-    app.emit_to(OVERLAY_WINDOW_LABEL, OVERLAY_STATE_EVENT, &window_state)
-        .map_err(|error| error.to_string())?;
-    app.emit_to(MAIN_WINDOW_LABEL, OVERLAY_STATE_EVENT, &window_state)
-        .map_err(|error| error.to_string())
+    publish_projection_with(
+        state,
+        frame,
+        diagnostics,
+        |window_state| {
+            app.emit_to(OVERLAY_WINDOW_LABEL, OVERLAY_STATE_EVENT, window_state)
+                .map_err(|error| error.to_string())
+        },
+        |availability| {
+            app.emit_to(MAIN_WINDOW_LABEL, OVERLAY_STATE_EVENT, availability)
+                .map_err(|error| error.to_string())
+        },
+    )
 }
 
 fn update_projection(
     state: &ActivityOverlayState,
     frame: Option<FramePresentation>,
     diagnostics: Option<DesktopActivityOverlayPlacementDiagnosticsPayload>,
-) -> Result<Option<DesktopActivityOverlayWindowStatePayload>, String> {
+) -> Result<Option<ProjectionUpdate>, String> {
     let mut guard = state
         .0
         .lock()
@@ -78,7 +117,20 @@ fn update_projection(
         return Ok(None);
     }
     guard.last_window_state = Some(result.clone());
-    Ok(Some(result))
+    // Main window only listens on OVERLAY_STATE_EVENT for `availability` transitions
+    // (desktopHost.ts). Never echo full overlay model/policy/diagnostics back to main.
+    let main_availability = if guard.last_main_host_failure != guard.host_failure {
+        guard.last_main_host_failure = guard.host_failure.clone();
+        Some(MainOverlayAvailabilityPayload {
+            availability: result.availability.clone(),
+        })
+    } else {
+        None
+    };
+    Ok(Some(ProjectionUpdate {
+        overlay_state: result,
+        main_availability,
+    }))
 }
 
 fn hide_unavailable_host<R: Runtime>(
@@ -529,10 +581,16 @@ mod tests {
         state.0.lock().unwrap().host_failure = Some("panel_host_apply_failed".into());
         let failure = update_projection(&state, None, None).unwrap().unwrap();
         assert_eq!(
-            failure.availability["activity"],
+            failure.overlay_state.availability["activity"],
             serde_json::json!({"kind":"unavailable","reason":"panel_host_apply_failed"})
         );
-        assert!(!failure.visible);
+        assert!(!failure.overlay_state.visible);
+        assert_eq!(
+            failure.main_availability,
+            Some(MainOverlayAvailabilityPayload {
+                availability: serde_json::json!({"activity":{"kind":"unavailable","reason":"panel_host_apply_failed"}}),
+            })
+        );
         assert!(update_projection(&state, None, None).unwrap().is_none());
     }
 
@@ -576,7 +634,7 @@ mod tests {
             "screenOrigin":{"x":x,"y":-100.,"scaleFactor":scale}
         })).unwrap();
         let initial = update_projection(&state, Some(frame(-200., 2.)), None).unwrap().unwrap();
-        let json = serde_json::to_value(initial).unwrap();
+        let json = serde_json::to_value(initial.overlay_state).unwrap();
         assert_eq!(json["frame"]["screenOrigin"], serde_json::json!({"x":-200.,"y":-100.,"scaleFactor":2.}));
         for _ in 0..50 {
             assert!(update_projection(&state, Some(frame(-200., 2.)), None).unwrap().is_none());
@@ -605,9 +663,9 @@ mod tests {
             assert!(guard.last_host_settings.is_none());
             drop(guard);
             let projection = update_projection(&state, None, None).unwrap().unwrap();
-            assert!(projection.visible);
+            assert!(projection.overlay_state.visible);
             assert_eq!(
-                projection.availability["activity"],
+                projection.overlay_state.availability["activity"],
                 serde_json::json!({"kind":"unavailable","reason":reason})
             );
         }
@@ -634,6 +692,124 @@ mod tests {
         assert_eq!(
             resolve_overlay_window_background_color(),
             Some(Color(0, 0, 0, 0)),
+        );
+    }
+
+    #[test]
+    fn healthy_overlay_updates_emit_zero_main_window_echoes_and_only_availability_on_transitions() {
+        let state = ActivityOverlayState::default();
+        let big_sessions: Vec<serde_json::Value> = (0..12)
+            .map(|idx| serde_json::json!({
+                "id": format!("sess_{idx}"),
+                "title": format!("Long running workspace session #{idx} with detailed status"),
+                "status": "running",
+                "preview": "Compiling crate artifacts and streaming tool output to overlay card...",
+                "updatedAt": 1700000000000u64 + idx as u64
+            }))
+            .collect();
+
+        let mut overlay_events = 0usize;
+        let mut overlay_bytes = 0usize;
+        let mut main_events: Vec<serde_json::Value> = Vec::new();
+        let mut main_bytes = 0usize;
+
+        for tick in 0..50u64 {
+            let mut sync = payload(true, "tip");
+            sync.model = serde_json::json!({
+                "word": "Working",
+                "tick": tick,
+                "sessions": big_sessions,
+            });
+            state.0.lock().unwrap().last_sync_payload = Some(sync);
+            publish_projection_with(
+                &state,
+                None,
+                None,
+                |window_state| {
+                    overlay_events += 1;
+                    overlay_bytes += serde_json::to_vec(window_state).unwrap().len();
+                    Ok(())
+                },
+                |availability| {
+                    let raw = serde_json::to_vec(availability).unwrap();
+                    main_bytes += raw.len();
+                    main_events.push(serde_json::from_slice(&raw).unwrap());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+
+        assert_eq!(overlay_events, 50);
+        assert_eq!(main_events.len(), 0);
+        assert_eq!(main_bytes, 0);
+
+        // Transition to unavailable: main receives ONE compact availability-only payload (no model/policy).
+        state.0.lock().unwrap().host_failure = Some("panel_host_apply_failed".into());
+        let mut failure_main_bytes = 0usize;
+        publish_projection_with(
+            &state,
+            None,
+            None,
+            |_| Ok(()),
+            |availability| {
+                let raw = serde_json::to_vec(availability).unwrap();
+                failure_main_bytes = raw.len();
+                main_events.push(serde_json::from_slice(&raw).unwrap());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(main_events.len(), 1);
+        assert_eq!(
+            main_events[0],
+            serde_json::json!({"availability":{"activity":{"kind":"unavailable","reason":"panel_host_apply_failed"}}})
+        );
+        assert!(main_events[0].get("model").is_none());
+        assert!(main_events[0].get("policy").is_none());
+        assert!(failure_main_bytes < 128, "availability-only payload was {failure_main_bytes} bytes");
+
+        // Subsequent model ticks while still unavailable emit 0 additional main events.
+        for tick in 50..60u64 {
+            state
+                .0
+                .lock()
+                .unwrap()
+                .last_sync_payload
+                .as_mut()
+                .unwrap()
+                .model = serde_json::json!({"word":"Working","tick":tick});
+            publish_projection_with(
+                &state,
+                None,
+                None,
+                |_| Ok(()),
+                |availability| {
+                    main_events.push(serde_json::to_value(availability).unwrap());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(main_events.len(), 1);
+
+        // Recovery to available emits ONE compact availability-only payload to main.
+        state.0.lock().unwrap().host_failure = None;
+        publish_projection_with(
+            &state,
+            None,
+            None,
+            |_| Ok(()),
+            |availability| {
+                main_events.push(serde_json::to_value(availability).unwrap());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(main_events.len(), 2);
+        assert_eq!(
+            main_events[1],
+            serde_json::json!({"availability":{"activity":{"kind":"available"}}})
         );
     }
 }
