@@ -456,4 +456,195 @@ describe("bounded 5-state trigger disposition trail", () => {
             expect.arrayContaining(["admitted_ran", "filter_rejected", "source_unavailable"]),
         );
     });
+
+    it("evicts least-recently-used triggers beyond maxTrackedTriggers and keeps automation index consistent", () => {
+        const store = createBoundedTriggerDispositionTrailStore({
+            maxPerTrigger: 5,
+            maxTrackedTriggers: 2,
+        });
+
+        store.record({
+            id: "lru-1",
+            triggerId: "trig-lru-a",
+            automationId: "auto-lru-a",
+            disposition: "admitted_ran",
+            observedAt: 1_000,
+        });
+        store.record({
+            id: "lru-2",
+            triggerId: "trig-lru-b",
+            automationId: "auto-lru-b",
+            disposition: "filter_rejected",
+            observedAt: 2_000,
+        });
+        // Touch trig-lru-a so trig-lru-b becomes the LRU entry
+        store.record({
+            id: "lru-3",
+            triggerId: "trig-lru-a",
+            automationId: "auto-lru-a",
+            disposition: "no_matching_event",
+            observedAt: 3_000,
+        });
+        // Recording a 3rd distinct trigger evicts trig-lru-b
+        store.record({
+            id: "lru-4",
+            triggerId: "trig-lru-c",
+            automationId: "auto-lru-c",
+            disposition: "failed",
+            observedAt: 4_000,
+        });
+
+        expect(store.readTrail({ triggerId: "trig-lru-b", canDecryptContent: true }).entries).toHaveLength(0);
+        expect(store.listForAutomation({ automationId: "auto-lru-b", canDecryptContent: true })).toHaveLength(0);
+        expect(store.readTrail({ triggerId: "trig-lru-a", canDecryptContent: true }).entries.map((e) => e.id)).toEqual(["lru-3", "lru-1"]);
+        expect(store.listForAutomation({ automationId: "auto-lru-a", canDecryptContent: true }).map((e) => e.id)).toEqual(["lru-3", "lru-1"]);
+        expect(store.listForAutomation({ automationId: "auto-lru-c", canDecryptContent: true }).map((e) => e.id)).toEqual(["lru-4"]);
+    });
+
+    it("does not record trigger dispositions when the admission transaction rolls back", async () => {
+        const accountId = "acct-disposition-rollback-1";
+        const automationId = "auto-disposition-rollback-1";
+        const triggerRollbackId = AutomationTriggerIdSchema.parse("trig_disprollback111111111");
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse("22222222-2222-4222-8222-222222222222");
+        const now = Date.now();
+        const createdAt = new Date(now - 60_000);
+
+        // Simulate a transaction whose admission result is assigned, then throws before commit.
+        admissionTestState.admitRunsResult = [
+            { kind: "admitted", run: { id: "run-rollback-1", errorCode: null } },
+        ];
+        let triggerRowFindCount = 0;
+        admissionTestState.currentTx = {
+            $queryRaw: async () => [{ statement_timeout: "0" }],
+            $executeRawUnsafe: async () => 0,
+            $queryRawUnsafe: async () => [],
+            account: {
+                findUnique: async () => ({ encryptionMode: "plain" }),
+            },
+            automationRun: {
+                findMany: async () => [],
+            },
+            automationEventCatalogState: {
+                findUnique: async () => ({ eventSourceDefinitionsRevision: 1n }),
+            },
+            automationTrigger: {
+                findMany: async () => {
+                    triggerRowFindCount += 1;
+                    return [
+                        {
+                            id: triggerRollbackId,
+                            automationId,
+                            enabled: true,
+                            deletedAt: null,
+                            revision: 1,
+                            createdAt,
+                            kind: "pluginEvent",
+                            scheduleKind: null,
+                            eventPluginId: "com.happier.disposition-live-test",
+                            eventLocalId: "issue-opened",
+                            sourceSelectorId,
+                            sourceContractVersion: 1,
+                            observationTransport: "checkpointedPull",
+                            webhookEndpointId: null,
+                            observationStartsAt: createdAt,
+                            watcherMachineId: "machine-1",
+                            watcherMachineInstallationId: "install-1",
+                            watcherPluginId: "com.happier.disposition-live-test",
+                            watcherMaterializationId: "mat-1",
+                            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                                mode: "plain",
+                                binding: {
+                                    v: 1,
+                                    automationId,
+                                    triggerId: triggerRollbackId,
+                                    triggerRevision: 1,
+                                    triggerKind: "pluginEvent",
+                                    eventRef: { pluginId: "com.happier.disposition-live-test", localId: "issue-opened" },
+                                    sourceSelectorId,
+                                },
+                                definition: {
+                                    v: 1,
+                                    sourceInstanceId: "src-disp-rollback-1",
+                                    sourceConfig: {},
+                                    displayLabel: "Disposition rollback test source",
+                                    filter: null,
+                                    maximumObservationAgeMs: 60_000,
+                                },
+                            })),
+                            automation: {
+                                id: automationId,
+                                enabled: true,
+                                deletedAt: null,
+                                scopeSessionId: null,
+                            },
+                        },
+                    ];
+                },
+            },
+        } as unknown as Tx;
+
+        // Force a post-assignGroupResult failure inside $transaction by making account.findUnique
+        // or the flush step throw — here we throw from db.$transaction after fn resolves (commit failure).
+        const { db } = await import("@/storage/db");
+        const originalTransaction = db.$transaction;
+        (db as unknown as { $transaction: typeof db.$transaction }).$transaction = (async <T>(fn: (tx: Tx) => Promise<T>) => {
+            await fn(admissionTestState.currentTx);
+            throw new Error("simulated commit rollback");
+        }) as unknown as typeof db.$transaction;
+
+        try {
+            const caller = {
+                pluginId: "com.happier.disposition-live-test",
+                machineId: "machine-1",
+                machineInstallationId: "install-1",
+                materializationId: "mat-1",
+                occurrenceId: "occ-rollback-1",
+                sourceCustody: {
+                    kind: "managed" as const,
+                    immutableGenerationId: "gen-1",
+                    installSource: "archive" as const,
+                },
+            };
+
+            await expect(admitAutomationEventV1({
+                accountId,
+                caller,
+                request: {
+                    v: 1,
+                    caller: {
+                        pluginId: caller.pluginId,
+                        occurrenceId: caller.occurrenceId,
+                        sourceCustody: caller.sourceCustody,
+                        materialization: {
+                            pluginId: caller.pluginId,
+                            machineId: caller.machineId,
+                            materializationId: caller.materializationId,
+                        },
+                    },
+                    hostEvidence: {
+                        v: 1,
+                        t: "plain",
+                        accountCurrentness: { mode: "plain", version: 1, contentKeyFingerprint: null },
+                    },
+                    input: {
+                        eventRef: { pluginId: "com.happier.disposition-live-test", localId: "issue-opened" },
+                        occurrenceId: "occ-rollback-1",
+                        occurredAt: now - 1_000,
+                        observationReceivedAt: now,
+                        payload: { priority: "high" },
+                        definitions: [
+                            { automationId, triggerId: triggerRollbackId, triggerRevision: 1, sourceSelectorId },
+                        ],
+                    },
+                },
+            })).rejects.toThrow("simulated commit rollback");
+
+            expect(triggerRowFindCount).toBe(1);
+            // Rolled-back transaction must NOT record phantom dispositions.
+            expect(readTriggerDispositionTrailV1({ triggerId: triggerRollbackId, canDecryptContent: true }).entries).toHaveLength(0);
+            expect(listTriggerDispositionsForAutomation({ automationId, canDecryptContent: true })).toHaveLength(0);
+        } finally {
+            (db as unknown as { $transaction: typeof db.$transaction }).$transaction = originalTransaction;
+        }
+    });
 });

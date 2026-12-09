@@ -42,6 +42,8 @@ function parsePatchIdSet(stdout: string): Set<string> {
     return patchIds;
 }
 
+const inFlightBasePatchIds = new WeakMap<Map<string, Set<string>>, Map<string, Promise<Set<string> | null>>>();
+
 /**
  * Detects whether a branch that failed standard ancestry checks has nonetheless
  * landed in `baseRef` via squash-merge or rebase-merge (patch-id equivalence).
@@ -56,6 +58,7 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     headRef?: string;
     timeoutMs?: number;
     signal?: AbortSignal;
+    basePatchIdsCache?: Map<string, Set<string>>;
 }>): Promise<PatchIdMergedDetectionResult> {
     const headRef = input.headRef ?? 'HEAD';
     const command = (args: string[], stdin?: string) => runScmCommand({
@@ -68,7 +71,11 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         signal: input.signal,
     });
 
-    const mergeBaseResult = await command(['merge-base', input.baseRef, headRef]);
+    // Run merge-base and cherry (rebase-merge / cherry-pick equivalence) in parallel.
+    const [mergeBaseResult, cherryResult] = await Promise.all([
+        command(['merge-base', input.baseRef, headRef]),
+        command(['cherry', input.baseRef, headRef]),
+    ]);
     if (!mergeBaseResult.success || mergeBaseResult.timedOut || mergeBaseResult.outputLimitExceeded) {
         return UNMERGED;
     }
@@ -77,7 +84,6 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
 
     // 1. Rebase-merge / cherry-pick equivalence: every commit on headRef since
     // merge-base has an equivalent patch-id on baseRef when every line starts with `- `.
-    const cherryResult = await command(['cherry', input.baseRef, headRef]);
     if (cherryResult.success && !cherryResult.timedOut && !cherryResult.outputLimitExceeded) {
         const cherryLines = cherryResult.stdout
             .split(/\r?\n/u)
@@ -88,50 +94,81 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         }
     }
 
-    // 2. Squash-merge equivalence: compare the combined branch diff patch-id
-    // against non-merge commits landed on baseRef since the merge-base.
-    const branchDiff = await command([
-        'diff',
-        '--no-color',
-        '--no-ext-diff',
-        `${mergeBase}..${headRef}`,
+    // 2. Squash-merge equivalence: compute the branch diff patch-id and base commit
+    // patch-ids in parallel, reusing `basePatchIdsCache` per (mergeBase, baseRef).
+    const readBranchPatchId = async (): Promise<string | null> => {
+        const branchDiff = await command([
+            'diff',
+            '--no-color',
+            '--no-ext-diff',
+            `${mergeBase}..${headRef}`,
+        ]);
+        if (!branchDiff.success || branchDiff.timedOut || branchDiff.outputLimitExceeded) {
+            return null;
+        }
+        if (branchDiff.stdout.trim().length === 0) {
+            return null;
+        }
+        const branchPatchIdResult = await command(['patch-id', '--stable'], branchDiff.stdout);
+        if (!branchPatchIdResult.success || branchPatchIdResult.timedOut || branchPatchIdResult.outputLimitExceeded) {
+            return null;
+        }
+        return parseSinglePatchId(branchPatchIdResult.stdout);
+    };
+
+    const computeBasePatchIds = async (): Promise<Set<string> | null> => {
+        const baseLog = await command([
+            'log',
+            '--no-merges',
+            '--max-count=500',
+            '-p',
+            '--no-color',
+            '--no-ext-diff',
+            '--format=commit %H',
+            `${mergeBase}..${input.baseRef}`,
+        ]);
+        if (!baseLog.success || baseLog.timedOut || baseLog.outputLimitExceeded) {
+            return null;
+        }
+        if (baseLog.stdout.trim().length === 0) {
+            return new Set<string>();
+        }
+        const basePatchIdsResult = await command(['patch-id', '--stable'], baseLog.stdout);
+        if (!basePatchIdsResult.success || basePatchIdsResult.timedOut || basePatchIdsResult.outputLimitExceeded) {
+            return null;
+        }
+        return parsePatchIdSet(basePatchIdsResult.stdout);
+    };
+
+    const readBasePatchIds = async (): Promise<Set<string> | null> => {
+        const cache = input.basePatchIdsCache;
+        if (!cache) return computeBasePatchIds();
+        const cacheKey = `${mergeBase}\0${input.baseRef}`;
+        const cached = cache.get(cacheKey);
+        if (cached) return cached;
+
+        let pendingForCache = inFlightBasePatchIds.get(cache);
+        if (!pendingForCache) {
+            pendingForCache = new Map();
+            inFlightBasePatchIds.set(cache, pendingForCache);
+        }
+        const existingPending = pendingForCache.get(cacheKey);
+        if (existingPending) return existingPending;
+
+        const promise = computeBasePatchIds().then((resolved) => {
+            if (resolved) cache.set(cacheKey, resolved);
+            return resolved;
+        }).finally(() => {
+            pendingForCache?.delete(cacheKey);
+        });
+        pendingForCache.set(cacheKey, promise);
+        return promise;
+    };
+
+    const [branchPatchId, basePatchIds] = await Promise.all([
+        readBranchPatchId(),
+        readBasePatchIds(),
     ]);
-    if (!branchDiff.success || branchDiff.timedOut || branchDiff.outputLimitExceeded) {
-        return UNMERGED;
-    }
-    if (branchDiff.stdout.trim().length === 0) {
-        return UNMERGED;
-    }
-
-    const branchPatchIdResult = await command(['patch-id', '--stable'], branchDiff.stdout);
-    if (!branchPatchIdResult.success || branchPatchIdResult.timedOut || branchPatchIdResult.outputLimitExceeded) {
-        return UNMERGED;
-    }
-    const branchPatchId = parseSinglePatchId(branchPatchIdResult.stdout);
-    if (!branchPatchId) return UNMERGED;
-
-    const baseLog = await command([
-        'log',
-        '--no-merges',
-        '--max-count=500',
-        '-p',
-        '--no-color',
-        '--no-ext-diff',
-        '--format=commit %H',
-        `${mergeBase}..${input.baseRef}`,
-    ]);
-    if (!baseLog.success || baseLog.timedOut || baseLog.outputLimitExceeded) {
-        return UNMERGED;
-    }
-    if (baseLog.stdout.trim().length === 0) {
-        return UNMERGED;
-    }
-
-    const basePatchIdsResult = await command(['patch-id', '--stable'], baseLog.stdout);
-    if (!basePatchIdsResult.success || basePatchIdsResult.timedOut || basePatchIdsResult.outputLimitExceeded) {
-        return UNMERGED;
-    }
-
-    const basePatchIds = parsePatchIdSet(basePatchIdsResult.stdout);
+    if (!branchPatchId || !basePatchIds) return UNMERGED;
     return basePatchIds.has(branchPatchId) ? MERGED_BY_PATCH_ID : UNMERGED;
 }

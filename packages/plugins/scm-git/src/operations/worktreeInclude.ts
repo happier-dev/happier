@@ -11,8 +11,29 @@ type WorktreeIncludeRefusedEntry = WorktreeIncludeCopySummary['refusedPaths'][nu
 type WorktreeIncludeRefusalReason = WorktreeIncludeRefusedEntry['reason'];
 
 const WORKTREE_INCLUDE_FILENAME = '.worktreeinclude';
+const WORKTREE_INCLUDE_CONCURRENCY = 16;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/u;
 const GLOB_META_RE = /[*?[\]{}]/u;
+
+async function mapBounded<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = nextIndex;
+            if (index >= items.length) return;
+            nextIndex = index + 1;
+            results[index] = await worker(items[index]!);
+        }
+    }));
+    return results;
+}
 
 function isEnoent(error: unknown): boolean {
     return Boolean(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT');
@@ -188,8 +209,10 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
         return { copiedPaths: [], skippedPaths: [], refusedPaths: [] };
     }
 
-    const canonicalRepoRoot = await files.realpath(resolve(input.repoRoot)).catch(() => resolve(input.repoRoot));
-    const canonicalWorktreeRoot = await files.realpath(resolve(input.worktreePath)).catch(() => resolve(input.worktreePath));
+    const [canonicalRepoRoot, canonicalWorktreeRoot] = await Promise.all([
+        files.realpath(resolve(input.repoRoot)).catch(() => resolve(input.repoRoot)),
+        files.realpath(resolve(input.worktreePath)).catch(() => resolve(input.worktreePath)),
+    ]);
 
     const copiedPaths: string[] = [];
     const skippedPaths: string[] = [];
@@ -226,10 +249,26 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
 
     const candidateRelativePaths = new Set<string>();
 
-    // Validate literal entries first so symlinks and traversal are refused explicitly.
+    // Validate literal entries in bounded parallel while fetching ignored files when globs are present.
+    const [literalValidations, ignoredFilesResult] = await Promise.all([
+        mapBounded(literalEntries, WORKTREE_INCLUDE_CONCURRENCY, (entry) =>
+            validateSourceRelativeFile(canonicalRepoRoot, entry.normalized),
+        ),
+        globEntries.length > 0
+            ? runScmCommand({
+                bin: 'git',
+                cwd: canonicalRepoRoot,
+                args: ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
+                timeoutMs: 15_000,
+                env: buildScmNonInteractiveEnv(),
+            })
+            : Promise.resolve(null),
+    ]);
+
     const validLiteralPaths: string[] = [];
-    for (const entry of literalEntries) {
-        const validation = await validateSourceRelativeFile(canonicalRepoRoot, entry.normalized);
+    for (let index = 0; index < literalEntries.length; index += 1) {
+        const entry = literalEntries[index]!;
+        const validation = literalValidations[index]!;
         if (validation.ok) {
             validLiteralPaths.push(validation.relativePath);
         } else if (validation.kind === 'missing') {
@@ -239,21 +278,33 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
         }
     }
 
+    const ignoredFiles = ignoredFilesResult && ignoredFilesResult.success && !ignoredFilesResult.outputLimitExceeded
+        ? ignoredFilesResult.stdout
+            .split('\0')
+            .map((item) => item.replace(/\\/gu, '/'))
+            .filter(Boolean)
+        : null;
+
     if (validLiteralPaths.length > 0) {
-        const checkIgnore = await runScmCommand({
-            bin: 'git',
-            cwd: canonicalRepoRoot,
-            args: ['check-ignore', '-z', '--stdin'],
-            stdin: `${validLiteralPaths.join('\0')}\0`,
-            timeoutMs: 15_000,
-            env: buildScmNonInteractiveEnv(),
-        });
-        const ignoredSet = new Set(
-            checkIgnore.stdout
-                .split('\0')
-                .map((item) => item.replace(/\\/gu, '/'))
-                .filter(Boolean),
-        );
+        let ignoredSet: Set<string>;
+        if (ignoredFiles !== null) {
+            ignoredSet = new Set(ignoredFiles);
+        } else {
+            const checkIgnore = await runScmCommand({
+                bin: 'git',
+                cwd: canonicalRepoRoot,
+                args: ['check-ignore', '-z', '--stdin'],
+                stdin: `${validLiteralPaths.join('\0')}\0`,
+                timeoutMs: 15_000,
+                env: buildScmNonInteractiveEnv(),
+            });
+            ignoredSet = new Set(
+                checkIgnore.stdout
+                    .split('\0')
+                    .map((item) => item.replace(/\\/gu, '/'))
+                    .filter(Boolean),
+            );
+        }
         for (const relPath of validLiteralPaths) {
             if (ignoredSet.has(relPath)) {
                 candidateRelativePaths.add(relPath);
@@ -264,60 +315,70 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
     }
 
     // Resolve glob patterns strictly against gitignored files inside the repository root.
-    if (globEntries.length > 0) {
-        const ignoredFilesResult = await runScmCommand({
-            bin: 'git',
-            cwd: canonicalRepoRoot,
-            args: ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
-            timeoutMs: 15_000,
-            env: buildScmNonInteractiveEnv(),
-        });
-        if (ignoredFilesResult.success && !ignoredFilesResult.outputLimitExceeded) {
-            const ignoredFiles = ignoredFilesResult.stdout
-                .split('\0')
-                .map((item) => item.replace(/\\/gu, '/'))
-                .filter(Boolean);
-            for (const ignoredFile of ignoredFiles) {
-                if (candidateRelativePaths.has(ignoredFile)) continue;
-                if (!globEntries.some((entry) => entry.matcher.test(ignoredFile))) continue;
-                const validation = await validateSourceRelativeFile(canonicalRepoRoot, ignoredFile);
-                if (validation.ok) {
-                    candidateRelativePaths.add(validation.relativePath);
-                } else if (validation.kind === 'refused') {
-                    refusedPaths.push({ path: ignoredFile, reason: validation.reason });
-                }
+    if (ignoredFiles !== null) {
+        const matchedGlobFiles = ignoredFiles.filter((ignoredFile) =>
+            !candidateRelativePaths.has(ignoredFile)
+            && globEntries.some((entry) => entry.matcher.test(ignoredFile)),
+        );
+        const globValidations = await mapBounded(
+            matchedGlobFiles,
+            WORKTREE_INCLUDE_CONCURRENCY,
+            (ignoredFile) => validateSourceRelativeFile(canonicalRepoRoot, ignoredFile),
+        );
+        for (let index = 0; index < matchedGlobFiles.length; index += 1) {
+            const ignoredFile = matchedGlobFiles[index]!;
+            const validation = globValidations[index]!;
+            if (validation.ok) {
+                candidateRelativePaths.add(validation.relativePath);
+            } else if (validation.kind === 'refused') {
+                refusedPaths.push({ path: ignoredFile, reason: validation.reason });
             }
         }
     }
 
-    for (const relativePath of candidateRelativePaths) {
-        const sourcePath = join(canonicalRepoRoot, relativePath);
-        const destPath = join(canonicalWorktreeRoot, relativePath);
-        if (!isCanonicalAbsolutePathInsideRoot(canonicalWorktreeRoot, destPath)) {
-            refusedPaths.push({ path: relativePath, reason: 'outside_repo_root' });
-            continue;
-        }
-        if (await hasSymlinkInExistingDestinationParents(canonicalWorktreeRoot, relativePath)) {
-            refusedPaths.push({ path: relativePath, reason: 'symlink' });
-            continue;
-        }
-        try {
-            await files.lstat(destPath);
-            skippedPaths.push(relativePath);
-            continue;
-        } catch (error) {
-            if (!isEnoent(error)) {
-                refusedPaths.push({ path: relativePath, reason: 'invalid_path' });
-                continue;
+    const hasExclusiveCopy = Boolean(files.filePublication?.copyFileExclusive);
+    const copyCandidates = Array.from(candidateRelativePaths);
+    const copyOutcomes = await mapBounded(
+        copyCandidates,
+        WORKTREE_INCLUDE_CONCURRENCY,
+        async (relativePath): Promise<
+            | { kind: 'copied'; path: string }
+            | { kind: 'skipped'; path: string }
+            | { kind: 'refused'; path: string; reason: WorktreeIncludeRefusalReason }
+        > => {
+            const sourcePath = join(canonicalRepoRoot, relativePath);
+            const destPath = join(canonicalWorktreeRoot, relativePath);
+            if (!isCanonicalAbsolutePathInsideRoot(canonicalWorktreeRoot, destPath)) {
+                return { kind: 'refused', path: relativePath, reason: 'outside_repo_root' };
             }
-        }
+            if (await hasSymlinkInExistingDestinationParents(canonicalWorktreeRoot, relativePath)) {
+                return { kind: 'refused', path: relativePath, reason: 'symlink' };
+            }
+            if (!hasExclusiveCopy) {
+                try {
+                    await files.lstat(destPath);
+                    return { kind: 'skipped', path: relativePath };
+                } catch (error) {
+                    if (!isEnoent(error)) {
+                        return { kind: 'refused', path: relativePath, reason: 'invalid_path' };
+                    }
+                }
+            }
 
-        await files.mkdir(dirname(destPath), { recursive: true });
-        const copyOutcome = await copyFileNoOverwrite(sourcePath, destPath);
-        if (copyOutcome === 'copied') {
-            copiedPaths.push(relativePath);
+            await files.mkdir(dirname(destPath), { recursive: true });
+            const copyOutcome = await copyFileNoOverwrite(sourcePath, destPath);
+            return copyOutcome === 'copied'
+                ? { kind: 'copied', path: relativePath }
+                : { kind: 'skipped', path: relativePath };
+        },
+    );
+    for (const outcome of copyOutcomes) {
+        if (outcome.kind === 'copied') {
+            copiedPaths.push(outcome.path);
+        } else if (outcome.kind === 'skipped') {
+            skippedPaths.push(outcome.path);
         } else {
-            skippedPaths.push(relativePath);
+            refusedPaths.push({ path: outcome.path, reason: outcome.reason });
         }
     }
 

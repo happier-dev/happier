@@ -133,24 +133,50 @@ function checkpointKey(sourceInstanceId: string): string {
     return `folder-arrival:v1:${computeCanonicalDomainSeparatedDigest('happier.machine.folder.arrival.checkpoint.v1', [sourceInstanceId])}`;
 }
 
+const SCAN_STAT_CONCURRENCY = 16;
+
 async function scanDirectorySnapshot(directoryPath: string): Promise<Record<string, FileSnapshot>> {
     const entries = await readdir(directoryPath, { withFileTypes: true });
+    const fileEntries = entries.filter((entry) => entry.isFile());
     const snapshot: Record<string, FileSnapshot> = {};
-    for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        try {
-            const info = await stat(join(directoryPath, entry.name));
-            if (info.isFile()) {
-                snapshot[entry.name] = {
-                    sizeBytes: info.size,
-                    mtimeMs: Math.trunc(info.mtimeMs),
-                };
+    if (fileEntries.length === 0) return snapshot;
+    let nextIndex = 0;
+    const workerCount = Math.min(SCAN_STAT_CONCURRENCY, fileEntries.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = nextIndex;
+            if (index >= fileEntries.length) return;
+            nextIndex = index + 1;
+            const entry = fileEntries[index]!;
+            try {
+                const info = await stat(join(directoryPath, entry.name));
+                if (info.isFile()) {
+                    snapshot[entry.name] = {
+                        sizeBytes: info.size,
+                        mtimeMs: Math.trunc(info.mtimeMs),
+                    };
+                }
+            } catch {
+                // File disappeared before stat; ignore transient entry.
             }
-        } catch {
-            // File disappeared before stat; ignore transient entry.
         }
-    }
+    }));
     return snapshot;
+}
+
+function sameFileSnapshotMap(
+    a: Readonly<Record<string, FileSnapshot>>,
+    b: Readonly<Record<string, FileSnapshot>>,
+): boolean {
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    if (aKeys.length !== bKeys.length) return false;
+    for (const key of aKeys) {
+        const av = a[key];
+        const bv = b[key];
+        if (!av || !bv || av.sizeBytes !== bv.sizeBytes || av.mtimeMs !== bv.mtimeMs) return false;
+    }
+    return true;
 }
 
 function isStoredCheckpoint(value: unknown): value is FolderCheckpointV1 {
@@ -473,6 +499,20 @@ export function createFolderArrivalEventSourceAdapter(
                         sourceInstanceId: definition.sourceInstanceId,
                     },
                 });
+            }
+
+            if (observations.length === 0 && sameFileSnapshotMap(stored.files, nextFiles)) {
+                for (const [relativePath, settled] of committedSettled) {
+                    if (state.settledQueue.get(relativePath) === settled) {
+                        state.settledQueue.delete(relativePath);
+                    }
+                }
+                return {
+                    observations,
+                    complete: true,
+                    nextEligibleAt: null,
+                    ...(watcherDegraded ? { status: { state: 'attention' as const, code: 'watcher_error' } } : {}),
+                };
             }
 
             return {

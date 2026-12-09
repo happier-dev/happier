@@ -34,7 +34,7 @@ import {
 import { linkPluginWebhookAutomationRunInTx } from "@/app/plugins/webhooks/automationCustody";
 import { createVerifiedWebhookIngressEventDedupeKeyV1 } from "@/app/plugins/webhooks/deliveryIdentity";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
 
 import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import {
@@ -387,7 +387,8 @@ function resultForEveryDefinition(
 
 let triggerDispositionSequence = 0;
 
-function assignGroupResult(
+function assignGroupResultInTx(
+    tx: Tx,
     results: Array<AutomationEventAdmitItemResultV1 | undefined>,
     group: DefinitionGroup<Readonly<{ triggerId: string; automationId: string }>>,
     result: AutomationEventAdmitItemResultV1,
@@ -401,7 +402,7 @@ function assignGroupResult(
         const reasonCode = "reason" in result && typeof result.reason === "string" ? result.reason : undefined;
         const observedAt = Date.now();
         triggerDispositionSequence += 1;
-        recordTriggerDispositionV1({
+        const entry: TriggerDispositionRecordInputV1 = {
             id: `${triggerId}:${observedAt}:${triggerDispositionSequence}:${group.key}`,
             triggerId,
             automationId,
@@ -409,6 +410,9 @@ function assignGroupResult(
             observedAt,
             ...(runId ? { runId } : {}),
             ...(reasonCode ? { reasonCode } : {}),
+        };
+        afterTx(tx, () => {
+            recordTriggerDispositionV1(entry);
         });
     }
 }
@@ -458,15 +462,21 @@ export type BoundedTriggerDispositionTrailStoreV1 = Readonly<{
     }>): readonly AutomationTriggerDispositionEntryV1[];
 }>;
 
+export const DEFAULT_MAX_TRACKED_TRIGGERS_V1 = 2000;
+
 /**
  * Lazy per-trigger bounded ring store for explainable trigger history dispositions.
- * Keeps zero startup backfill and caps memory to `maxPerTrigger` entries per trigger.
+ * Keeps zero startup backfill, caps memory to `maxPerTrigger` entries per trigger
+ * and `maxTrackedTriggers` total triggers (LRU), and indexes triggers by automation.
  */
 export function createBoundedTriggerDispositionTrailStore(params?: Readonly<{
     maxPerTrigger?: number;
+    maxTrackedTriggers?: number;
 }>): BoundedTriggerDispositionTrailStoreV1 {
     const maxPerTrigger = Math.max(1, params?.maxPerTrigger ?? DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1);
+    const maxTrackedTriggers = Math.max(1, params?.maxTrackedTriggers ?? DEFAULT_MAX_TRACKED_TRIGGERS_V1);
     const byTrigger = new Map<string, AutomationTriggerDispositionEntryV1[]>();
+    const byAutomation = new Map<string, Set<string>>();
 
     return {
         record(input) {
@@ -484,7 +494,25 @@ export function createBoundedTriggerDispositionTrailStore(params?: Readonly<{
                 ...(input.payloadExcerpt !== undefined && !input.contentLocked ? { payloadExcerpt: input.payloadExcerpt } : {}),
             };
             let list = byTrigger.get(input.triggerId);
-            if (!list) {
+            if (list) {
+                // Refresh LRU order on write.
+                byTrigger.delete(input.triggerId);
+                byTrigger.set(input.triggerId, list);
+            } else {
+                while (byTrigger.size >= maxTrackedTriggers) {
+                    const evicted = byTrigger.entries().next();
+                    if (evicted.done) break;
+                    const [evictedTriggerId, evictedEntries] = evicted.value;
+                    byTrigger.delete(evictedTriggerId);
+                    for (const evictedEntry of evictedEntries) {
+                        const indexedTriggers = byAutomation.get(evictedEntry.automationId);
+                        if (!indexedTriggers) continue;
+                        indexedTriggers.delete(evictedTriggerId);
+                        if (indexedTriggers.size === 0) {
+                            byAutomation.delete(evictedEntry.automationId);
+                        }
+                    }
+                }
                 list = [];
                 byTrigger.set(input.triggerId, list);
             }
@@ -492,6 +520,12 @@ export function createBoundedTriggerDispositionTrailStore(params?: Readonly<{
             if (list.length > maxPerTrigger) {
                 list.splice(0, list.length - maxPerTrigger);
             }
+            let automationTriggers = byAutomation.get(input.automationId);
+            if (!automationTriggers) {
+                automationTriggers = new Set();
+                byAutomation.set(input.automationId, automationTriggers);
+            }
+            automationTriggers.add(input.triggerId);
         },
         readTrail(readParams) {
             const raw = byTrigger.get(readParams.triggerId) ?? [];
@@ -505,8 +539,12 @@ export function createBoundedTriggerDispositionTrailStore(params?: Readonly<{
         },
         listForAutomation(readParams) {
             const limit = Math.max(1, Math.min(readParams.limit ?? maxPerTrigger, maxPerTrigger));
+            const triggerIds = byAutomation.get(readParams.automationId);
+            if (!triggerIds || triggerIds.size === 0) return [];
             const matching: AutomationTriggerDispositionEntryV1[] = [];
-            for (const entries of byTrigger.values()) {
+            for (const triggerId of triggerIds) {
+                const entries = byTrigger.get(triggerId);
+                if (!entries) continue;
                 for (const entry of entries) {
                     if (entry.automationId === readParams.automationId) {
                         matching.push(entry);
@@ -714,6 +752,12 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             }
             throw error;
         }
+
+        const assignGroupResult = (
+            targetResults: Array<AutomationEventAdmitItemResultV1 | undefined>,
+            group: DefinitionGroup<Readonly<{ triggerId: string; automationId: string }>>,
+            result: AutomationEventAdmitItemResultV1,
+        ): void => assignGroupResultInTx(tx, targetResults, group, result);
 
         const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             params.hostEvidence.definitions.length,
@@ -1449,6 +1493,12 @@ export async function admitAutomationEventV1(
             }
             throw error;
         }
+
+        const assignGroupResult = (
+            targetResults: Array<AutomationEventAdmitItemResultV1 | undefined>,
+            group: DefinitionGroup<Readonly<{ triggerId: string; automationId: string }>>,
+            result: AutomationEventAdmitItemResultV1,
+        ): void => assignGroupResultInTx(tx, targetResults, group, result);
 
         const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             input.definitions.length,

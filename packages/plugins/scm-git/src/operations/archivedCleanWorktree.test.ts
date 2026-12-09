@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { createGitBackend } from '../backend.js';
 
 const removeArchivedClean = (input: Parameters<NonNullable<ReturnType<typeof createGitBackend>['worktreeRemoveArchivedClean']>>[0]) =>
@@ -83,5 +83,24 @@ describe('archived Session Git worktree cleanup', () => {
       request: { ...source.request, worktreePath: foreign.path } }));
     expect(result).toEqual({ status: 'retained', reason: 'checkout_mismatch' });
     await expect(access(foreign.path)).resolves.toBeUndefined();
+  });
+
+  it('skips repeated remote/patch-id publication scan on second pass when HEAD OID is unchanged', async () => {
+    const f = await fixture();
+    const invokedArgs: string[][] = [];
+    const result = await runWithGitScmCommandRunner(async (input) => {
+      invokedArgs.push(input.args);
+      const stdout = execFileSync(input.command, input.args, {
+        cwd: input.cwd,
+        input: input.stdin,
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      return { success: true, stdout, stderr: '', exitCode: 0 };
+    }, () => removeArchivedClean({ context: f.context, request: f.request }));
+
+    expect(result).toEqual({ status: 'removed' });
+    const publishedChecks = invokedArgs.filter((args) => args[0] === 'for-each-ref' && args.includes('--contains'));
+    expect(publishedChecks).toHaveLength(1);
   });
 });

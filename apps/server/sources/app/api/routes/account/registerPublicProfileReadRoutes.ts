@@ -136,13 +136,19 @@ export function registerPublicProfileReadRoutes(app: Fastify, deps: PublicProfil
                 const hero = result.kind === 'published' ? createPublicProfileHero(result.view) : undefined;
                 const hasStorePublished = result.kind === 'published'
                     && result.view.layout.items.some(item => item.kind === 'widget' && item.presentation.kind === 'store_published');
-                const storePublished = hasStorePublished
-                    ? {
-                        items: (await inReadSnapshot(tx => tx.communityIndexListing.findMany({
+                const [storePublishedRows, { renderPublicProfileHtml }] = await Promise.all([
+                    hasStorePublished
+                        ? inReadSnapshot(tx => tx.communityIndexListing.findMany({
                             where: { status: 'live', publisher: { username: result.view.handle } },
                             orderBy: { slug: 'asc' },
                             select: { slug: true, title: true, kind: true, summary: true },
-                        }))).map(row => ({
+                        }))
+                        : Promise.resolve(undefined),
+                    loadPublicProfileHtml(),
+                ]);
+                const storePublished = storePublishedRows && result.kind === 'published'
+                    ? {
+                        items: storePublishedRows.map(row => ({
                             slug: row.slug,
                             title: row.title,
                             kind: row.kind,
@@ -151,7 +157,6 @@ export function registerPublicProfileReadRoutes(app: Fastify, deps: PublicProfil
                         })),
                     }
                     : undefined;
-                const { renderPublicProfileHtml } = await loadPublicProfileHtml();
                 return renderPublicProfileHtml(result, hero, { service, nowMs, ...(storePublished ? { storePublished } : {}) });
             }, { ifNoneMatch: request.headers['if-none-match'], variant: { kind: 'html', service, nowMs } });
             const { result } = rendered;

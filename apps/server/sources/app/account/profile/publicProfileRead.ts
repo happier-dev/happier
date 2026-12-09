@@ -107,7 +107,8 @@ async function readCurrentRepresentation<T>(handle: string, env: NodeJS.ProcessE
     if (etag && matchesPublicProfileEtag(condition.ifNoneMatch, etag)) return { kind: 'not_modified', result: captured.result, etag };
     const delivery: ResolvedPublicProfileDelivery = includePicture ? await materializePublicProfileDelivery(captured) : captured;
     const representation = await materialize({ result: delivery.result, ...(delivery.picture ? { picture: delivery.picture } : {}) });
-    return { kind: 'rendered', result: delivery.result, representation, etag: representationEtag(delivery.result, condition.variant) };
+    return { kind: 'rendered', result: delivery.result, representation,
+        etag: delivery.result === captured.result ? etag : representationEtag(delivery.result, condition.variant) };
 }
 
 /** Post-feature admission owns the current publication and its private media custody. */

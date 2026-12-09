@@ -303,4 +303,41 @@ describe('git patch-id squash/rebase-merged detection', () => {
         expect(logArgs).toBeDefined();
         expect(logArgs).toContain('--max-count=500');
     });
+
+    it('reuses cached base patch-ids across multiple unpushed branches sharing a merge-base in readGitRetentionFacts', async () => {
+        const { repo } = await createRepoWithRemoteFixture();
+        git(repo, 'checkout', '-b', 'branch-a', 'main');
+        await writeFile(join(repo, 'a.txt'), 'branch-a\n');
+        git(repo, 'add', 'a.txt');
+        git(repo, 'commit', '-m', 'branch a commit');
+
+        git(repo, 'checkout', '-b', 'branch-b', 'main');
+        await writeFile(join(repo, 'b.txt'), 'branch-b\n');
+        git(repo, 'add', 'b.txt');
+        git(repo, 'commit', '-m', 'branch b commit');
+
+        git(repo, 'checkout', 'main');
+        await writeFile(join(repo, 'other.txt'), 'advance main\n');
+        git(repo, 'add', 'other.txt');
+        git(repo, 'commit', '-m', 'advance main');
+        git(repo, 'push', 'origin', 'main');
+
+        const invokedArgs: string[][] = [];
+        const retention = await runWithGitScmCommandRunner(async (input) => {
+            invokedArgs.push(input.args);
+            const stdout = execFileSync(input.command, input.args, {
+                cwd: input.cwd,
+                input: input.stdin,
+                encoding: 'utf8',
+                stdio: ['pipe', 'pipe', 'pipe'],
+            });
+            return { success: true, stdout, stderr: '', exitCode: 0 };
+        }, () => readGitRetentionFacts(repo, repo));
+
+        expect(retention?.kind).toBe('main');
+        expect(retention?.losses?.unpushedBranches.map((b) => b.name).sort()).toEqual(['branch-a', 'branch-b']);
+        // Both branches share the same merge-base with origin/main, so `git log --no-merges --max-count=500 -p` runs once!
+        const logCalls = invokedArgs.filter((args) => args[0] === 'log');
+        expect(logCalls).toHaveLength(1);
+    });
 });

@@ -514,4 +514,49 @@ describe('settled machine-local folder file-arrival observer', () => {
             sub.dispose();
         }
     });
+
+    it('omits checkpoint and performs 0 KV writes on a no-op steady-state wake', async () => {
+        const dir = await makeTempWatchDir();
+        await writeFile(join(dir, 'stable.pdf'), 'unchanged');
+
+        const { context } = createMemoryStorageContext();
+        const kvSetSpy = vi.spyOn((context.services as any).storage.account.kv, 'set');
+        const def = makeDefinition(dir, 50);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const decoded = adapter.decode(def)!;
+        const sub = adapter.subscribeWake!(async () => {});
+        try {
+            const baseline = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(baseline.checkpoint).toBeDefined();
+            await adapter.save({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+                checkpoint: baseline.checkpoint!,
+            });
+            expect(kvSetSpy).toHaveBeenCalledTimes(1);
+
+            // No-op steady-state wake: nothing arrived, nothing deleted.
+            const noopWake = await adapter.observe({
+                context,
+                definition: def,
+                definitions: [def],
+                source: decoded,
+                isCurrent: async () => true,
+            });
+            expect(noopWake.observations).toHaveLength(0);
+            expect(noopWake.checkpoint).toBeUndefined();
+            expect(kvSetSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            sub.dispose();
+        }
+    });
 });

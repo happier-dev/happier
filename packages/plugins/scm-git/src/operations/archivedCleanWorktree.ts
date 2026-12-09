@@ -59,10 +59,17 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
       const actual = parseScmRemoteUrl(origin.stdout.trim());
       const expected = parseScmRemoteUrl(request.expectedRemoteUrl);
       if (!actual || !expected || JSON.stringify(actual) !== JSON.stringify(expected)) return retained('checkout_mismatch');
+      let verifiedHeadOid: string | null = null;
       const clean = async (): Promise<ScmArchivedCleanWorktreeResult | null> => {
-        const status = await command(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']);
-        if (!status.success || status.outputLimitExceeded) return unavailable;
+        const [status, headRev] = await Promise.all([
+          command(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']),
+          command(path, ['rev-parse', '--verify', 'HEAD']),
+        ]);
+        if (!status.success || status.outputLimitExceeded || !headRev.success || headRev.outputLimitExceeded) return unavailable;
         if (status.stdout.length !== 0) return retained('changed_files');
+        const headOid = headRev.stdout.trim();
+        if (!headOid) return unavailable;
+        if (verifiedHeadOid !== null && headOid === verifiedHeadOid) return null;
         const published = await command(path, ['for-each-ref', '--format=%(refname)', '--contains', 'HEAD', 'refs/remotes']);
         if (!published.success || published.outputLimitExceeded) return unavailable;
         if (!published.stdout.trim()) {
@@ -91,6 +98,7 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
           }
           if (!mergedByPatchId) return retained('unpublished_commits');
         }
+        verifiedHeadOid = headOid;
         return null;
       };
       const first = await clean();
