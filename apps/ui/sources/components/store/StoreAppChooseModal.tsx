@@ -12,7 +12,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { registrySourceFailureLine } from '@/registries/describeRegistrySourceStatus';
 import { admitRegistrySummaryMark, type RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import { useAppList } from './catalog/storeRegistryLists';
@@ -33,6 +33,10 @@ const TEST_ID = 'newApp.chooseApp';
 export type StoreAppChooseParams = Readonly<{
   /** The Machine the Store reads Machine-backed catalogs on, as the Store page would for this flow. */
   machine?: Readonly<{ serverId: string; machineId: string }> | null;
+  /** Explicit Home/Account scope when opened from a non-active Home flow. */
+  scope?: ServerAccountScope;
+  /** Explicit Home/Account lifetime for listing detail reads when opened from a non-active Home flow. */
+  lifetime?: ServerAccountScopeLifetime;
   /** The app the person chose; the dialog has already closed. */
   onChoose: (item: RegistryCatalogItemSummary) => void;
 }>;
@@ -90,8 +94,9 @@ function StoreAppChooseBody(
     () => ({ presented: catalogDemanded }),
     [catalogDemanded],
   );
-  const list = useAppList({ query }, demand);
-  const { sources, sourceTitle } = useSourceCatalog();
+  const accountScope = props.params.scope ?? props.params.lifetime?.scope;
+  const list = useAppList({ query, scope: accountScope }, demand);
+  const { sources, sourceTitle } = useSourceCatalog(accountScope);
   // The Store's own rows and sections (picks and curated categories lead while browsing); the dialog owns the press.
   const curated = React.useMemo(
     () => ({
@@ -205,7 +210,7 @@ function StoreAppChooseBody(
       ),
     },
     renderDetail: (row) => (
-      <StoreAppChooseDetail key={row.key} row={row} reviewedApp={reviewedApp} />
+      <StoreAppChooseDetail key={row.key} row={row} reviewedApp={reviewedApp} lifetime={params.lifetime} />
     ),
     detailFooter: (row) => ({
       primary: {
@@ -225,7 +230,7 @@ function StoreAppChooseBody(
 
 /** The Store's own listing for the open row, read only while it is open. */
 function StoreAppChooseDetail(
-  props: Readonly<{ row: Row; reviewedApp: ReviewedAppRef }>,
+  props: Readonly<{ row: Row; reviewedApp: ReviewedAppRef; lifetime?: ServerAccountScopeLifetime }>,
 ) {
   const { sourceId, itemId, version } = props.row.item;
   const selection = React.useMemo(
@@ -233,7 +238,7 @@ function StoreAppChooseDetail(
     [sourceId, itemId, version],
   );
   return (
-    <StoreAppListingController selection={selection}>
+    <StoreAppListingController selection={selection} lifetime={props.lifetime}>
       {(state) => <StoreAppChooseListing state={state} rowKey={props.row.key} reviewedApp={props.reviewedApp} />}
     </StoreAppListingController>
   );
@@ -256,7 +261,7 @@ function StoreAppChooseListing(
     };
   }, [lifetime, reviewedApp, rowKey, summary]);
 
-  if (presented) return <StoreAppListingBody state={presented} />;
+  if (presented) return <StoreAppListingBody state={presented} scope={lifetime?.scope} />;
   if (!listing || listing.kind === 'loading') {
     return (
       <SurfaceStateCard

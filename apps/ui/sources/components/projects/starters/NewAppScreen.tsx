@@ -532,11 +532,16 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     const { sourceId, itemId, version } = item;
     startDeploy({ kind: 'catalogApp', app: { sourceId, itemId, ...(version ? { version } : {}) } });
   };
+  const storeMachine = scopedMachine
+    ?? (scope && effectiveMachineId ? { serverId: scope.serverId, machineId: effectiveMachineId } : null);
   // Every app, in the Store's own Add dialog in choose mode: the chosen app returns here selected (owner 11-28).
   const browseCatalog = async () => {
+    if (!scope || !lifetime) return;
     const { openStoreAppChooseModal } = await import('@/components/store/StoreAppChooseModal');
     openStoreAppChooseModal({
-      machine: props.machine ?? null,
+      machine: storeMachine,
+      scope,
+      lifetime,
       onChoose: (item) => {
         setChosenCatalogApp(item);
         chooseDoor(catalogDoor(item));
@@ -547,7 +552,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // Every starter, where the catalog lists them: the Store's starter kind (journey-deploy jdF-src "All starters").
   const browseStarters = () => {
     stepAside();
-    router.push(buildPluginsHomeRoute('app', { view: 'kind', kind: 'starter', machine: props.machine ?? null }) as never);
+    router.push(buildPluginsHomeRoute('app', { view: 'kind', kind: 'starter', machine: storeMachine }) as never);
   };
 
   const connectGithub = React.useCallback(() => {

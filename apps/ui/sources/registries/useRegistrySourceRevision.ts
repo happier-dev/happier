@@ -28,19 +28,24 @@ export function useRegistryItemSourceSelection(kind: RegistryKindV1, enabled: bo
 }
 
 /** A selected listing consumes its configured descriptor without acquiring the source-list catalog. */
-export function useRegistrySourceDescriptor(sourceId: string, enabled = true): RegistrySourceDescriptorV1 | undefined {
+export function useRegistrySourceDescriptor(sourceId: string, enabled = true, scope?: ServerAccountScope): RegistrySourceDescriptorV1 | undefined {
     const presented = useLayoutPresentationActive();
     const active = enabled && presented;
     const projection = useAppShellPluginUiProjectionSubscription();
     const readPluginSources = React.useCallback(() => registrySourceRevision(
-        projectPluginRegistrySources(projection.getSnapshot().pluginUiProjection), [sourceId]), [projection, sourceId]);
-    const pluginSelection = React.useSyncExternalStore(active ? projection.subscribe : noSubscription,
+        projectPluginRegistrySources(
+            scope
+                ? readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })
+                : projection.getSnapshot().pluginUiProjection,
+        ), [sourceId]), [projection, scope?.serverId, scope?.accountId, sourceId]);
+    const subscribePluginSources = scope ? subscribeCommittedAppShellPluginUiProjection : projection.subscribe;
+    const pluginSelection = React.useSyncExternalStore(active ? subscribePluginSources : noSubscription,
         readPluginSources, readPluginSources);
     const pluginSources = React.useMemo(() => JSON.parse(pluginSelection) as RegistrySourceDescriptorV1[], [pluginSelection]);
     const select = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => registrySourceRevision(
         listRegistrySourcesV1({ record: snapshot.value ?? { v: 2, sources: [], disabledSourceIds: [] }, pluginSources }), [sourceId]),
     [pluginSources, sourceId]);
-    const selection = usePromptLibraryCatalogSelection('registry-sources', select, undefined, { enabled: active, rowOnly: true });
+    const selection = usePromptLibraryCatalogSelection('registry-sources', select, scope, { enabled: active, rowOnly: true });
     return React.useMemo(() => (JSON.parse(selection) as RegistrySourceDescriptorV1[])[0], [selection]);
 }
 

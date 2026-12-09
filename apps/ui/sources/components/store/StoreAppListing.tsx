@@ -26,7 +26,7 @@ import { storeKindWord } from './catalog/storeKindCopy';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -52,10 +52,12 @@ export type StoreAppListingControllerState = Readonly<{
 export function StoreAppListingController(
   props: Readonly<{
     selection: StoreAppListingSelection;
+    lifetime?: ServerAccountScopeLifetime;
     children: (state: StoreAppListingControllerState) => React.ReactNode;
   }>,
 ): React.ReactNode {
-  const lifetime = useActiveServerAccountScopeLifetime();
+  const activeLifetime = useActiveServerAccountScopeLifetime();
+  const lifetime = props.lifetime ?? activeLifetime;
   const { sourceId, itemId, version } = props.selection;
   // The host keys this controller by the exact pointer; the selection stays one value for its lifetime.
   const selection = React.useMemo(
@@ -184,7 +186,7 @@ export function StoreAppListing(
         </Text>
       ),
     }),
-    renderDetail: () => <StoreAppListingBody state={state} />,
+    renderDetail: () => <StoreAppListingBody state={state} scope={lifetime.scope} />,
   };
   if (presetHandoff && presetItem) {
     return <StorePresetEditorHandoff choice={presetHandoff} item={presetItem} onReturn={returnFromPreset} />;
@@ -203,7 +205,7 @@ export function StoreAppListing(
  * The App listing's body (identity, headline facts, what it runs and can reach, Versions and Source): the Store's
  * listing and the Deploy an app chooser show the same words for one App; each host supplies its own one action.
  */
-export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPresented }>): React.ReactElement {
+export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPresented; scope?: ServerAccountScope }>): React.ReactElement {
   const { theme } = useUnistyles();
   const { state } = props;
   const { item, catalogRef } = state;
@@ -259,7 +261,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
     return list;
   }, [app, state.license]);
 
-  const catalogSource = useRegistrySourceDescriptor(summary.sourceId, presented);
+  const catalogSource = useRegistrySourceDescriptor(summary.sourceId, presented, props.scope);
   const catalogFacts = appListingCatalogFacts({ version: summary.version, appVersion: app?.data?.version,
     repository: summary.links?.repository, catalog: catalogSource });
   // The exact pin says what it is, short (R6-D5): a catalog commit or content digest is not a release version.

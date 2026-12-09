@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  act,
   createMachineFixture,
   flushHookEffects,
   renderScreen,
@@ -12,6 +13,10 @@ import {
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/registries';
+import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
+import { readStoreMachineRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -143,7 +148,137 @@ describe('NewAppScreen cross-Home binding (PC-DEPLOY-PLATFORMS-1207 P60 R27)', (
       }),
     ]);
 
-    return { activeServerId, secondaryServerId };
+    return {
+      activeServerId,
+      secondaryServerId,
+      secondaryScopeServerId: secondaryAccount.accountLifetime.scope.serverId,
+    };
+  }
+
+  async function installDistinctCatalogs(activeServerId: string, secondaryServerId: string) {
+    const appTemplate = (title: string) =>
+      DeploymentTemplateV1Schema.parse({
+        schemaVersion: 1,
+        title,
+        description: `${title} description`,
+        compose: {
+          document: 'services:\n  web:\n    image: nginx:alpine\n',
+          profiles: [],
+          services: ['web'],
+        },
+        variables: [],
+        generatedSecrets: [],
+        domains: [
+          {
+            key: 'web',
+            service: 'web',
+            containerPort: 80,
+            protocol: 'https',
+            required: true,
+            healthCheck: { path: '/', expectStatus: 200 },
+          },
+        ],
+        volumes: [],
+      });
+
+    const installForHome = async (
+      serverId: string,
+      serverUrl: string,
+      label: string,
+      appId: string,
+      appTitle: string,
+      starterId: string,
+      starterTitle: string,
+    ) => {
+      const appsUrl = `${serverUrl}/apps.json`;
+      const startersUrl = `${serverUrl}/starters.json`;
+      const appSourceId = deriveMarketplaceSourceId(appsUrl);
+      const starterSourceId = deriveMarketplaceSourceId(startersUrl);
+      const catalog = createPromptLibraryCatalogBoundary({
+        records: [
+          {
+            key: 'registry-sources',
+            value: {
+              v: 2,
+              sources: [
+                {
+                  id: appSourceId,
+                  title: `${label} Apps`,
+                  url: appsUrl,
+                  format: 'happier-catalog',
+                  kinds: ['app'],
+                  enabled: true,
+                  addedAt: 1,
+                },
+                {
+                  id: starterSourceId,
+                  title: `${label} Starters`,
+                  url: startersUrl,
+                  format: 'happier-catalog',
+                  kinds: ['starter'],
+                  enabled: true,
+                  addedAt: 1,
+                },
+              ],
+              disabledSourceIds: [],
+            },
+          },
+        ],
+      });
+      for (const path of [
+        '/v1/account/entity-rows/prompt-library',
+        '/v1/account/entity-rows/prompt-library/registry-sources',
+      ]) {
+        homes.answer(serverId, path, {
+          body: await (await catalog.handle(path))!.json(),
+        });
+      }
+      homes.answer(serverId, '/apps.json', {
+        body: {
+          schemaVersion: 1,
+          apps: [{ itemId: appId, app: appTemplate(appTitle) }],
+        },
+      });
+      homes.answer(serverId, '/starters.json', {
+        body: {
+          schemaVersion: 1,
+          starters: [
+            {
+              itemId: starterId,
+              starter: {
+                repository: `https://github.com/acme/${starterId}`,
+                title: starterTitle,
+                description: `${starterTitle} description`,
+                tags: ['web'],
+                buildGoal: `Build ${starterTitle}`,
+                deploy: { framework: 'html', output: 'static' },
+              },
+            },
+          ],
+        },
+      });
+      return { appSourceId, starterSourceId };
+    };
+
+    const activeCatalog = await installForHome(
+      activeServerId,
+      'https://new-app-active-home.test',
+      'Active',
+      'active-only-app',
+      'Active Only App',
+      'active-only-starter',
+      'Active Only Starter',
+    );
+    const secondaryCatalog = await installForHome(
+      secondaryServerId,
+      'https://new-app-secondary-home.test',
+      'Secondary',
+      'secondary-only-app',
+      'Secondary Only App',
+      'secondary-only-starter',
+      'Secondary Only Starter',
+    );
+    return { activeCatalog, secondaryCatalog };
   }
 
   it('binds What (Sources) and Where (Machines + lifetime + Actions) to the explicit non-active Home when opened for a secondary Home machine', async () => {
@@ -234,6 +369,155 @@ describe('NewAppScreen cross-Home binding (PC-DEPLOY-PLATFORMS-1207 P60 R27)', (
         requests.filter((r) => r.serverId === activeServerId && r.path.startsWith('/v1/projects/sources')),
       ).toEqual([]);
       expect(screen.getTextContent()).not.toContain('Active Box');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('keeps Browse all apps (StoreAppChooseModal + StoreAppListing) bound to the non-active Home scope and lifetime', async () => {
+    const { activeServerId, secondaryServerId } = await createTwoHomeFixture();
+    const { activeCatalog, secondaryCatalog } = await installDistinctCatalogs(
+      activeServerId,
+      secondaryServerId,
+    );
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.show).mockClear();
+    const requestBaseline = homes.requests.length;
+
+    const screen = await renderScreen(
+      <NewAppScreen
+        onClose={vi.fn()}
+        projectSourceId="source-secondary"
+        projectSourceServerId={secondaryServerId}
+      />,
+    );
+    let modalScreen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    try {
+      await waitForHomeGovernance(() =>
+        expect(
+          screen.findByTestId('newApp.catalog.secondary-only-app'),
+          'NewAppScreen binds its inline catalog preview to the secondary Home',
+        ).toBeTruthy(),
+      );
+      expect(screen.findByTestId('newApp.fromCatalog')).toBeTruthy();
+
+      await screen.pressByTestIdAsync('newApp.fromCatalog');
+      await waitForHomeGovernance(() =>
+        expect(vi.mocked(Modal.show).mock.calls.length).toBeGreaterThan(0),
+      );
+      const modalConfig = vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as {
+        component: React.ComponentType<Record<string, unknown>>;
+        props: Record<string, unknown>;
+      };
+      const ModalComponent = modalConfig.component;
+
+      modalScreen = await renderScreen(
+        <ModalComponent
+          {...modalConfig.props}
+          onClose={vi.fn()}
+          setChrome={vi.fn()}
+        />,
+      );
+
+      // The catalog list inside StoreAppChooseModal must load from the secondary Home, never the active Home.
+      const { CapabilityAddModalBody } = await import('@/components/capabilities/add/CapabilityAddModal');
+      const catalogItems = () =>
+        (modalScreen!.findByType(CapabilityAddModalBody).props.config as {
+          catalog: { items: Array<{ key: string; item: { sourceId: string; itemId: string } }> };
+        }).catalog.items;
+      await waitForHomeGovernance(() =>
+        expect(
+          catalogItems().some(
+            (row) =>
+              row.item.sourceId === secondaryCatalog.appSourceId
+              && row.item.itemId === 'secondary-only-app',
+          ),
+          'secondary Home app appears in StoreAppChooseModal',
+        ).toBe(true),
+      );
+      expect(
+        catalogItems().some(
+          (row) =>
+            row.item.sourceId === activeCatalog.appSourceId
+            || row.item.itemId === 'active-only-app',
+        ),
+        'active Home app must not leak into StoreAppChooseModal',
+      ).toBe(false);
+
+      // Opening the listing detail must use the secondary Home lifetime and scope, never active Home.
+      const secondaryRow = catalogItems().find(
+        (row) =>
+          row.item.sourceId === secondaryCatalog.appSourceId
+          && row.item.itemId === 'secondary-only-app',
+      )!;
+      const collection = modalScreen.findAll(
+        (node) =>
+          node.props?.testID === 'newApp.chooseApp:collection'
+          && typeof node.props?.model?.actions?.open === 'function',
+      )[0];
+      expect(collection, 'StoreAppChooseModal renders its Collection').toBeTruthy();
+      await act(async () => {
+        collection!.props.model.actions.open(secondaryRow.key);
+      });
+      await waitForHomeGovernance(() =>
+        expect(
+          modalScreen!.findByTestId('store.app.listing.header'),
+          'secondary Home app listing detail renders',
+        ).toBeTruthy(),
+      );
+      expect(modalScreen.getTextContent()).toContain('Secondary Only App');
+      expect(modalScreen.getTextContent()).toContain('Secondary Apps');
+      expect(modalScreen.getTextContent()).not.toContain('Active Only App');
+
+      const allRequests = homes.requests.slice(requestBaseline);
+      expect(
+        allRequests.filter(
+          (r) =>
+            r.serverId === activeServerId
+            && (r.path === '/apps.json' || r.path.startsWith('/v1/account/entity-rows/prompt-library')),
+        ),
+        'active Home must receive zero catalog or registry-sources requests from StoreAppChooseModal / StoreAppListing',
+      ).toEqual([]);
+    } finally {
+      if (modalScreen) await modalScreen.unmount();
+      await screen.unmount();
+    }
+  });
+
+  it('preserves the bound non-active Home machine when All starters navigates to the Store', async () => {
+    const { activeServerId, secondaryServerId, secondaryScopeServerId } = await createTwoHomeFixture();
+    await installDistinctCatalogs(activeServerId, secondaryServerId);
+    routerMock.spies.push.mockClear();
+
+    const screen = await renderScreen(
+      <NewAppScreen
+        onClose={vi.fn()}
+        projectSourceId="source-secondary"
+        projectSourceServerId={secondaryServerId}
+      />,
+    );
+    try {
+      await waitForHomeGovernance(() =>
+        expect(
+          screen.findByTestId('newApp.allStarters'),
+          'All starters link renders once secondary Home starters load',
+        ).toBeTruthy(),
+      );
+
+      await screen.pressByTestIdAsync('newApp.allStarters');
+      expect(routerMock.spies.push).toHaveBeenCalledTimes(1);
+      const pushedHref = String(routerMock.spies.push.mock.calls[0]?.[0] ?? '');
+      const parsedUrl = new URL(pushedHref, 'https://happier.local');
+      expect(parsedUrl.pathname).toBe('/plugins');
+      expect(parsedUrl.searchParams.get('view')).toBe('kind');
+      expect(parsedUrl.searchParams.get('kind')).toBe('starter');
+      expect(
+        readStoreMachineRoute({ machine: parsedUrl.searchParams.get('machine') ?? undefined }),
+        'Store starters route preserves the bound secondary Home serverId + machineId',
+      ).toEqual({
+        serverId: secondaryScopeServerId,
+        machineId: 'machine-secondary',
+      });
     } finally {
       await screen.unmount();
     }
