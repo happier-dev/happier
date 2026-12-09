@@ -2,7 +2,7 @@ import type { ActionId } from '@happier-dev/protocol';
 import type { CliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import type { WorkflowAuthoringActionId } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 
-import type { CompiledActionCliCommand } from './compiledCommands';
+import type { CompiledActionCliCommand } from './compileSingleCommand';
 
 export { actionCliEnvelopeKind } from './commandPresentationMetadata';
 

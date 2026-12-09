@@ -1,4 +1,5 @@
-import { listActionCliCommandDeclarations } from '@happier-dev/protocol/actions/actionSpecs';
+import { createRequire } from 'node:module';
+import { BUNDLED_ACTION_CLI_COMMAND_ROOTS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { actionCliCommandPattern, findActionCliCommandPattern } from './commandPatterns';
 import {
   actionCliCommandUsagePath,
@@ -30,6 +31,19 @@ export type {
   CompiledActionCliFields,
 };
 
+type ActionSpecsCliDeclarationsModule = Readonly<{
+  listActionCliCommandDeclarations: () => readonly ActionCliCommandDeclaration[];
+}>;
+
+let actionSpecsCliDeclarationsModule: ActionSpecsCliDeclarationsModule | null = null;
+
+function loadActionCliCommandDeclarations(): readonly ActionCliCommandDeclaration[] {
+  actionSpecsCliDeclarationsModule ??= createRequire(import.meta.url)(
+    '@happier-dev/protocol/actions/actionSpecs',
+  ) as ActionSpecsCliDeclarationsModule;
+  return actionSpecsCliDeclarationsModule.listActionCliCommandDeclarations();
+}
+
 /**
  * One descriptor per declared friendly path. Dispatch, help, completion and
  * execution all read this same object, so a flag cannot exist in help without
@@ -40,13 +54,13 @@ export type {
  * user types still exists.
  */
 export function compileActionCliCommandSet(
-  declarations: ReturnType<typeof listActionCliCommandDeclarations> = listActionCliCommandDeclarations(),
+  declarations: readonly ActionCliCommandDeclaration[] = loadActionCliCommandDeclarations(),
 ): CompiledActionCliCommandSet {
   return compileActionCliCommandSetFromDeclarations(declarations);
 }
 
 export function compileActionCliCommands(
-  declarations: ReturnType<typeof listActionCliCommandDeclarations> = listActionCliCommandDeclarations(),
+  declarations: readonly ActionCliCommandDeclaration[] = loadActionCliCommandDeclarations(),
 ): readonly CompiledActionCliCommand[] {
   return compileActionCliCommandSet(declarations).commands;
 }
@@ -54,6 +68,7 @@ export function compileActionCliCommands(
 let compiledCommandsCache: CompiledActionCliCommandSet | null = null;
 let declarationsByRootCache: ReadonlyMap<string, readonly ActionCliCommandDeclaration[]> | null = null;
 const singleDeclarationCompileCache = new WeakMap<ActionCliCommandDeclaration, CompiledActionCliCommand | null>();
+const asyncSingleCommandCompileCache = new Map<string, CompiledActionCliCommand | null>();
 const compiledPatternIndexCache = new WeakMap<
   readonly CompiledActionCliCommand[],
   ReadonlyMap<string, readonly Readonly<{ command: CompiledActionCliCommand; pattern: readonly (string | ActionCliField)[] }>[]>
@@ -62,7 +77,7 @@ const compiledPatternIndexCache = new WeakMap<
 function getDeclarationsByRoot(): ReadonlyMap<string, readonly ActionCliCommandDeclaration[]> {
   if (declarationsByRootCache) return declarationsByRootCache;
   const byRoot = new Map<string, ActionCliCommandDeclaration[]>();
-  for (const declaration of listActionCliCommandDeclarations()) {
+  for (const declaration of loadActionCliCommandDeclarations()) {
     const root = declaration.binding.path[0]!;
     const bucket = byRoot.get(root);
     if (bucket) bucket.push(declaration);
@@ -136,9 +151,12 @@ export function listCompiledActionCliCommandsForRoot(
       && path.every((segment, index) => command.path[index] === segment)
     ));
   }
+  if (path.length > 0 && !Object.hasOwn(BUNDLED_ACTION_CLI_COMMAND_ROOTS, path[0]!)) {
+    return Object.freeze([]);
+  }
   const candidates = path.length > 0
     ? (getDeclarationsByRoot().get(path[0]!) ?? [])
-    : listActionCliCommandDeclarations();
+    : loadActionCliCommandDeclarations();
   const compiled: CompiledActionCliCommand[] = [];
   for (const declaration of candidates) {
     if (
@@ -175,7 +193,11 @@ export function findCompiledActionCliCommand(
     const candidates = bucket && wildcardBucket ? [...bucket, ...wildcardBucket] : (bucket ?? wildcardBucket!);
     return findActionCliCommandPattern(words, candidates)?.command ?? null;
   }
-  const declarations = getDeclarationsByRoot().get(words[0]!);
+  const root = words[0]!;
+  if (!Object.hasOwn(BUNDLED_ACTION_CLI_COMMAND_ROOTS, root)) return null;
+  const route = BUNDLED_ACTION_CLI_COMMAND_ROOTS[root]!;
+  if (route.secondWords && !route.secondWords.includes(words[1] ?? '')) return null;
+  const declarations = getDeclarationsByRoot().get(root);
   if (!declarations || declarations.length === 0) return null;
   const matches: Array<Readonly<{ declaration: ActionCliCommandDeclaration; length: number }>> = [];
   for (const declaration of declarations) {
@@ -190,4 +212,98 @@ export function findCompiledActionCliCommand(
     if (compiled) return compiled;
   }
   return null;
+}
+
+/**
+ * Async single-command lookup routed through generated CLI paths and per-family
+ * `@happier-dev/protocol/actions/actionSpecsAsync` without loading monolithic `actionSpecs`.
+ */
+export async function findCompiledActionCliCommandAsync(
+  words: readonly string[],
+  commands?: readonly CompiledActionCliCommand[],
+): Promise<CompiledActionCliCommand | null> {
+  if (words.length === 0) return null;
+  const resolvedCommands = commands ?? compiledCommandsCache?.commands;
+  if (resolvedCommands) {
+    return findCompiledActionCliCommand(words, resolvedCommands);
+  }
+  const root = words[0]!;
+  if (!Object.hasOwn(BUNDLED_ACTION_CLI_COMMAND_ROOTS, root)) return null;
+  const route = BUNDLED_ACTION_CLI_COMMAND_ROOTS[root]!;
+  if (route.secondWords && !route.secondWords.includes(words[1] ?? '')) return null;
+  const { BUNDLED_ACTION_CLI_COMMAND_PATHS } = await import(
+    '@/plugins/projection/registry/sources/generatedBundledActionCliCommandPaths'
+  );
+  const matched = findActionCliCommandPattern(words, BUNDLED_ACTION_CLI_COMMAND_PATHS);
+  if (!matched) return null;
+  const cacheKey = `${matched.actionId}\0${matched.path.join('\0')}`;
+  if (asyncSingleCommandCompileCache.has(cacheKey)) {
+    return asyncSingleCommandCompileCache.get(cacheKey) ?? null;
+  }
+  const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+  const spec = await loadActionSpecAsync(matched.actionId);
+  const binding = spec?.cli?.commands?.find((candidate) => (
+    candidate.path.length === matched.path.length
+    && candidate.path.every((segment, index) => segment === matched.path[index])
+  ));
+  if (!spec || !binding) {
+    asyncSingleCommandCompileCache.set(cacheKey, null);
+    return null;
+  }
+  const compiled = compileActionCliCommandSetFromDeclarations([{ spec, binding }]).commands[0] ?? null;
+  asyncSingleCommandCompileCache.set(cacheKey, compiled);
+  return compiled;
+}
+
+/**
+ * Async root-scoped command compilation routed through generated CLI paths and
+ * per-family `@happier-dev/protocol/actions/actionSpecsAsync` without loading monolithic `actionSpecs`.
+ */
+export async function listCompiledActionCliCommandsForRootAsync(
+  path: readonly string[],
+): Promise<readonly CompiledActionCliCommand[]> {
+  if (compiledCommandsCache) {
+    return listCompiledActionCliCommandsForRoot(path);
+  }
+  if (path.length > 0 && !Object.hasOwn(BUNDLED_ACTION_CLI_COMMAND_ROOTS, path[0]!)) {
+    return Object.freeze([]);
+  }
+  const { BUNDLED_ACTION_CLI_COMMAND_PATHS } = await import(
+    '@/plugins/projection/registry/sources/generatedBundledActionCliCommandPaths'
+  );
+  const matchingPaths = BUNDLED_ACTION_CLI_COMMAND_PATHS.filter((entry) => (
+    entry.visibility !== 'hidden'
+    && entry.path.length >= path.length
+    && path.every((segment, index) => entry.path[index] === segment)
+  ));
+  if (matchingPaths.length === 0) return Object.freeze([]);
+  const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+  const uniqueActionIds = [...new Set(matchingPaths.map((entry) => entry.actionId))];
+  const specs = new Map<string, NonNullable<Awaited<ReturnType<typeof loadActionSpecAsync>>>>();
+  await Promise.all(uniqueActionIds.map(async (actionId) => {
+    const spec = await loadActionSpecAsync(actionId);
+    if (spec) specs.set(actionId, spec);
+  }));
+  const compiled: CompiledActionCliCommand[] = [];
+  for (const entry of matchingPaths) {
+    const cacheKey = `${entry.actionId}\0${entry.path.join('\0')}`;
+    if (asyncSingleCommandCompileCache.has(cacheKey)) {
+      const cached = asyncSingleCommandCompileCache.get(cacheKey);
+      if (cached) compiled.push(cached);
+      continue;
+    }
+    const spec = specs.get(entry.actionId);
+    const binding = spec?.cli?.commands?.find((candidate) => (
+      candidate.path.length === entry.path.length
+      && candidate.path.every((segment, index) => segment === entry.path[index])
+    ));
+    if (!spec || !binding) {
+      asyncSingleCommandCompileCache.set(cacheKey, null);
+      continue;
+    }
+    const command = compileActionCliCommandSetFromDeclarations([{ spec, binding }]).commands[0] ?? null;
+    asyncSingleCommandCompileCache.set(cacheKey, command);
+    if (command) compiled.push(command);
+  }
+  return compiled;
 }

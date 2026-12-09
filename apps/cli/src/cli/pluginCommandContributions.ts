@@ -1,12 +1,8 @@
 import { readPluginCommandPath, renderPluginCommandHelp } from './pluginCommandHelp';
 import { errorFrame, ok } from '@happier-dev/cli-common/output';
 
-import { configuration } from '@/configuration';
-import { requestDaemonPluginActionExecution } from '@/daemon/controlClient';
-import { ensureDaemonRunningForSessionCommand } from '@/daemon/ensureDaemon';
 import type { CommandContext } from './commandRegistry';
 import { printJsonEnvelope } from './output/jsonEnvelope';
-import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type {
   ResolvedActionContribution,
   ResolvedContributionRegistry,
@@ -21,9 +17,9 @@ import {
   normalizePluginCommandActionInputTokens,
   resolvePluginCommandActionInputContract,
 } from './pluginCommandFields';
-import type { ActionCliField } from '@/cli/actions/compiledCommands';
+import type { ActionCliField } from '@/cli/actions/fieldCompiler';
 import { listActionCliCommandFlags, parseActionCliInput } from '@/cli/actions/parseCommandInput';
-import { buildFieldOptionRows } from '@/cli/actions/commandHelp';
+import { buildFieldOptionRows } from '@/cli/actions/singleCommandHelp';
 
 export type PluginCommandExecutionResult = Readonly<
   | {
@@ -259,6 +255,10 @@ export async function handlePluginCommandCliCommand(
   root: string,
   context: CommandContext,
 ): Promise<void> {
+  const [{ configuration }, { resolveMergedContributionRegistry }] = await Promise.all([
+    import('@/configuration'),
+    import('@/plugins/projection/registry/createResolvedContributionRegistry'),
+  ]);
   const registryResult = await resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir })
     .then((registry) => Object.freeze({ ok: true as const, registry }))
     .catch(() => Object.freeze({ ok: false as const }));
@@ -303,6 +303,10 @@ export async function handlePluginCommandCliCommand(
     await printPluginCommandFailure(context.args, invocation);
     return;
   }
+  const [{ ensureDaemonRunningForSessionCommand }, { requestDaemonPluginActionExecution }] = await Promise.all([
+    import('@/daemon/ensureDaemon'),
+    import('@/daemon/controlClient'),
+  ]);
   await ensureDaemonRunningForSessionCommand();
   const attempt = await requestDaemonPluginActionExecution({
     actionId: invocation.qualifiedActionId,

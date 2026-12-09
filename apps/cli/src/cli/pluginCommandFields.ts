@@ -6,7 +6,7 @@ import { type ActionInputHints, type JsonSchemaObject } from '@happier-dev/proto
 import {
   compileActionCliFieldsFromJsonSchema,
   type ActionCliField,
-} from '@/cli/actions/compiledCommands';
+} from '@/cli/actions/fieldCompiler';
 import {
   resolveActionCliInputCompletionCandidates,
   resolveActionCliInputCompletionCandidatesWithDynamicOptions,

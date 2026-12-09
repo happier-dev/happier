@@ -1,11 +1,10 @@
 import {
   findCompiledActionCliCommand,
-  actionCliCommandPattern,
   listCompiledActionCliCommands,
-  type ActionCliField,
-  type CompiledActionCliCommand,
 } from './compiledCommands';
-import { resolveActionCliCommandPathCompletionCandidates } from './commandPatterns';
+import { actionCliCommandPattern, resolveActionCliCommandPathCompletionCandidates } from './commandPatterns';
+import type { ActionCliField } from './fieldCompiler';
+import type { CompiledActionCliCommand } from './compileSingleCommand';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,

@@ -1,9 +1,7 @@
 import type { ActionDefinitionV1 } from '@happier-dev/protocol';
-import {
-  listCompiledActionCliCommandsForRoot,
-  type ActionCliField,
-  type CompiledActionCliCommand,
-} from './compiledCommands';
+import { listCompiledActionCliCommandsForRoot } from './compiledCommands';
+import type { ActionCliField } from './fieldCompiler';
+import type { CompiledActionCliCommand } from './compileSingleCommand';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS } from './executionTarget';
 import {
   ACTION_CLI_HELP_FLAGS,

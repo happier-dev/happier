@@ -11,7 +11,7 @@ import type { ActionCliBindContext, ActionCliBindInput } from '@happier-dev/prot
 import { z } from 'zod/mini';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 
-import type { ActionCliField, CompiledActionCliCommand } from './compiledCommands';
+import type { ActionCliField, CompiledActionCliCommand } from './compileSingleCommand';
 
 export type ActionCliParseFailure = Readonly<{
   ok: false;

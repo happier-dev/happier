@@ -1,5 +1,5 @@
-import { ActionCliHelpRow } from './helpModel';
-import { type ActionCliField } from './compiledCommands';
+import type { ActionCliHelpRow } from './helpModel';
+import type { ActionCliField } from './fieldCompiler';
 
 export function describeFieldKind(field: ActionCliField): string {
   switch (field.kind) {

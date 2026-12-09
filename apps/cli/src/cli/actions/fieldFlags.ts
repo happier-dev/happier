@@ -1,5 +1,5 @@
 import { ACTION_CLI_COMPILER_OWNED_FLAGS } from './flags';
-import type { ActionCliField } from './compiledCommands';
+import type { ActionCliField } from './fieldCompiler';
 
 /**
  * The caller-facing shape one parse reads. `parseActionCliCommandInput` supplies

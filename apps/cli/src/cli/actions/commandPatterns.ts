@@ -1,4 +1,4 @@
-import type { ActionCliField } from './compiledCommands';
+import type { ActionCliField } from './fieldCompiler';
 
 /** Literal words and caller slots, shared by compiled and published commands. */
 export type ActionCliCommandPattern = readonly (string | ActionCliField)[];

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { crc32, deflateRawSync } from "node:zlib";
 
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
@@ -7,9 +8,9 @@ import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
 import {
     getActionSpec,
     listActionSpecMcpToolBindings,
-    PublicActionIdSchema,
     resolveActionExecutionPlacementForInput,
 } from "@happier-dev/protocol/actions/actionSpecs";
+import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import {
@@ -78,18 +79,6 @@ export type RegisterRemoteMcpRoutesDependencies = Readonly<{
     }>;
 }>;
 
-interface RemoteMcpToolEntry {
-    readonly name: string;
-    readonly actionId: ActionId;
-    readonly description: string;
-    readonly inputSchema: Readonly<Record<string, unknown>>;
-    readonly annotations: Readonly<{
-        title?: string;
-        readOnlyHint: boolean;
-        destructiveHint: boolean;
-    }>;
-}
-
 interface RemoteMcpWireTool {
     readonly name: string;
     readonly description: string;
@@ -102,12 +91,25 @@ interface RemoteMcpWireTool {
 }
 
 const TOOLS_LIST_RESPONSE_SUFFIX_UTF8 = Buffer.from("}}", "utf8");
+const RFC1952_GZIP_HEADER = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+const MAX_DEFLATE_STORED_BLOCK_BYTES = 65_535;
+const CRC32_POLY = 0xedb88320;
+const FALLBACK_OBJECT_JSON_SCHEMA = Object.freeze({
+    type: "object",
+    properties: {},
+    additionalProperties: true,
+});
+
+interface RemoteMcpGzipTail {
+    readonly deflateRaw: Buffer;
+    readonly crc32: number;
+    readonly crcOperator: Uint32Array;
+    readonly byteLength: number;
+}
 
 interface RemoteMcpCatalog {
-    readonly tools: readonly RemoteMcpToolEntry[];
-    readonly wireTools: readonly RemoteMcpWireTool[];
     readonly wireToolsUtf8Buffer: Buffer;
-    readonly byToolName: ReadonlyMap<string, RemoteMcpToolEntry>;
+    getGzipTail(): RemoteMcpGzipTail;
 }
 
 const JsonRpcRequestSchema = z.object({
@@ -122,99 +124,249 @@ const ToolsCallParamsSchema = z.object({
     arguments: z.optional(z.record(z.string(), z.unknown())),
 });
 
-let cachedActionIndex: ReadonlyMap<string, ActionId> | null = null;
+let cachedRawBindingIndex: ReadonlyMap<string, ActionId> | null = null;
+const cachedEligibleActionByToolName = new Map<string, ActionId | null>();
+const cachedInputJsonSchemaByTarget = new WeakMap<object, Readonly<Record<string, unknown>>>();
 let cachedCatalog: RemoteMcpCatalog | null = null;
 
-function getStandaloneRemoteMcpActionIndex(): ReadonlyMap<string, ActionId> {
-    if (cachedActionIndex !== null) {
-        return cachedActionIndex;
+function isStandaloneRemoteMcpSpecEligible(spec: ReturnType<typeof getActionSpec>): boolean {
+    return (
+        isSignedRootActionSpec(spec)
+        && spec.surfaces.api === true
+        && spec.surfaces.mcp === true
+        && isActionExecutableFromStandaloneMcp(spec)
+    );
+}
+
+function getRawMcpBindingIndex(): ReadonlyMap<string, ActionId> {
+    if (cachedRawBindingIndex !== null) {
+        return cachedRawBindingIndex;
     }
     const byToolName = new Map<string, ActionId>();
     for (const [toolName, actionId] of listActionSpecMcpToolBindings()) {
-        if (byToolName.has(toolName)) continue;
-        if (!PublicActionIdSchema.safeParse(actionId).success) continue;
-        const spec = getActionSpec(actionId);
-        if (!spec.surfaces.mcp || !isActionExecutableFromStandaloneMcp(spec)) continue;
-        byToolName.set(toolName, actionId);
+        if (!byToolName.has(toolName)) {
+            byToolName.set(toolName, actionId);
+        }
     }
-    cachedActionIndex = byToolName;
-    return cachedActionIndex;
+    cachedRawBindingIndex = byToolName;
+    return cachedRawBindingIndex;
 }
 
-function buildInputJsonSchema(actionId: ActionId): Readonly<Record<string, unknown>> {
-    const spec = getActionSpec(actionId);
+function resolveStandaloneRemoteMcpActionId(toolName: string): ActionId | undefined {
+    const cached = cachedEligibleActionByToolName.get(toolName);
+    if (cached !== undefined) {
+        return cached ?? undefined;
+    }
+    const candidateActionId = getRawMcpBindingIndex().get(toolName);
+    if (!candidateActionId) {
+        return undefined;
+    }
+    const spec = getActionSpec(candidateActionId);
+    const admitted = isStandaloneRemoteMcpSpecEligible(spec) ? candidateActionId : null;
+    cachedEligibleActionByToolName.set(toolName, admitted);
+    return admitted ?? undefined;
+}
+
+function buildInputJsonSchema(spec: ReturnType<typeof getActionSpec>): Readonly<Record<string, unknown>> {
     const mcpBinding = spec.surfaceBindings?.mcp;
     const targetInputSchema =
         mcpBinding && "inputSchema" in mcpBinding && mcpBinding.inputSchema
             ? mcpBinding.inputSchema
             : spec.inputSchema;
+    const cached = cachedInputJsonSchemaByTarget.get(targetInputSchema as object);
+    if (cached !== undefined) {
+        return cached;
+    }
+    let result: Readonly<Record<string, unknown>>;
     try {
         const projected = zodSchemaToJsonSchemaObject(targetInputSchema, {
             target: "draft-7",
             reused: "ref",
             unrepresentable: "any",
         });
-        if (projected.type === "object") {
-            return projected;
-        }
-        return Object.freeze({
-            ...projected,
-            type: "object",
-            properties:
-                projected.properties && typeof projected.properties === "object"
-                    ? projected.properties
-                    : {},
-        });
+        result =
+            projected.type === "object"
+                ? projected
+                : Object.freeze({
+                    ...projected,
+                    type: "object",
+                    properties:
+                        projected.properties && typeof projected.properties === "object"
+                            ? projected.properties
+                            : {},
+                });
     } catch {
-        return Object.freeze({
-            type: "object",
-            properties: {},
-            additionalProperties: true,
-        });
+        result = FALLBACK_OBJECT_JSON_SCHEMA;
     }
+    cachedInputJsonSchemaByTarget.set(targetInputSchema as object, result);
+    return result;
+}
+
+function gf2MatrixTimes(mat: Uint32Array, vec: number): number {
+    let sum = 0;
+    let i = 0;
+    let v = vec >>> 0;
+    while (v !== 0) {
+        if ((v & 1) !== 0) {
+            sum = (sum ^ mat[i]!) >>> 0;
+        }
+        v >>>= 1;
+        i += 1;
+    }
+    return sum >>> 0;
+}
+
+function gf2MatrixSquare(square: Uint32Array, mat: Uint32Array): void {
+    for (let n = 0; n < 32; n += 1) {
+        square[n] = gf2MatrixTimes(mat, mat[n]!);
+    }
+}
+
+/** Precompute the 32x32 GF(2) CRC-32 shift matrix for a fixed tail byte length (zlib crc32_combine). */
+function buildCrc32CombineOperator(len2: number): Uint32Array {
+    const result = new Uint32Array(32);
+    for (let n = 0; n < 32; n += 1) {
+        result[n] = (1 << n) >>> 0;
+    }
+    if (len2 <= 0) {
+        return result;
+    }
+    const odd = new Uint32Array(32);
+    const even = new Uint32Array(32);
+    odd[0] = CRC32_POLY;
+    let row = 1;
+    for (let n = 1; n < 32; n += 1) {
+        odd[n] = row >>> 0;
+        row <<= 1;
+    }
+    gf2MatrixSquare(even, odd);
+    gf2MatrixSquare(odd, even);
+    let remaining = len2;
+    const applyMatrix = (op: Uint32Array): void => {
+        for (let n = 0; n < 32; n += 1) {
+            result[n] = gf2MatrixTimes(op, result[n]!);
+        }
+    };
+    do {
+        gf2MatrixSquare(even, odd);
+        if ((remaining & 1) !== 0) {
+            applyMatrix(even);
+        }
+        remaining = Math.floor(remaining / 2);
+        if (remaining === 0) break;
+        gf2MatrixSquare(odd, even);
+        if ((remaining & 1) !== 0) {
+            applyMatrix(odd);
+        }
+        remaining = Math.floor(remaining / 2);
+    } while (remaining !== 0);
+    return result;
+}
+
+/** Wrap a small prefix in non-final RFC 1951 stored DEFLATE blocks (byte-aligned start and end). */
+function encodeStoredDeflateBlocks(payload: Buffer): Buffer {
+    const blockCount = Math.max(1, Math.ceil(payload.byteLength / MAX_DEFLATE_STORED_BLOCK_BYTES));
+    const out = Buffer.allocUnsafe(payload.byteLength + blockCount * 5);
+    let srcOffset = 0;
+    let dstOffset = 0;
+    do {
+        const chunkLen = Math.min(MAX_DEFLATE_STORED_BLOCK_BYTES, payload.byteLength - srcOffset);
+        out[dstOffset] = 0x00; // BFINAL=0, BTYPE=00 (stored block)
+        out.writeUInt16LE(chunkLen, dstOffset + 1);
+        out.writeUInt16LE((~chunkLen) & 0xffff, dstOffset + 3);
+        dstOffset += 5;
+        if (chunkLen > 0) {
+            payload.copy(out, dstOffset, srcOffset, srcOffset + chunkLen);
+            srcOffset += chunkLen;
+            dstOffset += chunkLen;
+        }
+    } while (srcOffset < payload.byteLength);
+    return out;
+}
+
+/** RFC 9110 Accept-Encoding negotiation for explicit non-zero-quality gzip support. */
+function clientAcceptsGzip(request: FastifyRequest): boolean {
+    const rawHeader = request.headers["accept-encoding"];
+    const header = Array.isArray(rawHeader) ? rawHeader.join(",") : rawHeader;
+    if (typeof header !== "string" || header.length === 0) {
+        return false;
+    }
+    for (const part of header.split(",")) {
+        const segments = part.trim().split(";");
+        const coding = segments[0]?.trim().toLowerCase();
+        if (coding !== "gzip") continue;
+        let q = 1;
+        for (let i = 1; i < segments.length; i += 1) {
+            const param = segments[i]!.trim().toLowerCase();
+            if (param.startsWith("q=")) {
+                const parsed = Number(param.slice(2).trim());
+                if (Number.isFinite(parsed)) q = parsed;
+            }
+        }
+        return q > 0;
+    }
+    return false;
+}
+
+function buildSingleMemberGzipResponse(prefixBuf: Buffer, tail: RemoteMcpGzipTail): Buffer {
+    const storedPrefix = encodeStoredDeflateBlocks(prefixBuf);
+    const combinedCrc = (gf2MatrixTimes(tail.crcOperator, crc32(prefixBuf)) ^ tail.crc32) >>> 0;
+    const totalSize = (prefixBuf.byteLength + tail.byteLength) >>> 0;
+    const trailer = Buffer.allocUnsafe(8);
+    trailer.writeUInt32LE(combinedCrc, 0);
+    trailer.writeUInt32LE(totalSize, 4);
+    return Buffer.concat(
+        [RFC1952_GZIP_HEADER, storedPrefix, tail.deflateRaw, trailer],
+        RFC1952_GZIP_HEADER.byteLength + storedPrefix.byteLength + tail.deflateRaw.byteLength + trailer.byteLength,
+    );
 }
 
 function getStandaloneRemoteMcpCatalog(): RemoteMcpCatalog {
     if (cachedCatalog !== null) {
         return cachedCatalog;
     }
-    const actionIndex = getStandaloneRemoteMcpActionIndex();
-    const tools: RemoteMcpToolEntry[] = [];
-    const byToolName = new Map<string, RemoteMcpToolEntry>();
-    for (const [toolName, actionId] of actionIndex) {
+    const rawBindings = getRawMcpBindingIndex();
+    const wireTools: RemoteMcpWireTool[] = [];
+    for (const [toolName, actionId] of rawBindings) {
         const spec = getActionSpec(actionId);
+        if (!isStandaloneRemoteMcpSpecEligible(spec)) {
+            cachedEligibleActionByToolName.set(toolName, null);
+            continue;
+        }
+        cachedEligibleActionByToolName.set(toolName, actionId);
         const readOnlyHint = spec.sideEffectClass === "none" || spec.sideEffectClass === "read";
         const destructiveHint = spec.safety === "danger";
-        const entry: RemoteMcpToolEntry = Object.freeze({
+        wireTools.push({
             name: toolName,
-            actionId,
             description: spec.description ?? spec.title ?? spec.id,
-            inputSchema: buildInputJsonSchema(actionId),
-            annotations: Object.freeze({
+            inputSchema: buildInputJsonSchema(spec),
+            annotations: {
                 ...(spec.title ? { title: spec.title } : {}),
                 readOnlyHint,
                 destructiveHint,
-            }),
+            },
         });
-        tools.push(entry);
-        byToolName.set(toolName, entry);
     }
-    const wireTools = Object.freeze(
-        tools.map((tool) =>
-            Object.freeze({
-                name: tool.name,
-                description: tool.description,
-                inputSchema: tool.inputSchema,
-                annotations: tool.annotations,
-            }),
-        ),
-    );
     const wireToolsUtf8Buffer = Buffer.from(JSON.stringify(wireTools), "utf8");
+    let cachedGzipTail: RemoteMcpGzipTail | null = null;
     cachedCatalog = Object.freeze({
-        tools: Object.freeze(tools),
-        wireTools,
         wireToolsUtf8Buffer,
-        byToolName,
+        getGzipTail(): RemoteMcpGzipTail {
+            if (cachedGzipTail !== null) {
+                return cachedGzipTail;
+            }
+            const tailUtf8 = Buffer.concat(
+                [wireToolsUtf8Buffer, TOOLS_LIST_RESPONSE_SUFFIX_UTF8],
+                wireToolsUtf8Buffer.byteLength + TOOLS_LIST_RESPONSE_SUFFIX_UTF8.byteLength,
+            );
+            cachedGzipTail = Object.freeze({
+                deflateRaw: deflateRawSync(tailUtf8, { level: 6 }),
+                crc32: crc32(tailUtf8),
+                crcOperator: buildCrc32CombineOperator(tailUtf8.byteLength),
+                byteLength: tailUtf8.byteLength,
+            });
+            return cachedGzipTail;
+        },
     });
     return cachedCatalog;
 }
@@ -725,6 +877,17 @@ export function registerRemoteMcpRoutes(
                     `{"jsonrpc":"2.0","id":${JSON.stringify(requestId)},"result":{"tools":`,
                     "utf8",
                 );
+                if (clientAcceptsGzip(request)) {
+                    const gzipBody = buildSingleMemberGzipResponse(prefixBuf, catalog.getGzipTail());
+                    return reply
+                        .code(200)
+                        .header("cache-control", "no-store")
+                        .header("vary", "accept-encoding")
+                        .header("content-encoding", "gzip")
+                        .header("mcp-protocol-version", fallbackVersion)
+                        .header("content-type", "application/json; charset=utf-8")
+                        .send(gzipBody);
+                }
                 const body = Buffer.concat(
                     [prefixBuf, catalog.wireToolsUtf8Buffer, TOOLS_LIST_RESPONSE_SUFFIX_UTF8],
                     prefixBuf.byteLength
@@ -734,6 +897,7 @@ export function registerRemoteMcpRoutes(
                 return reply
                     .code(200)
                     .header("cache-control", "no-store")
+                    .header("vary", "accept-encoding")
                     .header("mcp-protocol-version", fallbackVersion)
                     .header("content-type", "application/json; charset=utf-8")
                     .send(body);
@@ -750,8 +914,7 @@ export function registerRemoteMcpRoutes(
                         "Invalid params",
                     );
                 }
-                const actionIndex = getStandaloneRemoteMcpActionIndex();
-                const actionId = actionIndex.get(callParams.data.name);
+                const actionId = resolveStandaloneRemoteMcpActionId(callParams.data.name);
                 if (!actionId) {
                     return sendJsonRpcError(
                         reply,

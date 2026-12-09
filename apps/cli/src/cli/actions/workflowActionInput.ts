@@ -5,7 +5,7 @@ import type { ActionId } from '@happier-dev/protocol';
 
 import { assertCommandArguments, invalidCommandArguments } from '@/cli/commands/shared/argvFlags';
 
-import { compileActionCliFields } from './compiledCommands';
+import { compileActionCliFields } from './compileSingleCommand';
 import {
   ACTION_CLI_JSON_OUTPUT_FLAG,
   ACTION_CLI_WHOLE_INPUT_FLAG,

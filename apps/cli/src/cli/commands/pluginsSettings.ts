@@ -3,7 +3,7 @@ export { pluginSettingsHelpRows } from './pluginSettingsHelp';
 
 import type { ActionExecuteResult, ActionSpec, PluginSettingsAdministrationActionIdV1, PluginSettingsAdministrationActionOutputV1, PluginSettingsAdministrationDaemonTargetV1 } from '@happier-dev/protocol';
 
-import type { ActionCliField } from '@/cli/actions/compiledCommands';
+import type { ActionCliField } from '@/cli/actions/fieldCompiler';
 import type { ActionCliParseTarget } from '@/cli/actions/parseCommandInput';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import type { NormalizedCliActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
@@ -112,12 +112,15 @@ async function compileSettingsCommand(
   actionId: PluginSettingsAdministrationActionIdV1,
   positionalPaths: readonly string[],
 ): Promise<SettingsCommandShape> {
-  const [{ getActionSpec }, { zodSchemaToJsonSchemaObject }, { compileActionCliFieldsFromJsonSchema }] = await Promise.all([
-    import('@happier-dev/protocol/actions/actionSpecs'),
+  const [{ loadActionSpecAsync }, { zodSchemaToJsonSchemaObject }, { compileActionCliFieldsFromJsonSchema }] = await Promise.all([
+    import('@happier-dev/protocol/actions/actionSpecsAsync'),
     import('@happier-dev/protocol/actions/actionInputJsonSchema'),
-    import('@/cli/actions/compiledCommands'),
+    import('@/cli/actions/fieldCompiler'),
   ]);
-  const spec = getActionSpec(actionId);
+  const spec = await loadActionSpecAsync(actionId);
+  if (!spec) {
+    throw new Error(`Unknown plugin settings action spec: ${actionId}.`);
+  }
   const fields = compileActionCliFieldsFromJsonSchema({
     jsonSchema: zodSchemaToJsonSchemaObject(spec.inputSchema),
     hints: spec.inputHints,

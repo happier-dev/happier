@@ -1,6 +1,63 @@
-import { forEachJsonSchemaChild, type JsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import type { JsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 
 const NEEDS_JSON_ESCAPE_RE = /["\\\u0000-\u001f\ud800-\udfff]/;
+
+// 1 = map of subschemas, 2 = single subschema, 3 = array of subschemas, 4 = items (single or tuple array)
+const SCHEMA_CHILD_KIND: Readonly<Record<string, 1 | 2 | 3 | 4>> = Object.assign(Object.create(null), {
+    properties: 1,
+    patternProperties: 1,
+    dependentSchemas: 1,
+    definitions: 1,
+    $defs: 1,
+    additionalItems: 2,
+    additionalProperties: 2,
+    propertyNames: 2,
+    not: 2,
+    contains: 2,
+    if: 2,
+    then: 2,
+    else: 2,
+    unevaluatedProperties: 2,
+    unevaluatedItems: 2,
+    anyOf: 3,
+    oneOf: 3,
+    allOf: 3,
+    prefixItems: 3,
+    items: 4,
+});
+
+function forEachCompactSchemaChild(node: Record<string, unknown>, visit: (child: Record<string, unknown>) => void): void {
+    const keys = Object.keys(node);
+    for (let i = 0; i < keys.length; i += 1) {
+        const kind = SCHEMA_CHILD_KIND[keys[i]!];
+        if (kind === undefined) continue;
+        const raw = node[keys[i]!];
+        if (!raw || typeof raw !== 'object') continue;
+        if (kind === 1) {
+            if (Array.isArray(raw)) continue;
+            const entries = raw as Record<string, unknown>;
+            const entryKeys = Object.keys(entries);
+            for (let j = 0; j < entryKeys.length; j += 1) {
+                const child = entries[entryKeys[j]!];
+                if (child && typeof child === 'object' && !Array.isArray(child)) {
+                    visit(child as Record<string, unknown>);
+                }
+            }
+        } else if (kind === 2) {
+            if (!Array.isArray(raw)) visit(raw as Record<string, unknown>);
+        } else if (kind === 3 || (kind === 4 && Array.isArray(raw))) {
+            if (!Array.isArray(raw)) continue;
+            for (let j = 0; j < raw.length; j += 1) {
+                const child = raw[j];
+                if (child && typeof child === 'object' && !Array.isArray(child)) {
+                    visit(child as Record<string, unknown>);
+                }
+            }
+        } else {
+            visit(raw as Record<string, unknown>);
+        }
+    }
+}
 
 /** ECMA-262 QuoteJSONString without invoking JSON.stringify per node/key. */
 function encodeJsonString(value: string): string {
@@ -37,10 +94,15 @@ function encodeJsonString(value: string): string {
 // smallest definition overhead `name.length + 4` = 5 + 4 = 9 bytes.
 const MIN_EXTRACTED_REF_BYTES = 24;
 const MIN_EXTRACTED_DEF_OVERHEAD = 9;
+// Minimum key length for count >= 2 to satisfy (count - 1) * len > count * 24 + 9:
+// for count = 2, len > 57; for large count, len > 24.
+const MIN_CANDIDATE_KEY_LEN = MIN_EXTRACTED_REF_BYTES + 1;
 
 /** Bottom-up O(N) memoized JSON serializer matching JSON.stringify semantics. */
-function buildJsonNodeKeys(root: unknown): Map<object, string> {
+function buildJsonNodeKeys(root: unknown): Readonly<{ keys: Map<object, string>; hasRepeatedLongObject: boolean }> {
     const keys = new Map<object, string>();
+    const seenLongObjects = new Set<string>();
+    let hasRepeatedLongObject = false;
     const serialize = (value: unknown): string => {
         if (value === null) return 'null';
         switch (typeof value) {
@@ -49,7 +111,12 @@ function buildJsonNodeKeys(root: unknown): Map<object, string> {
             case 'boolean': return value ? 'true' : 'false';
             case 'object': {
                 const cached = keys.get(value);
-                if (cached !== undefined) return cached;
+                if (cached !== undefined) {
+                    if (!hasRepeatedLongObject && !Array.isArray(value) && cached.length >= MIN_CANDIDATE_KEY_LEN) {
+                        hasRepeatedLongObject = true;
+                    }
+                    return cached;
+                }
                 if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
                     const converted = serialize((value as { toJSON(): unknown }).toJSON());
                     keys.set(value, converted);
@@ -79,13 +146,17 @@ function buildJsonNodeKeys(root: unknown): Map<object, string> {
                 }
                 out += '}';
                 keys.set(value, out);
+                if (!hasRepeatedLongObject && value !== root && out.length >= MIN_CANDIDATE_KEY_LEN) {
+                    if (seenLongObjects.has(out)) hasRepeatedLongObject = true;
+                    else seenLongObjects.add(out);
+                }
                 return out;
             }
             default: return 'null';
         }
     };
     serialize(root);
-    return keys;
+    return { keys, hasRepeatedLongObject };
 }
 
 /** Lossless wire compaction: share repeated inline grammar within this document. */
@@ -93,17 +164,12 @@ export function compactToolJsonSchema(schema: JsonSchemaObject): JsonSchemaObjec
     // Pass 1 runs read-only directly on `schema`, avoiding JSON.stringify + JSON.parse
     // cloning entirely for schemas with zero extractable repeated subtrees, and reusing
     // the exact Pass 1 keys and protected set for copy-on-write extraction when compacting.
-    const nodeKeys = buildJsonNodeKeys(schema);
+    const { keys: nodeKeys, hasRepeatedLongObject } = buildJsonNodeKeys(schema);
+    if (!hasRepeatedLongObject) return schema;
     const counts = new Map<string, number>();
     const protectedNodes = new Set<unknown>();
     let scoped = false;
-    const walk = (value: unknown, visit: (node: Record<string, unknown>) => void): void => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-        const node = value as Record<string, unknown>;
-        visit(node);
-        forEachJsonSchemaChild(node, child => walk(child, visit));
-    };
-    walk(schema, node => {
+    const walk = (node: Record<string, unknown>): void => {
         if (node.$id !== undefined || node.$anchor !== undefined || node.$dynamicRef !== undefined) scoped = true;
         const key = nodeKeys.get(node)!;
         counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -118,7 +184,9 @@ export function compactToolJsonSchema(schema: JsonSchemaObject): JsonSchemaObjec
             }
             protectedNodes.add(target);
         }
-    });
+        forEachCompactSchemaChild(node, walk);
+    };
+    walk(schema as Record<string, unknown>);
     // Relative references beneath an authored resource identity have their own
     // scope; retain those documents verbatim rather than moving their schemas.
     if (scoped) return schema;
@@ -138,64 +206,63 @@ export function compactToolJsonSchema(schema: JsonSchemaObject): JsonSchemaObjec
     const shared = new Map<string, string>();
     let index = 0;
 
-    const SCHEMA_MAP_KEYS = ['properties', 'patternProperties', 'dependentSchemas', 'definitions', '$defs'] as const;
-    const SCHEMA_SINGLE_KEYS = [
-        'items', 'additionalItems', 'additionalProperties', 'propertyNames',
-        'not', 'contains', 'if', 'then', 'else', 'unevaluatedProperties', 'unevaluatedItems',
-    ] as const;
-    const SCHEMA_ARRAY_KEYS = ['anyOf', 'oneOf', 'allOf', 'items', 'prefixItems'] as const;
-
     const rewriteChildren = (node: Record<string, unknown>): Record<string, unknown> => {
         let out: Record<string, unknown> | null = null;
-        for (let i = 0; i < SCHEMA_MAP_KEYS.length; i += 1) {
-            const key = SCHEMA_MAP_KEYS[i]!;
-            const entries = node[key];
-            if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue;
-            const rec = entries as Record<string, unknown>;
-            let nextRec: Record<string, unknown> | null = null;
-            const entryKeys = Object.keys(rec);
-            for (let j = 0; j < entryKeys.length; j += 1) {
-                const name = entryKeys[j]!;
-                const child = rec[name];
-                if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
-                const mapped = rewrite(child as Record<string, unknown>);
-                if (mapped !== child) {
-                    nextRec ??= { ...rec };
-                    nextRec[name] = mapped;
+        const keys = Object.keys(node);
+        for (let i = 0; i < keys.length; i += 1) {
+            const key = keys[i]!;
+            const kind = SCHEMA_CHILD_KIND[key];
+            if (kind === undefined) continue;
+            const raw = node[key];
+            if (!raw || typeof raw !== 'object') continue;
+            if (kind === 1) {
+                if (Array.isArray(raw)) continue;
+                const rec = raw as Record<string, unknown>;
+                let nextRec: Record<string, unknown> | null = null;
+                const entryKeys = Object.keys(rec);
+                for (let j = 0; j < entryKeys.length; j += 1) {
+                    const name = entryKeys[j]!;
+                    const child = rec[name];
+                    if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
+                    const mapped = rewrite(child as Record<string, unknown>);
+                    if (mapped !== child) {
+                        nextRec ??= { ...rec };
+                        nextRec[name] = mapped;
+                    }
                 }
-            }
-            if (nextRec !== null) {
-                out ??= { ...node };
-                out[key] = nextRec;
-            }
-        }
-        for (let i = 0; i < SCHEMA_SINGLE_KEYS.length; i += 1) {
-            const key = SCHEMA_SINGLE_KEYS[i]!;
-            const child = node[key];
-            if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
-            const mapped = rewrite(child as Record<string, unknown>);
-            if (mapped !== child) {
-                out ??= { ...node };
-                out[key] = mapped;
-            }
-        }
-        for (let i = 0; i < SCHEMA_ARRAY_KEYS.length; i += 1) {
-            const key = SCHEMA_ARRAY_KEYS[i]!;
-            const arr = node[key];
-            if (!Array.isArray(arr)) continue;
-            let nextArr: unknown[] | null = null;
-            for (let j = 0; j < arr.length; j += 1) {
-                const child = arr[j];
-                if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
-                const mapped = rewrite(child as Record<string, unknown>);
-                if (mapped !== child) {
-                    nextArr ??= arr.slice();
-                    nextArr[j] = mapped;
+                if (nextRec !== null) {
+                    out ??= { ...node };
+                    out[key] = nextRec;
                 }
-            }
-            if (nextArr !== null) {
-                out ??= { ...node };
-                out[key] = nextArr;
+            } else if (kind === 2) {
+                if (Array.isArray(raw)) continue;
+                const mapped = rewrite(raw as Record<string, unknown>);
+                if (mapped !== raw) {
+                    out ??= { ...node };
+                    out[key] = mapped;
+                }
+            } else if (kind === 3 || (kind === 4 && Array.isArray(raw))) {
+                if (!Array.isArray(raw)) continue;
+                let nextArr: unknown[] | null = null;
+                for (let j = 0; j < raw.length; j += 1) {
+                    const child = raw[j];
+                    if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
+                    const mapped = rewrite(child as Record<string, unknown>);
+                    if (mapped !== child) {
+                        nextArr ??= raw.slice();
+                        nextArr[j] = mapped;
+                    }
+                }
+                if (nextArr !== null) {
+                    out ??= { ...node };
+                    out[key] = nextArr;
+                }
+            } else {
+                const mapped = rewrite(raw as Record<string, unknown>);
+                if (mapped !== raw) {
+                    out ??= { ...node };
+                    out[key] = mapped;
+                }
             }
         }
         return out ?? node;

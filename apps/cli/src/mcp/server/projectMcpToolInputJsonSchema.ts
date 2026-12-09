@@ -23,32 +23,91 @@ function referencedObject(document: JsonSchemaObject, ref: unknown): JsonSchemaO
     return asObject(value);
 }
 
-const SCHEMA_MAP_KEYS = ['properties', 'patternProperties', 'dependentSchemas', 'definitions', '$defs'] as const;
-const SCHEMA_SINGLE_CHILD_KEYS = [
-    'items', 'additionalItems', 'additionalProperties', 'propertyNames',
-    'not', 'contains', 'if', 'then', 'else', 'unevaluatedProperties', 'unevaluatedItems',
-] as const;
-const SCHEMA_ARRAY_KEYS = ['anyOf', 'oneOf', 'allOf', 'items', 'prefixItems'] as const;
+// 1 = map of subschemas, 2 = single subschema, 3 = array of subschemas, 4 = items (single or tuple array)
+const SCHEMA_CHILD_KIND: Readonly<Record<string, 1 | 2 | 3 | 4>> = Object.assign(Object.create(null), {
+    properties: 1,
+    patternProperties: 1,
+    dependentSchemas: 1,
+    definitions: 1,
+    $defs: 1,
+    additionalItems: 2,
+    additionalProperties: 2,
+    propertyNames: 2,
+    not: 2,
+    contains: 2,
+    if: 2,
+    then: 2,
+    else: 2,
+    unevaluatedProperties: 2,
+    unevaluatedItems: 2,
+    anyOf: 3,
+    oneOf: 3,
+    allOf: 3,
+    prefixItems: 3,
+    items: 4,
+});
 
-/** Zero-allocation traversal over schema children for read-only inspection passes. */
-function forEachSchemaChild(schema: JsonSchemaObject, visit: (child: JsonSchemaObject) => void): void {
-    for (let i = 0; i < SCHEMA_MAP_KEYS.length; i += 1) {
-        const entries = asObject(schema[SCHEMA_MAP_KEYS[i]!]);
-        if (!entries) continue;
-        for (const name of Object.keys(entries)) {
-            const child = asObject(entries[name]);
-            if (child) visit(child);
-        }
-    }
-    for (let i = 0; i < SCHEMA_SINGLE_CHILD_KEYS.length; i += 1) {
-        const child = asObject(schema[SCHEMA_SINGLE_CHILD_KEYS[i]!]);
+function visitSchemaMap(raw: unknown, visit: (child: JsonSchemaObject) => void): void {
+    const entries = asObject(raw);
+    if (!entries) return;
+    const entryKeys = Object.keys(entries);
+    for (let j = 0; j < entryKeys.length; j += 1) {
+        const child = asObject(entries[entryKeys[j]!]);
         if (child) visit(child);
     }
-    for (let i = 0; i < SCHEMA_ARRAY_KEYS.length; i += 1) {
-        const children = schema[SCHEMA_ARRAY_KEYS[i]!];
-        if (!Array.isArray(children)) continue;
-        for (let j = 0; j < children.length; j += 1) {
-            const child = asObject(children[j]);
+}
+
+/** Zero-allocation own-key traversal over schema children matching canonical map -> single -> array order. */
+function forEachSchemaChild(schema: JsonSchemaObject, visit: (child: JsonSchemaObject) => void): void {
+    const keys = Object.keys(schema);
+    let hasSingleOrArray = false;
+    let hasDefs = false;
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        const kind = SCHEMA_CHILD_KIND[key];
+        if (kind === undefined) continue;
+        if (kind === 1) {
+            if (key === 'definitions' || key === '$defs') {
+                hasDefs = true;
+            } else {
+                visitSchemaMap(schema[key], visit);
+            }
+        } else {
+            hasSingleOrArray = true;
+        }
+    }
+    if (hasDefs) {
+        if (schema.definitions !== undefined) visitSchemaMap(schema.definitions, visit);
+        if (schema.$defs !== undefined) visitSchemaMap(schema.$defs, visit);
+    }
+    if (!hasSingleOrArray) return;
+    let hasArray = false;
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        const kind = SCHEMA_CHILD_KIND[key];
+        if (kind === 2) {
+            const child = asObject(schema[key]);
+            if (child) visit(child);
+        } else if (kind === 4) {
+            const raw = schema[key];
+            if (Array.isArray(raw)) hasArray = true;
+            else {
+                const child = asObject(raw);
+                if (child) visit(child);
+            }
+        } else if (kind === 3) {
+            hasArray = true;
+        }
+    }
+    if (!hasArray) return;
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        const kind = SCHEMA_CHILD_KIND[key];
+        if (kind !== 3 && kind !== 4) continue;
+        const raw = schema[key];
+        if (!Array.isArray(raw)) continue;
+        for (let j = 0; j < raw.length; j += 1) {
+            const child = asObject(raw[j]);
             if (child) visit(child);
         }
     }
@@ -57,56 +116,63 @@ function forEachSchemaChild(schema: JsonSchemaObject, visit: (child: JsonSchemaO
 /** Visit schema nodes without interpreting literal const/default/enum data; copy-on-write when unchanged. */
 function mapSchemaChildren(schema: JsonSchemaObject, map: (child: JsonSchemaObject) => JsonSchemaObject): JsonSchemaObject {
     let result: Record<string, unknown> | null = null;
-    for (let i = 0; i < SCHEMA_MAP_KEYS.length; i += 1) {
-        const key = SCHEMA_MAP_KEYS[i]!;
-        const entries = asObject(schema[key]);
-        if (!entries) continue;
-        let nextEntries: Record<string, unknown> | null = null;
-        const entryKeys = Object.keys(entries);
-        for (let j = 0; j < entryKeys.length; j += 1) {
-            const name = entryKeys[j]!;
-            const rawChild = entries[name];
-            const child = asObject(rawChild);
-            if (!child) continue;
+    const keys = Object.keys(schema);
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        const kind = SCHEMA_CHILD_KIND[key];
+        if (kind === undefined) continue;
+        const raw = schema[key];
+        if (!raw || typeof raw !== 'object') continue;
+        if (kind === 1) {
+            if (Array.isArray(raw)) continue;
+            const entries = raw as Record<string, unknown>;
+            let nextEntries: Record<string, unknown> | null = null;
+            const entryKeys = Object.keys(entries);
+            for (let j = 0; j < entryKeys.length; j += 1) {
+                const name = entryKeys[j]!;
+                const child = asObject(entries[name]);
+                if (!child) continue;
+                const mapped = map(child);
+                if (mapped !== child) {
+                    nextEntries ??= { ...entries };
+                    nextEntries[name] = mapped;
+                }
+            }
+            if (nextEntries !== null) {
+                result ??= { ...schema };
+                result[key] = nextEntries;
+            }
+        } else if (kind === 2) {
+            if (Array.isArray(raw)) continue;
+            const child = raw as JsonSchemaObject;
             const mapped = map(child);
             if (mapped !== child) {
-                nextEntries ??= { ...entries };
-                nextEntries[name] = mapped;
+                result ??= { ...schema };
+                result[key] = mapped;
             }
-        }
-        if (nextEntries !== null) {
-            result ??= { ...schema };
-            result[key] = nextEntries;
-        }
-    }
-    for (let i = 0; i < SCHEMA_SINGLE_CHILD_KEYS.length; i += 1) {
-        const key = SCHEMA_SINGLE_CHILD_KEYS[i]!;
-        const child = asObject(schema[key]);
-        if (!child) continue;
-        const mapped = map(child);
-        if (mapped !== child) {
-            result ??= { ...schema };
-            result[key] = mapped;
-        }
-    }
-    for (let i = 0; i < SCHEMA_ARRAY_KEYS.length; i += 1) {
-        const key = SCHEMA_ARRAY_KEYS[i]!;
-        const children = schema[key];
-        if (!Array.isArray(children)) continue;
-        let nextChildren: unknown[] | null = null;
-        for (let j = 0; j < children.length; j += 1) {
-            const rawChild = children[j];
-            const child = asObject(rawChild);
-            if (!child) continue;
+        } else if (kind === 3 || (kind === 4 && Array.isArray(raw))) {
+            if (!Array.isArray(raw)) continue;
+            let nextChildren: unknown[] | null = null;
+            for (let j = 0; j < raw.length; j += 1) {
+                const child = asObject(raw[j]);
+                if (!child) continue;
+                const mapped = map(child);
+                if (mapped !== child) {
+                    nextChildren ??= raw.slice();
+                    nextChildren[j] = mapped;
+                }
+            }
+            if (nextChildren !== null) {
+                result ??= { ...schema };
+                result[key] = nextChildren;
+            }
+        } else {
+            const child = raw as JsonSchemaObject;
             const mapped = map(child);
             if (mapped !== child) {
-                nextChildren ??= children.slice();
-                nextChildren[j] = mapped;
+                result ??= { ...schema };
+                result[key] = mapped;
             }
-        }
-        if (nextChildren !== null) {
-            result ??= { ...schema };
-            result[key] = nextChildren;
         }
     }
     return result ?? schema;
@@ -114,6 +180,35 @@ function mapSchemaChildren(schema: JsonSchemaObject, map: (child: JsonSchemaObje
 
 function mapMcpJsonSchema(schema: JsonSchemaObject, project: (schema: JsonSchemaObject) => JsonSchemaObject): JsonSchemaObject {
     return mapSchemaChildren(project(schema), child => mapMcpJsonSchema(child, project));
+}
+
+interface SchemaFeatureFlags {
+    hasTupleItems: boolean;
+    hasEnumOrConst: boolean;
+    hasRef: boolean;
+    hasDefinitionsOrDefs: boolean;
+    maxDepth: number;
+}
+
+/** Single-pass structural feature probe to skip no-op transform passes on simple schemas. */
+function inspectSchemaFeatures(document: JsonSchemaObject): SchemaFeatureFlags {
+    const flags: SchemaFeatureFlags = {
+        hasTupleItems: false,
+        hasEnumOrConst: false,
+        hasRef: false,
+        hasDefinitionsOrDefs: false,
+        maxDepth: 1,
+    };
+    const visit = (node: JsonSchemaObject, depth: number): void => {
+        if (depth > flags.maxDepth) flags.maxDepth = depth;
+        if (!flags.hasTupleItems && Array.isArray(node.items)) flags.hasTupleItems = true;
+        if (!flags.hasEnumOrConst && (Object.hasOwn(node, 'const') || Array.isArray(node.enum))) flags.hasEnumOrConst = true;
+        if (!flags.hasRef && typeof node.$ref === 'string') flags.hasRef = true;
+        if (!flags.hasDefinitionsOrDefs && (node.definitions !== undefined || node.$defs !== undefined)) flags.hasDefinitionsOrDefs = true;
+        forEachSchemaChild(node, child => visit(child, depth + 1));
+    };
+    visit(document, 1);
+    return flags;
 }
 
 /** Cut reference back-edges in discovery only; never impose an input depth limit. */
@@ -164,25 +259,10 @@ export function rewriteMcpJsonSchemaReferences(schema: JsonSchemaObject, rewrite
     });
 }
 
-function schemaHasTupleItems(document: JsonSchemaObject): boolean {
-    let found = false;
-    const visit = (node: JsonSchemaObject): void => {
-        if (found) return;
-        if (Array.isArray(node.items)) {
-            found = true;
-            return;
-        }
-        forEachSchemaChild(node, visit);
-    };
-    visit(document);
-    return found;
-}
-
 /** xAI accepts object/boolean items, not draft-7 positional tuples.
  * Discovery advertises the union; the original parser owns positional validation.
  */
 function projectProviderTupleItems(document: JsonSchemaObject): JsonSchemaObject {
-    if (!schemaHasTupleItems(document)) return document;
     const rewritten = rewriteMcpJsonSchemaReferences(document, ref => {
         if (!ref.startsWith('#/')) return ref;
         const parts = ref.slice(2).split('/');
@@ -215,17 +295,22 @@ function projectProviderEnum(schema: JsonSchemaObject): JsonSchemaObject {
         const { const: _const, ...rest } = schema;
         schema = rest;
     }
-    if (Array.isArray(schema.enum) && schema.enum.some(value => typeof value !== 'string')) {
-        const { enum: _enum, ...rest } = schema;
-        return rest;
-    }
     const values = schema.enum;
-    if (!Array.isArray(values) || !values.every(value => typeof value === 'string')) return schema;
+    if (!Array.isArray(values)) return schema;
+    let totalLen = 0;
+    for (let i = 0; i < values.length; i += 1) {
+        const item = values[i];
+        if (typeof item !== 'string') {
+            const { enum: _enum, ...rest } = schema;
+            return rest;
+        }
+        totalLen += item.length;
+    }
     // OpenAI/Meta strict tool schemas constrain large string enums at 250
     // values / 15,000 combined characters. Happier advertises an enum only
     // within BOTH thresholds; the original Action/plugin parser stays strict.
     // https://developers.openai.com/api/docs/guides/structured-outputs#limitations-on-enum-size
-    if (values.length <= 250 && values.reduce((sum, value) => sum + value.length, 0) <= 15_000) return schema;
+    if (values.length <= 250 && totalLen <= 15_000) return schema;
     const { enum: _enum, ...rest } = schema;
     return { ...rest, type: 'string', description: [schema.description,
         'Discover valid identifiers with action_spec_search; the server validates the selected value.',
@@ -289,6 +374,27 @@ function unfreezeJsonValue<T>(value: T): T {
     return (cloned ?? value) as T;
 }
 
+/** Fast plain-JSON clone avoiding V8 structuredClone serialization overhead on cached schemas. */
+function cloneJsonValue<T>(value: T): T {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+        const len = value.length;
+        const out = new Array<unknown>(len);
+        for (let i = 0; i < len; i += 1) {
+            out[i] = cloneJsonValue(value[i]);
+        }
+        return out as T;
+    }
+    const record = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    const keys = Object.keys(record);
+    for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        out[key] = cloneJsonValue(record[key]);
+    }
+    return out as T;
+}
+
 const frozenInputSchemaProjectionCache = new WeakMap<JsonSchemaObject, JsonSchemaObject>();
 
 function isCacheableFrozenSchema(schema: JsonSchemaObject): boolean {
@@ -308,16 +414,31 @@ export function projectMcpToolInputJsonSchema(schema: JsonSchemaObject): JsonSch
     const cacheable = isCacheableFrozenSchema(schema);
     if (cacheable) {
         const cached = frozenInputSchemaProjectionCache.get(schema);
-        if (cached !== undefined) return structuredClone(cached);
+        if (cached !== undefined) return cloneJsonValue(cached);
     }
-    const projected = unfreezeJsonValue(projectSchemaDepth(projectMcpToolObjectRoot(schema)));
+    const features = inspectSchemaFeatures(schema);
+    const hasRootCombinator = Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf) || Array.isArray(schema.allOf) || typeof schema.$ref === 'string';
+    const rootProjected = projectMcpToolObjectRoot(schema, features);
+    const depthProjected = (features.maxDepth >= 8 || features.hasRef || hasRootCombinator)
+        ? projectSchemaDepth(rootProjected)
+        : rootProjected;
+    // projectActionSchemaForToolAdvertisement deep-clones via JSON.parse(JSON.stringify)
+    // and only reads the input schema directly when inlining scalar #/definitions/ or #/$defs/ refs.
+    const needsUnfreeze = features.hasRef && (
+        features.hasDefinitionsOrDefs
+        || depthProjected.definitions !== undefined
+        || depthProjected.$defs !== undefined
+    );
+    const projected = needsUnfreeze ? unfreezeJsonValue(depthProjected) : depthProjected;
     const result = compactToolJsonSchema(projectActionSchemaForToolAdvertisement(projected));
-    if (cacheable) frozenInputSchemaProjectionCache.set(schema, structuredClone(result));
+    if (cacheable) frozenInputSchemaProjectionCache.set(schema, cloneJsonValue(result));
     return result;
 }
 
-function projectMcpToolObjectRoot(schema: JsonSchemaObject): JsonSchemaObject {
-    schema = projectRecursiveReferences(mapMcpJsonSchema(projectProviderTupleItems(schema), projectProviderEnum));
+function projectMcpToolObjectRoot(schema: JsonSchemaObject, features: SchemaFeatureFlags): JsonSchemaObject {
+    if (features.hasTupleItems) schema = projectProviderTupleItems(schema);
+    if (features.hasEnumOrConst) schema = mapMcpJsonSchema(schema, projectProviderEnum);
+    if (features.hasRef) schema = projectRecursiveReferences(schema);
     const projected = projectObjectInputSchema(schema, schema, new Set());
     const removed = ['anyOf', 'oneOf', 'allOf'].filter(key => Array.isArray(schema[key]));
     if (removed.length === 0) return projected;
