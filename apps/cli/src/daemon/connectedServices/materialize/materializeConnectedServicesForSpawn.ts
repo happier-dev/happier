@@ -422,7 +422,9 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     const diagnostics: ConnectedServicesMaterializationDiagnostic[] = [];
     let materializedStateObservationBinding: ConnectedServiceMaterializedStateObservationBinding | undefined;
     const mergeSharedStateFile = await catalogEntry?.getConnectedServiceSharedStateFileMerge?.() ?? undefined;
-    let targetMaterializedRoot: string | null = params.rootDir;
+    // The operation directory only becomes a native home when the Agent's
+    // native-home projection uses it. Keep the exact v0.2.1 layout intact.
+    let targetMaterializedRoot: string | null = params.legacyV021 ? params.rootDir : null;
     const nativeHome = stateSharingDescriptor?.nativeHome;
     if (params.nativeHomeOnly && (!stateSharingDescriptor?.nativeHome
       || stateSharingDescriptor.providerSupportStatus !== 'supported')) {
@@ -445,7 +447,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           baseDir: homesRoot, rootDir: durableTarget, allowMissing: true,
         })) throw new Error('connected_service_materialization_root_unsafe');
       }
-      const nativeRoot = durableTarget ?? targetMaterializedRoot;
+      const nativeRoot = durableTarget ?? params.rootDir;
       const durableNativeHome = nativeRoot !== params.rootDir;
       const prepareNativeHome = async (existingManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>> | undefined) => {
         signalController.signal.throwIfAborted();
@@ -689,8 +691,6 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           .filter(scope => snapshot?.bindings.some(binding =>
             qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(scope.purpose)));
         if (nativePurposes.length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget && !params.legacyV021 && !projectionOnly) {
-          // Credential-only delivery leaves Session storage in the Agent's native home.
-          targetMaterializedRoot = null;
           return;
         }
         const existingHome = await lstat(nativeRoot).catch((error: unknown) => {

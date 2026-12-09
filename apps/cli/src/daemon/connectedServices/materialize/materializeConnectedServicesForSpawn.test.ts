@@ -571,7 +571,7 @@ it.each([
 });
 
 beforeAll(async () => {
-  const agentIds = ['claude', 'codex', 'gemini', 'opencode', 'pi', 'antigravity', 'fx'] as const;
+  const agentIds = ['claude', 'codex', 'cursor', 'gemini', 'opencode', 'pi', 'antigravity', 'fx'] as const;
   const pluginIds = [...agentIds.map(localId => `happier.agent.${localId}`), 'happier.voice.openai'];
   const bundled = loadEnabledBundledPluginLocatorResult({ pluginIds });
   const projected = projectLoadedPluginContributes({
@@ -665,6 +665,44 @@ const LEGACY_UNFENCED_ONE_SHOT_MATERIALIZATION_AUTHORITY = {
 } as const satisfies MaterializeParams['connectedAccountMaterializationAuthority'];
 
 describe('materializeConnectedServicesForSpawn', () => {
+  it('keeps Cursor native Session storage in place when delivering a selected API key', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-cursor-resume-materialization-'));
+    const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: 'cursor', contributions: runtimeFixture!.registry.contributes,
+    })!;
+    const scope = declaration.authorizedPurposes[0]!;
+    const fixture = createForegroundPurposeOwnerFixture({
+      consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+      materializeAccount: async ({ request }) => {
+        if (request.kind !== 'environment') throw new Error('Expected Cursor credential environment');
+        return { kind: 'environment', env: { CURSOR_API_KEY: 'test-cursor-key' } };
+      },
+    });
+    const sessionId = 'cursor-resume';
+    const lease = fixture.owner.activateSessionPurposeBindings({
+      sessionId, purposes: declaration.purposes, bindings: [fixture.binding],
+    });
+    let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+    try {
+      result = await materializeConnectedServicesForSpawnProduction({
+        agentId: 'cursor', materializationKey: sessionId, purposeBindingSessionId: sessionId,
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'),
+        recordsByServiceId: new Map(), connectedAccountsOwner: fixture.owner, processEnv: {},
+        connectedAccountMaterializationAuthority: {
+          kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [],
+        },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+      });
+      expect(result?.env.CURSOR_API_KEY).toBe('test-cursor-key');
+      expect(result?.targetMaterializedRoot).toBeNull();
+      expect(result?.env).not.toHaveProperty(HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY);
+    } finally {
+      lease.dispose();
+      await result?.cleanupOnExit?.();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['claude', 'codex'] as const)('preserves selected Kimi credentials through %s materialization, isolation and engine preparation', async agentId => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-key-route-'));
     let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
