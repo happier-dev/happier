@@ -2,7 +2,7 @@ import type { z } from 'zod/mini';
 import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -508,7 +508,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             const retiredEffect = dispatched && isActionEffectResult(getActionSpec(actionId).sideEffectClass) && isActionAccountScopeChangedError(error);
             const code = preparingRecipients || retiredEffect ? 'outcome_unknown' : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
                 : dispatched ? 'outcome_unknown' : signal?.aborted ? 'canceled' : 'discussion_invalid_content';
-            return { ...failure(code), failureCause: projectActionFailureCauseV1(error, actionId) };
+            return { ...failure(code), ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
+                failureCause: projectActionFailureCauseV1(error, actionId) };
         }
     };
     return execute;
@@ -580,17 +581,24 @@ export async function openDiscussionContentInAccountContext(account: LazyActionA
     };
 }
 
+type DiscussionClientFailure = Readonly<{
+    kind: 'failed';
+    errorCode: string;
+    requestId?: string;
+    failureCause?: ActionFailureCauseV1;
+}>;
+
 export type DiscussionClientOutcome<T> =
     | Readonly<{ kind: 'succeeded'; value: T }>
     | Readonly<{ kind: 'approval_request_created'; artifactId: string; actionId: string }>
-    | Readonly<{ kind: 'failed'; errorCode: string; failureCause?: ActionFailureCauseV1 }>;
+    | DiscussionClientFailure;
 
 export type DiscussionExecutableParticipantInviteOutcome = Exclude<DiscussionClientOutcome<DiscussionActionResult<'discussion.invite'>>, Readonly<{ kind: 'failed' }>>
-    | Readonly<{ kind: 'failed'; errorCode: string; failureCause?: ActionFailureCauseV1; value?: DiscussionActionResult<'discussion.invite'> }>
+    | (DiscussionClientFailure & Readonly<{ value?: DiscussionActionResult<'discussion.invite'> }>)
     | Readonly<{ kind: 'checking'; value?: DiscussionActionResult<'discussion.invite'> }>;
 
 export type DiscussionPostOutcome = Exclude<DiscussionClientOutcome<DiscussionPostResultV1>, Readonly<{ kind: 'failed' }>>
-    | Readonly<{ kind: 'failed'; errorCode: string; failureCause?: ActionFailureCauseV1; stage?: 'participant_invitation' }>;
+    | (DiscussionClientFailure & Readonly<{ stage?: 'participant_invitation' }>);
 
 async function mutateDiscussionMessageReaction(
     options: AdapterOptions,
@@ -716,6 +724,12 @@ type DiscussionApprovalCallbacks<T> = Readonly<{
     onSettled: (outcome: DiscussionClientOutcome<T>) => void;
 }>;
 
+function discussionClientFailure(errorCode: string, refusal?: ActionExecuteFailure): DiscussionClientFailure {
+    return { kind: 'failed', errorCode,
+        ...(refusal?.requestId === undefined ? {} : { requestId: refusal.requestId }),
+        ...(refusal?.failureCause === undefined ? {} : { failureCause: refusal.failureCause }) };
+}
+
 export function createDiscussionClient(options: Readonly<{ scope: ServerAccountScope; availability: SessionCollaborationAvailability }>) {
     const run = async <T extends keyof ClientActionInputs>(actionId: T, input: ClientActionInputs[T], signal?: AbortSignal,
         onSessionTargetsResolved?: ActionExecutorContext['onSessionTargetsResolved'], attachmentSources?: readonly PreparedAttachmentSource[],
@@ -726,15 +740,14 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             expectedAccountId: options.scope.accountId,
             ...(onSessionTargetsResolved ? { onSessionTargetsResolved } : {}),
             ...(signal ? { signal } : {}) });
-        if (!result.ok) return { kind: 'failed', errorCode: result.errorCode,
-            ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
+        if (!result.ok) return discussionClientFailure(result.errorCode, result);
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
         if (approval.success) {
             continuation?.onPending(createActionApprovalContinuation<ClientActionResult<T>, T>({
                 artifactId: approval.data.artifactId, actionId, scope: options.scope, expectedInput: input,
                 ...(signal ? { signal } : {}), refreshAfterExecution: false,
                 onSucceeded: value => continuation.onSettled({ kind: 'succeeded', value }),
-                onFailed: errorCode => continuation.onSettled({ kind: 'failed', errorCode }),
+                onFailed: (errorCode, failure) => continuation.onSettled(discussionClientFailure(errorCode, failure)),
             }));
             return { kind: 'approval_request_created', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
         }

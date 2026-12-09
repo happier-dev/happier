@@ -28,16 +28,24 @@ export async function readDiscussionDocSourceAuthorityAccountIdsInTx(tx: Tx, sou
     return resolveArtifactAudienceInTx(tx, source.ref.artifactId);
 }
 
-/** New posts resolve the existing parent rather than inventing a pending message identity. */
-export async function resolveDiscussionDocTargetInTx(tx: Tx, input: Readonly<{
-    discussionId: string; replyTarget?: ReturnType<typeof DiscussionReplyTargetV1Schema.parse>;
-}>): Promise<DiscussionResult<DiscussionArtifactSource | null>> {
-    if (input.replyTarget?.kind !== 'message') return discussionSuccess(discussionArtifactSource(input.replyTarget));
+type DiscussionReplyTargetInput = Readonly<{ discussionId: string; replyTarget?: DiscussionReplyTargetV1 }>;
+
+/** Fresh appends use the same parent row for source ancestry and participant addressing. */
+export async function resolveDiscussionReplyTargetInTx(tx: Tx, input: DiscussionReplyTargetInput & Readonly<{
+    includeParentProducer?: boolean;
+}>): Promise<DiscussionResult<Readonly<{ source: DiscussionArtifactSource | null; parentProducerV1?: unknown }>>> {
+    if (input.replyTarget?.kind !== 'message') return discussionSuccess({ source: discussionArtifactSource(input.replyTarget) });
     const parent = await tx.discussionMessage.findFirst({ where: { discussionId: input.discussionId, id: input.replyTarget.messageId },
-        select: { id: true, replyTargetV1: true } });
+        select: { id: true, replyTargetV1: true, producerV1: input.includeParentProducer === true } });
     if (!parent) return discussionFailure('discussion_invalid_reply_target');
     const resolved = await resolveDiscussionDocSourcesInTx(tx, { discussionId: input.discussionId, messages: [parent] });
-    return resolved.ok ? discussionSuccess(resolved.value.get(parent.id) ?? null) : resolved;
+    return resolved.ok ? discussionSuccess({ source: resolved.value.get(parent.id) ?? null, parentProducerV1: parent.producerV1 }) : resolved;
+}
+
+/** Cohort preflight and source consumers only need the inherited Artifact identity. */
+export async function resolveDiscussionDocTargetInTx(tx: Tx, input: DiscussionReplyTargetInput): Promise<DiscussionResult<DiscussionArtifactSource | null>> {
+    const target = await resolveDiscussionReplyTargetInTx(tx, input);
+    return target.ok ? discussionSuccess(target.value.source) : target;
 }
 
 /** Resolve root inheritance in batches, including roots outside the requested page. */

@@ -1,11 +1,16 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import Fastify, { type FastifyRequest } from "fastify";
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol";
-import { DiscussionAttentionResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import tweetnacl from 'tweetnacl';
 
 import { db } from "@/storage/db";
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createDiscussion } from "@/app/discussions/mutations";
@@ -16,7 +21,7 @@ import { decideArtifactEditProposal } from '@/app/artifacts/artifactEditProposal
 import { postDiscussionMessage } from '@/app/discussions/mutations';
 import { setDiscussionReadCursor } from '@/app/discussions/readState';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { decodeBase64 } from 'privacy-kit';
+import { decodeBase64, encodeBase64 } from 'privacy-kit';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -34,9 +39,11 @@ const plainBody = (text: string) => ({ t: "plain" as const, v: { v: 1, parts: [{
  */
 describe("Session discussion HTTP transport (SQLite)", () => {
     let harness: LightSqliteHarness;
+    let replyStatements: string[] | undefined;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-discussion-routes-", initAuth: false, initEncrypt: true });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-discussion-routes-", initAuth: false, initEncrypt: true,
+            onSqliteStatementAttempt: sql => replyStatements?.push(sql) });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -167,8 +174,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         }>,
     ) {
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         const actor = { accountId: initialAccountId };
         app.decorate("authenticate", async (request: FastifyRequest) => {
             request.userId = actor.accountId;
@@ -439,6 +445,53 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             .replace(":discussionId", discussionId);
     }
 
+    it("reads a reply parent once for cohort admission and once for append, and rejects a parent from another Discussion", async () => {
+        const { owner, session } = await fixture();
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id,
+            producer: { v: 1, kind: "agent", sessionId: session.id },
+            request: {
+                creationLocalId: "reply-parent-create",
+                titleContent: plainTitle("Review"),
+                firstMessage: { localId: "reply-parent-first", content: plainBody("My review"), mentionedAccountIds: [] },
+            },
+        });
+        if (!created.ok) throw new Error(created.error);
+        const { discussion, firstMessage } = created.value;
+        const other = await seedDiscussion({
+            ownerId: owner.id, sessionId: session.id, creationLocalId: "reply-other-create", localId: "reply-other-first",
+        });
+        const { app } = createApp(owner.id);
+        const replyTarget = { kind: "message", messageId: firstMessage.id };
+        const payload = { localId: "reply-to-agent", content: plainBody("Could you explain?"), mentionedAccountIds: [], replyTarget };
+        try {
+            const invited = await app.inject({ method: "POST", url: DISCUSSION_HTTP_PATHS_V1.invite.replace(":discussionId", discussion.id),
+                payload: { participant: { kind: "session", sessionId: session.id }, answerPolicy: "when_addressed" } });
+            expect(invited.statusCode, invited.body).toBe(200);
+            const statements: string[] = [];
+            replyStatements = statements;
+            const posted = await app.inject({ method: "POST", url: messagesUrl(discussion.id), payload });
+            replyStatements = undefined;
+            expect(posted.statusCode, posted.body).toBe(200);
+            expect(DiscussionPostResponseV1Schema.parse(posted.json())).toMatchObject({
+                messageSeq: 2,
+                message: { replyTarget, addressingV1: { participantSessionIds: [session.id] } },
+            });
+
+            const refused = await app.inject({ method: "POST", url: messagesUrl(other.id), payload });
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(DiscussionErrorResponseV1Schema.parse(refused.json())).toEqual({ error: "discussion_invalid_reply_target" });
+            expect(await db.discussionMessage.count({ where: { discussionId: other.id } })).toBe(1);
+
+            const parentReads = statements.filter(sql =>
+                /^SELECT\b.*\bFROM\s+`main`\.`DiscussionMessage`\s+WHERE\b/isu.test(sql)
+                && /\bWHERE\b.*`DiscussionMessage`\.`id`\s*=/isu.test(sql));
+            expect(parentReads).toHaveLength(2);
+        } finally {
+            replyStatements = undefined;
+            await app.close();
+        }
+    });
+
     it("keeps the whole family unavailable while the conversations server feature is off", async () => {
         const { owner, session } = await fixture();
         const discussion = await seedDiscussion({
@@ -696,6 +749,57 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             });
             expect(older.statusCode).toBe(200);
             expect(older.json().hasMoreOlder).toBe(false);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("includes the authorized key context on a nonempty reactions page", async () => {
+        const keys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(keys.publicKey) } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: "discussion", suite: "legacy",
+            dataKey: tweetnacl.randomBytes(32), recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }));
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+            creationLocalId: "page-key-create",
+            creationEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) },
+            dataEncryptionKey: encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
+            titleContent: { t: "encrypted", c: "sealed-title" },
+            firstMessage: { localId: "page-key-first", content: { t: "encrypted", c: "sealed-message" },
+                requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "B".repeat(43) }, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const { discussion, firstMessage } = created.value;
+        const { app, actor } = createApp(owner.id);
+        const url = messagesUrl(discussion.id);
+        const reactions = { accept: DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 };
+        try {
+            const exact = await app.inject({ method: "GET", url: `${url}?messageId=${firstMessage.id}`,
+                headers: { accept: DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 } });
+            expect(exact.statusCode, exact.body).toBe(200);
+            const { keyContext } = DiscussionMessagesResponseV1Schema.parse(exact.json());
+            expect(keyContext).toEqual({ encryptionMode: "e2ee", keyReadiness: true, dataEncryptionKey: encryptedDataKey });
+
+            const ordinary = await app.inject({ method: "GET", url });
+            expect(ordinary.statusCode, ordinary.body).toBe(200);
+            expect(ordinary.json()).not.toHaveProperty("keyContext");
+            const empty = await app.inject({ method: "GET", url: `${url}?afterSeq=${firstMessage.seq}`, headers: reactions });
+            expect(empty.statusCode, empty.body).toBe(200);
+            expect(DiscussionMessagesResponseV1Schema.parse(empty.json())).toEqual({ messages: [], hasMoreOlder: false, messageSeq: firstMessage.seq });
+
+            actor.accountId = outsider.id;
+            const denied = await app.inject({ method: "GET", url, headers: reactions });
+            expect(denied.statusCode, denied.body).toBe(404);
+            expect(denied.json()).toEqual({ error: "discussion_not_found" });
+            actor.accountId = owner.id;
+
+            const page = await app.inject({ method: "GET", url, headers: reactions });
+            expect(page.statusCode, page.body).toBe(200);
+            expect(page.headers.vary).toBe("Accept");
+            expect(DiscussionMessagesResponseV1Schema.parse(page.json())).toMatchObject({
+                messages: [{ id: firstMessage.id, content: firstMessage.content }], keyContext,
+            });
         } finally {
             await app.close();
         }

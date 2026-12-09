@@ -735,6 +735,35 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         expect({ idle, active, cleared }).toEqual({ idle: 0, active: 1, cleared: 1 });
     });
 
+    it.each([false, true])('reports and retries an Archived search failure (retained match: %s)', async retained => {
+        const first = summary('archived-first', { title: 'Release notes', anchorSessionId: null, archivedAt: 1 });
+        const second = summary('archived-second', { title: 'Release checklist', anchorSessionId: null, archivedAt: 2 });
+        let failed = true;
+        discussionApi.list.mockImplementation(async input => {
+            if (input.state !== 'archived') return succeededList([], null);
+            if (failed && (!retained || input.cursor)) return { kind: 'failed' as const, errorCode: 'offline' };
+            return input.cursor || !retained ? succeededList([second], null) : succeededList([first], 'archive-next');
+        });
+        const { profile, screen } = await renderConversations({ homeList: true, column: true });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        await act(async () => {
+            expect(await createDefaultActionExecutor().execute('discussion.list.view.set', {
+                serverId: profile.id, accountId: credentials.accountId,
+                filters: { state: 'archived', attention: 'any', unreadOnly: false }, searchQuery: 'release',
+            }, { surface: 'agent', serverId: profile.id, runtimeAccountId: credentials.accountId })).toMatchObject({ ok: true });
+        });
+        const testId = retained ? 'session-conversations-freshness' : 'session-conversations-read-error';
+        await vi.waitFor(() => expect(screen.findByTestId(testId)).not.toBeNull());
+        expect(screen.findByTestId('discussions-column-search-empty')).toBeNull();
+        if (retained) expect(screen.findByTestId(`session-discussion-row-${first.id}`)).not.toBeNull();
+        failed = false;
+        const activeReads = discussionApi.list.mock.calls.filter(([input]) => input.state !== 'archived').length;
+        await screen.pressByTestIdAsync(`${testId}-action`);
+        await vi.waitFor(() => expect(screen.findByTestId(`session-discussion-row-${second.id}`)).not.toBeNull());
+        expect(screen.findByTestId(testId)).toBeNull();
+        expect(discussionApi.list.mock.calls.filter(([input]) => input.state !== 'archived')).toHaveLength(activeReads);
+    });
+
     it('changes real loaded membership through typed Discussion Actions without another list read', async () => {
         discussionApi.list.mockImplementation(() => succeededList([
             summary('read', { title: 'Read', anchorSessionId: null }),

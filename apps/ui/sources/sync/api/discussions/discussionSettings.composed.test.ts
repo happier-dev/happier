@@ -69,11 +69,11 @@ it('provides the demanded menu override and withdraws it on Account retirement, 
     });
     await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', canManage: true }));
     expect(hook.getCurrent().override).toBeUndefined();
-    await act(async () => { await hook.getCurrent().dontPause(); });
+    await act(async () => { await hook.getCurrent().setOverride(null); });
     expect(hook.getCurrent().override).toEqual({ afterTurns: null });
     await act(async () => { await hook.getCurrent().setOverride(8); });
     expect(hook.getCurrent().override).toEqual({ afterTurns: 8 });
-    await act(async () => { await hook.getCurrent().inherit(); });
+    await act(async () => { await hook.getCurrent().setOverride(undefined); });
     expect(hook.getCurrent().override).toBeUndefined();
     const deferred = createDeferred<void>();
     holdRead = deferred.promise;

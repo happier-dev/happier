@@ -1,7 +1,7 @@
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { DiscussionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/DiscussionCockpitTabBar';
 import * as React from 'react';
-import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult, resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { discussionMessageReferencesRun, projectDiscussionMessageReferences } from './discussionTimelineProjection';
 import { projectDiscussionMessageLabels, EMPTY_DISCUSSION_MESSAGE_LABELS, type DiscussionMessageLabelProjection } from './discussionTimelineProjection';
 import { prepareDiscussionContentForPassage, readDiscussionContentPassage } from './discussionComposerDocument';
@@ -1100,15 +1100,27 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         if (result.kind === 'succeeded') setRename(null); else setLifecycleFailure({ operation: kind, outcome: result });
     }, [discussion, rename, repository]);
     const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false);
-    const checkInSettings = useDiscussionSettings({ repository, discussionId, accountLifetime: props.accountLifetime,
+    const { accountLifetime } = props;
+    const checkInSettings = useDiscussionSettings({ repository, discussionId, accountLifetime,
         demanded: discussion?.archivedAt === null && (props.detailsPresented || (!railHosted && headerMenuOpen && rename === null)),
         enabled: !drafting && props.active && !accessRevoked && !embeddedItemThread && discussion?.capabilities.manageAccess === true });
     const accountCheckIn = useSetting('coordinationAutonomousCheckIn');
-    const { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage, dontPause, inherit } = checkInSettings;
+    const { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage, setOverride } = checkInSettings;
+    const saveCheckInOverride = React.useCallback(async (afterTurns: number | null | undefined) => {
+        const outcome = await setOverride(afterTurns);
+        if (!outcome || !accountLifetime.isCurrent()) return;
+        if (outcome.kind === 'failed') {
+            presentActionExecutionResult({ ok: false, errorCode: outcome.errorCode, error: outcome.errorCode,
+                requestId: outcome.requestId, failureCause: outcome.failureCause });
+        } else if (outcome.kind === 'approval_request_created') {
+            presentActionExecutionResult({ ok: true, result: outcome });
+        }
+    }, [accountLifetime, setOverride]);
     const checkInAction = React.useMemo(() => buildDiscussionCheckInMenuAction({
-        settings: { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage, dontPause, inherit },
+        settings: { status: checkInStatus, override: checkInOverride, saving: checkInSaving, canManage: checkInCanManage },
+        onSetOverride: saveCheckInOverride,
         accountAfterTurns: accountCheckIn.afterTurns,
-    }), [accountCheckIn.afterTurns, checkInCanManage, checkInOverride, checkInSaving, checkInStatus, dontPause, inherit]);
+    }), [accountCheckIn.afterTurns, checkInCanManage, checkInOverride, checkInSaving, checkInStatus, saveCheckInOverride]);
     // C4 capture-review composition consumes this controller; it owns no graph or save path here.
     const lifecycleActions = React.useMemo<readonly PageHeaderMenuAction[]>(() => discussion ? [
         { id: 'save-as-pattern', title: t('workflows.start.capture.title'), testID: 'discussion-save-as-pattern',

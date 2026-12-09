@@ -434,6 +434,7 @@ it('batches cold attention demand, keeps unrelated identities and refreshes only
         .mockImplementation(async input => ({ kind: 'succeeded', value: { ...value,
             discussions: value.discussions.filter(entry => entry.discussion.id === input?.discussionId) } }));
     const network = attentionClient(attention);
+    const get = vi.spyOn(network, 'get');
     const repository = createDiscussionRepository({ scope, address, client: network });
     const unmount = repository.mount({ attention: true });
     try {
@@ -449,7 +450,22 @@ it('batches cold attention demand, keeps unrelated identities and refreshes only
         expect(attention).toHaveBeenCalledTimes(1);
         publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 2, kind: 'discussion', entityId: 'discussion-a', changedAt: 2 }] });
         await vi.waitFor(() => expect(attention).toHaveBeenCalledTimes(2));
+        await flushHookEffects();
         expect(repository.getSnapshot().attention.discussions.find(entry => entry.discussion.id === 'discussion-b')).toBe(before[1]);
+        expect(repository.getSnapshot().threads).toEqual({});
+        expect(get).not.toHaveBeenCalled();
+
+        const leaveSummary = repository.mount({ discussionId: 'discussion-a', projection: 'summary' });
+        try {
+            publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 3, kind: 'discussion', entityId: 'discussion-a', changedAt: 3 }] });
+            await vi.waitFor(() => expect(repository.getSnapshot().threads['discussion-a']?.summary?.id).toBe('discussion-a'));
+            expect(get).toHaveBeenCalledExactlyOnceWith('discussion-a', undefined);
+        } finally { leaveSummary(); }
+        get.mockResolvedValueOnce({ kind: 'failed', errorCode: 'discussion_read_denied' });
+        publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 4, kind: 'discussion', entityId: 'discussion-a', changedAt: 4 }] });
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['discussion-a']).toMatchObject({
+            status: 'revoked', summary: null, messages: [],
+        }));
         expect(network.list).not.toHaveBeenCalled();
         expect(network.read).not.toHaveBeenCalled();
     } finally { unmount(); }

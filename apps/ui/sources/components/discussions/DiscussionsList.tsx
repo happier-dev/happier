@@ -410,6 +410,7 @@ function DiscussionsListReady(props: Readonly<{
         setArchivedExpanded((current) => !current);
     }, []);
     const retryActive = React.useCallback(() => { void refreshList('active'); }, [refreshList]);
+    const retryArchived = React.useCallback(() => { void refreshList('archived'); }, [refreshList]);
 
     const items = React.useMemo<readonly DiscussionListItem[]>(() => {
         const humanListPending = active.status === 'idle' || (active.status === 'loading' && active.items.length === 0);
@@ -421,8 +422,10 @@ function DiscussionsListReady(props: Readonly<{
                 : filters.state === 'archived'
                     ? kept.map((discussion) => ({ kind: 'archived_discussion' as const, discussion }))
                     : [...buildDiscussionColumnItems({ discussions: kept, humanListPending: false, now: new Date(), attention })];
-            if (searched.incomplete && !isUnreadable(searched.status)) rows.push({ kind: 'search_more' });
-            else if (kept.length === 0) rows.push({ kind: 'search_empty' });
+            if (!isUnreadable(searched.status)) {
+                if (searched.incomplete) rows.push({ kind: 'search_more' });
+                else if (kept.length === 0) rows.push({ kind: 'search_empty' });
+            }
             return rows;
         }
         if (column && filters.state === 'archived') {
@@ -620,14 +623,14 @@ function DiscussionsListReady(props: Readonly<{
                             size="line"
                             kind="error"
                             title={readFailureLine(archived.status, archived.errorCode)}
-                            action={{ label: t('session.collaboration.discussion.retry'), onPress: () => { void refreshList('archived'); } }}
+                            action={{ label: t('session.collaboration.discussion.retry'), onPress: retryArchived }}
                         />
                     </View>
                 );
             case 'archived_load_more':
                 return <Pressable testID="session-discussion-archived-load-more" style={styles.more} accessibilityRole="button" onPress={() => void loadMoreList('archived')}><Text style={styles.moreText}>{t('session.collaboration.discussion.loadMore')}</Text></Pressable>;
         }
-    }, [active.errorCode, active.items.length, active.status, activeCount, activeDiscussionKey, archived.errorCode, attention, archived.status, archivedExpanded, column, items, loadMoreList, openDiscussion, openNewDiscussion, presented, props.address.serverId, props.surface, refreshList, retryActive, statusWords, theme.colors.text.tertiary, toggleArchived, viewerAccountId]);
+    }, [active.errorCode, active.items.length, active.status, activeCount, activeDiscussionKey, archived.errorCode, attention, archived.status, archivedExpanded, column, items, loadMoreList, openDiscussion, openNewDiscussion, presented, props.address.serverId, props.surface, retryActive, retryArchived, statusWords, theme.colors.text.tertiary, toggleArchived, viewerAccountId]);
 
     // Nothing retained and nothing readable: the whole list is one pane state.
     if (!column && active.items.length === 0 && active.status === 'locked') {
@@ -659,12 +662,19 @@ function DiscussionsListReady(props: Readonly<{
     }
     if (column) {
         const narrowedCount = projection.filterResult.coverage === 'complete' ? projection.filterResult.matchedCount : null;
-        const whole = active.items.length === 0 && active.status === 'locked'
-            ? <SurfaceStateCard testID="session-conversations-locked" size="line" kind="error" iconName="lock" title={t('session.collaboration.pane.lockedTitle')} action={{ label: t('session.collaboration.discussion.retry'), onPress: retryActive }} />
-            : active.status === 'revoked'
-                ? <SurfaceStateCard testID="session-conversations-revoked" size="line" kind="denied" title={t('session.collaboration.pane.revokedTitle')} />
+        const { status, errorCode } = searching ? searched : source;
+        const hasRows = (searching ? projection.items : source.items).length > 0;
+        const unreadable = isUnreadable(status);
+        const stale = hasRows && unreadable;
+        const retry = { label: t('session.collaboration.discussion.retry'), onPress: filters.state === 'archived' ? retryArchived : retryActive };
+        const reason = status === 'offline' ? t('session.collaboration.pane.offline') : unreadable ? readFailureLine(status, errorCode) : null;
+        const whole = status === 'revoked'
+            ? <SurfaceStateCard testID="session-conversations-revoked" size="line" kind="denied" title={t('session.collaboration.pane.revokedTitle')} />
+            : !hasRows && reason
+                ? status === 'locked'
+                    ? <SurfaceStateCard testID="session-conversations-locked" size="line" kind="error" iconName="lock" title={t('session.collaboration.pane.lockedTitle')} action={retry} />
+                    : <SurfaceStateCard testID="session-conversations-read-error" size="line" kind="error" title={reason} action={retry} />
                 : null;
-        const stale = active.items.length > 0 && isUnreadable(active.status);
         return (
             <CollectionList
                 testID="discussions-column"
@@ -698,13 +708,13 @@ function DiscussionsListReady(props: Readonly<{
                 create={createDiscussion}
                 scrollContent={whole ? <View style={collectionListStyles.stateLine}>{whole}</View> : (
                     <View style={styles.root} testID="session-discussion-activity-list">
-                        {stale ? (
+                        {stale && reason ? (
                             <View style={collectionListStyles.stateLine}>
                                 <SurfaceFreshnessLine
                                     testID="session-conversations-freshness"
-                                    reason={active.status === 'offline' ? t('session.collaboration.pane.offline') : readFailureLine(active.status, active.errorCode)}
-                                    tone={active.status === 'offline' ? 'neutral' : 'warning'}
-                                    action={{ label: t('session.collaboration.discussion.retry'), onPress: retryActive }}
+                                    reason={reason}
+                                    tone={status === 'offline' ? 'neutral' : 'warning'}
+                                    action={retry}
                                 />
                             </View>
                         ) : null}
@@ -719,7 +729,7 @@ function DiscussionsListReady(props: Readonly<{
                             keyExtractor={discussionListItemKey}
                             renderItem={renderItem}
                             onEndReachedThreshold={0.35}
-                            onEndReached={() => { if (source.nextCursor && source.status !== 'loading') void loadMoreList(filters.state); }}
+                            onEndReached={() => { if (!searching && source.nextCursor && source.status !== 'loading') void loadMoreList(filters.state); }}
                             ListFooterComponent={<SelectionActionBarReserve store={selectionStore} />}
                         /></CollectionRowSelectionScope>
                     </View>

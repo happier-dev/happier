@@ -745,7 +745,9 @@ export async function readDiscussionMessages(input: Reader & Readonly<{
                 where: { discussionId: discussion.id, seq: { lt: first.seq } }, select: { id: true },
             }) !== null);
         return discussionSuccess({ messages: input.includeReactions ? await projectDiscussionPageReactionsInTx(tx, ordered) : ordered,
-            hasMoreOlder, messageSeq: input.throughSeq === undefined ? discussion.messageSeq : Math.min(discussion.messageSeq, input.throughSeq) });
+            hasMoreOlder, messageSeq: input.throughSeq === undefined ? discussion.messageSeq : Math.min(discussion.messageSeq, input.throughSeq),
+            ...(input.includeKeyContext && first ? { keyContext: discussionMessageKeyContext(context) } : {}),
+        });
     });
 }
 

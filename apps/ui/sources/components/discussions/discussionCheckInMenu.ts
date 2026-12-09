@@ -12,8 +12,6 @@ export type DiscussionCheckInMenuSettings = Readonly<{
   override: CheckInOverride;
   saving: boolean;
   canManage: boolean;
-  dontPause(): unknown;
-  inherit(): unknown;
 }>;
 
 /**
@@ -24,6 +22,7 @@ export type DiscussionCheckInMenuSettings = Readonly<{
 export function buildDiscussionCheckInMenuAction(
   input: Readonly<{
     settings: DiscussionCheckInMenuSettings;
+    onSetOverride(afterTurns: number | null | undefined): Promise<void>;
     /** The Account's `coordinationAutonomousCheckIn.afterTurns`; null is Never pause. */
     accountAfterTurns: number | null;
   }>,
@@ -57,8 +56,6 @@ export function buildDiscussionCheckInMenuAction(
     loading: settings.saving,
     ...(ready && !settings.saving ? { checked: never } : {}),
     ...(subtitle ? { subtitle } : {}),
-    onSelect: () => {
-      void (never ? settings.inherit() : settings.dontPause());
-    },
+    onSelect: () => input.onSetOverride(never ? undefined : null),
   };
 }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, type DiscussionCreateRequestV1 } from '@happier-dev/protocol';
-import { DISCUSSION_AGENT_POST_EVENT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionAgentPostResponseV1Schema, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_AGENT_POST_EVENT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionAgentPostResponseV1Schema, DiscussionAgentPublisherResponseV1Schema, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import type { Fastify } from '@/app/api/types';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
@@ -120,7 +120,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion appe
         } });
         if (!created.ok) throw new Error(created.error);
         const discussionId = created.value.discussion.id;
-        return { owner, app, discussionId, append: (actor: string, payload = request()) => app.inject({ method: 'POST',
+        return { owner, app, discussionId, firstMessageId: created.value.firstMessage.id,
+            append: (actor: string, payload: DiscussionPostRequestV1 = request()) => app.inject({ method: 'POST',
             url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', discussionId), headers: headers(actor), payload }),
         publicationState: async () => ({
             account: await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } }),
@@ -194,7 +195,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion appe
             const current = await collectiveFixture();
             const paused = signal(); const resume = signal();
             const restore = beforeMutationQuery(allocation, async () => { paused.resolve(); await resume.promise; });
-            const payload = request();
+            const replyTarget = { kind: 'message' as const, messageId: current.firstMessageId };
+            const payload = { ...request(), replyTarget };
             const posting = current.append(current.actor.id, payload).then(result => result);
             let revoking: ReturnType<typeof current.revoke> | undefined;
             try {
@@ -207,7 +209,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion appe
                 const accepted = direct || !revokedFirst;
                 expect(posted.statusCode, posted.body).toBe(accepted ? 200 : 403);
                 await current.assertMessages(payload.localId, accepted);
-                if (!accepted) expect(await current.publicationState()).toEqual(withdrawn);
+                if (accepted) expect(posted.json()).toMatchObject({ message: { replyTarget } });
+                else expect(await current.publicationState()).toEqual(withdrawn);
             } finally { resume.resolve(); await Promise.allSettled([posting, revoking]); restore(); await current.close(); }
         });
 

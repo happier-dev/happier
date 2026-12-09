@@ -464,41 +464,63 @@ it('shares summary failure and recovery across observers without retrying at idl
     } finally { leave(); repository.clear(); }
 });
 
-it('refreshes retained addressed delivery projections by exact id without replaying ordinary history', async () => {
+it('skips retained addressed originals on a remote append and batches their recovery after a cursor gap', async () => {
     const requests: string[] = [];
+    const id = 'discussion-a';
+    const detailPath = '/v1/discussions/discussion-a';
+    let messageSeq = 300;
     let delivery: DiscussionOpenedMessageV1['participantDeliveryV1'] = [
         { participantSessionId: 'agent-a', disposition: 'held', code: 'session_input_target_unavailable' },
     ];
-    const rows = Array.from({ length: 300 }, (_, index) => storedMessage('discussion-a', index + 1));
-    const question = () => ({ ...rows[1]!, addressingV1: { throughSeq: 2, participantSessionIds: ['agent-a'] }, participantDeliveryV1: delivery });
-    const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
+    const targets = Array.from({ length: 10 }, (_, index) => index + 2);
+    const rows = Array.from({ length: 300 }, (_, index) => storedMessage(id, index + 1));
+    const question = (seq: number) => ({ ...rows[seq - 1]!, addressingV1: { throughSeq: seq, participantSessionIds: ['agent-a'] },
+        participantDeliveryV1: delivery });
+    const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = storedSummary(id);
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
         requests.push(path);
         const url = new URL(path, 'https://home.invalid');
-        if (!url.pathname.endsWith('/messages')) return response({ discussion: { ...storedSummary('discussion-a'), messageSeq: 300 } });
-        const messages = url.searchParams.has('messageId') ? [question()]
-            : url.searchParams.has('afterSeq') ? [] : rows.map(row => row.seq === 2 ? question() : row);
-        return response({ messages, hasMoreOlder: false, messageSeq: 300 });
-    }) });
-    await repository.refreshDiscussion('discussion-a');
-    expect(repository.getSnapshot().threads['discussion-a']?.messages[1]?.participantDeliveryV1).toEqual(delivery);
-    const ordinary = repository.getSnapshot().threads['discussion-a']!.messages[0];
-    const leave = repository.mount({ discussionId: 'discussion-a' });
-    try {
-        const deliveries: NonNullable<DiscussionOpenedMessageV1['participantDeliveryV1']>[] = [
-            [{ participantSessionId: 'agent-a', disposition: 'failed', failure: { code: 'action_disabled', phase: 'action_admission', retryable: false } }],
-            [],
-        ];
-        for (const [index, next] of deliveries.entries()) {
-            delivery = next;
-            requests.length = 0;
-            publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: index + 1, kind: 'discussion', entityId: 'discussion-a', changedAt: index + 1 }] });
-            await vi.waitFor(() => expect(repository.getSnapshot().threads['discussion-a']?.messages[1]?.participantDeliveryV1).toEqual(delivery));
-            expect(requests.filter(path => path.includes('/messages')).sort()).toEqual([
-                '/v1/discussions/discussion-a/messages?afterSeq=300',
-                '/v1/discussions/discussion-a/messages?messageId=message-2',
-            ]);
-            expect(repository.getSnapshot().threads['discussion-a']!.messages[0]).toBe(ordinary);
+        if (path === '/v1/discussions/messages/read') {
+            expect(JSON.parse(String(init?.body)).messages).toEqual(targets.map(seq => ({ discussionId: id, messageId: `message-${seq}` })));
+            return response({ discussions: [{ discussionId: id, titleContent, keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+                messages: targets.map(question) }] });
         }
+        if (path === detailPath) return response({ discussion: { ...storedSummary(id), messageSeq } });
+        const afterSeq = Number(url.searchParams.get('afterSeq'));
+        const exactSeq = Number(url.searchParams.get('messageId')?.split('-').at(-1));
+        const messages = exactSeq ? [question(exactSeq)]
+            : afterSeq ? Array.from({ length: messageSeq - afterSeq }, (_, index) => ({ ...storedMessage(id, afterSeq + index + 1),
+                authorAccountId: 'another-account', accountActor: { v: 1, accountId: 'another-account', profile: null } }))
+            : rows.map(row => targets.includes(row.seq) ? question(row.seq) : row);
+        return response({ messages, hasMoreOlder: false, messageSeq,
+            ...(messages.length > 0 ? { keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey } } : {}) });
+    }) });
+    await repository.refreshDiscussion(id);
+    const retained = repository.getSnapshot().threads[id]!.messages;
+    expect(retained[1]?.participantDeliveryV1).toEqual(delivery);
+    const leave = repository.mount({ discussionId: id });
+    const push = (previousResourceCursor: number, afterCursor: number, cursor: number) => publishMountedDiscussionChanges({
+        ...scope, afterCursor, changes: [{ cursor, kind: 'discussion', entityId: id, changedAt: cursor,
+            hint: { v: 1, discussions: true, changes: { resource: true },
+                messageChanges: { latestSeq: messageSeq, append: true, previousResourceCursor, previous: [] } } }],
+    });
+    try {
+        requests.length = 0;
+        messageSeq = 301;
+        push(1, 1, 2);
+        await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.messages.at(-1)?.seq).toBe(301));
+        await flushHookEffects();
+        expect(requests).toEqual([detailPath, `${detailPath}/messages?afterSeq=300`]);
+        expect(repository.getSnapshot().threads[id]?.messages[1]).toBe(retained[1]);
+
+        requests.length = 0;
+        messageSeq = 302;
+        delivery = [{ participantSessionId: 'agent-a', disposition: 'failed', failure: { code: 'action_disabled', phase: 'action_admission', retryable: false } }];
+        push(4, 2, 5);
+        await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.messages.slice(1, 11)
+            .map(row => row.participantDeliveryV1)).toEqual(targets.map(() => delivery)));
+        expect(requests).toEqual([detailPath, `${detailPath}/messages?afterSeq=301`, '/v1/discussions/messages/read']);
+        expect(repository.getSnapshot().threads[id]?.messages[0]).toBe(retained[0]);
     } finally { leave(); repository.clear(); }
 });
 

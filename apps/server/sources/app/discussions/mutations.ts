@@ -18,7 +18,7 @@ import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissio
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
-import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionDocTargetInTx, validateDiscussionDocContentSource } from './docPassages';
+import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
 import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, inviteDiscussionParticipantInTx } from './accessService';
 import { captureDiscussionReaderPublicationInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
@@ -491,7 +491,7 @@ export async function createDiscussionInTx(
         participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId),
     });
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication: creatorAuthentication,
-        discussionId: row.id, intent, producer, sourceAdapter: createdSourceAdapter });
+        discussionId: row.id, mentionedSessionIds: intent.mentionedSessionIds, producer, sourceAdapter: createdSourceAdapter });
     if (!addressed.ok) throw new DiscussionCreationRejectedError(addressed.error);
     const first = await insertMessageInTx(tx, { discussionId: row.id, actorAccountId: input.actorAccountId, seq: 1,
         intent, producer, at: now, ...addressed.value });
@@ -593,23 +593,19 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
 
 /** The original message owns concrete addressing; C1 owns current receiver disclosure/admission. */
 async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & Readonly<{
-    intent: Intent; producer?: DiscussionProducerV1; informationalReturn?: boolean;
+    mentionedSessionIds: readonly string[]; producer?: DiscussionProducerV1; informationalReturn?: boolean;
+    parentProducerV1?: unknown;
     sourceAdapter?: ResourceContextStorageAdapter;
 }>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[] }>> {
-    const mentions = new Set(input.intent.mentionedSessionIds);
+    const mentions = new Set(input.mentionedSessionIds);
     const ids = new Set(mentions);
     const humanPost = !input.producer && !input.informationalReturn;
-    let repliedProducer: DiscussionProducerV1 | undefined;
-    if (input.intent.replyTarget?.kind === 'message') {
-        const replied = await tx.discussionMessage.findFirst({ where: { id: input.intent.replyTarget.messageId, discussionId: input.discussionId }, select: { producerV1: true } });
-        if (!replied) return discussionFailure('discussion_invalid_reply_target');
-        if (replied.producerV1 != null) {
-            const producer = DiscussionProducerV1StoredSchema.safeParse(replied.producerV1);
-            if (!producer.success) return discussionFailure('discussion_invalid_content');
-            repliedProducer = producer.data;
-            if (!input.informationalReturn && producer.data.kind === 'agent'
-                && producer.data.sessionId !== (input.producer?.kind === 'agent' ? input.producer.sessionId : undefined)) ids.add(producer.data.sessionId);
-        }
+    const repliedProducer = input.parentProducerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(input.parentProducerV1);
+    if (repliedProducer && !repliedProducer.success) return discussionFailure('discussion_invalid_content');
+    const repliedSessionId = repliedProducer?.data.kind === 'agent' ? repliedProducer.data.sessionId : undefined;
+    const producerSessionId = input.producer?.kind === 'agent' ? input.producer.sessionId : undefined;
+    if (!input.informationalReturn && repliedSessionId !== undefined && repliedSessionId !== producerSessionId) {
+        ids.add(repliedSessionId);
     }
     const participants = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null,
         OR: [{ sessionId: { in: [...ids] } }, { answerPolicy: 'watches_and_speaks_up', sessionId: { not: null } },
@@ -620,9 +616,9 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     for (const participant of participants) {
         if (!participant.sessionId || !discussionParticipantCanAnswerV1(participant.answerPolicy)) continue;
         if (participant.answerPolicy === 'watches_and_speaks_up') {
-            if (participant.sessionId === (input.producer?.kind === 'agent' ? input.producer.sessionId : undefined)
+            if (participant.sessionId === producerSessionId
                 || input.informationalReturn && (!ids.has(participant.sessionId)
-                    || participant.sessionId === (repliedProducer?.kind === 'agent' ? repliedProducer.sessionId : undefined))) continue;
+                    || participant.sessionId === repliedSessionId)) continue;
         } else {
             const explicitlySelected = participant.answerPolicy === 'when_mentioned' ? mentions.has(participant.sessionId) : ids.has(participant.sessionId);
             if (!explicitlySelected && !(humanPost && participant.answerPolicy === 'every_message')) continue;
@@ -739,12 +735,14 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         replyReturn: { ...returned.data, outcome: terminalOutcome?.kind ?? 'answer' },
     };
     const existing = await readMessageByLocalIdInTx(tx, discussion.id, intent.localId);
-    const source = await resolveDiscussionDocTargetInTx(tx, { discussionId: discussion.id, replyTarget: intent.replyTarget });
-    if (!source.ok) return source;
-    if (!validateDiscussionDocContentSource({ content: intent.content, source: source.value, root: !!discussionArtifactSource(intent.replyTarget) })) {
+    const target = await resolveDiscussionReplyTargetInTx(tx, { discussionId: discussion.id, replyTarget: intent.replyTarget,
+        includeParentProducer: !existing });
+    if (!target.ok) return target;
+    const { source, parentProducerV1 } = target.value;
+    if (!validateDiscussionDocContentSource({ content: intent.content, source, root: !!discussionArtifactSource(intent.replyTarget) })) {
         return discussionFailure('discussion_invalid_reply_target');
     }
-    const sourceAdmission = await admitDiscussionDocSourceInTx(tx, { ...input, authentication, source: source.value, requireEdit: intent.docEditProposal,
+    const sourceAdmission = await admitDiscussionDocSourceInTx(tx, { ...input, authentication, source, requireEdit: intent.docEditProposal,
         destination: { kind: 'resource', resourceId: discussion.id, adapter: discussionContextStorageAdapter } });
     if (!sourceAdmission.ok) return sourceAdmission;
     if (existing) {
@@ -784,7 +782,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         resourceId: discussion.id, ownerAccountId: context.ownerAccountId, encryptionMode: context.storageMode,
         participantAccountIds: context.audienceAccountIds.filter(accountId => accountId !== context.ownerAccountId),
     }) : undefined;
-    const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, intent,
+    const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, parentProducerV1,
+        mentionedSessionIds: intent.mentionedSessionIds,
         informationalReturn: returnProgress !== null || input.workflowReturn !== undefined,
         sourceAdapter: postSourceAdapter });
     if (!addressed.ok) return addressed;

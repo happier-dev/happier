@@ -17,7 +17,7 @@ import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessio
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { projectWorkflowDiscussionProducerV1, projectWorkflowDiscussionResultContentV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
-import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
@@ -124,7 +124,7 @@ it.each(['agent_session', 'workflow'] as const)('measures HTTP work for one Foll
   });
   const resourceTransport = http.request.getMockImplementation()!;
   let messageRows = 0;
-  http.request.mockImplementation(async (request: { url: string }) => {
+  http.request.mockImplementation(async (request: { url: string; headers: Record<string, string> }) => {
     const url = new URL(request.url);
     const response = await resourceTransport(request);
     if (url.pathname === '/v1/discussions/discussion') return { ...response, data: { discussion: {
@@ -140,7 +140,12 @@ it.each(['agent_session', 'workflow'] as const)('measures HTTP work for one Foll
       && (messageId === null || row.id === messageId));
     const messages = candidates.slice(-limit);
     messageRows += messages.length;
-    return { status: 200, data: { messages, hasMoreOlder: candidates.length > messages.length, messageSeq: cutoff } };
+    const withKeyContext = messageId !== null && messages.length > 0
+      && new Headers(request.headers).get('accept') === DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1;
+    return { status: 200, data: DiscussionMessagesResponseV1Schema.parse({
+      messages, hasMoreOlder: candidates.length > messages.length, messageSeq: cutoff,
+      ...(withKeyContext ? { keyContext: { encryptionMode: 'plain', keyReadiness: true, dataEncryptionKey: null } } : {}),
+    }) };
   });
   const localId = deriveDiscussionFollowInputLocalIdV1(original);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
@@ -156,8 +161,6 @@ it.each(['agent_session', 'workflow'] as const)('measures HTTP work for one Foll
     resourceRequests: http.request.mock.calls.length, sessionGets: http.get.mock.calls.length,
     sessionPosts: http.post.mock.calls.length,
     total: http.request.mock.calls.length + http.get.mock.calls.length + http.post.mock.calls.length }));
-  expect({ requests: http.request.mock.calls.length + http.get.mock.calls.length + http.post.mock.calls.length,
-    messageRows }).toEqual({ requests: 12, messageRows: 4 });
   const stored = admission.mock.calls[0]![0].content;
   if (stored.t !== 'plain') throw new Error('Expected plain Pending input');
   const body = stored.v;
@@ -191,6 +194,40 @@ it.each(['agent_session', 'workflow'] as const)('measures HTTP work for one Foll
       messageId: 'history-3' }, authorAccountId: 'owner', producerV1: workflowProducer, text: texts.third });
   }
   expect(text.match(/<\/happier_discussion_context>/g)).toHaveLength(1);
+  expect({ requests: http.request.mock.calls.length + http.get.mock.calls.length + http.post.mock.calls.length,
+    messageRows }).toEqual({ requests: 8, messageRows: 4 });
+  expect(http.request.mock.calls.map(([request]) => new URL(request.url))
+    .filter(url => url.pathname.startsWith('/v1/discussions/discussion'))
+    .map(url => [url.pathname, url.searchParams.get('messageId'), url.searchParams.get('throughSeq')])).toEqual(
+    [original.messageId, 'history-3', 'history-2', 'history-1'].map(id => ['/v1/discussions/discussion/messages', id, String(throughSeq)]),
+  );
+});
+
+it('aborts addressed Follow before requesting its parent when the original read is cancelled', async () => {
+  const abort = new AbortController();
+  const reason = new Error('Follow intake cancelled');
+  const transport = http.request.getMockImplementation()!;
+  http.request.mockImplementation(async (request: { url: string }) => {
+    const response = await transport(request);
+    const url = new URL(request.url);
+    if (url.searchParams.get('messageId') !== addressing.messageId) return response;
+    abort.abort(reason);
+    return { status: 200, data: DiscussionMessagesResponseV1Schema.parse({
+      ...response.data, messages: [{ ...message, replyTarget: { kind: 'message', messageId: 'parent' } }],
+      keyContext: { encryptionMode: 'plain', keyReadiness: true, dataEncryptionKey: null },
+    }) };
+  });
+  const admission = vi.fn<CliActionMachineAdmissionTransport>();
+  const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    runSessionFollowSourceRequest: ({ request }) => request(),
+  } });
+  const intake = createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null } });
+  await expect(intake({ observation: { source: { kind: 'discussion', discussionId: addressing.discussionId },
+    destinationSessionId: sessionId, addressing, ...route }, signal: abort.signal })).rejects.toBe(reason);
+  expect(http.request.mock.calls.map(([request]) => new URL(request.url).searchParams.get('messageId')))
+    .toEqual([addressing.messageId]);
+  expect(admission).not.toHaveBeenCalled();
 });
 
 it('does not admit an unaddressed question through Follow when a workflow could select its participants explicitly', async () => {

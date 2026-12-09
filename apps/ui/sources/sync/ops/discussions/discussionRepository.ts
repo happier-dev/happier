@@ -931,7 +931,7 @@ export function createDiscussionRepository(options: Readonly<{
     };
 
     const refreshMessages = async (discussionId: string, signal?: AbortSignal, refreshedRootId?: string,
-        changedMessageSeqs?: ReadonlySet<number>): Promise<Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> | null> => {
+        changes?: DiscussionMessageChanges): Promise<Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> | null> => {
         const operationEpoch = captureOperation(discussionId);
         const retained = snapshot.threads[discussionId] ?? emptyThread();
         if (retained.oldestHistorySeq === undefined && retained.newestHistorySeq === undefined) {
@@ -1015,15 +1015,24 @@ export function createDiscussionRepository(options: Readonly<{
             errorCode: null,
             incomplete,
         });
-        // Delivery and changed attachments are projected onto their originals
-        // without appending a message. Reopen only originals the tail did not read;
-        // a scoped root may have been admitted by the invalidation owner above.
-        const receivedIds = new Set(received.map(row => row.id));
-        for (const row of messages) {
-            if ((!row.addressingV1?.participantSessionIds.length && !changedMessageSeqs?.has(row.seq))
-                || receivedIds.has(row.id) || row.id === refreshedRootId) continue;
-            await readExactMessage(discussionId, row.id, signal);
+        // A proven single append on caught-up history cannot change earlier
+        // originals. Ambiguous changes can carry delivery or attachment changes.
+        if (changes?.appendedSeq === undefined || (retained.newestHistorySeq ?? 0) < changes.appendedSeq - 1) {
+            const receivedIds = new Set(received.map(row => row.id));
+            const originals = messages.filter(row => (row.addressingV1?.participantSessionIds.length || changes?.seqs.has(row.seq))
+                && !receivedIds.has(row.id) && row.id !== refreshedRootId);
+            const reopened = await readRetainedMessageBatch(discussionId, originals, signal);
             if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
+            if (reopened) {
+                // The batch can omit a row whose key or quoted source is unavailable.
+                // The exact read still owns its typed refusal or locked projection.
+                const reopenedIds = new Set(reopened.map(row => row.id));
+                for (const row of originals) {
+                    if (reopenedIds.has(row.id)) continue;
+                    await readExactMessage(discussionId, row.id, signal);
+                    if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
+                }
+            }
         }
         for (const intent of intents.values()) {
             if (intent.kind === 'post'
@@ -1191,6 +1200,17 @@ export function createDiscussionRepository(options: Readonly<{
         const messages = await readMessagePage(discussionId, { messageId }, signal);
         return messages?.some(row => row.id === messageId)
             ? snapshot.threads[discussionId]?.messages.find(row => row.id === messageId && row.content !== null) ?? null : null;
+    };
+
+    const readRetainedMessageBatch = async (discussionId: string, rows: readonly DiscussionOpenedMessageV1[],
+        signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
+        if (rows.length === 0 || signal?.aborted) return null;
+        const operation = captureOperation(discussionId);
+        const outcome = await client.exactMessages(rows.map(row => ({ discussionId, messageId: row.id })), signal, { includeReactions: true });
+        if (!isCurrentOperation(operation)) return null;
+        if (outcome.kind !== 'succeeded') return settleMessageRead(discussionId, outcome);
+        const group = outcome.value.discussions.find(row => row.discussionId === discussionId);
+        return group ? settleMessageRead(discussionId, { kind: 'succeeded', value: group }) : [];
     };
 
     const loadOlderMessages = async (discussionId: string, signal?: AbortSignal): Promise<void> => {
@@ -1531,11 +1551,6 @@ export function createDiscussionRepository(options: Readonly<{
         const { readStateOnlyIds, docArtifactIds, messageChanges } = refresh ?? {};
         const work: Promise<unknown>[] = [];
         const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
-        if (attentionMountReferences > 0 && !refresh?.attentionAlreadyRefreshed && !docArtifactIds?.size) {
-            for (const id of discussionIds) {
-                if (!readStateOnlyIds?.has(id) && !messageChanges?.get(id)?.exactOnly) work.push(refreshAttentionDiscussion(id));
-            }
-        }
         // Doc discovery is qualified by its source; attention membership still
         // belongs to its own query when an Artifact changes.
         if (docArtifactIds?.size) {
@@ -1549,29 +1564,23 @@ export function createDiscussionRepository(options: Readonly<{
         }
         for (const discussionId of discussionIds) {
             const changed = messageChanges?.get(discussionId);
-            const summary = snapshot.threads[discussionId]?.summary;
+            const thread = snapshot.threads[discussionId];
+            const summary = thread?.summary;
+            // Attention has its own scoped summary. A held detail still needs
+            // access revalidation even when its surface has closed.
+            const refreshDetail = anchors.length > 0 || mountedThreads.has(discussionId)
+                || mountedSummaries.has(discussionId) || !!thread;
+            if (attentionMountReferences > 0 && !refresh?.attentionAlreadyRefreshed && !docArtifactIds?.size
+                && !changed?.exactOnly && (!readStateOnlyIds?.has(discussionId) || !refreshDetail)) {
+                work.push(refreshAttentionDiscussion(discussionId));
+            }
             const docSourceChanged = summary?.anchor?.kind === 'doc' && docArtifactIds?.has(summary.anchor.doc.ref.artifactId);
             if (changed?.exactOnly && !docSourceChanged) {
-                if (mountedThreads.has(discussionId)) {
-                    const retained = snapshot.threads[discussionId]?.messages ?? [];
-                    const targets = retained.filter(row => changed.seqs.has(row.seq))
-                        .map(row => ({ discussionId, messageId: row.id }));
-                    if (targets.length > 0) work.push((async () => {
-                        const epoch = captureOperation(discussionId);
-                        const outcome = await client.exactMessages(targets, undefined, { includeReactions: true });
-                        if (!isCurrentOperation(epoch)) return;
-                        if (outcome.kind !== 'succeeded') {
-                            settleMessageRead(discussionId, outcome);
-                            return;
-                        }
-                        const group = outcome.value.discussions.find(row => row.discussionId === discussionId);
-                        if (group) settleMessageRead(discussionId, { kind: 'succeeded', value: group });
-                    })());
-                }
+                if (thread && mountedThreads.has(discussionId)) work.push(
+                    readRetainedMessageBatch(discussionId, thread.messages.filter(row => changed.seqs.has(row.seq))));
                 continue;
             }
-            if (anchors.length === 0 && attentionMountReferences === 0 && !mountedThreads.has(discussionId)
-                && !mountedSummaries.has(discussionId) && !snapshot.threads[discussionId]) continue;
+            if (!refreshDetail) continue;
             work.push((async () => {
                 const epoch = accessLossEpoch;
                 await Promise.all(anchors.flatMap(anchor => (['active', 'archived'] as const)
@@ -1621,7 +1630,8 @@ export function createDiscussionRepository(options: Readonly<{
                 if (root) await readExactMessage(discussionId, root.id);
                 if (epoch !== accessLossEpoch || snapshot.threads[discussionId]?.summary === null) return;
                 const reads: Promise<unknown>[] = [];
-                if (mountedThreads.has(discussionId)) reads.push(refreshMessages(discussionId, undefined, root?.id, changed?.seqs));
+                if (mountedThreads.has(discussionId)) reads.push(refreshMessages(discussionId, undefined, root?.id,
+                    docSourceChanged && changed ? { seqs: changed.seqs, exactOnly: false } : changed));
                 for (const { anchor, collection } of retained) {
                     const known = [...collection.lists.active.items, ...collection.lists.archived.items].find(item => item.id === discussionId);
                     if (!matchesListAnchor(row, anchor)) continue;

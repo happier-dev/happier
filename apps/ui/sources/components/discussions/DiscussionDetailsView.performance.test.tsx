@@ -22,7 +22,8 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
-import { DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionErrorResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionSettingsResponseV1Schema, DiscussionSettingsSetRequestV1Schema } from '@happier-dev/protocol/discussions/settings';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -279,6 +280,73 @@ it('reads check-in settings once when the Discussion menu opens and zero times w
     await screen.pressByTestIdAsync('session-discussion-actions-menu');
     await vi.waitFor(() => expect(screen.findByTestId('session-discussion-dont-pause')?.props.accessibilityState?.checked).toBe(true));
     expect(homes.requestsFor(route)).toHaveLength(1);
+});
+
+it.each(['header menu', 'Details switch'] as const)('reports a refused check-in save and keeps the previous value from the %s', async surface => {
+    const { serverId, client } = await prepareDiscussionHome();
+    const discussionId = 'committed-thread';
+    const created = await client.create({ creationLocalId: 'check-in-thread', messageLocalId: 'check-in-root', title: 'Human discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root question' }] } });
+    expect(created.kind).toBe('succeeded');
+    let settings = DiscussionSettingsResponseV1Schema.parse({ discussionId, settings: {} });
+    const route = `/v1/discussions/${discussionId}/settings`;
+    const refusalResponse = createDeferred<void>();
+    let refuse = false;
+    homes.answer(serverId, `GET ${route}`, { select: () => ({ body: settings }) });
+    homes.answer(serverId, `PUT ${route}`, { select: input => {
+        const request = DiscussionSettingsSetRequestV1Schema.parse(input);
+        if (refuse) return { status: 403, body: DiscussionErrorResponseV1Schema.parse({ error: 'discussion_manage_denied' }),
+            respondAfter: refusalResponse.promise };
+        settings = DiscussionSettingsResponseV1Schema.parse({ discussionId, settings: request.settings });
+        return { body: settings };
+    } });
+    const alerts = vi.mocked(Modal.alert);
+    alerts.mockClear();
+    const { t } = await import('@/text');
+    const isMenu = surface === 'header menu';
+    const controlId = isMenu ? 'session-discussion-dont-pause' : 'session-discussion-dont-pause-row';
+    const thread = <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />;
+    const screen = await renderScreen(<AppPaneProvider>{isMenu ? thread : (
+        <DiscussionPhoneSurfaceHost surface="details" onBackToThread={() => {}} main={thread} />
+    )}</AppPaneProvider>);
+    const expectChecked = async (value: boolean) => {
+        await vi.waitFor(() => expect(screen.findHostByTestId(controlId)?.props.accessibilityState?.checked).toBe(value));
+    };
+    const writes = () => homes.requestsFor(route).filter(request => request.method === 'PUT').map(request => request.input);
+    try {
+        if (isMenu) {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Root question'));
+            await screen.pressByTestIdAsync('session-discussion-actions-menu');
+        }
+        await expectChecked(false);
+        await screen.pressByTestIdAsync(controlId);
+        await vi.waitFor(() => expect(writes()).toEqual([{ settings: { coordination: { autonomousCheckIn: { afterTurns: null } } } }]));
+        if (isMenu) await screen.pressByTestIdAsync('session-discussion-actions-menu');
+        await expectChecked(true);
+        expect(alerts).not.toHaveBeenCalled();
+
+        refuse = true;
+        await act(async () => { screen.pressByTestId(controlId); });
+        await vi.waitFor(() => expect(writes()).toHaveLength(2));
+        if (isMenu) expect(screen.findByTestId(controlId)).toBeNull();
+        expect(alerts).not.toHaveBeenCalled();
+        await act(async () => refusalResponse.resolve());
+        await vi.waitFor(() => expect(alerts).toHaveBeenCalledWith(
+            t('common.error'), t('errors.permissionDenied'), expect.any(Array),
+        ));
+        const technicalDetails = alerts.mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(technicalDetails?.onPress).toBeDefined();
+        await act(async () => technicalDetails?.onPress?.());
+        expect(alerts).toHaveBeenLastCalledWith(t('approvals.technicalDetails'), expect.stringContaining('discussion_manage_denied'));
+        expect(alerts.mock.lastCall?.[1]).toContain('403');
+        expect(alerts.mock.lastCall?.[1]).toMatch(/Request ID: [a-f0-9-]{36}/i);
+        if (isMenu) await screen.pressByTestIdAsync('session-discussion-actions-menu');
+        await expectChecked(true);
+        expect(writes().at(-1)).toEqual({ settings: {} });
+    } finally {
+        refusalResponse.resolve();
+        await screen.unmount();
+    }
 });
 
 it('keeps the focused composer mounted when the first draft message becomes a thread', async () => {

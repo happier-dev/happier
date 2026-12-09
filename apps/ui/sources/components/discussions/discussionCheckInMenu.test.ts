@@ -12,8 +12,6 @@ function settings(
     override: undefined,
     saving: false,
     canManage: true,
-    dontPause: vi.fn(async () => undefined),
-    inherit: vi.fn(async () => undefined),
     ...overrides,
   };
 }
@@ -23,48 +21,50 @@ describe('Discussion check-in menu action', () => {
     expect(
       buildDiscussionCheckInMenuAction({
         settings: settings({ canManage: false }),
+        onSetOverride: vi.fn(),
         accountAfterTurns: 5,
       }),
     ).toBeNull();
   });
 
   it('inherits the Account value until chosen, then stops pausing this Discussion only', () => {
-    const state = settings();
+    const onSetOverride = vi.fn();
     const action = buildDiscussionCheckInMenuAction({
-      settings: state,
+      settings: settings(),
+      onSetOverride,
       accountAfterTurns: 5,
     })!;
     expect(action.checked).toBe(false);
     expect(action.disabled).toBe(false);
     expect(action.subtitle).toContain('5');
     action.onSelect();
-    expect(state.dontPause).toHaveBeenCalledTimes(1);
-    expect(state.inherit).not.toHaveBeenCalled();
+    expect(onSetOverride).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   it('shows Never as checked and returns to the Account value when chosen again', () => {
-    const state = settings({ override: { afterTurns: null } });
+    const onSetOverride = vi.fn();
     const action = buildDiscussionCheckInMenuAction({
-      settings: state,
+      settings: settings({ override: { afterTurns: null } }),
+      onSetOverride,
       accountAfterTurns: 5,
     })!;
     expect(action.checked).toBe(true);
     action.onSelect();
-    expect(state.inherit).toHaveBeenCalledTimes(1);
-    expect(state.dontPause).not.toHaveBeenCalled();
+    expect(onSetOverride).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
   it('names a Discussion-specific count, which is not Never, and replaces it with Never', () => {
-    const state = settings({ override: { afterTurns: 3 } });
+    const onSetOverride = vi.fn();
     const action = buildDiscussionCheckInMenuAction({
-      settings: state,
+      settings: settings({ override: { afterTurns: 3 } }),
+      onSetOverride,
       accountAfterTurns: 5,
     })!;
     expect(action.checked).toBe(false);
     expect(action.subtitle).toContain('3');
     expect(action.subtitle).not.toContain('5');
     action.onSelect();
-    expect(state.dontPause).toHaveBeenCalledTimes(1);
+    expect(onSetOverride).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   it('cannot be chosen while the setting is unread, unavailable or saving', () => {
@@ -75,6 +75,7 @@ describe('Discussion check-in menu action', () => {
     ]) {
       const action = buildDiscussionCheckInMenuAction({
         settings: state,
+        onSetOverride: vi.fn(),
         accountAfterTurns: 5,
       })!;
       expect(action.disabled).toBe(true);
@@ -83,6 +84,7 @@ describe('Discussion check-in menu action', () => {
     expect(
       buildDiscussionCheckInMenuAction({
         settings: settings({ saving: true }),
+        onSetOverride: vi.fn(),
         accountAfterTurns: 5,
       })!.loading,
     ).toBe(true);

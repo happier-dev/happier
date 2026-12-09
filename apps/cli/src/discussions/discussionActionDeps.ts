@@ -15,7 +15,7 @@ import { prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/ta
 import { createCliTaskResourceOptions } from '@/api/client/taskResourceTransport';
 import { openCliDiscussionKey } from './taskDiscussionKeys';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionMutationRequestBodyV1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionAgentPostRequestV1Schema, DiscussionAgentPostResponseV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentCreateResponseV1Schema, type DiscussionAgentPublisherRequestV1, type DiscussionAgentPublisherResponseV1, type DiscussionMessagesResponseV1, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageV1Schema, DiscussionSummaryV1Schema, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1StoredSchema, readDiscussionMentionedParticipantIdsV1, DiscussionTitleV1Schema, DiscussionTitleV1StoredSchema } from '@happier-dev/protocol/discussions/content';
@@ -64,6 +64,7 @@ import { bindDiscussionDraftReply } from './bindDiscussionDraftReply';
 
 const diagnosticRequestId = z.uuid();
 type DiscussionReadStage = 'summary' | 'messages' | 'request';
+type DiscussionReadOptions = Readonly<{ stage?: DiscussionReadStage; accept?: string }>;
 type DiscussionUnavailableDiagnostic =
   | Readonly<{ stage: 'feature'; blockerCode: FeatureDecision['blockerCode'];
       probeStatus: CliServerFeaturesSnapshot['status'] | 'missing';
@@ -162,7 +163,7 @@ export function createDiscussionActionDeps(options: Readonly<{
   const serverUrl = (options.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
   const discussionHomeId = options.serverIdentityId ?? serverId;
 
-  async function openKey(row: DiscussionSummaryV1): Promise<ResourceDataKey> {
+  async function openKey(row: NonNullable<DiscussionMessagesResponseV1['keyContext']>): Promise<ResourceDataKey> {
     if (!row.keyReadiness) throw new DiscussionRequestError('encryption_material_unavailable');
     try { return await openCliDiscussionKey(options.credentials, row); }
     catch { throw new DiscussionRequestError('encryption_material_unavailable'); }
@@ -195,7 +196,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       ...(options.externalActionMachineInstallationId ? { installationId: options.externalActionMachineInstallationId } : {}),
     });
     async function rawRequest(method: string, path: string, body?: unknown, binary?: Readonly<{ body: AsyncIterable<Uint8Array>; contentType: string }>,
-      stage: DiscussionReadStage = 'request') {
+      { stage = 'request', accept }: DiscussionReadOptions = {}) {
       if (signal?.aborted) throw new DiscussionRequestError('cancelled');
       const authorization = authorizationFor(method, path, body);
       if (!authorization.ok) throw new DiscussionRequestError('not_authenticated');
@@ -205,6 +206,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         return await axios.request<unknown>({ url: serverUrl + path, method: method as Method,
           ...(data === undefined ? {} : { data }),
           headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization.headers,
+            ...(accept === undefined ? {} : { Accept: accept }),
             'Content-Type': binary?.contentType ?? 'application/json' },
           timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true, signal,
         });
@@ -216,8 +218,8 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
     }
     async function request(bound: ReturnType<typeof bindDiscussionActionHttpRequestV1>, body = bound.body,
-      binary?: Readonly<{ body: AsyncIterable<Uint8Array>; contentType: string }>, stage: DiscussionReadStage = 'request'): Promise<unknown> {
-      const response = await rawRequest(bound.method, bound.path, body, binary, stage);
+      binary?: Readonly<{ body: AsyncIterable<Uint8Array>; contentType: string }>, options: DiscussionReadOptions = {}): Promise<unknown> {
+      const response = await rawRequest(bound.method, bound.path, body, binary, options);
       if (response.status !== 200) {
         if (response.status === 403 && response.data && typeof response.data === 'object'
           && 'error' in response.data && response.data.error === 'present_user_required') throw new DiscussionRequestError('present_user_required');
@@ -225,13 +227,13 @@ export function createDiscussionActionDeps(options: Readonly<{
         const error = DiscussionErrorResponseV1Schema.safeParse(response.data);
         const code = rollback?.code ?? (error.success ? error.data.error
           : bound.method === 'GET' ? 'discussions_unavailable' : 'outcome_unknown');
-        if (code === 'discussions_unavailable') reportUnavailable(actionId, context, { stage, httpStatus: response.status });
+        if (code === 'discussions_unavailable') reportUnavailable(actionId, context, { stage: options.stage ?? 'request', httpStatus: response.status });
         throw new DiscussionRequestError(code);
       }
       return response.data;
     }
     async function getSummary(discussionId: string) {
-      const value = DiscussionDetailsResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.get', { discussionId }), undefined, undefined, 'summary'));
+      const value = DiscussionDetailsResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.get', { discussionId }), undefined, undefined, { stage: 'summary' }));
       if (value.discussion.id !== discussionId) throw new DiscussionRequestError('discussion_content_unavailable');
       return value.discussion;
     }
@@ -547,12 +549,16 @@ export function createDiscussionActionDeps(options: Readonly<{
         const args = DiscussionReadInputV1Schema.parse(actionInput);
         const boundedArgs = narrowRead(args);
         const cutoff = boundedArgs.throughSeq;
-        const key = await openKey(taskThread ?? await getSummary(args.discussionId));
-        const value = DiscussionMessagesResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.read', boundedArgs), undefined, undefined, 'messages'));
+        const requestKeyContext = boundedArgs.messageId !== undefined && !taskThread && !signedBinding && !context.externalActionCredential;
+        const preOpenedKey = requestKeyContext ? null : await openKey(taskThread ?? await getSummary(args.discussionId));
+        const value = DiscussionMessagesResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.read', boundedArgs),
+          undefined, undefined, { stage: 'messages', ...(requestKeyContext ? { accept: DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 } : {}) }));
         if (cutoff !== undefined && (value.messageSeq > cutoff || value.messages.some(message => message.seq > cutoff))) {
           return failure('discussion_content_unavailable');
         }
-        const messages = value.messages.map(row => projectMessage(key, args.discussionId, row));
+        // Earlier Homes omit the representation. A returned key context, including a locked one, is authoritative.
+        const key = preOpenedKey ?? (value.messages.length ? await openKey(value.keyContext ?? await getSummary(args.discussionId)) : null);
+        const messages = key ? value.messages.map(row => projectMessage(key, args.discussionId, row)) : [];
         return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: args.discussionId, messages,
           hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
       }

@@ -10,7 +10,7 @@ import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryConten
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import tweetnacl from 'tweetnacl';
 import { createActionExecutor, FeaturesResponseSchema, accountSettingsParse, type ActionExecutorDeps } from '@happier-dev/protocol';
-import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionCreateRequestV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionSummaryV1Schema, type DiscussionMessageV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionRecipientKeyEnvelopeCommitInputV1Schema, type DiscussionRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/discussions/access';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -183,13 +183,18 @@ describe('Home Discussion resource transport', () => {
       }
       if (url.pathname === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: { ...wireSummary(), anchor } } };
       if (url.pathname === '/v1/discussions/discussion-1/messages') {
-        expect(Object.fromEntries(url.searchParams)).toEqual({ afterSeq: '0', throughSeq: '1' });
+        expect(new Headers(config.headers).get('accept')).toBeNull();
+        expect(Object.fromEntries(url.searchParams)).toEqual(url.searchParams.has('messageId')
+          ? { messageId: 'message-1', throughSeq: '1' }
+          : { afterSeq: '0', throughSeq: '1' });
         return { status: 200, data: { messages: [wireMessage()], messageSeq: 1, hasMoreOlder: false } };
       }
       return request(config);
     });
     const agentContext = { ...context, surface: 'agent' as const };
     expect(await action()({ actionId: 'discussion.read', input: { anchorTask, afterSeq: 0, throughSeq: 1 }, context: agentContext }))
+      .toMatchObject({ discussionId: 'discussion-1', messages: [{ content }], incomplete: false });
+    expect(await action()({ actionId: 'discussion.read', input: { anchorTask, messageId: 'message-1', throughSeq: 1 }, context: agentContext }))
       .toMatchObject({ discussionId: 'discussion-1', messages: [{ content }], incomplete: false });
     expect(await action()({ actionId: 'discussion.read', input: { anchorTask, discussionId: 'other' }, context: agentContext }))
       .toMatchObject({ ok: false, errorCode: 'discussion_invalid_content' });
@@ -1261,6 +1266,48 @@ describe('Home Discussion resource transport', () => {
     await reader({ actionId: 'discussion.read', input: { discussionId: 'discussion-1' }, context });
     const humanRead = axiosRequest.mock.calls.find(([request]) => new URL(request.url).pathname.endsWith('/messages'))![0];
     expect(new URL(humanRead.url).searchParams.has('throughSeq')).toBe(false);
+  });
+
+  it.each(['locked', 'refused', 'past_cutoff'] as const)('preserves the typed exact parent failure for %s content', async scenario => {
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32).fill(3), encryptionVariant: 'dataKey' as const } };
+    axiosRequest.mockImplementation(async ({ url, headers }: { url: string; headers: Record<string, string> }) => {
+      expect(new URL(url).pathname).toBe('/v1/discussions/discussion-1/messages');
+      expect(new Headers(headers).get('accept')).toBe(DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1);
+      if (scenario === 'refused') return { status: 404, data: { error: 'discussion_not_found' } };
+      return { status: 200, data: DiscussionMessagesResponseV1Schema.parse({
+        messages: [{ ...wireMessage(crypto), seq: scenario === 'past_cutoff' ? 3 : 1 }],
+        hasMoreOlder: false, messageSeq: 2,
+        keyContext: { encryptionMode: 'e2ee', keyReadiness: false, dataEncryptionKey: null },
+      }) };
+    });
+    expect(await action()({ actionId: 'discussion.read', input: { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 2 }, context }))
+      .toMatchObject({ ok: false, errorCode: {
+        locked: 'encryption_material_unavailable', refused: 'discussion_not_found', past_cutoff: 'discussion_content_unavailable',
+      }[scenario] });
+    expect(axiosRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens encrypted exact content from its authorized key context and accepts an earlier Home response', async () => {
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
+    if (key.mode !== 'e2ee') throw new Error('Expected encrypted Discussion key');
+    const crypto = { mode: key.mode, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
+    const summary = wireSummary(crypto, key.dataEncryptionKey);
+    const page = { messages: [wireMessage(crypto)], hasMoreOlder: false, messageSeq: 1 };
+    const args = { actionId: 'discussion.read' as const,
+      input: { discussionId: 'discussion-1', messageId: 'message-1', throughSeq: 1 }, context };
+    axiosRequest.mockResolvedValueOnce({ status: 200, data: DiscussionMessagesResponseV1Schema.parse({ ...page,
+      keyContext: { encryptionMode: key.mode, keyReadiness: true, dataEncryptionKey: key.dataEncryptionKey },
+    }) });
+    const read = action({ credentials });
+    expect(await read(args)).toMatchObject({ messages: [{ content }], incomplete: false });
+    expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual(['/v1/discussions/discussion-1/messages']);
+
+    axiosRequest.mockClear();
+    axiosRequest.mockResolvedValueOnce({ status: 200, data: DiscussionMessagesResponseV1Schema.parse(page) });
+    axiosRequest.mockResolvedValueOnce({ status: 200, data: { discussion: summary } });
+    expect(await read(args)).toMatchObject({ messages: [{ content }], incomplete: false });
+    expect(axiosRequest.mock.calls.map(([request]) => new URL(request.url).pathname))
+      .toEqual(['/v1/discussions/discussion-1/messages', '/v1/discussions/discussion-1']);
   });
 
   it('intersects exact attachment reads with the protected original cutoff', async () => {

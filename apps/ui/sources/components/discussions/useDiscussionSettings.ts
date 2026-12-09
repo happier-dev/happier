@@ -8,7 +8,7 @@ import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepo
 type Outcome = DiscussionClientOutcome<DiscussionSettingsResponseV1>;
 type Status = 'idle' | 'loading' | 'ready' | 'unavailable';
 type Key = Readonly<{ repository: DiscussionRepository; discussionId: string | null; accountLifetime: ServerAccountScopeLifetime | null }>;
-type Projection = Readonly<{ key: Key; status: Status; settings: DiscussionSettingsV1 | null; operation: Outcome | null; saving: boolean }>;
+type Projection = Readonly<{ key: Key; status: Status; settings: DiscussionSettingsV1 | null; saving: boolean }>;
 type Pending = Readonly<{ key: Key; abort: AbortController; promise: Promise<Outcome | undefined> }>;
 
 /** Demanded settings data for the existing Discussion menu; no check-in decision or rendering lives here. */
@@ -47,17 +47,17 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
         signal?.addEventListener('abort', cancel, { once: true });
         const retirement = accountLifetime?.onRetire(cancel);
         setProjection(previous => ({ key, status: previous?.key === key && previous.status === 'ready' ? 'ready' : 'loading',
-            settings: previous?.key === key ? previous.settings : null, operation: null, saving: false }));
+            settings: previous?.key === key ? previous.settings : null, saving: false }));
         const promise = (async () => {
             try {
                 const outcome = await repository.getSettings(discussionId, abort.signal);
                 if (isCurrent() && !abort.signal.aborted) setProjection({ key,
                     status: outcome.kind === 'succeeded' ? 'ready' : 'unavailable',
-                    settings: outcome.kind === 'succeeded' ? outcome.value.settings : null, operation: outcome, saving: false });
+                    settings: outcome.kind === 'succeeded' ? outcome.value.settings : null, saving: false });
                 return outcome;
             } catch {
                 const outcome: Outcome = { kind: 'failed', errorCode: abort.signal.aborted ? 'canceled' : 'outcome_unknown' };
-                if (isCurrent() && !abort.signal.aborted) setProjection({ key, status: 'unavailable', settings: null, operation: outcome, saving: false });
+                if (isCurrent() && !abort.signal.aborted) setProjection({ key, status: 'unavailable', settings: null, saving: false });
                 return outcome;
             } finally {
                 signal?.removeEventListener('abort', cancel);
@@ -74,7 +74,7 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
         const abort = new AbortController();
         const retirement = accountLifetime?.onRetire(() => abort.abort());
         setProjection(previous => ({ key, status: previous?.key === key ? previous.status : 'loading',
-            settings: previous?.key === key ? previous.settings : null, operation: null, saving: true }));
+            settings: previous?.key === key ? previous.settings : null, saving: true }));
         const settings: DiscussionSettingsV1 = afterTurns === undefined ? {} : { coordination: { autonomousCheckIn: { afterTurns } } };
         const promise = (async () => {
             try {
@@ -82,13 +82,13 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
                 if (isCurrent() && current.current.demanded && !abort.signal.aborted) setProjection(previous => ({ key,
                     status: outcome.kind === 'succeeded' ? 'ready' : previous?.key === key ? previous.status : 'unavailable',
                     settings: outcome.kind === 'succeeded' ? outcome.value.settings : previous?.key === key ? previous.settings : null,
-                    operation: outcome, saving: false }));
+                    saving: false }));
                 return outcome;
             } catch {
                 const outcome: Outcome = { kind: 'failed', errorCode: abort.signal.aborted ? 'canceled' : 'outcome_unknown' };
                 if (isCurrent() && current.current.demanded && !abort.signal.aborted) setProjection(previous => ({ key,
                     status: previous?.key === key ? previous.status : 'unavailable',
-                    settings: previous?.key === key ? previous.settings : null, operation: outcome, saving: false }));
+                    settings: previous?.key === key ? previous.settings : null, saving: false }));
                 return outcome;
             } finally {
                 retirement?.dispose();
@@ -130,11 +130,8 @@ export function useDiscussionSettings(input: Key & Readonly<{ enabled: boolean; 
         status: !demanded || !enabled ? 'idle' as const : visible?.status ?? (access === 'unavailable' ? 'unavailable' as const : 'loading' as const),
         settings: visible?.settings ?? null,
         override: visible?.status === 'ready' ? visible.settings?.coordination?.autonomousCheckIn : null,
-        operation: visible?.operation ?? null,
         saving: visible?.saving ?? false,
         canManage: enabled && access === 'manage',
         refresh, setOverride,
-        dontPause: React.useCallback(() => setOverride(null), [setOverride]),
-        inherit: React.useCallback(() => setOverride(undefined), [setOverride]),
     };
 }
