@@ -434,7 +434,7 @@ describe('ExternalImportProgressCard', () => {
         expect(cancel?.props.onPress).toBeUndefined();
     });
 
-    it('requires destructive confirmation before emitting the whole-session discard intent', async () => {
+    it('requires destructive confirmation before emitting the partial-import discard intent', async () => {
         confirmMock.mockReset();
         confirmMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
         const onDiscard = vi.fn();
