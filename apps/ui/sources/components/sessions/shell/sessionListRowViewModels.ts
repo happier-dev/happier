@@ -4,8 +4,6 @@ import type {
     SessionListContextualSearchReason,
     SessionListIndexItem,
 } from '@/sync/domains/sessionList/sessionListIndex';
-import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndexIdentity';
-import { resolveSessionListSecondaryLineMode } from '@/sync/domains/session/listing/deriveSessionListActivity';
 import {
     areSessionListRenderablesEqual,
     type SessionListRenderableSession,
@@ -13,7 +11,6 @@ import {
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import type { SessionListGuardState } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
-import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import {
     buildSessionContextFacts,
     projectSessionContextPresentation,
@@ -34,7 +31,7 @@ import type { SessionListRowDraft } from './useSessionListRowExistingDraft';
 
 import { getTagsForSession, sessionTagKey } from './sessionTagUtils';
 import { resolveSessionListRowContext, type SessionListRowContextFacts, type SessionListRowParentContextFacts } from '@/sync/domains/session/listing/sessionListRowContext';
-import { projectGroupIdentityKey, readSessionListProjectDisplay, type ProjectGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { projectGroupIdentityKey, type ProjectGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionRowDetailFields } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import type { SessionListIdentityDisplay } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -49,8 +46,9 @@ import {
     resolveExternalSessionIdentityPresentation,
     type ExternalSessionIdentityPresentation,
 } from '../presentation/externalSessionIdentityPresentation';
+import { resolveSessionListSecondaryLineMode } from '@/sync/domains/session/listing/deriveSessionListActivity';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
-import { resolveEffectiveSessionAppearanceColor, sessionAppearanceColorKey, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
+import { resolveEffectiveSessionAppearanceColor, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { resolveGitPullRequestCardModel } from '../panes/git/pullRequest/gitPullRequestCardModel';
 import { buildSessionScmSummary } from '../sourceControl/status/statusSummary';
@@ -211,13 +209,18 @@ export type SessionListSelectedRowContextInput = Readonly<{
     rowDetailChanges: boolean;
 }>;
 
-export function selectSessionListRowContextInput(
+type ProjectGroupIdentityKeyResolver = (project: QualifiedProjectKeyV1) => string;
+
+function selectSessionListRowContextInputWithResolver(
     item: Extract<SessionListIndexItem, { type: 'session' }>,
     context: SessionListRowContextInput,
+    resolveProjectKey: ProjectGroupIdentityKeyResolver,
 ): SessionListSelectedRowContextInput {
     const groupKey = String(item.groupKey ?? '').trim();
     const groupProject = context.groupProjectByGroupKey.get(groupKey) ?? null;
-    const projectDisplay = readSessionListProjectDisplay(item, context.projectDisplayByKey);
+    const projectDisplay = item.projectKey
+        ? context.projectDisplayByKey.get(resolveProjectKey(item.projectKey))
+        : item.fallbackGroupDisplay;
     const projectBaseline = context.faviconsEnabled === false ? undefined : projectDisplay?.baseline;
     return {
         rowContextEnabled: context.enabled,
@@ -225,7 +228,7 @@ export function selectSessionListRowContextInput(
         rowContextGroupServerId: groupProject?.serverId ?? null,
         rowContextGroupProjectKey: groupProject?.projectKey ?? null,
         rowContextGroupFallbackKey: item.groupKind === 'project' ? groupKey : null,
-        rowContextBaseline: groupProject ? context.projectDisplayByKey.get(projectGroupIdentityKey(groupProject))?.baseline ?? null : null,
+        rowContextBaseline: groupProject ? context.projectDisplayByKey.get(resolveProjectKey(groupProject))?.baseline ?? null : null,
         rowContextProjectTitle: projectDisplay?.title ?? null,
         rowContextProjectFaviconServerId: projectBaseline?.serverId ?? null,
         rowContextProjectFaviconMachineId: projectBaseline?.machineId ?? null,
@@ -242,6 +245,13 @@ export function selectSessionListRowContextInput(
     };
 }
 
+export function selectSessionListRowContextInput(
+    item: Extract<SessionListIndexItem, { type: 'session' }>,
+    context: SessionListRowContextInput,
+): SessionListSelectedRowContextInput {
+    return selectSessionListRowContextInputWithResolver(item, context, projectGroupIdentityKey);
+}
+
 export type SessionListRowViewModelAdjacency = Readonly<{
     isFirst: boolean;
     isLast: boolean;
@@ -252,7 +262,6 @@ const EMPTY_SESSION_LIST_ROW_VIEW_MODELS: ReadonlyArray<SessionListRowViewModel 
 
 type RowViewModelCacheEntry = Readonly<{
     sessionRef: SessionListRenderableSession | null;
-    signature: string;
     value: SessionListRowViewModel;
 }>;
 
@@ -352,7 +361,9 @@ function buildRowContextPresentation(input: Readonly<{
     const projectTitle = input.context.rowContextProjectTitle;
     const branch = input.facts.branch;
     const inOwnGroup = (groupProject !== null && input.facts.project !== null
-        && projectGroupIdentityKey(groupProject) === projectGroupIdentityKey(input.facts.project))
+        && groupProject.projectKey === input.facts.project.projectKey
+        && (groupProject.serverId === input.facts.project.serverId
+            || projectGroupIdentityKey(groupProject) === projectGroupIdentityKey(input.facts.project)))
         || Boolean(!input.facts.project && input.facts.fallbackGroupKey
             && input.facts.fallbackGroupKey === input.context.rowContextGroupFallbackKey);
     // A known branch names the checkout. An unknown one keeps an honest folder suffix only where the
@@ -419,13 +430,25 @@ export function readSessionListRowRefreshAtMs(input: Readonly<{
     );
 }
 
-export function buildSessionListRowViewModel(input: BuildSessionListRowViewModelInput): SessionListRowViewModel {
-    const item = input.item;
+type SharedBuildSessionListRowViewModelInput = Omit<
+    BuildSessionListRowViewModelInput,
+    'item' | 'unscopedSelectionIsUnique' | 'rowContext'
+>;
+
+function buildSessionListRowViewModelCore(
+    input: SharedBuildSessionListRowViewModelInput,
+    item: Extract<SessionListIndexItem, { type: 'session' }>,
+    unscopedSelectionIsUnique: boolean,
+    rowContext: Omit<SessionListSelectedRowContextInput, 'rowDetailLatestMessage'> | undefined,
+    selectedSessionServerId: string,
+    relativeNowMs: number,
+    runtimeNowMs: number,
+): SessionListRowViewModel {
     const groupKey = String(item.groupKey ?? '').trim();
     const sessionId = String(item.sessionId ?? '').trim();
     const serverId = typeof item.serverId === 'string' ? item.serverId.trim() : '';
-    const sessionKey = serverId && sessionId ? sessionTagKey(serverId, sessionId) : null;
-    const rowKey = buildSessionListServerScopedRowKey(serverId, sessionId);
+    const sessionKey = serverId && sessionId ? sessionTagKey(serverId, sessionId, item.keyParts) : null;
+    const rowKey = sessionKey;
     const pinned = item.pinned === true || (sessionKey ? input.pinnedSessionKeys.has(sessionKey) : false);
     const reachableDisplay = input.reachableSessionDisplay
         ?? (sessionKey ? input.reachableSessionDisplayByKey?.get(sessionKey) : undefined)
@@ -434,8 +457,6 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
     const subtitleEllipsizeMode = reachableDisplay?.workspaceSubtitleEllipsizeMode ?? 'head';
     const workspaceLabel = workspaceSubtitle;
     const session = rowKey ? input.rowRenderableByKey?.get(rowKey) ?? null : null;
-    const relativeNowMs = normalizeClockNow(input.relativeNowMs);
-    const runtimeNowMs = normalizeClockNow(input.runtimeNowMs);
     const activityAt = session ? resolveSessionListRenderableMeaningfulActivityAt(session) : null;
     const sessionStatus = session
         ? getSessionStatus(session, runtimeNowMs, {
@@ -461,7 +482,6 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
         : null;
     const sessionName = session ? getSessionName(session, serverId) : '';
     const contextualSearchSubtitle = resolveContextualSearchSubtitle({ item, session });
-    const selectedSessionServerId = String(input.selectedSessionServerId ?? '').trim();
     // One quiet secondary line, composed by the shared context owner rather than here: it decides
     // whether this viewer may see the workspace at all and adds the single responsibility marker.
     // The Home stays with the incumbent server badge, so it is deliberately not a segment here.
@@ -521,7 +541,7 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
             && (
                 selectedSessionServerId
                     ? selectedSessionServerId === serverId
-                    : input.unscopedSelectionIsUnique
+                    : unscopedSelectionIsUnique
             ),
         tags: getTagsForSession(input.sessionTags, sessionKey ?? ''),
         secondaryLineMode: resolveSessionListSecondaryLineMode({ groupKind: item.groupKind }),
@@ -535,8 +555,8 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
         draft: input.existingDraft ?? null,
         // A stopped session that is working again (it woke on a message) shows its working state instead.
         guardState: session?.guardState?.kind === 'stopped' && session.active ? null : session?.guardState ?? null,
-        rowContext: input.rowContext ? buildRowContextPresentation({
-            context: input.rowContext,
+        rowContext: rowContext ? buildRowContextPresentation({
+            context: rowContext,
             facts: readRowContextFacts(item, session),
             parent: item.reportsParentContext ?? null,
             reachableDisplay,
@@ -545,11 +565,14 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
             pluginMark: input.pluginMark ?? null,
         }) : null,
     };
-    const signature = buildRowViewModelSignature(rowViewModel);
-    const cacheKey = buildSessionListIndexNodeId(item);
+    const entityId = sessionKey ? `session:${sessionKey}` : `session:${sessionId}`;
+    const cacheKey = item.occurrenceRole && item.occurrenceRole !== 'base'
+        ? `occurrence:${JSON.stringify([entityId, item.occurrenceRole])}`
+        : entityId;
     const cached = SESSION_LIST_ROW_VIEW_MODEL_CACHE.get(cacheKey);
     if (
-        cached?.signature === signature
+        cached !== undefined
+        && areRowViewModelsSignatureEqual(cached.value, rowViewModel)
         && (
             cached.sessionRef === session
             || (cached.sessionRef != null && session != null && areSessionListRenderablesEqual(cached.sessionRef, session))
@@ -559,10 +582,21 @@ export function buildSessionListRowViewModel(input: BuildSessionListRowViewModel
     }
     SESSION_LIST_ROW_VIEW_MODEL_CACHE.set(cacheKey, {
         sessionRef: session,
-        signature,
         value: rowViewModel,
     });
     return rowViewModel;
+}
+
+export function buildSessionListRowViewModel(input: BuildSessionListRowViewModelInput): SessionListRowViewModel {
+    return buildSessionListRowViewModelCore(
+        input,
+        input.item,
+        input.unscopedSelectionIsUnique,
+        input.rowContext,
+        String(input.selectedSessionServerId ?? '').trim(),
+        normalizeClockNow(input.relativeNowMs),
+        normalizeClockNow(input.runtimeNowMs),
+    );
 }
 
 export function resolveSessionListRowViewModelAdjacency(
@@ -635,66 +669,175 @@ export function buildSessionListRowViewModels(input: Readonly<{
     attentionStandingPolicy?: SessionAttentionStandingPolicy;
     rowContext?: SessionListRowContextInput;
 }>): ReadonlyArray<SessionListRowViewModel | null> {
-    if (input.listItems.length === 0) {
+    const listItems = input.listItems;
+    const itemCount = listItems.length;
+    if (itemCount === 0) {
         return EMPTY_SESSION_LIST_ROW_VIEW_MODELS;
     }
 
-    const next = input.listItems.map((item) => {
-        if (item.type !== 'session') return null;
+    const selectedSessionServerId = String(input.selectedSessionServerId ?? '').trim();
+    const relativeNowMs = normalizeClockNow(input.relativeNowMs);
+    const runtimeNowMs = normalizeClockNow(input.runtimeNowMs);
+    const unscopedSelectionUnique = !selectedSessionServerId && input.selectedSessionId != null
+        ? resolveSessionListUnscopedSelectionIsUnique(listItems, input.selectedSessionId)
+        : false;
 
-        return buildSessionListRowViewModel({
-            ...input,
+    const rowContextInput = input.rowContext;
+    let resolveProjectKey: ProjectGroupIdentityKeyResolver | null = null;
+    if (rowContextInput) {
+        const projectKeyCache = new Map<string, Map<string, string>>();
+        resolveProjectKey = (project: QualifiedProjectKeyV1): string => {
+            let byProjectKey = projectKeyCache.get(project.serverId);
+            if (!byProjectKey) {
+                byProjectKey = new Map();
+                projectKeyCache.set(project.serverId, byProjectKey);
+            }
+            let identityKey = byProjectKey.get(project.projectKey);
+            if (identityKey === undefined) {
+                identityKey = projectGroupIdentityKey(project);
+                byProjectKey.set(project.projectKey, identityKey);
+            }
+            return identityKey;
+        };
+    }
+
+    const next = new Array<SessionListRowViewModel | null>(itemCount);
+    for (let i = 0; i < itemCount; i += 1) {
+        const item = listItems[i]!;
+        if (item.type !== 'session') {
+            next[i] = null;
+            continue;
+        }
+        next[i] = buildSessionListRowViewModelCore(
+            input,
             item,
-            rowContext: input.rowContext ? selectSessionListRowContextInput(item, input.rowContext) : undefined,
-            unscopedSelectionIsUnique: !String(input.selectedSessionServerId ?? '').trim()
-                && input.selectedSessionId === item.sessionId
-                && resolveSessionListUnscopedSelectionIsUnique(input.listItems, input.selectedSessionId),
-        });
-    });
+            unscopedSelectionUnique && input.selectedSessionId === item.sessionId,
+            rowContextInput ? selectSessionListRowContextInputWithResolver(item, rowContextInput, resolveProjectKey!) : undefined,
+            selectedSessionServerId,
+            relativeNowMs,
+            runtimeNowMs,
+        );
+    }
     return next;
 }
 
-function buildRowViewModelSignature(viewModel: SessionListRowViewModel): string {
-    return JSON.stringify([
-        sessionAppearanceColorKey(viewModel.appearanceColor),
-        viewModel.groupKey,
-        viewModel.sessionKey ?? '',
-        viewModel.sessionStatus?.state ?? '',
-        viewModel.sessionStatus?.statusText ?? '',
-        viewModel.sessionStatus?.shouldShowStatus === true ? '1' : '0',
-        viewModel.externalSessionRuntime?.controlConnectivity ?? '',
-        viewModel.externalSessionRuntime?.detachedActivity ?? '',
-        viewModel.externalSessionRuntime?.externalAgent.state ?? '',
-        viewModel.externalSessionRuntime?.externalAgent.nextExpiryAtMs ?? '',
-        viewModel.externalSessionIdentity?.agentId ?? '',
-        viewModel.externalSessionIdentity?.identityLabel ?? '',
-        viewModel.externalSessionIdentity?.rowMetadataLabel ?? '',
-        viewModel.isIdentityLoading ? '1' : '0',
-        viewModel.nextRuntimeFreshnessAtMs ?? '',
-        viewModel.hasUnreadMessages ? '1' : '0',
-        viewModel.activityAt ?? '',
-        viewModel.identityDisplay,
-        viewModel.activeColorMode,
-        viewModel.hideInactiveSessions ? '1' : '0',
-        viewModel.subtitleOverride ?? '',
-        viewModel.subtitleEllipsizeMode,
-        viewModel.pinned ? '1' : '0',
-        viewModel.showServerBadge ? '1' : '0',
-        viewModel.selected ? '1' : '0',
-        viewModel.tags,
-        viewModel.secondaryLineMode,
-        viewModel.workingPlacementRetained ? '1' : '0',
-        viewModel.attentionStanding ? '1' : '0',
-        viewModel.isAttentionStanding ? '1' : '0',
-        viewModel.reminder?.state ?? '',
-        viewModel.reminder?.remindAt ?? '',
-        viewModel.attentionStandingEnabled ? '1' : '0',
-        viewModel.draft ? '1' : '0',
-        viewModel.draft?.hasPreview ? '1' : '0',
-        viewModel.guardState?.kind ?? '',
-        viewModel.guardState?.kind === 'stopping' ? viewModel.guardState.stopAt : '',
-        viewModel.rowContext,
-    ]);
+function areAppearanceColorsEqual(a: SessionAppearanceColor | null, b: SessionAppearanceColor | null): boolean {
+    if (a === b) return true;
+    if (a === null || b === null || a.kind !== b.kind) return false;
+    return a.kind === 'accent'
+        ? a.key === (b as Extract<SessionAppearanceColor, { kind: 'accent' }>).key
+        : a.hex === (b as Extract<SessionAppearanceColor, { kind: 'custom' }>).hex;
+}
+
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function areRowContextPresentationsEqual(
+    a: SessionListRowContextPresentation | null,
+    b: SessionListRowContextPresentation | null,
+): boolean {
+    if (a === b) return true;
+    if (a === null || b === null) return false;
+    if (
+        a.leadingMark !== b.leadingMark
+        || a.leadingMarkShowsProject !== b.leadingMarkShowsProject
+        || a.projectPlacement !== b.projectPlacement
+        || a.machine !== b.machine
+        || a.pluginContext !== b.pluginContext
+        || a.pluginMark !== b.pluginMark
+        || a.accessibleLabel !== b.accessibleLabel
+        || a.statusWords !== b.statusWords
+        || a.currentWork !== b.currentWork
+        || a.progress !== b.progress
+    ) {
+        return false;
+    }
+    if (a.project !== b.project) {
+        if (a.project === null || b.project === null
+            || a.project.label !== b.project.label
+            || a.project.yieldsToFavicon !== b.project.yieldsToFavicon) {
+            return false;
+        }
+    }
+    if (a.projectFaviconSource !== b.projectFaviconSource) {
+        if (a.projectFaviconSource === null || b.projectFaviconSource === null
+            || a.projectFaviconSource.serverId !== b.projectFaviconSource.serverId
+            || a.projectFaviconSource.machineId !== b.projectFaviconSource.machineId
+            || a.projectFaviconSource.workspacePath !== b.projectFaviconSource.workspacePath) {
+            return false;
+        }
+    }
+    if (a.checkout !== b.checkout) {
+        if (a.checkout === null || b.checkout === null
+            || a.checkout.kind !== b.checkout.kind
+            || a.checkout.label !== b.checkout.label) {
+            return false;
+        }
+    }
+    if (a.pullRequest !== b.pullRequest) {
+        if (a.pullRequest === null || b.pullRequest === null
+            || a.pullRequest.number !== b.pullRequest.number
+            || a.pullRequest.state !== b.pullRequest.state
+            || a.pullRequest.checks !== b.pullRequest.checks) {
+            return false;
+        }
+    }
+    if (a.changes !== b.changes) {
+        if (a.changes === null || b.changes === null
+            || a.changes.changedFiles !== b.changes.changedFiles
+            || a.changes.linesAdded !== b.changes.linesAdded
+            || a.changes.linesRemoved !== b.changes.linesRemoved) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function areRowViewModelsSignatureEqual(a: SessionListRowViewModel, b: SessionListRowViewModel): boolean {
+    return a.groupKey === b.groupKey
+        && (a.sessionKey ?? '') === (b.sessionKey ?? '')
+        && a.isIdentityLoading === b.isIdentityLoading
+        && a.nextRuntimeFreshnessAtMs === b.nextRuntimeFreshnessAtMs
+        && a.hasUnreadMessages === b.hasUnreadMessages
+        && a.activityAt === b.activityAt
+        && a.identityDisplay === b.identityDisplay
+        && a.activeColorMode === b.activeColorMode
+        && a.hideInactiveSessions === b.hideInactiveSessions
+        && (a.subtitleOverride ?? '') === (b.subtitleOverride ?? '')
+        && a.subtitleEllipsizeMode === b.subtitleEllipsizeMode
+        && a.pinned === b.pinned
+        && a.showServerBadge === b.showServerBadge
+        && a.selected === b.selected
+        && a.secondaryLineMode === b.secondaryLineMode
+        && a.workingPlacementRetained === b.workingPlacementRetained
+        && a.attentionStanding === b.attentionStanding
+        && a.isAttentionStanding === b.isAttentionStanding
+        && a.attentionStandingEnabled === b.attentionStandingEnabled
+        && (a.sessionStatus?.state ?? '') === (b.sessionStatus?.state ?? '')
+        && (a.sessionStatus?.statusText ?? '') === (b.sessionStatus?.statusText ?? '')
+        && (a.sessionStatus?.shouldShowStatus === true) === (b.sessionStatus?.shouldShowStatus === true)
+        && (a.externalSessionRuntime?.controlConnectivity ?? '') === (b.externalSessionRuntime?.controlConnectivity ?? '')
+        && (a.externalSessionRuntime?.detachedActivity ?? '') === (b.externalSessionRuntime?.detachedActivity ?? '')
+        && (a.externalSessionRuntime?.externalAgent.state ?? '') === (b.externalSessionRuntime?.externalAgent.state ?? '')
+        && (a.externalSessionRuntime?.externalAgent.nextExpiryAtMs ?? null) === (b.externalSessionRuntime?.externalAgent.nextExpiryAtMs ?? null)
+        && (a.externalSessionIdentity?.agentId ?? '') === (b.externalSessionIdentity?.agentId ?? '')
+        && (a.externalSessionIdentity?.identityLabel ?? '') === (b.externalSessionIdentity?.identityLabel ?? '')
+        && (a.externalSessionIdentity?.rowMetadataLabel ?? '') === (b.externalSessionIdentity?.rowMetadataLabel ?? '')
+        && (a.reminder?.state ?? '') === (b.reminder?.state ?? '')
+        && (a.reminder?.remindAt ?? null) === (b.reminder?.remindAt ?? null)
+        && Boolean(a.draft) === Boolean(b.draft)
+        && Boolean(a.draft?.hasPreview) === Boolean(b.draft?.hasPreview)
+        && (a.guardState?.kind ?? '') === (b.guardState?.kind ?? '')
+        && (a.guardState?.kind === 'stopping' ? a.guardState.stopAt : null) === (b.guardState?.kind === 'stopping' ? b.guardState.stopAt : null)
+        && areAppearanceColorsEqual(a.appearanceColor, b.appearanceColor)
+        && areStringArraysEqual(a.tags, b.tags)
+        && areRowContextPresentationsEqual(a.rowContext, b.rowContext);
 }
 
 function normalizeClockNow(value: number | null | undefined): number {

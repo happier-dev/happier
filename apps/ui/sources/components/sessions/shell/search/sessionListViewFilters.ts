@@ -3,13 +3,12 @@ import {
     buildQualifiedTagAddressKey,
     normalizeSessionListFilterV1,
     normalizeSessionListFilterHomeIds as dedupeIds,
-    normalizeSessionListFilterAudiences as dedupeAudiences,
-    normalizeSessionListFilterTagIds as dedupeTagIds,
     type QualifiedAudienceSelection,
     type QualifiedTagAddress,
     type SessionListFilterV1,
     type SessionListFilterDefaultsInputV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SetSelectionV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 
 export { buildQualifiedAudienceSelectionKey, buildQualifiedTagAddressKey };
@@ -243,30 +242,76 @@ function filterSelection<T>(selection: SetSelectionV1<T>, keep: (value: T) => bo
     return { include: selection.include.filter(keep), exclude: selection.exclude.filter(keep) };
 }
 
+function buildFastPairKey(first: string, second: string): string {
+    return `${first.length}:${first}\u0000${second}`;
+}
+
+function buildFastAudienceKey(audience: QualifiedAudienceSelection): string | null {
+    const serverId = normalizeId(audience.serverId);
+    if (!serverId) return null;
+    if (audience.kind === 'outside_teams') return `0:${serverId}`;
+    const teamId = normalizeId(audience.teamId);
+    if (!teamId) return null;
+    if (audience.kind === 'team') return `1:${serverId.length}:${serverId}\u0000${teamId}`;
+    const groupId = normalizeId(audience.groupId);
+    if (!groupId) return null;
+    return `2:${serverId.length}:${serverId}\u0000${teamId.length}:${teamId}\u0000${groupId}`;
+}
+
+function buildFastTagKey(tag: QualifiedTagAddress): string | null {
+    const serverId = normalizeId(tag.serverId);
+    const tagId = normalizeId(tag.tagId);
+    if (!serverId || !tagId) return null;
+    return `${serverId.length}:${serverId}\u0000${tagId}`;
+}
+
 export function removeUnavailableSessionListFilterSelections(
     filters: SessionListViewFilters,
     deleted: SessionListFilterDeletedSelections,
     viewContext?: SessionListViewContext,
 ): SessionListViewFilters {
-    const deletedHomes = new Set(dedupeIds(deleted.deletedHomeServerIds));
-    const deletedAudiences = new Set(dedupeAudiences(deleted.deletedAudiences).map(buildQualifiedAudienceSelectionKey));
+    const deletedHomes = new Set<string>();
+    for (const raw of deleted.deletedHomeServerIds ?? []) {
+        const value = normalizeId(raw);
+        if (value) deletedHomes.add(value);
+    }
+    const deletedAudiences = new Set<string>();
+    for (const audience of deleted.deletedAudiences ?? []) {
+        const key = buildFastAudienceKey(audience);
+        if (key !== null) deletedAudiences.add(key);
+    }
     if (viewContext?.kind === 'team') {
         // The route's fixed Team identity is not an optional catalog selection.
         // Keeping it also makes repeated missing-Team publications a no-op.
-        deletedAudiences.delete(buildQualifiedAudienceSelectionKey({ ...viewContext.team, kind: 'team' }));
+        const fixedTeamKey = buildFastAudienceKey({ ...viewContext.team, kind: 'team' });
+        if (fixedTeamKey !== null) deletedAudiences.delete(fixedTeamKey);
     }
-    const deletedTags = new Set(dedupeTagIds(deleted.deletedTagIds).map(buildQualifiedTagAddressKey));
+    const deletedTags = new Set<string>();
+    for (const tag of deleted.deletedTagIds ?? []) {
+        const key = buildFastTagKey(tag);
+        if (key !== null) deletedTags.add(key);
+    }
     if (deletedHomes.size === 0 && deletedAudiences.size === 0 && deletedTags.size === 0) return filters;
 
-    const homeServerIds = filters.homeServerIds.filter((serverId) => !deletedHomes.has(serverId));
-    const audiences = filterSelection(filters.audiences, (audience) => (
-        !deletedHomes.has(audience.serverId)
-        && !deletedAudiences.has(buildQualifiedAudienceSelectionKey(audience))
-    ));
-    const tagIds = filterSelection(filters.tagIds, (tag) => (
-        !deletedHomes.has(tag.serverId)
-        && !deletedTags.has(buildQualifiedTagAddressKey(tag))
-    ));
+    const homeServerIds = deletedHomes.size > 0
+        ? filters.homeServerIds.filter((serverId) => !deletedHomes.has(serverId))
+        : filters.homeServerIds;
+    const audiences = deletedHomes.size > 0 || deletedAudiences.size > 0
+        ? filterSelection(filters.audiences, (audience) => {
+            if (deletedHomes.has(audience.serverId)) return false;
+            if (deletedAudiences.size === 0) return true;
+            const key = buildFastAudienceKey(audience);
+            return key === null || !deletedAudiences.has(key);
+        })
+        : filters.audiences;
+    const tagIds = deletedHomes.size > 0 || deletedTags.size > 0
+        ? filterSelection(filters.tagIds, (tag) => {
+            if (deletedHomes.has(tag.serverId)) return false;
+            if (deletedTags.size === 0) return true;
+            const key = buildFastTagKey(tag);
+            return key === null || !deletedTags.has(key);
+        })
+        : filters.tagIds;
     if (
         homeServerIds.length === filters.homeServerIds.length
         && audiences.include.length === filters.audiences.include.length
@@ -399,54 +444,215 @@ function normalizeSearchQueryIdentity(query: string): string {
     return query.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
 }
 
+type CachedStringSet = Readonly<{ length: number; set: ReadonlySet<string> }>;
+type CachedEncodedList = Readonly<{ length: number; encoded: string }>;
+
+const eligibleHomesSetCache = new WeakMap<readonly string[], CachedStringSet>();
+const eligibleAudiencesSetCache = new WeakMap<readonly QualifiedAudienceSelection[], CachedStringSet>();
+const eligibleTagsSetCache = new WeakMap<readonly QualifiedTagAddress[], CachedStringSet>();
+const encodedProjectsListCache = new WeakMap<readonly QualifiedProjectKeyV1[], CachedEncodedList>();
+const encodedStringsListCache = new WeakMap<readonly string[], CachedEncodedList>();
+
+const HANDLED_SCOPE_SIGNATURE_KEYS = new Set<string>([
+    'show',
+    'startedBy',
+    'scope',
+    'attention',
+    'bot',
+    'coordinator',
+    'projects',
+    'statuses',
+    'underSessionId',
+    'source',
+    'searchQuery',
+    'homeServerIds',
+    'audiences',
+    'tagIds',
+]);
+
+function getEligibleHomesSet(values: readonly string[]): ReadonlySet<string> {
+    const cached = eligibleHomesSetCache.get(values);
+    if (cached && cached.length === values.length) return cached.set;
+    const set = new Set<string>();
+    for (let i = 0; i < values.length; i += 1) {
+        const id = normalizeId(values[i]);
+        if (id) set.add(id);
+    }
+    eligibleHomesSetCache.set(values, { length: values.length, set });
+    return set;
+}
+
+function getEligibleAudiencesSet(values: readonly QualifiedAudienceSelection[]): ReadonlySet<string> {
+    const cached = eligibleAudiencesSetCache.get(values);
+    if (cached && cached.length === values.length) return cached.set;
+    const set = new Set<string>();
+    for (let i = 0; i < values.length; i += 1) {
+        const key = buildFastAudienceKey(values[i]!);
+        if (key !== null) set.add(key);
+    }
+    eligibleAudiencesSetCache.set(values, { length: values.length, set });
+    return set;
+}
+
+function getEligibleTagsSet(values: readonly QualifiedTagAddress[]): ReadonlySet<string> {
+    const cached = eligibleTagsSetCache.get(values);
+    if (cached && cached.length === values.length) return cached.set;
+    const set = new Set<string>();
+    for (let i = 0; i < values.length; i += 1) {
+        const key = buildFastTagKey(values[i]!);
+        if (key !== null) set.add(key);
+    }
+    eligibleTagsSetCache.set(values, { length: values.length, set });
+    return set;
+}
+
+function encodePart(value: string): string {
+    return `${value.length}:${value}`;
+}
+
+function encodeOptionalPart(value: string | undefined): string {
+    return value === undefined ? '-' : `+${value.length}:${value}`;
+}
+
+function encodeStringArray(values: readonly string[]): string {
+    const len = values.length;
+    if (len === 0) return '0:';
+    let out = `${len}:`;
+    for (let i = 0; i < len; i += 1) {
+        const v = values[i]!;
+        out += `${v.length}:${v};`;
+    }
+    return out;
+}
+
+function encodeSortedStringsCached(values: readonly string[]): string {
+    const len = values.length;
+    if (len === 0) return '0:';
+    const cached = encodedStringsListCache.get(values);
+    if (cached && cached.length === len) return cached.encoded;
+    const sorted = len > 1 ? values.slice().sort() : values;
+    const encoded = encodeStringArray(sorted);
+    encodedStringsListCache.set(values, { length: len, encoded });
+    return encoded;
+}
+
+function encodeSortedProjectsCached(values: readonly QualifiedProjectKeyV1[]): string {
+    const len = values.length;
+    if (len === 0) return '0:';
+    const cached = encodedProjectsListCache.get(values);
+    if (cached && cached.length === len) return cached.encoded;
+    const keys = new Array<string>(len);
+    for (let i = 0; i < len; i += 1) {
+        const project = values[i]!;
+        keys[i] = buildFastPairKey(project.serverId, project.projectKey);
+    }
+    if (len > 1) keys.sort();
+    const encoded = encodeStringArray(keys);
+    encodedProjectsListCache.set(values, { length: len, encoded });
+    return encoded;
+}
+
+function encodeEligibleAudiences(
+    values: readonly QualifiedAudienceSelection[],
+    selectedHomeSet: ReadonlySet<string>,
+    eligibleAudiences: ReadonlySet<string>,
+): string {
+    if (values.length === 0 || selectedHomeSet.size === 0 || eligibleAudiences.size === 0) return '0:';
+    const keys: string[] = [];
+    for (let i = 0; i < values.length; i += 1) {
+        const audience = values[i]!;
+        if (!selectedHomeSet.has(audience.serverId)) continue;
+        const key = buildFastAudienceKey(audience);
+        if (key !== null && eligibleAudiences.has(key)) {
+            keys.push(key);
+        }
+    }
+    if (keys.length > 1) keys.sort();
+    return encodeStringArray(keys);
+}
+
+function encodeEligibleTags(
+    values: readonly QualifiedTagAddress[],
+    selectedHomeSet: ReadonlySet<string>,
+    eligibleTags: ReadonlySet<string>,
+): string {
+    if (values.length === 0 || selectedHomeSet.size === 0 || eligibleTags.size === 0) return '0:';
+    const keys: string[] = [];
+    for (let i = 0; i < values.length; i += 1) {
+        const tag = values[i]!;
+        if (!selectedHomeSet.has(tag.serverId)) continue;
+        const key = buildFastTagKey(tag);
+        if (key !== null && eligibleTags.has(key)) {
+            keys.push(key);
+        }
+    }
+    if (keys.length > 1) keys.sort();
+    return encodeStringArray(keys);
+}
+
 export function buildSessionListSelectionScopeSignature(
     filters: SessionListViewFilters,
     eligibility: SessionListSelectionScopeEligibility,
 ): string {
-    const eligibleHomes = new Set(dedupeIds(eligibility.eligibleHomeServerIds));
-    const selectedHomes = filters.homeServerIds.filter((serverId) => eligibleHomes.has(serverId));
-    const selectedHomeSet = new Set(selectedHomes);
-    const eligibleAudiences = new Set(
-        dedupeAudiences(eligibility.eligibleAudiences).map(buildQualifiedAudienceSelectionKey),
-    );
-    const eligibleTags = new Set(
-        dedupeTagIds(eligibility.eligibleTagIds).map(buildQualifiedTagAddressKey),
-    );
-    const audienceKeys = (values: readonly QualifiedAudienceSelection[]) => values
-        .filter((audience) => (
-            selectedHomeSet.has(audience.serverId)
-            && eligibleAudiences.has(buildQualifiedAudienceSelectionKey(audience))
-        ))
-        .map(buildQualifiedAudienceSelectionKey)
-        .sort();
-    const tagKeys = (values: readonly QualifiedTagAddress[]) => values
-        .filter((tag) => (
-            selectedHomeSet.has(tag.serverId)
-            && eligibleTags.has(buildQualifiedTagAddressKey(tag))
-        ))
-        .map(buildQualifiedTagAddressKey)
-        .sort();
-    const { searchQuery: _searchQuery, ...selection } = filters;
-    return JSON.stringify({
-        ...selection,
-        show: filters.show,
-        startedBy: [...filters.startedBy].sort(),
-        scope: filters.scope,
-        attention: filters.attention,
-        ...(filters.bot === undefined ? {} : { bot: filters.bot }),
-        ...(filters.coordinator === undefined ? {} : { coordinator: filters.coordinator }),
-        ...(filters.projects === undefined ? {} : { projects: {
-            include: filters.projects.include.map(project => JSON.stringify([project.serverId, project.projectKey])).sort(),
-            exclude: filters.projects.exclude.map(project => JSON.stringify([project.serverId, project.projectKey])).sort(),
-        } }),
-        ...(filters.statuses === undefined ? {} : { statuses: {
-            include: [...filters.statuses.include].sort(), exclude: [...filters.statuses.exclude].sort(),
-        } }),
-        ...(filters.underSessionId === undefined ? {} : { underSessionId: filters.underSessionId }),
-        source: filters.source,
-        searchQuery: normalizeSearchQueryIdentity(filters.searchQuery),
-        homeServerIds: [...selectedHomes].sort(),
-        audiences: { include: audienceKeys(filters.audiences.include), exclude: audienceKeys(filters.audiences.exclude) },
-        tagIds: { include: tagKeys(filters.tagIds.include), exclude: tagKeys(filters.tagIds.exclude) },
-    });
+    const eligibleHomes = getEligibleHomesSet(eligibility.eligibleHomeServerIds);
+    const selectedHomes: string[] = [];
+    const selectedHomeSet = new Set<string>();
+    for (let i = 0; i < filters.homeServerIds.length; i += 1) {
+        const serverId = filters.homeServerIds[i]!;
+        if (eligibleHomes.has(serverId)) {
+            selectedHomes.push(serverId);
+            selectedHomeSet.add(serverId);
+        }
+    }
+    if (selectedHomes.length > 1) selectedHomes.sort();
+
+    const eligibleAudiences = getEligibleAudiencesSet(eligibility.eligibleAudiences);
+    const eligibleTags = getEligibleTagsSet(eligibility.eligibleTagIds);
+
+    const projectsPart = filters.projects === undefined
+        ? '-'
+        : `+${encodeSortedProjectsCached(filters.projects.include)}|${encodeSortedProjectsCached(filters.projects.exclude)}`;
+    const statusesPart = filters.statuses === undefined
+        ? '-'
+        : `+${encodeSortedStringsCached(filters.statuses.include)}|${encodeSortedStringsCached(filters.statuses.exclude)}`;
+
+    let extrasPart = '';
+    const record = filters as Readonly<Record<string, unknown>>;
+    let extraKeys: string[] | null = null;
+    for (const key in record) {
+        if (!HANDLED_SCOPE_SIGNATURE_KEYS.has(key) && record[key] !== undefined) {
+            extraKeys ??= [];
+            extraKeys.push(key);
+        }
+    }
+    if (extraKeys !== null) {
+        if (extraKeys.length > 1) extraKeys.sort();
+        let encodedExtras = `${extraKeys.length}:`;
+        for (let i = 0; i < extraKeys.length; i += 1) {
+            const key = extraKeys[i]!;
+            const serialized = JSON.stringify(record[key]);
+            encodedExtras += `${encodePart(key)}=${encodePart(serialized ?? 'undefined')};`;
+        }
+        extrasPart = encodedExtras;
+    }
+
+    return [
+        encodePart(filters.show),
+        encodeSortedStringsCached(filters.startedBy),
+        encodePart(filters.scope),
+        encodePart(filters.attention),
+        encodeOptionalPart(filters.bot),
+        encodeOptionalPart(filters.coordinator),
+        projectsPart,
+        statusesPart,
+        encodeOptionalPart(filters.underSessionId),
+        encodePart(filters.source),
+        encodePart(normalizeSearchQueryIdentity(filters.searchQuery)),
+        encodeStringArray(selectedHomes),
+        encodeEligibleAudiences(filters.audiences.include, selectedHomeSet, eligibleAudiences),
+        encodeEligibleAudiences(filters.audiences.exclude, selectedHomeSet, eligibleAudiences),
+        encodeEligibleTags(filters.tagIds.include, selectedHomeSet, eligibleTags),
+        encodeEligibleTags(filters.tagIds.exclude, selectedHomeSet, eligibleTags),
+        extrasPart,
+    ].join('|');
 }

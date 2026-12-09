@@ -48,12 +48,16 @@ export function buildSessionFolderWorkspaceRefKey(workspace: SessionFolderWorksp
     return `workspaceScope:${workspace.serverId ?? 'local'}:${workspace.machineId ?? 'unknown'}:${workspace.rootPath}`;
 }
 
+export function buildNormalizedSessionFolderWorkspaceRefKey(value: unknown): string | null {
+    const normalized = normalizeSessionFolderWorkspaceRef(value);
+    return normalized ? buildSessionFolderWorkspaceRefKey(normalized) : null;
+}
+
 export function compareSessionFolderWorkspaceRefs(a: SessionFolderWorkspaceRefV1, b: SessionFolderWorkspaceRefV1): boolean {
-    const normalizedA = normalizeSessionFolderWorkspaceRef(a);
-    const normalizedB = normalizeSessionFolderWorkspaceRef(b);
-    return normalizedA !== null
-        && normalizedB !== null
-        && buildSessionFolderWorkspaceRefKey(normalizedA) === buildSessionFolderWorkspaceRefKey(normalizedB);
+    if (!a || !b || a.t !== b.t) return false;
+    const keyA = buildNormalizedSessionFolderWorkspaceRefKey(a);
+    if (keyA === null) return false;
+    return keyA === buildNormalizedSessionFolderWorkspaceRefKey(b);
 }
 
 export function resolveDurableWorkspaceRefForSessionListHeader(
