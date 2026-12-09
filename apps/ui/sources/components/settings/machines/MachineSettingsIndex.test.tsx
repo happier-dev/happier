@@ -996,6 +996,75 @@ describe('All machines (the Settings door index)', () => {
     }
   });
 
+  it('keeps 400-card Grid packing and grouping held during detail and rank-only receipts', async () => {
+    const model = await import('../../../../../../packages/plugin-ui/src/presentation/collection/collectionModel');
+    const pack = vi.spyOn(model, 'resolveHappierCollectionGridRows');
+    const group = vi.spyOn(model, 'deriveHappierCollectionTree');
+    const text = await import('@/text');
+    const translate = vi.spyOn(text, 't').mockImplementation((key: string, params?: unknown) => {
+      if (!params || typeof params !== 'object') return key;
+      if (key === 'machineAttention.words.diskFull' && 'volume' in params) return String(params.volume);
+      if (key === 'machineAttention.machine.lead' && 'word' in params) return String(params.word);
+      return key;
+    });
+    const originalView = storage.getState().localSettings.machinesIndexViewV1;
+    onTestFinished(async () => {
+      pack.mockRestore(); group.mockRestore(); translate.mockRestore();
+      await act(async () => storage.getState().applyLocalSettings({ machinesIndexViewV1: originalView }));
+    });
+    const report = (volumeLabel: string, since: number) => MachinePublishedResourceSummaryV1Schema.parse({
+      v: 1, vitals: { state: 'reporting' },
+      host: { logicalCores: 4, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
+      attention: { level: 'needs_you', reasons: [{ kind: 'disk_full', key: 'disk', level: 'needs_you',
+        since, metric: 'disk', volumeId: 'data', volumeLabel, nextStep: 'free_up_space' }] },
+    });
+    const rows = Array.from({ length: 400 }, (_, index) => {
+      const id = `grid-worker-${String(index).padStart(3, '0')}`;
+      const row = machine(id, id, `${id}.local`);
+      return index < 40 ? { ...row, daemonState: { resources: report('Initial volume', index + 10) } }
+        : { ...row, active: false, activeAt: 1 };
+    });
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: rows }]);
+    await act(async () => storage.getState().applyLocalSettings({ machinesIndexViewV1: 'grid' }));
+    const tree = await renderPage();
+    await act(async () => tree.findAll(node => node.props?.testID === 'machines.index.collection:stage'
+      && typeof node.props?.onLayout === 'function')[0]!.props.onLayout({
+      nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } },
+    }));
+    const toggle = () => tree.findAll(node => node.props?.testID === 'machines.index.offline-action'
+      && typeof node.props?.onPress === 'function')[0]!;
+    await act(async () => toggle().props.onPress());
+    const fullPacks = () => pack.mock.calls.filter(([input]) => input.sections.reduce((n, section) => n + section.length, 0) === 400).length;
+    expect(fullPacks()).toBeGreaterThan(0);
+    const card = (index: number) => tree.findAll(node => node.props?.testID ===
+      `machines.index.row.machine:srv_a:${rows[index]!.id}`
+      && typeof (node.props.accessibilityLabel ?? node.props['aria-label']) === 'string')[0];
+    const label = (index: number) => card(index)?.props.accessibilityLabel ?? card(index)?.props['aria-label'];
+    expect(label(0)).toContain('Initial volume');
+    const receipt = async (index: number, resources: NonNullable<Machine['daemonState']>['resources']) => {
+      const current = storage.getState().machineRecordsByServerId.srv_a![rows[index]!.id]!;
+      await act(async () => storage.getState().applyMachines([{ ...current, daemonStateVersion: current.daemonStateVersion + 1,
+        daemonState: { ...current.daemonState, resources },
+      }], false, { sourceServerId: 'srv_a' }));
+    };
+    pack.mockClear(); group.mockClear();
+    await receipt(0, report('Current volume', 10));
+    expect(label(0)).toContain('Current volume');
+    const status = tree.findAll(node => node.props?.testID === `machines.index.card.machine:srv_a:${rows[0]!.id}.status`)[0];
+    expect(status?.findAll(node => node.props?.children === 'Current volume').length).toBeGreaterThan(0);
+    expect.soft(fullPacks(), '400-card slot/packing rebuilds on a detail receipt').toBe(0);
+    pack.mockClear(); group.mockClear();
+    await receipt(1, report('Moved volume', 1));
+    expect(label(1)).toContain('Moved volume');
+    expect.soft(group.mock.calls.length, 'Grid section classifications on a rank-only swap').toBe(0);
+    expect.soft(fullPacks(), '400-card slot/packing rebuilds on a rank-only swap').toBe(0);
+    await receipt(0, { ...report('Current volume', 10), attention: { level: 'calm', reasons: [] } });
+    const shelf = tree.findHostByTestId('machines.index.collection:shelf:needsYou');
+    expect(shelf?.findAll(node => node.props?.testID === `machines.index.row.machine:srv_a:${rows[0]!.id}`)).toHaveLength(0);
+    expect(label(0)).toEqual(expect.any(String));
+    expect(label(0)).not.toContain('Current volume');
+  });
+
   it('counts the listed collection after an archived creation removes its Machine from display', async () => {
     const text = await import('@/text');
     vi.spyOn(text, 't').mockImplementation((key: string, params?: unknown) => key === 'allMachines.machinesCount'

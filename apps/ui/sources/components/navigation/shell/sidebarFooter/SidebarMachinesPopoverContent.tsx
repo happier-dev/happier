@@ -121,8 +121,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     });
     // What each machine publishes (plan 20): the sentence title, Needs you first, then everything else.
     const attention = useMachineAttention(model.visibleMachineGroups);
-    const { rankedKeys, lookKeys, entriesByKey } = attention;
-    const needsYouKeys = React.useMemo(() => new Set(rankedKeys), [rankedKeys]);
+    const { rankedKeys, rankedMembership, lookKeys, entriesByKey } = attention;
     const language = usePreferredLanguage();
     const lookCount = lookKeys.length;
     const lookSubject = lookCount === 1 ? entriesByKey.get(lookKeys[0]!) : undefined;
@@ -145,6 +144,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const [foldQuery, setFoldQuery] = React.useState('');
     const [filters, setFilters] = React.useState(EMPTY_MACHINE_FILTER);
     const searching = query !== null;
+    const ordinaryExclusions = searching ? null : rankedMembership;
     const readHeldFacts = React.useCallback(() => livePresenceRows.map(machineColumnFacts), [livePresenceRows]);
     const filterBindings = React.useMemo(() => ({ fields: {
         kind: { label: t('storeInstalled.groupKind'), icon: 'grid' as const,
@@ -169,8 +169,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived || machineCount === 0).map(section => ({
         ...section,
         rows: section.rows.filter(row => (searching && filter.activeCount > 0 || !offlineKeys.has(machineCollectionRowKey(row)))
-            && (searching || row.kind !== 'machine' || !needsYouKeys.has(JSON.stringify([row.serverId, row.machineId])))),
-    })), [collection.sections, filter.activeCount, machineCount, needsYouKeys, offlineKeys, searching]);
+            && (ordinaryExclusions === null || row.kind !== 'machine' || !ordinaryExclusions.has(JSON.stringify([row.serverId, row.machineId])))),
+    })), [collection.sections, filter.activeCount, machineCount, offlineKeys, ordinaryExclusions, searching]);
     const shownSections = React.useMemo(() => sections
         .map(section => searching ? { ...section, rows: section.rows.filter(matches),
             ...(filter.activeCount > 0 && !section.title ? { title: t('settings.machines') } : {}) } : section)
@@ -339,7 +339,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                         showChevron={false} pressableStyle={collectionListStyles.row} />
                 ) : null}
                 {latestGuardAction ? <MachinesSinceYouLastLooked latest={latestGuardAction} /> : null}
-                <MachinesRosterRows rankedKeys={rankedKeys} entriesByKey={entriesByKey} searching={searching}
+                <MachinesRosterRows rankedKeys={rankedKeys} rankedMembership={rankedMembership} entriesByKey={entriesByKey} searching={searching}
                     sections={shownSections} sectionTotals={sectionTotals} showGuard={showGuard}
                     metrics={summarySetting.metrics} thisComputerId={thisComputerMachineId} onOpen={open} onOpenRow={openRow} />
                 {signedOutSections.map((group, index) => (
@@ -393,10 +393,12 @@ const rosterGeometry: PageCollectionGeometry = {
 };
 const readRosterKey = (cell: RosterCell) => cell.key;
 const ignoreRosterHandle = () => {};
+const NO_RANKED_KEYS: readonly string[] = [];
 
 /** Heading and first row share a cell so the Tab bridge sees one logical sequence of controls. */
 const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonly<{
     rankedKeys: readonly string[];
+    rankedMembership: ReadonlySet<string>;
     entriesByKey: ReadonlyMap<string, MachineAttentionEntry>;
     searching: boolean;
     sections: readonly MachineCollectionSection[];
@@ -407,7 +409,7 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
     onOpen: (href: string, tag: string) => void;
     onOpenRow: (row: MachineCollectionRow, identity?: readonly unknown[]) => void;
 }>) {
-    const { rankedKeys, searching, sections, sectionTotals, showGuard, metrics, thisComputerId, onOpen, onOpenRow } = props;
+    const { rankedKeys, rankedMembership, searching, sections, sectionTotals, showGuard, metrics, thisComputerId, onOpen, onOpenRow } = props;
     const tracker = useOptionalPluginUiScrollActivityTracker();
     // Keep the roster's build-ahead range on the shared window. Row meters still read the scroller's visible range.
     const buildTracker = React.useMemo(() => tracker && {
@@ -416,41 +418,48 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
     const active = useLayoutPresentationActive();
     const reader = useMachineAttentionRowReader(props.entriesByKey);
     const language = usePreferredLanguage();
-    const [disclosure, setDisclosure] = React.useState(() => ({ keys: rankedKeys, expanded: new Set(rankedKeys.slice(0, 1)) }));
-    if (disclosure.keys !== rankedKeys) {
-        const expanded = new Set(rankedKeys.filter(key => disclosure.expanded.has(key)));
+    const [disclosure, setDisclosure] = React.useState(() => ({
+        membership: rankedMembership, expanded: new Set(rankedKeys.slice(0, 1)),
+    }));
+    if (disclosure.membership !== rankedMembership) {
+        const expanded = new Set([...disclosure.expanded].filter(key => rankedMembership.has(key)));
         const first = rankedKeys[0];
-        if (first !== undefined && !disclosure.keys.includes(first)) expanded.add(first);
-        setDisclosure({ keys: rankedKeys, expanded });
+        if (first !== undefined && !disclosure.membership.has(first)) expanded.add(first);
+        setDisclosure({ membership: rankedMembership, expanded });
     }
     const toggle = React.useCallback((key: string) => setDisclosure(current => {
         const expanded = new Set(current.expanded);
         if (!expanded.delete(key)) expanded.add(key);
-        return { keys: current.keys, expanded };
+        return { membership: current.membership, expanded };
     }), []);
-    const cells = React.useMemo(() => {
+    const shownRankedKeys = searching ? NO_RANKED_KEYS : rankedKeys;
+    const attentionCells = React.useMemo((): readonly RosterCell[] => {
         void language;
-        const result: RosterCell[] = [];
-        if (!searching) rankedKeys.forEach((key, index) => result.push({
-            key, kind: 'attention', last: index === rankedKeys.length - 1,
-            heading: index === 0 ? { title: t('machineAttention.groups.needsYou'), count: rankedKeys.length, rule: showGuard } : undefined,
+        return shownRankedKeys.map((key, index) => ({
+            key, kind: 'attention', last: index === shownRankedKeys.length - 1,
+            heading: index === 0 ? { title: t('machineAttention.groups.needsYou'), count: shownRankedKeys.length, rule: showGuard } : undefined,
         }));
-        for (const section of sections) {
+    }, [language, showGuard, shownRankedKeys]);
+    const precedesOrdinary = showGuard || shownRankedKeys.length > 0;
+    const ordinaryCells = React.useMemo((): readonly RosterCell[] => {
+        void language;
+        return sections.flatMap((section, sectionIndex) => {
             const heading: RosterHeading = {
                 title: section.archived ? t('managedCleanup.archiveTitle') : section.title ?? t('settingsOverview.machineOnline'),
                 count: searching ? t('allMachines.matchCount', { count: section.rows.length, total: sectionTotals.get(section.key) ?? section.rows.length }) : section.rows.length,
-                rule: showGuard || result.length > 0,
+                rule: precedesOrdinary || sectionIndex > 0,
             };
-            section.rows.forEach((row, index) => result.push({
+            return section.rows.map((row, index) => ({
                 key: machineCollectionRowKey(row), kind: 'machine', row, heading: index === 0 ? heading : undefined,
             }));
-        }
-        return result;
-    }, [language, rankedKeys, searching, sections, sectionTotals, showGuard]);
+        });
+    }, [language, precedesOrdinary, searching, sections, sectionTotals]);
+    const cells = React.useMemo(() => attentionCells.length > 0 ? [...attentionCells, ...ordinaryCells] : ordinaryCells,
+        [attentionCells, ordinaryCells]);
     const request = React.useMemo<CollectionVirtualizerRequest<RosterCell>>(() => ({
         kind: 'flat', role: 'group', items: cells, keyForItem: readRosterKey, onHandle: ignoreRosterHandle,
         testID: 'sidebar-machines-list.rows',
-        renderItem: cell => <>
+        renderItem: (cell, _index, _section, rowPresented = true) => <>
             {cell.heading ? <>
                 {cell.heading.rule ? <RailPopoverRosterRule beforeGroupLabel afterRows /> : null}
                 <CollectionListGroupLabel first title={cell.heading.title} count={cell.heading.count}
@@ -458,9 +467,9 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
             </> : null}
             {cell.kind === 'attention'
                 ? <MachineNeedsYouRosterRow rowKey={cell.key} reader={reader} first={cell.heading !== undefined}
-                    last={cell.last} expanded={disclosure.expanded.has(cell.key)} toggle={toggle} onOpen={onOpen} />
+                    last={cell.last} expanded={disclosure.expanded.has(cell.key)} presented={rowPresented} toggle={toggle} onOpen={onOpen} />
                 : <MachinesPopoverRow row={cell.row} thisComputer={cell.row.kind === 'machine' && cell.row.machineId === thisComputerId}
-                    onOpen={onOpenRow} />}
+                    presented={rowPresented} onOpen={onOpenRow} />}
             </>,
     }), [cells, disclosure.expanded, metrics, onOpen, onOpenRow, reader, thisComputerId, toggle]);
     return buildTracker && cells.length > 0
@@ -502,6 +511,7 @@ function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]
 const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonly<{
     row: MachineCollectionRow;
     thisComputer: boolean;
+    presented: boolean;
     onOpen: (row: MachineCollectionRow, identity?: readonly unknown[]) => void;
 }>) {
     const { theme } = useUnistyles();
@@ -509,7 +519,7 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
     const row = useMachineCollectionRowPresence(props.row);
     const machineId = row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? '';
     const showsWorking = row.reason == null && row.online;
-    const working = useMachineWorkingCount({ serverId: row.serverId, machineId }, showsWorking && Boolean(machineId));
+    const working = useMachineWorkingCount({ serverId: row.serverId, machineId }, props.presented && showsWorking && Boolean(machineId));
     const onlineWord = t('settingsOverview.machineOnline');
     const tag = props.thisComputer
         ? t('settingsMachines.thisComputerTitle')

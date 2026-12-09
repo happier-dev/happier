@@ -52,6 +52,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { useMachineAttentionRow, useMachineAttentionRowReader, type MachineAttentionRowReader } from '@/components/machines/attention/useMachineAttentionRow';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 import { MachinesNeedsYouList } from '@/components/machines/attention/MachinesNeedsYouList';
@@ -59,7 +60,7 @@ import type { MachinePageTabParams } from '@/components/machines/page/machinePag
 import { describeFleetDescription, describeFleetTitle, describeMachineAttentionWord, describeMachineReasonDetail, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { MachineEnrollmentRecoveryLine, MachineListRowSummary, useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from './MachineCardBody';
-import { useMachineIndexCardAttention } from './machineIndexCardAttention';
+import { readCardAttentionKey, useMachineIndexCardAttention } from './machineIndexCardAttention';
 import { MachineSummaryColumnCaptions, MachineSummaryStrip, machineSummaryMetricTitle } from '@/components/machines/summary/MachineSummaryStrip';
 import { useMachineSummaryFreshnessFacts } from '@/components/machines/summary/MachineSummaryFreshnessLine';
 import { formatMachineBytes, resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
@@ -78,6 +79,7 @@ import { MachinesDashboardArea } from '@/components/machines/widgets/MachinesDas
 import { MachineAttentionStatedAbove } from '@/components/machines/widgets/machineAttentionStatedAbove';
 
 const NO_ATTENTION_KEYS: readonly string[] = [];
+const NO_ATTENTION_MEMBERS: ReadonlySet<string> = new Set();
 const NO_ITEMS: MachineIndexItem[] = [];
 
 const NO_MACHINE_KEYS: readonly Readonly<{ serverId: string; machineId: string }>[] = [];
@@ -115,6 +117,7 @@ type MachineIndexItem = MachineCollectionRow & Readonly<{
     sectionKey: string;
     thisComputer: boolean;
     facts?: string;
+    attentionReason?: NonNullable<ReturnType<typeof selectHeadlineReason>>;
 }>;
 
 /**
@@ -292,8 +295,8 @@ function AllMachinesIndexBody() {
     const sections = React.useMemo(() => collection.sections.filter(section => !section.archived), [collection.sections]);
     // What each machine publishes (plan 20): the fleet sentence and Needs you first.
     const attention = useMachineAttention(viewModel.visibleMachineGroups);
-    const { lookKeys, rankedKeys, entriesByKey } = attention;
-    const needsYouKeys = React.useMemo(() => new Set(lookKeys), [lookKeys]);
+    const { lookKeys, lookMembership, rankedMembership, entriesByKey } = attention;
+    const needsYouKeys = view === 'grid' ? lookMembership : NO_ATTENTION_MEMBERS;
     const lookCount = lookKeys.length;
     const lookSubject = lookCount === 1 ? entriesByKey.get(lookKeys[0]!) : undefined;
     const openAttention = React.useCallback((entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => {
@@ -374,9 +377,13 @@ function AllMachinesIndexBody() {
     });
     // Only the cards the Collection displays can state a reason above the dashboard.
     // A read/access reason keeps its existing priority over resource attention.
-    const cardAttention = useMachineIndexCardAttention(view === 'grid', rankedKeys, entriesByKey, model.sections, presetMachineKey);
-    const cardAttentionKeys = React.useMemo(() => Array.from(cardAttention.values(), entry => entry.key), [cardAttention]);
+    const cardAttentionKeys = useMachineIndexCardAttention(view === 'grid', rankedMembership, model.sections, presetMachineKey);
+    const reader = useMachineAttentionRowReader(entriesByKey);
+    const useRowItem = React.useCallback(function usePresentedMachineItem(item: MachineIndexItem) {
+        return useMachineIndexRowItem(item, reader, cardAttentionKeys);
+    }, [cardAttentionKeys, reader]);
     const shownLookKeys = holding ? NO_ATTENTION_KEYS : lookKeys;
+    const statedAttentionKeys = view === 'grid' ? cardAttentionKeys : holding ? NO_ATTENTION_MEMBERS : lookMembership;
     const summarySetting = useMachineSummarySettingValue();
     // Metric columns say something only while a listed machine reports; when none is online they would be columns of
     // "—", so the table says each machine's presence instead (the no-metrics layout).
@@ -384,7 +391,7 @@ function AllMachinesIndexBody() {
         ? [{ serverId: item.serverId, machineId: item.machineId }] : []), [items]);
     const anyOnline = demandKeys.length > 0;
     const shownMetrics = anyOnline ? summarySetting.metrics : NO_METRICS;
-    const anatomy = useMachineIndexAnatomy(view, summarySetting.style, shownMetrics, cardAttention, anyOnline);
+    const anatomy = useMachineIndexAnatomy(view, summarySetting.style, shownMetrics, anyOnline);
     // The header says how current those summaries are; a page that shows none has nothing live to speak for.
     const freshnessKeys = holding || summarySetting.metrics.length === 0 ? NO_MACHINE_KEYS : demandKeys;
 
@@ -447,7 +454,7 @@ function AllMachinesIndexBody() {
         <>
             {besideList ? null : <MachineCollectionList variant="configuration" viewModel={viewModel} addOptions={addOptions} collection={collection} poolProjections={poolProjections} />}
             {items.length > 0 ? (
-                <MachineAttentionStatedAbove keys={view === 'list' ? shownLookKeys : cardAttentionKeys}>
+                <MachineAttentionStatedAbove keys={statedAttentionKeys}>
                     <ItemGroup header="none" surface="none" style={stylesheet.afterMachines}>
                         <MachinesDashboardArea fleet={fleet} attention={attention} />
                     </ItemGroup>
@@ -467,7 +474,7 @@ function AllMachinesIndexBody() {
                 testID="machines.index.collection"
                 model={model}
                 anatomy={anatomy}
-                useRowItem={useMachineIndexRowItem}
+                useRowItem={useRowItem}
                 accessibilityLabel={t('allMachines.rowTitle')}
                 presentation={view === 'grid' ? 'grid' : 'list'}
                 detail="none"
@@ -603,16 +610,14 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
  * (why it is quiet, what needs attention, or its work), with CPU, Memory and Disk as its end column, named on the
  * group heading (the popover's columns). The grid: the card body with its metric tiles.
  */
-function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummaryStyle, metrics: readonly MachineSummaryMetric[], cardAttention: ReadonlyMap<string, MachineAttentionEntry>,
+function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummaryStyle, metrics: readonly MachineSummaryMetric[],
     /** No listed machine is online: no one has work to show, so the table has no Work column of blanks. */
     anyOnline: boolean): CollectionAnatomy<MachineIndexItem> {
     const language = usePreferredLanguage();
     const { theme } = useUnistyles();
     return React.useMemo((): CollectionAnatomy<MachineIndexItem> => {
-        const description = (item: MachineIndexItem) => {
-            const entry = cardAttention.get(item.key);
-            return item.reason ?? (entry ? describeMachineAttentionWord(selectHeadlineReason(entry.attention)!) : item.presence);
-        };
+        const description = (item: MachineIndexItem) => item.reason
+            ?? (item.attentionReason ? describeMachineAttentionWord(item.attentionReason) : item.presence);
         return {
         glyph: (item) => <MachineIndexMark item={item} />,
         title: (item) => item.title,
@@ -670,7 +675,7 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
                 headerRight: (item: MachineIndexItem) => <MachineIndexUpdateAction item={item} />,
                 // Identity, then one status line, then the instruments (lab `rm` FC): why it needs you, as a sentence;
                 // a calm machine says what it is; one that is not online says so.
-                description: (item: MachineIndexItem) => <MachineIndexCardStatus item={item} entry={cardAttention.get(item.key) ?? null} />,
+                description: (item: MachineIndexItem) => <MachineIndexCardStatus item={item} />,
                 facts: (item: MachineIndexItem) => <MachineWorkCell item={item} offlineLabel={describeWhere(item)} services />,
                 ...(metrics.length > 0 ? { body: {
                     heightAtNormalText: MACHINE_CARD_METRICS_HEIGHT_PX,
@@ -683,7 +688,7 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
         testID: (item) => `machines.index.row.${item.key}`,
         columnTitles: { title: t('allMachines.columnMachine') },
         };
-    }, [anyOnline, cardAttention, language, metrics, style, theme.colors.text.secondary, view]);
+    }, [anyOnline, language, metrics, style, theme.colors.text.secondary, view]);
 }
 
 /**
@@ -742,14 +747,10 @@ function describeMachineIndexFacts(item: MachineIndexItem): string | null {
 }
 
 /** A card's one status line: the reason it needs you as a sentence, lead word in the attention tone, then its detail. */
-const MachineIndexCardStatus = React.memo(function MachineIndexCardStatus(props: Readonly<{
-    item: MachineIndexItem;
-    entry: MachineAttentionEntry | null;
-}>) {
+const MachineIndexCardStatus = React.memo(function MachineIndexCardStatus({ item }: Readonly<{ item: MachineIndexItem }>) {
     const { theme } = useUnistyles();
-    const { item } = props;
     if (item.enrollmentRecovery) return <MachineEnrollmentRecoveryLine />;
-    const reason = props.entry ? selectHeadlineReason(props.entry.attention) : null;
+    const reason = item.attentionReason;
     if (reason) {
         return (
             <Text numberOfLines={1} style={stylesheet.cardStatus} testID={`machines.index.card.${item.key}.status`}>
@@ -769,14 +770,18 @@ function machineKeyOf(item: MachineIndexItem): Readonly<{ serverId: string; mach
 }
 
 /** Format hardware for the rendered row, including its accessibility label. */
-function useMachineIndexRowItem(item: MachineIndexItem): MachineIndexItem {
+function useMachineIndexRowItem(item: MachineIndexItem, reader: MachineAttentionRowReader,
+    cardAttentionKeys: ReadonlySet<string>): MachineIndexItem {
     const { serverId, machineId } = machineKeyOf(item);
+    const key = cardAttentionKeys.size > 0 ? readCardAttentionKey(item, presetMachineKey) : null;
+    const entry = useMachineAttentionRow(reader, key !== null && cardAttentionKeys.has(key) ? key : null);
+    const attentionReason = entry ? selectHeadlineReason(entry.attention) ?? undefined : undefined;
     const language = usePreferredLanguage();
     const host = useMachineField(machineId, 'daemonState', 'resources', { serverId, enabled: Boolean(machineId) })?.host;
     const facts = React.useMemo(() => host ? t('machineVitals.header.coresMemory', {
         cores: resolveMachineCoreCount(host), memory: formatMachineBytes(host.memoryTotalBytes, 'memory'),
     }) : undefined, [host, language]);
-    return React.useMemo(() => facts ? { ...item, facts } : item, [facts, item]);
+    return React.useMemo(() => facts || attentionReason ? { ...item, facts, attentionReason } : item, [attentionReason, facts, item]);
 }
 
 /** The table, phone line and card anchor live demand to their actual metric band. */

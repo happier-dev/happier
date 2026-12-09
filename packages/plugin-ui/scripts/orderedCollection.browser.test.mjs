@@ -231,8 +231,10 @@ for (const width of [860, 390]) {
       && window.nearItems?.includes('25'));
     assert.equal(await activeControl(page), 'before-machines');
     assert.equal(await page.evaluate(() => window.nearItems.includes('0') || window.nearItems.includes('39')), false);
+    assert.equal(await page.getByTestId('0-activity').getAttribute('data-presented'), 'false');
     await page.keyboard.press('Tab');
     assert.equal(await activeControl(page), '0-open');
+    await page.waitForFunction(() => document.querySelector('[data-testid="0-activity"]')?.dataset.presented === 'true');
     await page.keyboard.press('Shift+Tab');
     assert.equal(await activeControl(page), 'before-machines');
 
@@ -245,8 +247,10 @@ for (const width of [860, 390]) {
     await page.evaluate(() => window.replaceAction());
     await page.waitForFunction(() => document.querySelector('[data-testid="39-action"]')?.textContent === 'Inspect'
       || !document.querySelector('[data-testid="39-action"]'));
+    assert.equal(await page.getByTestId('39-activity').getAttribute('data-presented'), 'false');
     await page.keyboard.press('Shift+Tab');
     assert.equal(await activeControl(page), '39-action');
+    await page.waitForFunction(() => document.querySelector('[data-testid="39-activity"]')?.dataset.presented === 'true');
     assert.equal(await page.getByTestId('39-action').textContent(), 'Inspect');
     await page.keyboard.press('Tab');
     assert.equal(await activeControl(page), 'all-machines');

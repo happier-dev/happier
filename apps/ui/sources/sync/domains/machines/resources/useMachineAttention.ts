@@ -15,6 +15,11 @@ import { getStorage } from '@/sync/domains/state/storage';
 
 const inventorySelection = { fromInventory: (machine: Machine): Machine => machine };
 const noKeys: readonly string[] = [];
+const noMembers: ReadonlySet<string> = new Set();
+
+function holdMembership(previous: ReadonlySet<string>, keys: readonly string[]): ReadonlySet<string> {
+    return previous.size === keys.length && keys.every(key => previous.has(key)) ? previous : new Set(keys);
+}
 
 export type MachineGuardActionEntry = Readonly<{ entry: MachineAttentionEntry; home: number; ordinal: number }>;
 
@@ -24,6 +29,8 @@ type MachineAttentionSnapshot = Readonly<{
     guardEntries: readonly MachineGuardActionEntry[];
     lookKeys: readonly string[];
     rankedKeys: readonly string[];
+    lookMembership: ReadonlySet<string>;
+    rankedMembership: ReadonlySet<string>;
     entriesByKey: ReadonlyMap<string, MachineAttentionEntry>;
     firstReportingMachineKey: string | null;
     firstUrgent: Readonly<{ serverId: string; machineId: string }> | null;
@@ -83,6 +90,8 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
         let previous: readonly Group[] = [];
         let rankedKeys = noKeys;
         let lookKeys = noKeys;
+        let rankedMembership = noMembers;
+        let lookMembership = noMembers;
         let firstReportingMachineKey: string | null = null;
         const hold = (before: readonly string[], after: readonly string[]) =>
             before.length === after.length && before.every((key, index) => key === after[index]) ? before : after;
@@ -100,12 +109,16 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
                     key, rank, home, at: group.rosterOrder.get(key) ?? 0,
                 })));
                 ranked.sort((left, right) => compareMachineAttentionRanks(left.rank, right.rank) || left.home - right.home || left.at - right.at);
-                rankedKeys = hold(rankedKeys, ranked.map(entry => entry.key));
+                const next = hold(rankedKeys, ranked.map(entry => entry.key));
+                if (next !== rankedKeys) rankedMembership = holdMembership(rankedMembership, next);
+                rankedKeys = next;
             }
             if (named && (!sameRanks || !sameServices)) {
                 const services = groups.flatMap(group => [...group.serviceKeys].sort((left, right) =>
                     group.rosterOrder.get(left)! - group.rosterOrder.get(right)!));
-                lookKeys = hold(lookKeys, appendFleetServiceLookSubjects(rankedKeys, services));
+                const next = hold(lookKeys, appendFleetServiceLookSubjects(rankedKeys, services));
+                if (next !== lookKeys) lookMembership = holdMembership(lookMembership, next);
+                lookKeys = next;
             }
             if (named && !sameReporting) {
                 firstReportingMachineKey = null;
@@ -120,9 +133,9 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
                     }
                 }
             }
-            return { rankedKeys, lookKeys, firstReportingMachineKey };
+            return { rankedKeys, lookKeys, rankedMembership, lookMembership, firstReportingMachineKey };
         };
-    }, [named, readDemandedInputs]);
+    }, [named]);
     const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>,
         groups: ReturnType<typeof readDemandedInputs> = []): MachineAttentionSnapshot => {
         let onlineCount = 0;

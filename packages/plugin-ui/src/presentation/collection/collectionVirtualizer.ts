@@ -22,7 +22,7 @@ type CollectionVirtualizerBase<Item> = Readonly<{
   keyForItem(item: Item, index: number): string;
   /** Section-local index for grouped rows; null for a flat window. */
   renderItem(item: Item, index: number, sectionIndex: number | null,
-    /** False for ordered page rows mounted only to preserve traversal. */
+    /** False for flat or ordered Tab rows mounted outside the page range without focus or a reveal request. */
     rowPresented?: boolean): ReactNode;
   /** Publish after mount, withdraw on unmount; no DOM or native ref crosses the seam. */
   onHandle(handle: CollectionVirtualizerHandle | null): void;

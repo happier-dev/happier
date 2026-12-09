@@ -30,8 +30,11 @@ export function useMachineAttentionRowReader(entries: ReadonlyMap<string, Machin
   return reader;
 }
 
-export function useMachineAttentionRow(reader: MachineAttentionRowReader, key: string) {
-  const subscribe = React.useCallback((listener: () => void) => reader.subscribe(key, listener), [reader, key]);
-  const get = React.useCallback(() => reader.get(key), [reader, key]);
+const unsubscribeInactive = () => {};
+
+export function useMachineAttentionRow(reader: MachineAttentionRowReader, key: string | null) {
+  const subscribe = React.useCallback((listener: () => void) =>
+    key === null ? unsubscribeInactive : reader.subscribe(key, listener), [reader, key]);
+  const get = React.useCallback(() => key === null ? null : reader.get(key), [reader, key]);
   return React.useSyncExternalStore(subscribe, get, get);
 }

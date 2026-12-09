@@ -1,52 +1,48 @@
 import * as React from 'react';
 
-import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
+type CardAttentionItem = Readonly<{ reason: unknown }>;
+const NO_CARD_ATTENTION: ReadonlySet<string> = new Set();
 
-type CardAttentionItem = Readonly<{ key: string; reason: unknown }>;
-const NO_CARD_ATTENTION: ReadonlyMap<string, MachineAttentionEntry> = new Map();
-
-function sameStatements(left: ReadonlyMap<string, MachineAttentionEntry>, right: ReadonlyMap<string, MachineAttentionEntry>): boolean {
-    if (left.size !== right.size) return false;
-    for (const [key, entry] of left) if (right.get(key) !== entry) return false;
-    return true;
+/** A read/access reason takes precedence over resource attention in a drawn card and in dashboard suppression. */
+export function readCardAttentionKey<Item extends CardAttentionItem>(
+    item: Item, machineKey: (item: Item) => string | null,
+): string | null {
+    return item.reason === null ? machineKey(item) : null;
 }
 
-/**
- * The reason each displayed card states above the dashboard (grid only). A read/access reason keeps its
- * existing priority over resource attention. It publishes only a changed statement: the index anatomy
- * (and so every Collection row) is keyed on this map, and Machine list publications rebuild the sections
- * far more often than a card's statement changes.
- */
+/** Membership of the displayed cards that state attention above the dashboard. */
 export function useMachineIndexCardAttention<Item extends CardAttentionItem>(
     grid: boolean,
-    rankedKeys: readonly string[],
-    entriesByKey: ReadonlyMap<string, MachineAttentionEntry>,
+    rankedMembership: ReadonlySet<string>,
     sections: readonly Readonly<{ items: readonly Item[] }>[],
     machineKey: (item: Item) => string | null,
-): ReadonlyMap<string, MachineAttentionEntry> {
-    const published = React.useRef(NO_CARD_ATTENTION);
+): ReadonlySet<string> {
     const displayedCards = React.useMemo(() => {
-        if (!grid) return null;
-        const cards = new Map<string, string>();
+        if (!grid) return NO_CARD_ATTENTION;
+        const cards = new Set<string>();
         for (const section of sections) {
             for (const item of section.items) {
-                if (item.reason !== null) continue;
-                const key = machineKey(item);
-                if (key !== null) cards.set(key, item.key);
+                const key = readCardAttentionKey(item, machineKey);
+                if (key !== null) cards.add(key);
             }
         }
         return cards;
     }, [grid, machineKey, sections]);
-    const next = React.useMemo(() => {
-        if (!displayedCards) return NO_CARD_ATTENTION;
-        const stated = new Map<string, MachineAttentionEntry>();
-        for (const key of rankedKeys) {
-            const cardKey = displayedCards.get(key);
-            const entry = entriesByKey.get(key);
-            if (cardKey !== undefined && entry) stated.set(cardKey, entry);
+    const published = React.useRef(NO_CARD_ATTENTION);
+    return React.useMemo(() => {
+        const previous = published.current;
+        if (displayedCards.size === 0 || rankedMembership.size === 0) {
+            published.current = NO_CARD_ATTENTION;
+            return published.current;
         }
-        return stated;
-    }, [displayedCards, entriesByKey, rankedKeys]);
-    if (next !== published.current && !sameStatements(next, published.current)) published.current = next;
-    return published.current;
+        const stated = new Set<string>();
+        let changed = false;
+        for (const key of rankedMembership) {
+            if (!displayedCards.has(key)) continue;
+            stated.add(key);
+            changed ||= !previous.has(key);
+        }
+        if (changed || stated.size !== previous.size) published.current = stated;
+        return published.current;
+    }, [displayedCards, rankedMembership]);
 }

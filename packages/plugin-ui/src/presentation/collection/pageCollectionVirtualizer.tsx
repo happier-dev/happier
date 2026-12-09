@@ -598,8 +598,6 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   const tabStopPin = readInteractionPin(tabStopKey);
   const focusedPin = readInteractionPin(orderedTab.focused);
   const requestedPin = readInteractionPin(orderedTab.requested);
-  const presentedFocusPin = orderedColumns === undefined ? undefined : focusedPin;
-  const presentedRevealPin = orderedColumns === undefined ? undefined : requestedPin;
   const heldPins = useRef<readonly number[]>([]);
   const pinnedCells = useMemo(() => {
     const pinned = new Set(retainedPins);
@@ -623,6 +621,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     if (presented && windowItems !== null) onWindowItemsChange?.(windowItems);
   }, [onWindowItemsChange, presented, windowItems]);
   const content = useMemo(() => {
+    const rowPresented = (at: number) => !outsideWindow(at) || at === focusedPin || at === requestedPin;
     const renderCell = (at: number) => {
       const cell = cells[at]!;
       return (
@@ -631,7 +630,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
         onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
         {cell.header && request.kind === 'sections'
           ? cell.part ? request.renderPartHeading?.(cell.sectionIndex!) ?? null : request.renderSectionHeader(cell.sectionIndex!)
-          : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex))
+          : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex,
+              flatRowTabs ? rowPresented(at) : undefined))
           : <CatalogDirectory columns={cell.columns}
               columnGapPx={geometry.directory.columnGapPx} spanLoneRow={false}
               {...(geometry.directory.lineTestID === undefined ? {} : { lineTestID: geometry.directory.lineTestID })}
@@ -658,8 +658,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
           <View key={cell.key} {...{ dataSet: { collectionRow: cell.key } }}
             style={{ ...column, position: 'absolute', top: orderedOffsetAt(at) }}
             onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
-            {request.renderItem(cell.items[0]!, cell.index, null,
-              !outsideWindow(at) || at === presentedFocusPin || at === presentedRevealPin)}
+            {request.renderItem(cell.items[0]!, cell.index, null, rowPresented(at))}
           </View>,
         );
       }
@@ -734,8 +733,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       if (totalHeight > renderedEnd) content.push(spacer('end', totalHeight - renderedEnd));
     }
     return content;
-  }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, geometry.directory, halfColumnGap,
-    orderedColumns, orderedOffsetAt, outsideWindow, presentedFocusPin, presentedRevealPin, pinnedCells, placement, recordHeight, request,
+  }, [cellIndex, cells, first, last, firstTrailing, lastTrailing, flatDirectory, flatRowTabs, focusedPin, geometry.directory, halfColumnGap,
+    orderedColumns, orderedOffsetAt, outsideWindow, pinnedCells, placement, recordHeight, request, requestedPin,
     rowTabs, sideBySide, split, totalHeight]);
   // A flat list's own sheet (`renderRows`) holds its rows' collection element, beside the sheet's totals.
   const semantics = request.kind === 'flat' && request.renderRows !== undefined ? null : request;

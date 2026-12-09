@@ -9,12 +9,8 @@ const StatedAboveContext = React.createContext<ReadonlySet<string>>(NONE);
  * button again. Its entries come from that presentation's owner. Outside it (Home, a Board, a machine
  * page) nothing is stated above, and a widget carries its full attention block.
  */
-export function MachineAttentionStatedAbove(props: Readonly<{ keys: readonly string[]; children: React.ReactNode }>) {
-  const stated = React.useMemo(
-    () => new Set(props.keys),
-    [props.keys],
-  );
-  return <StatedAboveContext.Provider value={stated}>{props.children}</StatedAboveContext.Provider>;
+export function MachineAttentionStatedAbove(props: Readonly<{ keys: ReadonlySet<string>; children: React.ReactNode }>) {
+  return <StatedAboveContext.Provider value={props.keys}>{props.children}</StatedAboveContext.Provider>;
 }
 
 export function useMachineAttentionStatedAbove(target: Readonly<{ serverId: string; machineId: string }>): boolean {

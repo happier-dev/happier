@@ -47,6 +47,7 @@ type MachineNeedsYouRosterRowProps = Readonly<{
     first: boolean;
     last: boolean;
     expanded: boolean;
+    presented: boolean;
     toggle: (key: string) => void;
     onOpen: (href: string, tag: string) => void;
 }>;
@@ -61,7 +62,7 @@ function MachineNeedsYouRow(props: MachineNeedsYouRosterRowProps & Readonly<{ en
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { entry, expanded, onOpen } = props;
-    const working = useMachineWorkingCount({ serverId: entry.serverId, machineId: entry.machineId });
+    const working = useMachineWorkingCount({ serverId: entry.serverId, machineId: entry.machineId }, props.presented);
     const reason = selectHeadlineReason(entry.attention)!;
     const toneColor = resolveMachineAttentionWordColor(theme.colors);
     const action = resolveMachineReasonAction(reason);

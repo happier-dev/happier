@@ -997,7 +997,7 @@ describe('Vitals attention block', () => {
       series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
       attention: attentionResources.attention,
     });
-    const statedKeys = statedAbove ? [JSON.stringify([HOME, 'm1'])] : [];
+    const statedKeys = new Set(statedAbove ? [JSON.stringify([HOME, 'm1'])] : []);
     const screen = await renderScreen(
       <MachineAttentionStatedAbove keys={statedKeys}>
         <WidgetPresentationProvider
