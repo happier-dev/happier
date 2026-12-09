@@ -1,8 +1,41 @@
-import type { ActionId, ActionSurfaces } from '@happier-dev/protocol';
+import type { ActionId, ActionSpec, ActionSurfaces } from '@happier-dev/protocol';
 import { listActionSpecsForCatalogSurface, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
 import { MCP_WATCH_TOOL_NAME, registerMcpWatchSubscriptions, type McpWatchOptions } from './watchSubscriptions';
 
 export const HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI = 'happier://action-specs/catalog';
+
+const serializedCatalogEntryJsonBySurface = new Map<keyof ActionSurfaces, WeakMap<ActionSpec, string>>();
+
+function readSerializedCatalogEntryJson(spec: ActionSpec, surface: keyof ActionSurfaces): string {
+  let bySpec = serializedCatalogEntryJsonBySurface.get(surface);
+  if (!bySpec) {
+    bySpec = new WeakMap<ActionSpec, string>();
+    serializedCatalogEntryJsonBySurface.set(surface, bySpec);
+  }
+  let json = bySpec.get(spec);
+  if (json === undefined) {
+    // Catalog discovery publishes compact ActionDefinitionSummaryV1 entries
+    // matching action.spec.search; full schemas are fetched on demand via action.spec.get.
+    json = JSON.stringify(serializeActionSpec(spec, {
+      surface,
+      includeOutputSchema: false,
+      includeInputHints: false,
+    }));
+    bySpec.set(spec, json);
+  }
+  return json;
+}
+
+function areSpecListsEqual(
+  left: readonly ActionSpec[] | null,
+  right: readonly ActionSpec[],
+): boolean {
+  if (!left || left.length !== right.length) return false;
+  for (let i = 0; i < right.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
 
 /** Include the resource-backed tools registered by both MCP factories. */
 export function listHappierMcpToolNames(actionToolNames: readonly string[]): string[] {
@@ -42,6 +75,9 @@ export function registerHappierMcpResources(
   const isActionEnabled = opts?.isActionEnabled ?? ((_id: ActionId) => true);
   const surface = opts?.surface ?? 'agent';
 
+  let cachedSpecs: readonly ActionSpec[] | null = null;
+  let cachedCatalogText: string | null = null;
+
   server.registerResource(
     'happier_action_specs',
     HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI,
@@ -50,21 +86,29 @@ export function registerHappierMcpResources(
       description: 'JSON catalog of enabled Happier action specs available through the Happier MCP surface.',
       mimeType: 'application/json',
     },
-    async () => ({
-      contents: [
-        {
-          uri: HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI,
-          mimeType: 'application/json',
-          text: JSON.stringify({
-            actionSpecs: listActionSpecsForCatalogSurface({
-              surface,
-              isActionEnabled,
-            })
-              .map((spec) => serializeActionSpec(spec)),
-          }),
-        },
-      ],
-    }),
+    async () => {
+      const enabledSpecs = listActionSpecsForCatalogSurface({
+        surface,
+        isActionEnabled,
+      });
+      if (!areSpecListsEqual(cachedSpecs, enabledSpecs) || cachedCatalogText === null) {
+        const entries = new Array<string>(enabledSpecs.length);
+        for (let i = 0; i < enabledSpecs.length; i += 1) {
+          entries[i] = readSerializedCatalogEntryJson(enabledSpecs[i]!, surface);
+        }
+        cachedSpecs = enabledSpecs;
+        cachedCatalogText = `{"actionSpecs":[${entries.join(',')}]}`;
+      }
+      return {
+        contents: [
+          {
+            uri: HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI,
+            mimeType: 'application/json',
+            text: cachedCatalogText,
+          },
+        ],
+      };
+    },
   );
   if (opts?.watch) registerMcpWatchSubscriptions(opts.watch);
 }
