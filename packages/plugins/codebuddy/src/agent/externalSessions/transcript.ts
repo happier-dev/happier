@@ -1,13 +1,11 @@
-import { createHash } from 'node:crypto';
 import { open, stat, type FileHandle } from 'node:fs/promises';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
-import { createExternalSessionUnsupportedTranscriptItem, MAX_SOURCE_DIAGNOSTIC_POSITIONS, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, getFileBoundaryWitnessRanges, hashFileBoundaryWitness, readFileHandleRange, MAX_SOURCE_DIAGNOSTIC_POSITIONS, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchControl, JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isExternalSessionSystemRole } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsReadAfterTranscriptResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { CodeBuddySourceError, isRecord } from './source.js';
 
-const BOUNDARY_WITNESS_BYTES = 8192;
 const METADATA_HEAD_BYTES = 64 * 1024;
 const METADATA_TAIL_BYTES = 256 * 1024;
 const RAW_SCAN_CHUNK_BYTES = 256 * 1024;
@@ -16,57 +14,17 @@ const MARKER_RESEND_FORK = Buffer.from('resend-fork-notice', 'utf8');
 const MARKER_CONTENT_FILTER = Buffer.from('contentFilterNotice', 'utf8');
 const MARKER_OVERLAP_BYTES = Math.max(MARKER_RESEND_FORK.length, MARKER_CONTENT_FILTER.length);
 
-async function readHandleRange(handle: FileHandle, offset: number, length: number, signal: AbortSignal): Promise<Buffer> {
-  if (length <= 0) return Buffer.alloc(0);
-  const buffer = Buffer.allocUnsafe(length);
-  let totalRead = 0;
-  while (totalRead < length) {
-    signal.throwIfAborted();
-    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, offset + totalRead);
-    if (bytesRead === 0) break;
-    totalRead += bytesRead;
-  }
-  signal.throwIfAborted();
-  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
-}
-
-async function computeBoundaryWitness(handle: FileHandle, size: number, signal: AbortSignal): Promise<string> {
-  const hash = createHash('sha256');
-  hash.update(String(size)).update('\0');
-  if (size > 0) {
-    if (size <= BOUNDARY_WITNESS_BYTES * 2) {
-      hash.update(await readHandleRange(handle, 0, size, signal));
-    } else {
-      hash.update(await readHandleRange(handle, 0, BOUNDARY_WITNESS_BYTES, signal));
-      hash.update('\0');
-      hash.update(await readHandleRange(handle, size - BOUNDARY_WITNESS_BYTES, BOUNDARY_WITNESS_BYTES, signal));
-    }
-  }
-  return hash.digest('base64url');
-}
-
-function hashBoundaryBuffers(size: number, head: Buffer, tail?: Buffer): string {
-  const hash = createHash('sha256');
-  hash.update(String(size)).update('\0');
-  if (size > 0) {
-    hash.update(head);
-    if (tail !== undefined) hash.update('\0').update(tail);
-  }
-  return hash.digest('base64url');
-}
-
 async function scanRawBranchMarkers(file: string, size: number, signal: AbortSignal, sharedHandle?: FileHandle): Promise<Readonly<{ hasBranchMarker: boolean; digest?: string }>> {
-  if (size === 0) return { hasBranchMarker: false, digest: hashBoundaryBuffers(0, Buffer.alloc(0)) };
+  if (size === 0) return { hasBranchMarker: false, digest: hashFileBoundaryWitness(0) };
   const handle = sharedHandle ?? await open(file, 'r');
   try {
     const chunkBuf = Buffer.allocUnsafe(RAW_SCAN_CHUNK_BYTES);
     let overlap = Buffer.alloc(0);
     let offset = 0;
-    const captureFull = size <= BOUNDARY_WITNESS_BYTES * 2;
+    const { headLength: headTarget, tailLength } = getFileBoundaryWitnessRanges(size);
     const headChunks: Buffer[] = [];
     let headCaptured = 0;
-    const headTarget = captureFull ? size : BOUNDARY_WITNESS_BYTES;
-    const tailStart = captureFull ? size : size - BOUNDARY_WITNESS_BYTES;
+    const tailStart = size - tailLength;
     const tailChunks: Buffer[] = [];
     while (offset < size) {
       signal.throwIfAborted();
@@ -83,7 +41,7 @@ async function scanRawBranchMarkers(file: string, size: number, signal: AbortSig
         headChunks.push(Buffer.from(slice.subarray(0, take)));
         headCaptured += take;
       }
-      if (!captureFull && offset + bytesRead > tailStart) {
+      if (tailLength > 0 && offset + bytesRead > tailStart) {
         const localStart = Math.max(0, tailStart - offset);
         tailChunks.push(Buffer.from(slice.subarray(localStart)));
       }
@@ -93,8 +51,8 @@ async function scanRawBranchMarkers(file: string, size: number, signal: AbortSig
       offset += bytesRead;
     }
     const head = headChunks.length === 1 ? headChunks[0]! : Buffer.concat(headChunks);
-    const tail = captureFull ? undefined : (tailChunks.length === 1 ? tailChunks[0]! : Buffer.concat(tailChunks));
-    return { hasBranchMarker: false, digest: hashBoundaryBuffers(size, head, tail) };
+    const tail = tailLength === 0 ? undefined : (tailChunks.length === 1 ? tailChunks[0]! : Buffer.concat(tailChunks));
+    return { hasBranchMarker: false, digest: hashFileBoundaryWitness(size, head, tail) };
   } finally {
     if (!sharedHandle) await handle.close();
   }
@@ -126,15 +84,15 @@ export async function readCodeBuddyMetadata(file: string, signal: AbortSignal, f
   try {
     const out: { title?: string; cwd?: string } = {};
     if (size <= METADATA_HEAD_BYTES + METADATA_TAIL_BYTES) {
-      const full = await readHandleRange(handle, 0, size, signal);
+      const full = await readFileHandleRange(handle, 0, size, signal);
       extractMetadataFromChunk(full, false, false, out);
       return out;
     }
     const tailStart = size - METADATA_TAIL_BYTES;
-    const tail = await readHandleRange(handle, tailStart, METADATA_TAIL_BYTES, signal);
+    const tail = await readFileHandleRange(handle, tailStart, METADATA_TAIL_BYTES, signal);
     extractMetadataFromChunk(tail, true, false, out);
     if (out.title === undefined || out.cwd === undefined) {
-      const head = await readHandleRange(handle, 0, METADATA_HEAD_BYTES, signal);
+      const head = await readFileHandleRange(handle, 0, METADATA_HEAD_BYTES, signal);
       extractMetadataFromChunk(head, false, true, out);
     }
     return out;
@@ -177,7 +135,7 @@ async function replayStep(state: ReplayPreparation, signal: AbortSignal, maxByte
       maxOversizeLineBytes: Math.max(1, stamp.size), maxItems: Number.MAX_SAFE_INTEGER,
       fileSystem: {
         stat: async () => ({ size: stamp.size, mtimeMs: 0 }),
-        read: async (_file, position, length) => readHandleRange(handle, position, length, signal),
+        read: async (_file, position, length) => readFileHandleRange(handle, position, length, signal),
       },
       ...(onDiagnostic ? { onDiagnostic } : {}),
       onLine: line => {
@@ -191,7 +149,7 @@ async function replayStep(state: ReplayPreparation, signal: AbortSignal, maxByte
     if (page.nextOffsetBytes <= start && start < stamp.size) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy replay made no progress.');
     state.offset = page.nextOffsetBytes;
     if (options?.computeDigest !== false) {
-      stamp.digest = await computeBoundaryWitness(handle, state.offset, signal);
+      stamp.digest = await computeFileBoundaryWitness(handle, state.offset, signal);
     }
     stamp.replay = { branch: state.pending !== undefined || state.hasParent && (state.hasResend || state.hasFilter),
       tip: state.pending === undefined ? state.tip : state.pending };
@@ -218,7 +176,7 @@ function encodePreparation(state: ReplayPreparation): string {
 async function verifyPrefix(stamp: Stamp, size: number, signal: AbortSignal, sharedHandle?: FileHandle): Promise<void> {
   const handle = sharedHandle ?? await open(stamp.file, 'r');
   try {
-    const digest = await computeBoundaryWitness(handle, size, signal);
+    const digest = await computeFileBoundaryWitness(handle, size, signal);
     if (digest !== stamp.digest) throw new CodeBuddySourceError('source_discontinuity', 'CodeBuddy transcript was rewritten.');
   } finally {
     if (!sharedHandle) await handle.close();
@@ -281,7 +239,7 @@ async function stampFile(file: string, signal: AbortSignal, options: {
       const complete = await replayStep(state, signal, maxBytes, options.onDiagnostic, { sharedHandle: handle, computeDigest: false });
       if (complete) break;
     }
-    state.stamp.digest = await computeBoundaryWitness(handle, state.stamp.size, signal);
+    state.stamp.digest = await computeFileBoundaryWitness(handle, state.stamp.size, signal);
     return state.stamp;
   } finally {
     if (!sharedHandle) await handle.close();
@@ -354,7 +312,7 @@ export async function pageCodeBuddyTranscript(params: { file: string; cursor?: s
       : params.maxSerializedBytes;
     const backwardFs = {
       stat: async () => ({ size: stamp.size, mtimeMs: 0 }),
-      read: async (_file: string, position: number, length: number) => readHandleRange(await getSharedHandle(), position, length, params.signal),
+      read: async (_file: string, position: number, length: number) => readFileHandleRange(await getSharedHandle(), position, length, params.signal),
     };
     const maxBatches = batchMaxBytes < params.maxSerializedBytes ? Math.ceil(params.maxSerializedBytes / batchMaxBytes) : 1;
     let batches = 0;
@@ -434,7 +392,7 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
   const handle = await open(params.file, 'r');
   try {
     if (previous.stamp.revision !== revision) {
-      const priorDigest = await computeBoundaryWitness(handle, previous.stamp.size, params.signal);
+      const priorDigest = await computeFileBoundaryWitness(handle, previous.stamp.size, params.signal);
       if (priorDigest !== previous.stamp.digest) return { outcome: 'source_replaced' } as const;
     }
     if (currentSize === previous.stamp.size && !previous.pending) {
@@ -463,7 +421,7 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
 
       const fs = {
         stat: async () => ({ size: currentSize, mtimeMs: 0 }),
-        read: async (_file: string, position: number, length: number) => readHandleRange(handle, position, length, params.signal),
+        read: async (_file: string, position: number, length: number) => readFileHandleRange(handle, position, length, params.signal),
       };
 
       while (scanOffset < currentSize && !stoppedEarly && !needsFullReplay) {
@@ -525,7 +483,7 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
 
       if (!needsFullReplay) {
         const nextOffset = stoppedEarly ? consumedOffset : currentSize;
-        const nextDigest = await computeBoundaryWitness(handle, nextOffset, params.signal);
+        const nextDigest = await computeFileBoundaryWitness(handle, nextOffset, params.signal);
         const afterInfo = await stat(params.file, { bigint: true }).catch((error: unknown) => {
           if (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
           throw error;

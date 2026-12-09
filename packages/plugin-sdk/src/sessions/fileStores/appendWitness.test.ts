@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -55,5 +55,32 @@ describe('native append history witnesses', () => {
     const witness = await fileStores.computeFileAppendWitness(file, bytes.length, signal);
     expect(witness).toEqual({ witnessOffset: 0, lastRecordWitness: sha256(bytes), headWitness: sha256(bytes) });
     await expect(fileStores.verifyFileAppendWitness(file, bytes.length, witness, signal)).resolves.toBe(true);
+  });
+
+  it.each([
+    [Buffer.alloc(0), '5PYNCqbX89O2pklLHIYbmfZJxvnsUauvIBsg8pcyfJU'],
+    [Buffer.from('legacy session\n'), 'qA6132Dz7-42904FbtSFTsng7U-rT-QRCztA2bapweM'],
+    [Buffer.concat([Buffer.alloc(8192, 'a'), Buffer.from('no effect'), Buffer.alloc(8192, 'b')]), 'jsL5f8tkYXgaAWaT-LFb0KdBK8KrA37edPJ9CdVDYX8'],
+  ] as const)('replays the released combined-boundary cursor after an append (%#)', async (bytes, witness) => {
+    const file = await createFile(bytes);
+    await appendFile(file, 'later record\n');
+    const handle = await open(file, 'r');
+    try {
+      const signal = new AbortController().signal;
+      await expect(fileStores.computeFileBoundaryWitness(handle, bytes.length, signal)).resolves.toBe(witness);
+      const { headLength, tailLength } = fileStores.getFileBoundaryWitnessRanges(bytes.length);
+      expect(fileStores.hashFileBoundaryWitness(
+        bytes.length,
+        bytes.subarray(0, headLength),
+        tailLength > 0 ? bytes.subarray(-tailLength) : undefined,
+      )).toBe(witness);
+      if (bytes.length === 0) {
+        await expect(fileStores.computeFileBoundaryWitness(async () => {
+          throw new Error('Empty prefix must not open the file');
+        }, bytes.length, signal)).resolves.toBe(witness);
+      }
+    } finally {
+      await handle.close();
+    }
   });
 });

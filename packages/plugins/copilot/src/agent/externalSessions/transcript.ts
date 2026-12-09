@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto';
 import { open, stat, type FileHandle } from 'node:fs/promises';
 
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
-import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsInvocation, AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
 // Copilot event schema v1: official SDK 374b77380700e550a39847445656369412f4005f,
@@ -36,7 +35,6 @@ function decodeCursor(raw: string): Snapshot {
   return { v: 1, session: value.session, identity: value.identity, modified: value.modified, digest: value.digest,
     size: value.size, offset: value.offset, tail: value.tail, supported: value.supported };
 }
-const BOUNDARY_WITNESS_BYTES = 8192;
 
 type LazyFileHandle = {
   get(): Promise<FileHandle>;
@@ -61,43 +59,13 @@ function createLazyFileHandle(file: string, signal: AbortSignal): LazyFileHandle
   };
 }
 
-async function readHandleRange(handle: FileHandle, offset: number, length: number, signal: AbortSignal): Promise<Buffer> {
-  if (length <= 0) return Buffer.alloc(0);
-  const buffer = Buffer.allocUnsafe(length);
-  let totalRead = 0;
-  while (totalRead < length) {
-    signal.throwIfAborted();
-    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, offset + totalRead);
-    if (bytesRead === 0) break;
-    totalRead += bytesRead;
-  }
-  signal.throwIfAborted();
-  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
-}
-
-async function boundaryWitness(lazy: LazyFileHandle, size: number, signal: AbortSignal): Promise<string> {
-  const hash = createHash('sha256');
-  hash.update(String(size)).update('\0');
-  if (size > 0) {
-    const handle = await lazy.get();
-    if (size <= BOUNDARY_WITNESS_BYTES * 2) {
-      hash.update(await readHandleRange(handle, 0, size, signal));
-    } else {
-      hash.update(await readHandleRange(handle, 0, BOUNDARY_WITNESS_BYTES, signal));
-      hash.update('\0');
-      hash.update(await readHandleRange(handle, size - BOUNDARY_WITNESS_BYTES, BOUNDARY_WITNESS_BYTES, signal));
-    }
-  }
-  return hash.digest('base64url');
-}
-
 function scannerFs(lazy: LazyFileHandle, signal: AbortSignal, size: number) {
   return {
     async stat() { signal.throwIfAborted(); return { size, mtimeMs: 0 }; },
     async read(_file: string, offset: number, length: number) {
       signal.throwIfAborted();
       const handle = await lazy.get();
-      return readHandleRange(handle, offset, length, signal);
+      return readFileHandleRange(handle, offset, length, signal);
     },
   };
 }
@@ -129,11 +97,11 @@ export async function readCopilotSnapshot(file: string, session: string, invocat
     if (cursor) {
       const value = decodeCursor(cursor);
       if (value.session !== session || value.identity !== identity || value.size > size) throw new Error('source_replaced');
-      if (value.modified !== modified && await boundaryWitness(lazy, value.size, invocation.signal) !== value.digest) throw new Error('source_replaced');
+      if (value.modified !== modified && await computeFileBoundaryWitness(lazy.get, value.size, invocation.signal) !== value.digest) throw new Error('source_replaced');
       return value;
     }
     const { supported } = await readCopilotHeader(file, session, invocation.signal, size, lazy);
-    return { v: 1 as const, session, identity, size, modified, digest: await boundaryWitness(lazy, size, invocation.signal), offset: size, tail: size, supported };
+    return { v: 1 as const, session, identity, size, modified, digest: await computeFileBoundaryWitness(lazy.get, size, invocation.signal), offset: size, tail: size, supported };
   } finally {
     if (!sharedHandle) await lazy.close();
   }
@@ -226,7 +194,7 @@ export async function readAfterCopilotTranscript(file: string, request: AgentExt
   }
   const lazy = createLazyFileHandle(file, request.signal);
   try {
-    if (previous.modified !== modified && await boundaryWitness(lazy, previous.size, request.signal) !== previous.digest) {
+    if (previous.modified !== modified && await computeFileBoundaryWitness(lazy.get, previous.size, request.signal) !== previous.digest) {
       throw new Error('source_replaced');
     }
     if (currentSize === previous.offset) return { outcome: 'already_current' as const };
@@ -240,12 +208,12 @@ export async function readAfterCopilotTranscript(file: string, request: AgentExt
     const partial = stalled || items.some(isCopilotUnsupported);
     const currentDigest = previous.size === currentSize && previous.modified === modified
       ? previous.digest
-      : await boundaryWitness(lazy, currentSize, request.signal);
+      : await computeFileBoundaryWitness(lazy.get, currentSize, request.signal);
     const after = await stat(file, { bigint: true });
     const afterIdentity = `${file}:${after.dev}:${after.ino}:${after.birthtimeNs}`;
     const afterModified = `${after.mtimeNs}:${after.ctimeNs}`;
     if (afterIdentity !== identity || Number(after.size) < currentSize
-      || (afterModified !== modified && await boundaryWitness(lazy, currentSize, request.signal) !== currentDigest)) {
+      || (afterModified !== modified && await computeFileBoundaryWitness(lazy.get, currentSize, request.signal) !== currentDigest)) {
       throw new Error('source_replaced');
     }
     const nextSnapshot: Snapshot = { v: 1, session: request.remoteSessionId, identity, size: currentSize, modified,

@@ -4,6 +4,7 @@ import type { Stats } from 'node:fs';
 import { open, stat, type FileHandle } from 'node:fs/promises';
 
 import {
+  readFileHandleRange,
   readJsonlFileBackwardPage,
   readJsonlFileForwardLines,
   type JsonlSourceDiagnostic,
@@ -137,18 +138,6 @@ function hashTailFingerprint(content: Buffer): string {
   return createHash('sha256').update(content).digest('base64url');
 }
 
-async function readHandleRange(handle: FileHandle, position: number, length: number): Promise<Buffer> {
-  if (length <= 0) return Buffer.alloc(0);
-  const buffer = Buffer.allocUnsafe(length);
-  let totalRead = 0;
-  while (totalRead < length) {
-    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, position + totalRead);
-    if (bytesRead <= 0) break;
-    totalRead += bytesRead;
-  }
-  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
-}
-
 function readCompleteTailWindowBytes(deltaBuf: Buffer, offset: number): Readonly<{
   input: string;
   nextOffset: number;
@@ -229,7 +218,7 @@ export async function readAntigravityTranscriptTail(params: Readonly<{
       || Boolean(params.cursor?.fileIdentity && params.cursor.fileIdentity !== fileIdentity);
     if (!reset && previousOffset > 0 && params.cursor?.tailFingerprint) {
       const fpStart = Math.max(0, previousOffset - CURSOR_FINGERPRINT_BYTES);
-      const fpBuf = await readHandleRange(handle, fpStart, previousOffset - fpStart);
+      const fpBuf = await readFileHandleRange(handle, fpStart, previousOffset - fpStart);
       const hashed = hashTailFingerprint(fpBuf);
       if (hashed !== params.cursor.tailFingerprint && fpBuf.toString('utf8') !== params.cursor.tailFingerprint) {
         reset = true;
@@ -254,7 +243,7 @@ export async function readAntigravityTranscriptTail(params: Readonly<{
     }
 
     const offset = reset ? 0 : previousOffset;
-    const deltaBuf = await readHandleRange(handle, offset, fileSize - offset);
+    const deltaBuf = await readFileHandleRange(handle, offset, fileSize - offset);
     const window = readCompleteTailWindowBytes(deltaBuf, offset);
     const rawRecords = window.input ? parseAntigravityTranscriptJsonl(window.input) : [];
 
@@ -293,7 +282,7 @@ export async function readAntigravityTranscriptTail(params: Readonly<{
       tailFingerprint = hashTailFingerprint(deltaBuf.subarray(sliceEnd - CURSOR_FINGERPRINT_BYTES, sliceEnd));
     } else {
       const fpStart = Math.max(0, window.nextOffset - CURSOR_FINGERPRINT_BYTES);
-      tailFingerprint = hashTailFingerprint(await readHandleRange(handle, fpStart, window.nextOffset - fpStart));
+      tailFingerprint = hashTailFingerprint(await readFileHandleRange(handle, fpStart, window.nextOffset - fpStart));
     }
 
     return {
@@ -431,13 +420,13 @@ function createHandleScannerFileSystem(
 ): JsonlScannerFileSystem {
   return {
     stat: async () => ({ size: initialSizeBytes, mtimeMs: initialMtimeMs }),
-    read: async (_filePath, position, length) => await readHandleRange(handle, position, length),
+    read: async (_filePath, position, length) => await readFileHandleRange(handle, position, length),
   };
 }
 
 async function readCursorFingerprintFromHandle(handle: FileHandle, offsetBytes: number): Promise<string> {
   const start = Math.max(0, offsetBytes - CURSOR_FINGERPRINT_BYTES);
-  const content = await readHandleRange(handle, start, offsetBytes - start);
+  const content = await readFileHandleRange(handle, start, offsetBytes - start);
   return createHash('sha256').update(content).digest('base64url');
 }
 
@@ -463,7 +452,7 @@ async function advancePastFollowingNewlineFromHandle(
   fileSize: number,
 ): Promise<number> {
   if (offsetBytes >= fileSize) return fileSize;
-  const next = await readHandleRange(handle, offsetBytes, 1);
+  const next = await readFileHandleRange(handle, offsetBytes, 1);
   return next[0] === 0x0a ? offsetBytes + 1 : offsetBytes;
 }
 
@@ -766,7 +755,7 @@ export async function readAntigravityTranscriptLinesAfter(params: Readonly<{
         if (!hasReadLastByte) {
           hasReadLastByte = true;
           cachedLastByte = before.sizeBytes > 0
-            ? (await readHandleRange(handle, before.sizeBytes - 1, 1))[0]
+            ? (await readFileHandleRange(handle, before.sizeBytes - 1, 1))[0]
             : undefined;
         }
         if (cachedLastByte !== 0x0a) {

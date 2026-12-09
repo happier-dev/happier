@@ -1,4 +1,4 @@
-export { computeFileAppendWitness, verifyFileAppendWitness } from '../fileStores/appendWitness.js';
+export { computeFileAppendWitness, computeFileBoundaryWitness, getFileBoundaryWitnessRanges, hashFileBoundaryWitness, readFileHandleRange, verifyFileAppendWitness } from '../fileStores/appendWitness.js';
 export { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, prefilterExternalSessionContentPaths, searchExternalSessionContent } from '../fileStores/contentSearch.js';
 export type { ContentPrefilterParams, ExternalSessionContentSearchControl, ExternalSessionContentSearchPageProgress } from '../fileStores/contentSearch.js';
 export type { JsonlByteCursorV1 } from '../fileStores/boundedJsonlScanner.js';

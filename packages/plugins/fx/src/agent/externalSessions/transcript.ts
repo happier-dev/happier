@@ -1,7 +1,7 @@
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
-import { open as openFile, readFile, stat, type FileHandle } from 'node:fs/promises';
-import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileForwardLines, type JsonlForwardLine, type JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { open as openFile, readFile, stat } from 'node:fs/promises';
+import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileForwardLines, type JsonlForwardLine, type JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { readFxJournalFrame, readFxJournalHeader } from './journal.js';
@@ -9,37 +9,6 @@ import { FX_JOURNAL_BLOBS } from './layout.js';
 import { FX_IO_CONCURRENCY, fxFile, fxSidecarWitness, FxSourceError, isFxRecord as isRecord, readFxMetadata,
   readFxSessionBlob, resolveFxSessionStore, type FxSessionStore } from './source.js';
 import { fxImageUnavailable, fxJournalToolImageBlob, readFxToolImages, readFxUserImages } from './images.js';
-
-const BOUNDARY_WITNESS_BYTES = 8192;
-
-async function readHandleRange(handle: FileHandle, offset: number, length: number, signal: AbortSignal): Promise<Buffer> {
-  if (length <= 0) return Buffer.alloc(0);
-  const buffer = Buffer.allocUnsafe(length);
-  let totalRead = 0;
-  while (totalRead < length) {
-    signal.throwIfAborted();
-    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, offset + totalRead);
-    if (bytesRead === 0) break;
-    totalRead += bytesRead;
-  }
-  signal.throwIfAborted();
-  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
-}
-
-async function computeEventsWitness(handle: FileHandle, size: number, signal: AbortSignal): Promise<string> {
-  const hash = createHash('sha256');
-  hash.update(String(size)).update('\0');
-  if (size > 0) {
-    if (size <= BOUNDARY_WITNESS_BYTES * 2) {
-      hash.update(await readHandleRange(handle, 0, size, signal));
-    } else {
-      hash.update(await readHandleRange(handle, 0, BOUNDARY_WITNESS_BYTES, signal));
-      hash.update('\0');
-      hash.update(await readHandleRange(handle, size - BOUNDARY_WITNESS_BYTES, BOUNDARY_WITNESS_BYTES, signal));
-    }
-  }
-  return hash.digest('base64url');
-}
 
 export type FxTranscriptRow = Readonly<{ item: AgentExternalSessionTranscriptItem & Readonly<{ createdAtMs: number }>; text?: string; unsupported?: true;
   images?: unknown; imageWitness?: string; partial?: boolean; imageUnavailableItem?: AgentExternalSessionTranscriptItem;
@@ -377,7 +346,7 @@ export async function readFxTranscript(root: string, id: string, signal: AbortSi
     scan = await readJsonlFileForwardLines({ filePath: path, offsetBytes: 0,
       fileSystem: {
         stat: async () => ({ size: beforeSize, mtimeMs: Number(before.mtimeMs) }),
-        read: async (_file, position, length) => readHandleRange(handle, position, length, signal),
+        read: async (_file, position, length) => readFileHandleRange(handle, position, length, signal),
       },
       maxBytes: Math.max(1, beforeSize), maxItems: Math.max(1, beforeSize),
       maxOversizeLineBytes: Math.max(1, beforeSize),
@@ -389,7 +358,7 @@ export async function readFxTranscript(root: string, id: string, signal: AbortSi
       return { truncated: false, reachedEnd: false, diagnostics: undefined };
     });
     const st = parser.state();
-    tailWitness = await computeEventsWitness(handle, st.lastTurnEndOffset, signal);
+    tailWitness = await computeFileBoundaryWitness(handle, st.lastTurnEndOffset, signal);
   } finally {
     await handle.close();
   }
@@ -503,7 +472,7 @@ export async function readFxTranscriptIncremental(
 
   const handle = await openFile(path, 'r');
   try {
-    const witnessed = await computeEventsWitness(handle, prior.lastTurnEndOffset, signal);
+    const witnessed = await computeFileBoundaryWitness(handle, prior.lastTurnEndOffset, signal);
     if (witnessed !== prior.tailWitness) return { kind: 'gap_or_cursor_expired' };
 
     const newSidecarNames = new Set<string>();
@@ -524,7 +493,7 @@ export async function readFxTranscriptIncremental(
       offsetBytes: prior.lastTurnEndOffset,
       fileSystem: {
         stat: async () => ({ size: beforeSize, mtimeMs: Number(before.mtimeMs) }),
-        read: async (_file, position, length) => readHandleRange(handle, position, length, signal),
+        read: async (_file, position, length) => readFileHandleRange(handle, position, length, signal),
       },
       maxBytes: Math.max(1, deltaBytes),
       maxItems: Math.max(1, deltaBytes),
@@ -553,7 +522,7 @@ export async function readFxTranscriptIncremental(
     }
     if (parser.items.length === 0) return { kind: 'already_current' };
 
-    const newTailWitness = await computeEventsWitness(handle, st.lastTurnEndOffset, signal);
+    const newTailWitness = await computeFileBoundaryWitness(handle, st.lastTurnEndOffset, signal);
     return {
       kind: 'advanced_rows',
       items: parser.items,

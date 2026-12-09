@@ -1,40 +1,9 @@
 import { createHash } from 'node:crypto';
-import { open as openFile, stat, type FileHandle } from 'node:fs/promises';
+import { open as openFile, stat } from 'node:fs/promises';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionsReadAfterDiagnostic, AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { QwenSourceError, type QwenFile } from './source.js';
-
-const BOUNDARY_WITNESS_BYTES = 8192;
-
-async function readHandleRange(handle: FileHandle, offset: number, length: number, signal: AbortSignal): Promise<Buffer> {
-  if (length <= 0) return Buffer.alloc(0);
-  const buffer = Buffer.allocUnsafe(length);
-  let totalRead = 0;
-  while (totalRead < length) {
-    signal.throwIfAborted();
-    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, offset + totalRead);
-    if (bytesRead === 0) break;
-    totalRead += bytesRead;
-  }
-  signal.throwIfAborted();
-  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
-}
-
-async function computeQwenWitness(handle: FileHandle, size: number, signal: AbortSignal): Promise<string> {
-  const hash = createHash('sha256');
-  hash.update(String(size)).update('\0');
-  if (size > 0) {
-    if (size <= BOUNDARY_WITNESS_BYTES * 2) {
-      hash.update(await readHandleRange(handle, 0, size, signal));
-    } else {
-      hash.update(await readHandleRange(handle, 0, BOUNDARY_WITNESS_BYTES, signal));
-      hash.update('\0');
-      hash.update(await readHandleRange(handle, size - BOUNDARY_WITNESS_BYTES, BOUNDARY_WITNESS_BYTES, signal));
-    }
-  }
-  return hash.digest('base64url');
-}
 
 type NativeRecord = Readonly<{ uuid: string; parentUuid: string | null; sessionId: string; timestamp: string;
   type: 'user' | 'assistant' | 'tool_result' | 'system'; subtype?: string; cwd?: string; message?: Record<string, unknown>; systemPayload?: Record<string, unknown> }>;
@@ -179,7 +148,7 @@ export async function readQwenTranscript(file: QwenFile, signal: AbortSignal): P
       maxItems: Number.MAX_SAFE_INTEGER, maxOversizeLineBytes: Math.max(1, size),
       fileSystem: {
         stat: async () => ({ size, mtimeMs: Number(info.mtimeMs) }),
-        read: async (_file, position, length) => readHandleRange(handle, position, length, signal),
+        read: async (_file, position, length) => readFileHandleRange(handle, position, length, signal),
       },
       onDiagnostic: () => { partial = true; },
       onLine(line) {
@@ -198,7 +167,7 @@ export async function readQwenTranscript(file: QwenFile, signal: AbortSignal): P
         leaf = record.uuid;
       },
     });
-    tailWitness = await computeQwenWitness(handle, size, signal);
+    tailWitness = await computeFileBoundaryWitness(handle, size, signal);
   } finally {
     await handle.close();
   }
@@ -272,7 +241,7 @@ export async function readQwenTranscriptIncremental(
 
   const handle = await openFile(file.path, 'r');
   try {
-    const witnessed = await computeQwenWitness(handle, prior.size, signal);
+    const witnessed = await computeFileBoundaryWitness(handle, prior.size, signal);
     if (witnessed !== prior.tailWitness) return { kind: 'source_replaced' };
 
     const appendedChain: { record: NativeRecord; parts: unknown[] }[] = [];
@@ -291,7 +260,7 @@ export async function readQwenTranscriptIncremental(
       maxOversizeLineBytes: Math.max(1, deltaBytes),
       fileSystem: {
         stat: async () => ({ size: currentSize, mtimeMs: Number(info.mtimeMs) }),
-        read: async (_file, position, length) => readHandleRange(handle, position, length, signal),
+        read: async (_file, position, length) => readFileHandleRange(handle, position, length, signal),
       },
       onDiagnostic: () => { partial = true; },
       onLine(line) {
@@ -340,7 +309,7 @@ export async function readQwenTranscriptIncremental(
       throw new QwenSourceError('source_invalid', 'Qwen transcript changed during its read.');
     }
     if (projected.items.length === 0 && !partial) return { kind: 'already_current' };
-    const tailWitness = await computeQwenWitness(handle, currentSize, signal);
+    const tailWitness = await computeFileBoundaryWitness(handle, currentSize, signal);
     return {
       kind: 'advanced_rows',
       items: projected.items,

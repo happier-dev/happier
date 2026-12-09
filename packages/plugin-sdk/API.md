@@ -4113,6 +4113,7 @@
 | `./sessions/file-stores` | `SessionFileStoreResolutionInput` | type | daemon |
 | `./sessions/file-stores` | `SessionFileStoreRootDescriptorV1` | type | daemon |
 | `./sessions/file-stores` | `computeFileAppendWitness` | value | daemon |
+| `./sessions/file-stores` | `computeFileBoundaryWitness` | value | daemon |
 | `./sessions/file-stores` | `crc32c` | value | any |
 | `./sessions/file-stores` | `createExternalSessionContentSearchControl` | value | daemon |
 | `./sessions/file-stores` | `createExternalSessionUnsupportedTranscriptItem` | value | any |
@@ -4123,12 +4124,15 @@
 | `./sessions/file-stores` | `encodeJsonlByteCursor` | value | daemon |
 | `./sessions/file-stores` | `extractUserMessageText` | value | daemon |
 | `./sessions/file-stores` | `findNewestSessionFileInDir` | value | daemon |
+| `./sessions/file-stores` | `getFileBoundaryWitnessRanges` | value | daemon |
+| `./sessions/file-stores` | `hashFileBoundaryWitness` | value | daemon |
 | `./sessions/file-stores` | `isBareSessionFileId` | value | daemon |
 | `./sessions/file-stores` | `listSessionFileStoreRoots` | value | daemon |
 | `./sessions/file-stores` | `parseDefaultSessionHeader` | value | daemon |
 | `./sessions/file-stores` | `parseSessionIdFromFileName` | value | daemon |
 | `./sessions/file-stores` | `prefilterExternalSessionContentPaths` | value | daemon |
 | `./sessions/file-stores` | `readAgentAccountingJsonlSource` | value | daemon |
+| `./sessions/file-stores` | `readFileHandleRange` | value | daemon |
 | `./sessions/file-stores` | `readJsonlAfterCursor` | value | daemon |
 | `./sessions/file-stores` | `readJsonlFileBackwardPage` | value | daemon |
 | `./sessions/file-stores` | `readJsonlFileForward` | value | daemon |
