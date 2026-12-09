@@ -235,7 +235,7 @@ patchedDependencies:
   '@elevenlabs/client@1.18.0': 5be51d7d24380180cbd1717d8a1edf9ca671646bdbcec45b0141bb8428e9bfd6
   '@expo/cli@55.0.21': 302ced4d288d58cb6715ca2ee9435dda6ca7ee234f51fe8a07dab09c85112ae5
   '@expo/metro-config@55.0.13': 781a7d8a26f94c158ea52b08f95674a503c6761d01fbfd0a9e059cfb3b8a67ee
-  '@legendapp/list@3.3.3': 2a1b7a3cccd6e46e8e44289bbfd9361b41928c7ff94c643bed3cf4cdb7669391
+  '@legendapp/list@3.3.3': b716d8741711299b4e659ee34899a274161e9ed5aff69a2f373e02525ef60eae
   '@pierre/diffs@1.5.2': 80a5a670f2167aa6c7c8e8545ea2e1709f12b7d02eac31f62b1829ac1847b4e2
   '@prisma/client@7.10.1': 3a0a9cc3102350e166008c5c3f5650142da7e31f4c42e787c3dfbb9673918157
   '@react-native/gradle-plugin@0.83.5': c1b594a16e682d621b6a960926f8ce13fc92edfb397884cfe7fcb0518996a784
@@ -1762,7 +1762,7 @@ importers:
         version: 1.0.15(react-native-svg@15.15.3(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
       '@legendapp/list':
         specifier: 3.3.3
-        version: 3.3.3(patch_hash=2a1b7a3cccd6e46e8e44289bbfd9361b41928c7ff94c643bed3cf4cdb7669391)(react-dom@19.2.0(react@19.2.0))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
+        version: 3.3.3(patch_hash=b716d8741711299b4e659ee34899a274161e9ed5aff69a2f373e02525ef60eae)(react-dom@19.2.0(react@19.2.0))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
       '@lezer/highlight':
         specifier: 1.2.3
         version: 1.2.3
@@ -21056,7 +21056,7 @@ snapshots:
 
   '@js-sdsl/ordered-map@4.4.2': {}
 
-  '@legendapp/list@3.3.3(patch_hash=2a1b7a3cccd6e46e8e44289bbfd9361b41928c7ff94c643bed3cf4cdb7669391)(react-dom@19.2.0(react@19.2.0))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)':
+  '@legendapp/list@3.3.3(patch_hash=b716d8741711299b4e659ee34899a274161e9ed5aff69a2f373e02525ef60eae)(react-dom@19.2.0(react@19.2.0))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)':
     dependencies:
       react: 19.2.0
       use-sync-external-store: 1.6.0(react@19.2.0)

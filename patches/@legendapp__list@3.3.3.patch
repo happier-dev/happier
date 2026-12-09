@@ -77,7 +77,7 @@ index 8204015..9ae4454 100644
       * Clears internal virtualization caches.
       * @param options - Cache clearing options.
 diff --git a/react-native.js b/react-native.js
-index 229f09a..3d4512a 100644
+index 229f09a..6953a05 100644
 --- a/react-native.js
 +++ b/react-native.js
 @@ -796,9 +796,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -928,7 +928,29 @@ index 229f09a..3d4512a 100644
    const previousSize = Platform.OS === "web" ? coreKnownSize : localPreviousSize;
    const applyLayout = () => {
      state.lastSize = layout;
-@@ -6055,6 +6337,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -5565,10 +5847,11 @@ var Container = typedMemo(function Container2({
+   const isHorizontalRTLList = isHorizontalRTL(ctx.state);
+   const positionComponentInternal = ctx.state.props.positionComponentInternal;
+   const stickyPositionComponentInternal = ctx.state.props.stickyPositionComponentInternal;
+-  const [column = 0, span = 1, data, numColumns = 1, extraData, isSticky] = useArr$([
++  const [column = 0, span = 1, data, itemIndex, numColumns = 1, extraData, isSticky] = useArr$([
+     `containerColumn${id}`,
+     `containerSpan${id}`,
+     `containerItemData${id}`,
++    `containerItemIndex${id}`,
+     "numColumns",
+     "extraData",
+     `containerSticky${id}`
+@@ -5609,7 +5892,7 @@ var Container = typedMemo(function Container2({
+   );
+   const renderedItemInfo = React2.useMemo(
+     () => itemKey !== void 0 ? getRenderedItem2(itemKey) : null,
+-    [itemKey, data, extraData]
++    [itemKey, itemIndex, data, extraData]
+   );
+   const { renderedItem } = renderedItemInfo || {};
+   const contextValue = React2.useMemo(() => {
+@@ -6055,6 +6338,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    if (didColumnsChange) {
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -937,7 +959,7 @@ index 229f09a..3d4512a 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -6491,6 +6775,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6491,6 +6776,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS = 800;
    const IMPERATIVE_SCROLL_SETTLE_STABLE_FRAMES = 2;
    let imperativeScrollToken = 0;
@@ -951,7 +973,7 @@ index 229f09a..3d4512a 100644
    const isSettlingAfterDataChange = () => !!state.didDataChange || !!state.didColumnsChange || state.queuedMVCPRecalculate !== void 0 || state.ignoreScrollFromMVCP !== void 0;
    const isScrollToIndexReady = (targetIndex, allowEmpty = false) => {
      var _a3;
-@@ -6512,6 +6803,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6512,6 +6804,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const startedAt = Date.now();
      let stableFrames = 0;
      const check = () => {
@@ -959,7 +981,7 @@ index 229f09a..3d4512a 100644
        if (token !== imperativeScrollToken) {
          return;
        }
-@@ -6525,9 +6817,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6525,9 +6818,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          run();
          return;
        }
@@ -972,7 +994,7 @@ index 229f09a..3d4512a 100644
    };
    const runScrollRequest = (token, resolve, run, isReady = () => true) => {
      const runNow = () => {
-@@ -6550,12 +6843,22 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6550,12 +6844,22 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    };
    const startImperativeScroll = (resolve) => {
      var _a3;
@@ -995,7 +1017,7 @@ index 229f09a..3d4512a 100644
    const runScrollWithPromise = (run, isReady = () => true) => new Promise((resolve) => {
      const token = startImperativeScroll(resolve);
      runScrollRequest(token, resolve, run, isReady);
-@@ -6596,6 +6899,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6596,6 +6900,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -1004,7 +1026,7 @@ index 229f09a..3d4512a 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -6616,6 +6921,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6616,6 +6922,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
    };
    return {
@@ -1016,7 +1038,7 @@ index 229f09a..3d4512a 100644
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -6653,7 +6963,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6653,7 +6964,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        scroll: state.scroll,
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
@@ -1028,7 +1050,7 @@ index 229f09a..3d4512a 100644
        sizes: state.sizesKnown,
        start: state.startNoBuffer,
        startBuffered: state.startBuffered
-@@ -6834,7 +7147,8 @@ function normalizeMaintainScrollAtEnd(value) {
+@@ -6834,7 +7148,8 @@ function normalizeMaintainScrollAtEnd(value) {
    const normalizedTriggers = normalizeMaintainScrollAtEndOn(value.on, "on" in value);
    return {
      ...normalizedTriggers,
@@ -1038,7 +1060,7 @@ index 229f09a..3d4512a 100644
    };
  }
  
-@@ -6964,6 +7278,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -6964,6 +7279,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      estimatedListSize,
      extraData,
      getFixedItemSize,
@@ -1047,7 +1069,7 @@ index 229f09a..3d4512a 100644
      getItemType,
      horizontal,
      rtl,
-@@ -7156,6 +7472,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7156,6 +7473,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          scrollTime: 0,
          sizes: /* @__PURE__ */ new Map(),
          sizesKnown: /* @__PURE__ */ new Map(),
@@ -1056,7 +1078,7 @@ index 229f09a..3d4512a 100644
          startBuffered: -1,
          startNoBuffer: -1,
          startReachedSnapshot: void 0,
-@@ -7168,7 +7486,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7168,7 +7487,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        };
        const internalState = ctx.state;
        internalState.triggerCalculateItemsInView = (params) => calculateItemsInView(ctx, params);
@@ -1065,7 +1087,7 @@ index 229f09a..3d4512a 100644
        set$(ctx, "maintainVisibleContentPosition", maintainVisibleContentPositionConfig);
        set$(ctx, "extraData", extraData);
        if (estimatedHeaderSize !== void 0) {
-@@ -7221,6 +7539,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7221,6 +7540,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      drawDistance,
      estimatedItemSize,
      getFixedItemSize: useWrapIfItem(getFixedItemSize),
@@ -1074,7 +1096,7 @@ index 229f09a..3d4512a 100644
      getItemType: useWrapIfItem(getItemType),
      horizontal: !!horizontal,
      itemsAreEqual,
-@@ -7262,7 +7582,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7262,7 +7583,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    if (shouldResetFreshDataLayout) {
      resetInitialRenderState(ctx, {
        resetInitialScroll: !!initialScrollProp,
@@ -1086,7 +1108,7 @@ index 229f09a..3d4512a 100644
      });
    }
    const memoizedLastItemKeys = React2.useMemo(() => {
-@@ -7498,10 +7821,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7498,10 +7822,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          cancelAnimationFrame(state.queuedFullDrawDistancePrewarm);
          state.queuedFullDrawDistancePrewarm = void 0;
        }
@@ -1108,7 +1130,7 @@ index 229f09a..3d4512a 100644
    }, [state]);
    React2.useLayoutEffect(() => {
 diff --git a/react-native.mjs b/react-native.mjs
-index c2e0f38..1967a98 100644
+index c2e0f38..7949dcd 100644
 --- a/react-native.mjs
 +++ b/react-native.mjs
 @@ -775,9 +775,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -1959,7 +1981,29 @@ index c2e0f38..1967a98 100644
    const previousSize = Platform.OS === "web" ? coreKnownSize : localPreviousSize;
    const applyLayout = () => {
      state.lastSize = layout;
-@@ -6034,6 +6316,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -5544,10 +5826,11 @@ var Container = typedMemo(function Container2({
+   const isHorizontalRTLList = isHorizontalRTL(ctx.state);
+   const positionComponentInternal = ctx.state.props.positionComponentInternal;
+   const stickyPositionComponentInternal = ctx.state.props.stickyPositionComponentInternal;
+-  const [column = 0, span = 1, data, numColumns = 1, extraData, isSticky] = useArr$([
++  const [column = 0, span = 1, data, itemIndex, numColumns = 1, extraData, isSticky] = useArr$([
+     `containerColumn${id}`,
+     `containerSpan${id}`,
+     `containerItemData${id}`,
++    `containerItemIndex${id}`,
+     "numColumns",
+     "extraData",
+     `containerSticky${id}`
+@@ -5588,7 +5871,7 @@ var Container = typedMemo(function Container2({
+   );
+   const renderedItemInfo = useMemo(
+     () => itemKey !== void 0 ? getRenderedItem2(itemKey) : null,
+-    [itemKey, data, extraData]
++    [itemKey, itemIndex, data, extraData]
+   );
+   const { renderedItem } = renderedItemInfo || {};
+   const contextValue = useMemo(() => {
+@@ -6034,6 +6317,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    if (didColumnsChange) {
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -1968,7 +2012,7 @@ index c2e0f38..1967a98 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -6470,6 +6754,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6470,6 +6755,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS = 800;
    const IMPERATIVE_SCROLL_SETTLE_STABLE_FRAMES = 2;
    let imperativeScrollToken = 0;
@@ -1982,7 +2026,7 @@ index c2e0f38..1967a98 100644
    const isSettlingAfterDataChange = () => !!state.didDataChange || !!state.didColumnsChange || state.queuedMVCPRecalculate !== void 0 || state.ignoreScrollFromMVCP !== void 0;
    const isScrollToIndexReady = (targetIndex, allowEmpty = false) => {
      var _a3;
-@@ -6491,6 +6782,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6491,6 +6783,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const startedAt = Date.now();
      let stableFrames = 0;
      const check = () => {
@@ -1990,7 +2034,7 @@ index c2e0f38..1967a98 100644
        if (token !== imperativeScrollToken) {
          return;
        }
-@@ -6504,9 +6796,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6504,9 +6797,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          run();
          return;
        }
@@ -2003,7 +2047,7 @@ index c2e0f38..1967a98 100644
    };
    const runScrollRequest = (token, resolve, run, isReady = () => true) => {
      const runNow = () => {
-@@ -6529,12 +6822,22 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6529,12 +6823,22 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    };
    const startImperativeScroll = (resolve) => {
      var _a3;
@@ -2026,7 +2070,7 @@ index c2e0f38..1967a98 100644
    const runScrollWithPromise = (run, isReady = () => true) => new Promise((resolve) => {
      const token = startImperativeScroll(resolve);
      runScrollRequest(token, resolve, run, isReady);
-@@ -6575,6 +6878,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6575,6 +6879,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -2035,7 +2079,7 @@ index c2e0f38..1967a98 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -6595,6 +6900,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6595,6 +6901,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
    };
    return {
@@ -2047,7 +2091,7 @@ index c2e0f38..1967a98 100644
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -6632,7 +6942,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -6632,7 +6943,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        scroll: state.scroll,
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
@@ -2059,7 +2103,7 @@ index c2e0f38..1967a98 100644
        sizes: state.sizesKnown,
        start: state.startNoBuffer,
        startBuffered: state.startBuffered
-@@ -6813,7 +7126,8 @@ function normalizeMaintainScrollAtEnd(value) {
+@@ -6813,7 +7127,8 @@ function normalizeMaintainScrollAtEnd(value) {
    const normalizedTriggers = normalizeMaintainScrollAtEndOn(value.on, "on" in value);
    return {
      ...normalizedTriggers,
@@ -2069,7 +2113,7 @@ index c2e0f38..1967a98 100644
    };
  }
  
-@@ -6943,6 +7257,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -6943,6 +7258,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      estimatedListSize,
      extraData,
      getFixedItemSize,
@@ -2078,7 +2122,7 @@ index c2e0f38..1967a98 100644
      getItemType,
      horizontal,
      rtl,
-@@ -7135,6 +7451,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7135,6 +7452,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          scrollTime: 0,
          sizes: /* @__PURE__ */ new Map(),
          sizesKnown: /* @__PURE__ */ new Map(),
@@ -2087,7 +2131,7 @@ index c2e0f38..1967a98 100644
          startBuffered: -1,
          startNoBuffer: -1,
          startReachedSnapshot: void 0,
-@@ -7147,7 +7465,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7147,7 +7466,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        };
        const internalState = ctx.state;
        internalState.triggerCalculateItemsInView = (params) => calculateItemsInView(ctx, params);
@@ -2096,7 +2140,7 @@ index c2e0f38..1967a98 100644
        set$(ctx, "maintainVisibleContentPosition", maintainVisibleContentPositionConfig);
        set$(ctx, "extraData", extraData);
        if (estimatedHeaderSize !== void 0) {
-@@ -7200,6 +7518,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7200,6 +7519,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      drawDistance,
      estimatedItemSize,
      getFixedItemSize: useWrapIfItem(getFixedItemSize),
@@ -2105,7 +2149,7 @@ index c2e0f38..1967a98 100644
      getItemType: useWrapIfItem(getItemType),
      horizontal: !!horizontal,
      itemsAreEqual,
-@@ -7241,7 +7561,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7241,7 +7562,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    if (shouldResetFreshDataLayout) {
      resetInitialRenderState(ctx, {
        resetInitialScroll: !!initialScrollProp,
@@ -2117,7 +2161,7 @@ index c2e0f38..1967a98 100644
      });
    }
    const memoizedLastItemKeys = useMemo(() => {
-@@ -7477,10 +7800,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7477,10 +7801,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          cancelAnimationFrame(state.queuedFullDrawDistancePrewarm);
          state.queuedFullDrawDistancePrewarm = void 0;
        }
@@ -2178,7 +2222,7 @@ index db7841d..846d452 100644
       * Clears internal virtualization caches.
       * @param options - Cache clearing options.
 diff --git a/react-native.web.js b/react-native.web.js
-index 544cca8..40e7e02 100644
+index 544cca8..22a968e 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -773,9 +773,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -3024,7 +3068,29 @@ index 544cca8..40e7e02 100644
          if (rect) {
            layout = { height: rect.height, width: rect.width };
          }
-@@ -6691,6 +6979,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -5507,10 +5795,11 @@ var Container = typedMemo(function Container2({
+   const isHorizontalRTLList = isHorizontalRTL(ctx.state);
+   const positionComponentInternal = ctx.state.props.positionComponentInternal;
+   const stickyPositionComponentInternal = ctx.state.props.stickyPositionComponentInternal;
+-  const [column = 0, span = 1, data, numColumns = 1, extraData, isSticky] = useArr$([
++  const [column = 0, span = 1, data, itemIndex, numColumns = 1, extraData, isSticky] = useArr$([
+     `containerColumn${id}`,
+     `containerSpan${id}`,
+     `containerItemData${id}`,
++    `containerItemIndex${id}`,
+     "numColumns",
+     "extraData",
+     `containerSticky${id}`
+@@ -5551,7 +5840,7 @@ var Container = typedMemo(function Container2({
+   );
+   const renderedItemInfo = React3.useMemo(
+     () => itemKey !== void 0 ? getRenderedItem2(itemKey) : null,
+-    [itemKey, data, extraData]
++    [itemKey, itemIndex, data, extraData]
+   );
+   const { renderedItem } = renderedItemInfo || {};
+   const contextValue = React3.useMemo(() => {
+@@ -6691,6 +6980,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    if (didColumnsChange) {
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -3033,7 +3099,7 @@ index 544cca8..40e7e02 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -7110,6 +7400,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7110,6 +7401,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS = 800;
    const IMPERATIVE_SCROLL_SETTLE_STABLE_FRAMES = 2;
    let imperativeScrollToken = 0;
@@ -3047,7 +3113,7 @@ index 544cca8..40e7e02 100644
    const isSettlingAfterDataChange = () => !!state.didDataChange || !!state.didColumnsChange || state.queuedMVCPRecalculate !== void 0 || state.ignoreScrollFromMVCP !== void 0;
    const isScrollToIndexReady = (targetIndex, allowEmpty = false) => {
      var _a3;
-@@ -7131,6 +7428,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7131,6 +7429,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const startedAt = Date.now();
      let stableFrames = 0;
      const check = () => {
@@ -3055,7 +3121,7 @@ index 544cca8..40e7e02 100644
        if (token !== imperativeScrollToken) {
          return;
        }
-@@ -7144,9 +7442,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7144,9 +7443,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          run();
          return;
        }
@@ -3068,7 +3134,7 @@ index 544cca8..40e7e02 100644
    };
    const runScrollRequest = (token, resolve, run, isReady = () => true) => {
      const runNow = () => {
-@@ -7169,12 +7468,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7169,12 +7469,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    };
    const startImperativeScroll = (resolve) => {
      var _a3;
@@ -3092,7 +3158,7 @@ index 544cca8..40e7e02 100644
    const runScrollWithPromise = (run, isReady = () => true) => new Promise((resolve) => {
      const token = startImperativeScroll(resolve);
      runScrollRequest(token, resolve, run, isReady);
-@@ -7215,6 +7525,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7215,6 +7526,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -3101,7 +3167,7 @@ index 544cca8..40e7e02 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -7235,6 +7547,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7235,6 +7548,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
    };
    return {
@@ -3113,7 +3179,7 @@ index 544cca8..40e7e02 100644
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -7272,7 +7589,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7272,7 +7590,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        scroll: state.scroll,
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
@@ -3125,7 +3191,7 @@ index 544cca8..40e7e02 100644
        sizes: state.sizesKnown,
        start: state.startNoBuffer,
        startBuffered: state.startBuffered
-@@ -7453,7 +7773,8 @@ function normalizeMaintainScrollAtEnd(value) {
+@@ -7453,7 +7774,8 @@ function normalizeMaintainScrollAtEnd(value) {
    const normalizedTriggers = normalizeMaintainScrollAtEndOn(value.on, "on" in value);
    return {
      ...normalizedTriggers,
@@ -3135,7 +3201,7 @@ index 544cca8..40e7e02 100644
    };
  }
  
-@@ -7583,6 +7904,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7583,6 +7905,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      estimatedListSize,
      extraData,
      getFixedItemSize,
@@ -3144,7 +3210,7 @@ index 544cca8..40e7e02 100644
      getItemType,
      horizontal,
      rtl,
-@@ -7775,6 +8098,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7775,6 +8099,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          scrollTime: 0,
          sizes: /* @__PURE__ */ new Map(),
          sizesKnown: /* @__PURE__ */ new Map(),
@@ -3153,7 +3219,7 @@ index 544cca8..40e7e02 100644
          startBuffered: -1,
          startNoBuffer: -1,
          startReachedSnapshot: void 0,
-@@ -7840,6 +8165,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7840,6 +8166,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      drawDistance,
      estimatedItemSize,
      getFixedItemSize: useWrapIfItem(getFixedItemSize),
@@ -3162,7 +3228,7 @@ index 544cca8..40e7e02 100644
      getItemType: useWrapIfItem(getItemType),
      horizontal: !!horizontal,
      itemsAreEqual,
-@@ -7881,7 +8208,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7881,7 +8209,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    if (shouldResetFreshDataLayout) {
      resetInitialRenderState(ctx, {
        resetInitialScroll: !!initialScrollProp,
@@ -3174,7 +3240,7 @@ index 544cca8..40e7e02 100644
      });
    }
    const memoizedLastItemKeys = React3.useMemo(() => {
-@@ -8109,10 +8439,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8109,10 +8440,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          cancelAnimationFrame(state.queuedFullDrawDistancePrewarm);
          state.queuedFullDrawDistancePrewarm = void 0;
        }
@@ -3196,7 +3262,7 @@ index 544cca8..40e7e02 100644
    }, [state]);
    React3.useLayoutEffect(() => {
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index 6b2d901..8aaf820 100644
+index 6b2d901..b58edb5 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -752,9 +752,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -4042,7 +4108,29 @@ index 6b2d901..8aaf820 100644
          if (rect) {
            layout = { height: rect.height, width: rect.width };
          }
-@@ -6670,6 +6958,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -5486,10 +5774,11 @@ var Container = typedMemo(function Container2({
+   const isHorizontalRTLList = isHorizontalRTL(ctx.state);
+   const positionComponentInternal = ctx.state.props.positionComponentInternal;
+   const stickyPositionComponentInternal = ctx.state.props.stickyPositionComponentInternal;
+-  const [column = 0, span = 1, data, numColumns = 1, extraData, isSticky] = useArr$([
++  const [column = 0, span = 1, data, itemIndex, numColumns = 1, extraData, isSticky] = useArr$([
+     `containerColumn${id}`,
+     `containerSpan${id}`,
+     `containerItemData${id}`,
++    `containerItemIndex${id}`,
+     "numColumns",
+     "extraData",
+     `containerSticky${id}`
+@@ -5530,7 +5819,7 @@ var Container = typedMemo(function Container2({
+   );
+   const renderedItemInfo = useMemo(
+     () => itemKey !== void 0 ? getRenderedItem2(itemKey) : null,
+-    [itemKey, data, extraData]
++    [itemKey, itemIndex, data, extraData]
+   );
+   const { renderedItem } = renderedItemInfo || {};
+   const contextValue = useMemo(() => {
+@@ -6670,6 +6959,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    if (didColumnsChange) {
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -4051,7 +4139,7 @@ index 6b2d901..8aaf820 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -7089,6 +7379,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7089,6 +7380,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS = 800;
    const IMPERATIVE_SCROLL_SETTLE_STABLE_FRAMES = 2;
    let imperativeScrollToken = 0;
@@ -4065,7 +4153,7 @@ index 6b2d901..8aaf820 100644
    const isSettlingAfterDataChange = () => !!state.didDataChange || !!state.didColumnsChange || state.queuedMVCPRecalculate !== void 0 || state.ignoreScrollFromMVCP !== void 0;
    const isScrollToIndexReady = (targetIndex, allowEmpty = false) => {
      var _a3;
-@@ -7110,6 +7407,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7110,6 +7408,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const startedAt = Date.now();
      let stableFrames = 0;
      const check = () => {
@@ -4073,7 +4161,7 @@ index 6b2d901..8aaf820 100644
        if (token !== imperativeScrollToken) {
          return;
        }
-@@ -7123,9 +7421,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7123,9 +7422,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          run();
          return;
        }
@@ -4086,7 +4174,7 @@ index 6b2d901..8aaf820 100644
    };
    const runScrollRequest = (token, resolve, run, isReady = () => true) => {
      const runNow = () => {
-@@ -7148,12 +7447,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7148,12 +7448,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    };
    const startImperativeScroll = (resolve) => {
      var _a3;
@@ -4110,7 +4198,7 @@ index 6b2d901..8aaf820 100644
    const runScrollWithPromise = (run, isReady = () => true) => new Promise((resolve) => {
      const token = startImperativeScroll(resolve);
      runScrollRequest(token, resolve, run, isReady);
-@@ -7194,6 +7504,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7194,6 +7505,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -4119,7 +4207,7 @@ index 6b2d901..8aaf820 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -7214,6 +7526,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7214,6 +7527,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
    };
    return {
@@ -4131,7 +4219,7 @@ index 6b2d901..8aaf820 100644
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -7251,7 +7568,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7251,7 +7569,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        scroll: state.scroll,
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
@@ -4143,7 +4231,7 @@ index 6b2d901..8aaf820 100644
        sizes: state.sizesKnown,
        start: state.startNoBuffer,
        startBuffered: state.startBuffered
-@@ -7432,7 +7752,8 @@ function normalizeMaintainScrollAtEnd(value) {
+@@ -7432,7 +7753,8 @@ function normalizeMaintainScrollAtEnd(value) {
    const normalizedTriggers = normalizeMaintainScrollAtEndOn(value.on, "on" in value);
    return {
      ...normalizedTriggers,
@@ -4153,7 +4241,7 @@ index 6b2d901..8aaf820 100644
    };
  }
  
-@@ -7562,6 +7883,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7562,6 +7884,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      estimatedListSize,
      extraData,
      getFixedItemSize,
@@ -4162,7 +4250,7 @@ index 6b2d901..8aaf820 100644
      getItemType,
      horizontal,
      rtl,
-@@ -7754,6 +8077,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7754,6 +8078,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          scrollTime: 0,
          sizes: /* @__PURE__ */ new Map(),
          sizesKnown: /* @__PURE__ */ new Map(),
@@ -4171,7 +4259,7 @@ index 6b2d901..8aaf820 100644
          startBuffered: -1,
          startNoBuffer: -1,
          startReachedSnapshot: void 0,
-@@ -7819,6 +8144,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7819,6 +8145,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      drawDistance,
      estimatedItemSize,
      getFixedItemSize: useWrapIfItem(getFixedItemSize),
@@ -4180,7 +4268,7 @@ index 6b2d901..8aaf820 100644
      getItemType: useWrapIfItem(getItemType),
      horizontal: !!horizontal,
      itemsAreEqual,
-@@ -7860,7 +8187,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7860,7 +8188,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    if (shouldResetFreshDataLayout) {
      resetInitialRenderState(ctx, {
        resetInitialScroll: !!initialScrollProp,
@@ -4192,7 +4280,7 @@ index 6b2d901..8aaf820 100644
      });
    }
    const memoizedLastItemKeys = useMemo(() => {
-@@ -8088,10 +8418,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8088,10 +8419,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          cancelAnimationFrame(state.queuedFullDrawDistancePrewarm);
          state.queuedFullDrawDistancePrewarm = void 0;
        }
@@ -4253,7 +4341,7 @@ index db7841d..846d452 100644
       * Clears internal virtualization caches.
       * @param options - Cache clearing options.
 diff --git a/react.js b/react.js
-index 544cca8..40e7e02 100644
+index 544cca8..22a968e 100644
 --- a/react.js
 +++ b/react.js
 @@ -773,9 +773,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -5099,7 +5187,29 @@ index 544cca8..40e7e02 100644
          if (rect) {
            layout = { height: rect.height, width: rect.width };
          }
-@@ -6691,6 +6979,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -5507,10 +5795,11 @@ var Container = typedMemo(function Container2({
+   const isHorizontalRTLList = isHorizontalRTL(ctx.state);
+   const positionComponentInternal = ctx.state.props.positionComponentInternal;
+   const stickyPositionComponentInternal = ctx.state.props.stickyPositionComponentInternal;
+-  const [column = 0, span = 1, data, numColumns = 1, extraData, isSticky] = useArr$([
++  const [column = 0, span = 1, data, itemIndex, numColumns = 1, extraData, isSticky] = useArr$([
+     `containerColumn${id}`,
+     `containerSpan${id}`,
+     `containerItemData${id}`,
++    `containerItemIndex${id}`,
+     "numColumns",
+     "extraData",
+     `containerSticky${id}`
+@@ -5551,7 +5840,7 @@ var Container = typedMemo(function Container2({
+   );
+   const renderedItemInfo = React3.useMemo(
+     () => itemKey !== void 0 ? getRenderedItem2(itemKey) : null,
+-    [itemKey, data, extraData]
++    [itemKey, itemIndex, data, extraData]
+   );
+   const { renderedItem } = renderedItemInfo || {};
+   const contextValue = React3.useMemo(() => {
+@@ -6691,6 +6980,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    if (didColumnsChange) {
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -5108,7 +5218,7 @@ index 544cca8..40e7e02 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -7110,6 +7400,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7110,6 +7401,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS = 800;
    const IMPERATIVE_SCROLL_SETTLE_STABLE_FRAMES = 2;
    let imperativeScrollToken = 0;
@@ -5122,7 +5232,7 @@ index 544cca8..40e7e02 100644
    const isSettlingAfterDataChange = () => !!state.didDataChange || !!state.didColumnsChange || state.queuedMVCPRecalculate !== void 0 || state.ignoreScrollFromMVCP !== void 0;
    const isScrollToIndexReady = (targetIndex, allowEmpty = false) => {
      var _a3;
-@@ -7131,6 +7428,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7131,6 +7429,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const startedAt = Date.now();
      let stableFrames = 0;
      const check = () => {
@@ -5130,7 +5240,7 @@ index 544cca8..40e7e02 100644
        if (token !== imperativeScrollToken) {
          return;
        }
-@@ -7144,9 +7442,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7144,9 +7443,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          run();
          return;
        }
@@ -5143,7 +5253,7 @@ index 544cca8..40e7e02 100644
    };
    const runScrollRequest = (token, resolve, run, isReady = () => true) => {
      const runNow = () => {
-@@ -7169,12 +7468,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7169,12 +7469,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    };
    const startImperativeScroll = (resolve) => {
      var _a3;
@@ -5167,7 +5277,7 @@ index 544cca8..40e7e02 100644
    const runScrollWithPromise = (run, isReady = () => true) => new Promise((resolve) => {
      const token = startImperativeScroll(resolve);
      runScrollRequest(token, resolve, run, isReady);
-@@ -7215,6 +7525,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7215,6 +7526,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -5176,7 +5286,7 @@ index 544cca8..40e7e02 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -7235,6 +7547,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7235,6 +7548,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
    };
    return {
@@ -5188,7 +5298,7 @@ index 544cca8..40e7e02 100644
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -7272,7 +7589,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7272,7 +7590,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        scroll: state.scroll,
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
@@ -5200,7 +5310,7 @@ index 544cca8..40e7e02 100644
        sizes: state.sizesKnown,
        start: state.startNoBuffer,
        startBuffered: state.startBuffered
-@@ -7453,7 +7773,8 @@ function normalizeMaintainScrollAtEnd(value) {
+@@ -7453,7 +7774,8 @@ function normalizeMaintainScrollAtEnd(value) {
    const normalizedTriggers = normalizeMaintainScrollAtEndOn(value.on, "on" in value);
    return {
      ...normalizedTriggers,
@@ -5210,7 +5320,7 @@ index 544cca8..40e7e02 100644
    };
  }
  
-@@ -7583,6 +7904,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7583,6 +7905,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      estimatedListSize,
      extraData,
      getFixedItemSize,
@@ -5219,7 +5329,7 @@ index 544cca8..40e7e02 100644
      getItemType,
      horizontal,
      rtl,
-@@ -7775,6 +8098,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7775,6 +8099,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          scrollTime: 0,
          sizes: /* @__PURE__ */ new Map(),
          sizesKnown: /* @__PURE__ */ new Map(),
@@ -5228,7 +5338,7 @@ index 544cca8..40e7e02 100644
          startBuffered: -1,
          startNoBuffer: -1,
          startReachedSnapshot: void 0,
-@@ -7840,6 +8165,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7840,6 +8166,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      drawDistance,
      estimatedItemSize,
      getFixedItemSize: useWrapIfItem(getFixedItemSize),
@@ -5237,7 +5347,7 @@ index 544cca8..40e7e02 100644
      getItemType: useWrapIfItem(getItemType),
      horizontal: !!horizontal,
      itemsAreEqual,
-@@ -7881,7 +8208,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7881,7 +8209,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    if (shouldResetFreshDataLayout) {
      resetInitialRenderState(ctx, {
        resetInitialScroll: !!initialScrollProp,
@@ -5249,7 +5359,7 @@ index 544cca8..40e7e02 100644
      });
    }
    const memoizedLastItemKeys = React3.useMemo(() => {
-@@ -8109,10 +8439,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8109,10 +8440,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          cancelAnimationFrame(state.queuedFullDrawDistancePrewarm);
          state.queuedFullDrawDistancePrewarm = void 0;
        }
@@ -5271,7 +5381,7 @@ index 544cca8..40e7e02 100644
    }, [state]);
    React3.useLayoutEffect(() => {
 diff --git a/react.mjs b/react.mjs
-index 6b2d901..8aaf820 100644
+index 6b2d901..b58edb5 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -752,9 +752,15 @@ function checkThresholds(ctx, allowedEdge) {
@@ -6117,7 +6227,29 @@ index 6b2d901..8aaf820 100644
          if (rect) {
            layout = { height: rect.height, width: rect.width };
          }
-@@ -6670,6 +6958,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -5486,10 +5774,11 @@ var Container = typedMemo(function Container2({
+   const isHorizontalRTLList = isHorizontalRTL(ctx.state);
+   const positionComponentInternal = ctx.state.props.positionComponentInternal;
+   const stickyPositionComponentInternal = ctx.state.props.stickyPositionComponentInternal;
+-  const [column = 0, span = 1, data, numColumns = 1, extraData, isSticky] = useArr$([
++  const [column = 0, span = 1, data, itemIndex, numColumns = 1, extraData, isSticky] = useArr$([
+     `containerColumn${id}`,
+     `containerSpan${id}`,
+     `containerItemData${id}`,
++    `containerItemIndex${id}`,
+     "numColumns",
+     "extraData",
+     `containerSticky${id}`
+@@ -5530,7 +5819,7 @@ var Container = typedMemo(function Container2({
+   );
+   const renderedItemInfo = useMemo(
+     () => itemKey !== void 0 ? getRenderedItem2(itemKey) : null,
+-    [itemKey, data, extraData]
++    [itemKey, itemIndex, data, extraData]
+   );
+   const { renderedItem } = renderedItemInfo || {};
+   const contextValue = useMemo(() => {
+@@ -6670,6 +6959,8 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    if (didColumnsChange) {
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -6126,7 +6258,7 @@ index 6b2d901..8aaf820 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -7089,6 +7379,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7089,6 +7380,13 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS = 800;
    const IMPERATIVE_SCROLL_SETTLE_STABLE_FRAMES = 2;
    let imperativeScrollToken = 0;
@@ -6140,7 +6272,7 @@ index 6b2d901..8aaf820 100644
    const isSettlingAfterDataChange = () => !!state.didDataChange || !!state.didColumnsChange || state.queuedMVCPRecalculate !== void 0 || state.ignoreScrollFromMVCP !== void 0;
    const isScrollToIndexReady = (targetIndex, allowEmpty = false) => {
      var _a3;
-@@ -7110,6 +7407,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7110,6 +7408,7 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const startedAt = Date.now();
      let stableFrames = 0;
      const check = () => {
@@ -6148,7 +6280,7 @@ index 6b2d901..8aaf820 100644
        if (token !== imperativeScrollToken) {
          return;
        }
-@@ -7123,9 +7421,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7123,9 +7422,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          run();
          return;
        }
@@ -6161,7 +6293,7 @@ index 6b2d901..8aaf820 100644
    };
    const runScrollRequest = (token, resolve, run, isReady = () => true) => {
      const runNow = () => {
-@@ -7148,12 +7447,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7148,12 +7448,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    };
    const startImperativeScroll = (resolve) => {
      var _a3;
@@ -6185,7 +6317,7 @@ index 6b2d901..8aaf820 100644
    const runScrollWithPromise = (run, isReady = () => true) => new Promise((resolve) => {
      const token = startImperativeScroll(resolve);
      runScrollRequest(token, resolve, run, isReady);
-@@ -7194,6 +7504,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7194,6 +7505,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
      state.sizes.clear();
      state.sizesKnown.clear();
@@ -6194,7 +6326,7 @@ index 6b2d901..8aaf820 100644
      invalidateContainerFixedItemSizes(state);
      for (const key in state.averageSizes) {
        delete state.averageSizes[key];
-@@ -7214,6 +7526,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7214,6 +7527,11 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      (_b = state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { forceFullItemPositions: true });
    };
    return {
@@ -6206,7 +6338,7 @@ index 6b2d901..8aaf820 100644
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -7251,7 +7568,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7251,7 +7569,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        scroll: state.scroll,
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
@@ -6218,7 +6350,7 @@ index 6b2d901..8aaf820 100644
        sizes: state.sizesKnown,
        start: state.startNoBuffer,
        startBuffered: state.startBuffered
-@@ -7432,7 +7752,8 @@ function normalizeMaintainScrollAtEnd(value) {
+@@ -7432,7 +7753,8 @@ function normalizeMaintainScrollAtEnd(value) {
    const normalizedTriggers = normalizeMaintainScrollAtEndOn(value.on, "on" in value);
    return {
      ...normalizedTriggers,
@@ -6228,7 +6360,7 @@ index 6b2d901..8aaf820 100644
    };
  }
  
-@@ -7562,6 +7883,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7562,6 +7884,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      estimatedListSize,
      extraData,
      getFixedItemSize,
@@ -6237,7 +6369,7 @@ index 6b2d901..8aaf820 100644
      getItemType,
      horizontal,
      rtl,
-@@ -7754,6 +8077,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7754,6 +8078,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          scrollTime: 0,
          sizes: /* @__PURE__ */ new Map(),
          sizesKnown: /* @__PURE__ */ new Map(),
@@ -6246,7 +6378,7 @@ index 6b2d901..8aaf820 100644
          startBuffered: -1,
          startNoBuffer: -1,
          startReachedSnapshot: void 0,
-@@ -7819,6 +8144,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7819,6 +8145,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      drawDistance,
      estimatedItemSize,
      getFixedItemSize: useWrapIfItem(getFixedItemSize),
@@ -6255,7 +6387,7 @@ index 6b2d901..8aaf820 100644
      getItemType: useWrapIfItem(getItemType),
      horizontal: !!horizontal,
      itemsAreEqual,
-@@ -7860,7 +8187,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7860,7 +8188,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    if (shouldResetFreshDataLayout) {
      resetInitialRenderState(ctx, {
        resetInitialScroll: !!initialScrollProp,
@@ -6267,7 +6399,7 @@ index 6b2d901..8aaf820 100644
      });
    }
    const memoizedLastItemKeys = useMemo(() => {
-@@ -8088,10 +8418,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8088,10 +8419,20 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
          cancelAnimationFrame(state.queuedFullDrawDistancePrewarm);
          state.queuedFullDrawDistancePrewarm = void 0;
        }

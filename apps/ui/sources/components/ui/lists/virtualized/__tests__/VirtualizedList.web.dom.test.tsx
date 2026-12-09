@@ -192,6 +192,43 @@ describe('VirtualizedList web DOM integration', () => {
         vi.useRealTimers();
     });
 
+    it('keeps a retained machine row when arriving sections move it to another index', async () => {
+        // G1 live: Presets arrives ahead of the same Machine. Legend received the correct seven rows,
+        // but the Machine's retained Container painted the hint now occupying its previous index.
+        type PickerRow = Readonly<{ id: string; kind: 'header' | 'hint' | 'option'; label: string }>;
+        const all: PickerRow = { id: 'all::header', kind: 'header', label: 'Your machines' };
+        const machine: PickerRow = { id: 'all::option::studio', kind: 'option', label: 'Studio' };
+        const actions: PickerRow = { id: 'actions::header', kind: 'header', label: '' };
+        const connect: PickerRow = { id: 'actions::option::connect-machine', kind: 'option', label: 'Connect a machine' };
+        const presets: PickerRow = { id: 'managed-machines::header', kind: 'header', label: 'Presets' };
+        const hint: PickerRow = { id: 'managed-machines::resultHint', kind: 'hint', label: 'Save the choices you use to create machines.' };
+        const oneOff: PickerRow = { id: 'actions::option::one-off', kind: 'option', label: 'One-off machine' };
+        const connectHeader: PickerRow = { id: 'connect::header', kind: 'header', label: '' };
+        const initialConnect: PickerRow = { ...connect, id: 'connect::option::connect-machine' };
+        const renderItem = ({ item, index }: { item: PickerRow; index: number }) => (
+            <div data-row-height="56" data-picker-row={item.id} data-picker-index={index}>{item.label}</div>
+        );
+        const keyExtractor = (item: PickerRow) => item.id;
+        const getItemType = (item: PickerRow) => item.kind;
+        const render = (rows: readonly PickerRow[]) => act(async () => root.render(
+            <div id="virtualized-list-host" style={{ display: 'flex', flexDirection: 'column', height: 400 }}>
+                <VirtualizedList data={rows} keyExtractor={keyExtractor} renderItem={renderItem}
+                    extraData={renderItem} getItemType={getItemType} recycleItems={false} estimatedItemSize={56} />
+            </div>,
+        ));
+        for (let update = 0; update < 4; update += 1) {
+            await render([{ ...all }, machine, connectHeader, initialConnect]);
+            await flushLegendWork();
+        }
+        expect(container.querySelector('[data-picker-row="all::option::studio"]')?.textContent).toBe('Studio');
+
+        await render([presets, hint, all, machine, actions, oneOff, connect]);
+        await flushLegendWork();
+        expect(container.querySelector('[data-picker-row="all::option::studio"]')?.textContent).toBe('Studio');
+        expect(container.querySelector<HTMLElement>('[data-picker-row="all::option::studio"]')?.dataset.pickerIndex).toBe('3');
+        expect(container.querySelectorAll('[data-picker-row="managed-machines::resultHint"]')).toHaveLength(1);
+    });
+
     it.each([VirtualizedList, VirtualizedItemList])('preserves Unistyles bounds and content padding through %s', async (List) => {
         // Unistyles 3 web create/removeInlineStyles stores values as non-enumerable own properties.
         // Model that external style boundary; keep RNW and the recycler real.

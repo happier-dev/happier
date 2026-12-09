@@ -54,6 +54,14 @@ export const LEGEND_NATIVE_RUNTIME_BUILDS = Object.freeze(['react-native.mjs', '
  */
 export const LEGEND_PATCH_MARKERS = Object.freeze([
     {
+        id: 'retained-container-render-index',
+        marker: '[itemKey, itemIndex, data, extraData]',
+        minOccurrences: 1,
+        defect: 'A retained Container can render its previous item index when inserting rows moves the item.',
+        evidence: 'sources/components/ui/lists/virtualized/__tests__/VirtualizedList.web.dom.test.tsx (keeps a retained machine row when arriving sections move it to another index)',
+        removeWhen: 'upstream invalidates Container rendering when a retained item moves to another index',
+    },
+    {
         id: 'physical-reader-mvcp-baseline',
         marker: 'getCachedVisibleRange(ctx, scroll, scroll + state.scrollLength)',
         minOccurrences: 1,
