@@ -1983,6 +1983,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
       : {}),
     ...(extensions.length > 0 ? { extensions } : {}),
+    ...(options.extensions?.requestResultsContainSecrets ? { disableRawIoCapture: true } : {}),
     createExtensionContext: (method, sdkSignal, requestId) => {
       const extensionProviderSessionId = providerSessionId
         ?? (request.kind === 'resume' && 'providerSessionId' in request

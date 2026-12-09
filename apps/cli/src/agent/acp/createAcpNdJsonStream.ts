@@ -21,6 +21,7 @@ export function createAcpNdJsonStream(
   output: WritableStream<Uint8Array>,
   input: ReadableStream<Uint8Array>,
   options?: Readonly<{
+    disableRawIoCapture?: boolean;
     onMessageReading?: (message: AnyMessage) => void;
     onMessageWriting?: (message: AnyMessage) => void;
     onMessageWritten?: (message: AnyMessage) => void;
@@ -38,7 +39,7 @@ export function createAcpNdJsonStream(
   const textEncoder = new TextEncoder();
   const textDecoder = new TextDecoder();
   const messageCapture: WriteStream | null =
-    sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO === '1'
+    !options?.disableRawIoCapture && sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO === '1'
       ? createWriteStream(join(tmpdir(), 'acp.client.messages.raw'), { flags: 'a' })
       : null;
 

@@ -465,6 +465,9 @@ export interface AcpBackendOptions {
   /** Closed custom ACP methods registered on the canonical client connection. */
   extensions?: ReadonlyArray<AcpExtensionRegistration>;
 
+  /** Raw diagnostic capture is unavailable on an ACP connection that carries secrets. */
+  disableRawIoCapture?: boolean;
+
   /** Runtime-scoped context factory for custom ACP methods. */
   createExtensionContext?: AcpExtensionContextFactory;
 
@@ -1121,9 +1124,11 @@ export class AcpBackend implements CatalogAcpBackend {
     });
 
     // Create Web Streams from Node streams
+    const rawIoCapture = { disableRawIoCapture: this.options.disableRawIoCapture === true };
     const streams = nodeToWebStreams(
       spawnedProcess.stdin,
-      spawnedProcess.stdout
+      spawnedProcess.stdout,
+      rawIoCapture,
     );
     const writable = streams.writable;
     const readable = streams.readable;
@@ -1141,7 +1146,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const transport = this.transport;
 
     const droppedStdoutCapture = (() => {
-      if (!parseBooleanEnv(sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO, false)) return null;
+      if (rawIoCapture.disableRawIoCapture || !parseBooleanEnv(sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO, false)) return null;
       const traceFile = (sessionProcessEnvironment().HAPPIER_STACK_TOOL_TRACE_FILE ?? '').toString().trim();
       const baseDir = traceFile ? dirname(resolve(sessionWorkingDirectory(), traceFile)) : null;
       if (!baseDir) return null;
@@ -1267,6 +1272,7 @@ export class AcpBackend implements CatalogAcpBackend {
     // Attribute notifications by wire order before SDK callbacks and journal settlement can yield.
     let foregroundPrompt: { id: string | number; generation: number; responded: boolean } | undefined;
     const ndJsonStream = createAcpNdJsonStream(writable, filteredReadable, {
+      ...rawIoCapture,
       onMessageWriting: (message) => {
         if (!this.providerTurns?.foregroundUpdatesEndAtPromptResponse()
           || this.dispatchedPromptTurnGeneration !== this.turnGeneration

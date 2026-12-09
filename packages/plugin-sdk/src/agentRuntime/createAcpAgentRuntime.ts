@@ -1,5 +1,6 @@
 import { PluginError } from '../errors.js';
 import type { AgentAcpRuntimeComposer, AgentAcpRuntimeOptions } from './acp.js';
+import type { AgentRuntimeContext } from './context.js';
 import type { AgentSessionRuntimeFactory } from './controls.js';
 import type { AgentRuntime } from './runtime.js';
 
@@ -18,18 +19,19 @@ export function requireAcpExecutionRunConversation(
 
 /** Compose a Session runtime from vendor ACP options using the host protocol. */
 export function createAcpAgentRuntime(
-  runtime: AgentAcpRuntimeOptions,
+  runtime: AgentAcpRuntimeOptions | ((context: AgentRuntimeContext) => AgentAcpRuntimeOptions | Promise<AgentAcpRuntimeOptions>),
   options: Readonly<{ executionRunContextV1: boolean }>,
 ): AgentRuntime {
+  const resolveRuntime = typeof runtime === 'function' ? runtime : () => runtime;
   const sessions: AgentSessionRuntimeFactory = {
-    open: (request, context) => context.protocols.acp.open(request, runtime),
+    open: async (request, context) => context.protocols.acp.open(request, await resolveRuntime(context)),
   };
   if (!options.executionRunContextV1) return Object.freeze({ sessions: Object.freeze(sessions) });
 
   const executionRunContextV1: NonNullable<AgentSessionRuntimeFactory['executionRunContextV1']> = {
-    open: (request, context) => context.protocols.acp.openExecutionRunV1(request, runtime),
-    openConversation: (request, context) =>
-      requireAcpExecutionRunConversation(context.protocols.acp)(request, runtime),
+    open: async (request, context) => context.protocols.acp.openExecutionRunV1(request, await resolveRuntime(context)),
+    openConversation: async (request, context) =>
+      requireAcpExecutionRunConversation(context.protocols.acp)(request, await resolveRuntime(context)),
   };
   return Object.freeze({
     sessions: Object.freeze({ ...sessions, executionRunContextV1: Object.freeze(executionRunContextV1) }),

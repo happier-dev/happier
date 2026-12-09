@@ -95,6 +95,8 @@ export type AgentAcpNotificationExtension = (
 export type AgentAcpRuntimeExtensions = Readonly<{
   /** Publish the standard ACP plan through the Agent’s existing checklist owner. */
   publishPlan?: (items: readonly SessionTaskSnapshotEntry[], signal?: AbortSignal) => Promise<void>;
+  /** This connection carries secrets in request results. Raw ACP diagnostics must omit its transport bytes. */
+  requestResultsContainSecrets?: true;
   requests?: Readonly<Record<string, AgentAcpRequestExtension>>;
   notifications?: Readonly<Record<string, AgentAcpNotificationExtension>>;
 }>;

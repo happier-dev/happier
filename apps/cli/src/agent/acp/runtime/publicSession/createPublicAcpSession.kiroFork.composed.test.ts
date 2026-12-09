@@ -7,6 +7,7 @@ import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createKiroAgentRuntime } from '../../../../../../../packages/plugins/kiro/src/agent/runtime/factory';
@@ -82,8 +83,10 @@ function nativeKiroFixture(cwd: string, forkCapability: null | { _meta?: { kiro:
       const signal = new AbortController().signal;
       const factory = await createKiroAgentRuntime({ plugin, agent, signal });
       if (!factory.sessions) throw new Error('Kiro sessions unavailable');
+      const services = createUnavailablePluginServices();
       const host = createAcpSessionRuntimeContextFixture({
         agent, pluginId: plugin.id, pluginVersion: plugin.version, sessionId: request.sessionId, directory: cwd, signal,
+        services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
         protocols: { acp: {
           open: (openRequest, options) => createPublicAcpSession(openRequest, options, {
             pluginId: plugin.id, agentId: agent.id, signal, isCurrent: () => true,

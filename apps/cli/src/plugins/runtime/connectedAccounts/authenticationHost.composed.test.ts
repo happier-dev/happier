@@ -517,7 +517,7 @@ it.each(['read', 'submitManual', 'cancel'] as const)('routes native %s by the ad
 
 
 it('routes real bundled native-import declarations before acquiring Account artifacts', async () => {
-    for (const pluginId of ['happier.agent.muse', 'happier.agent.kimi', 'happier.agent.grok', 'happier.agent.cursor', 'happier.agent.codex']) {
+    for (const pluginId of ['happier.agent.muse', 'happier.agent.kimi', 'happier.agent.grok', 'happier.agent.cursor', 'happier.agent.codex', 'happier.agent.kiro']) {
         const origin = 'http://native-import-placement.test';
         const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(origin, { includeBundledPluginIds: [pluginId] });
         const native = vi.spyOn(machineRpc, 'callExactMachineRpc').mockResolvedValue({ status: 'awaitingManual', attemptId: 'native-import-attempt' });

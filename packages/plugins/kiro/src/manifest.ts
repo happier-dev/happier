@@ -7,6 +7,7 @@ import { KIRO_ACP_COMMAND } from './agent/acp/preflight.js';
 import { KIRO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { kiroExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { createKiroAgentRuntime } from './agent/runtime/factory.js';
+import { KIRO_ACCOUNT_PURPOSE, KIRO_NATIVE_IMPORT_MODE, kiroConnectedAccountRuntime } from './connectedAccounts/runtime.js';
 
 const {
   id: KIRO_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -33,11 +34,29 @@ export const KIRO_PLUGIN = definePlugin({
     }],
     optional: [],
   },
+  connectedAccountDescriptors: {
+    'kiro-account': {
+      declaration: {
+        title: 'Kiro',
+        authentication: {
+          native: { systemTool: KIRO_ACP_COMMAND.toolId },
+          defaultModeId: KIRO_NATIVE_IMPORT_MODE,
+          modes: [{
+            id: KIRO_NATIVE_IMPORT_MODE, kind: 'manual', title: 'Import Kiro CLI sign-in',
+            credentialKind: 'oauth', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+            fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+          }],
+        },
+      },
+      runtime: kiroConnectedAccountRuntime,
+    },
+  },
   agents: {
     kiro: {
       declaration: {
         title: 'Kiro',
-        connectedAccounts: [],
+        connectedAccounts: [{ purpose: KIRO_ACCOUNT_PURPOSE, service: 'kiro-account', required: false,
+          materializationKinds: ['environment'], credentialKinds: ['oauth'] }],
         runtime: { kind: 'custom' },
         cli: {
           displayName: 'Kiro CLI',

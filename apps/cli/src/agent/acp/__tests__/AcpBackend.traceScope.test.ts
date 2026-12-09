@@ -14,7 +14,7 @@ it.each(['0', '1'])('captures only enabled hosted Sessions in their trace direct
     vi.stubEnv('HAPPIER_ACP_CAPTURE_DROPPED_MAX_BYTES', '1');
     envScope.patch({ HAPPIER_ACP_CAPTURE_IO: hostFlag, HAPPIER_STACK_TOOL_TRACE_FILE: join(root, 'host.jsonl') });
     try {
-      await Promise.all(['trace-file', 'cwd-fallback', 'capture-disabled'].map(async sessionId => {
+      await Promise.all(['trace-file', 'cwd-fallback', 'capture-disabled', 'secret-exchange'].map(async sessionId => {
         const cwd = join(root, sessionId);
         await mkdir(cwd);
         const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'agent.mjs', source: String.raw`
@@ -32,18 +32,20 @@ it.each(['0', '1'])('captures only enabled hosted Sessions in their trace direct
           }
         ` });
         await runAddedHostedSession({ environment: { ...process.env,
-          HAPPIER_STACK_TOOL_TRACE_FILE: sessionId === 'trace-file' ? 'trace.jsonl' : undefined,
+          HAPPIER_STACK_TOOL_TRACE_FILE: sessionId === 'trace-file' || sessionId === 'secret-exchange' ? 'trace.jsonl' : undefined,
           HAPPIER_ACP_CAPTURE_IO: sessionId === 'capture-disabled' ? '0' : '1', HAPPIER_ACP_CAPTURE_DROPPED_MAX_BYTES: '10000',
         }, workingDirectory: cwd, end() {} }, async () => {
           const backend = new AcpBackend({ agentName: 'fixture', cwd, command: process.execPath, args: [script],
+            ...(sessionId === 'secret-exchange' ? { disableRawIoCapture: true } : {}),
             transportHandler: createAcpTestTransportHandler({
               filterStdoutLine: line => line.includes('native-marker-') || line.includes('later-marker-') ? null : line,
             }) });
           try {
             await backend.startSession();
-            if (sessionId === 'capture-disabled') {
+            if (sessionId === 'capture-disabled' || sessionId === 'secret-exchange') {
               expect(existsSync(join(cwd, 'acp.stdin.raw'))).toBe(false);
               expect(existsSync(join(cwd, 'acp.stdout.raw'))).toBe(false);
+              expect(existsSync(join(cwd, 'acp.stdout.dropped.jsonl'))).toBe(false);
               return;
             }
             await waitForFileToContain(join(cwd, 'acp.stdin.raw'), 'initialize', { timeoutMs: 2000 });

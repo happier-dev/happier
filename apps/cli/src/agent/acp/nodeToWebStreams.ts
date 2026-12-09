@@ -19,6 +19,7 @@ export function isClosedNodeStreamWriteError(error: unknown): boolean {
 export function nodeToWebStreams(
     stdin: Writable,
     stdout: Readable,
+    options?: Readonly<{ disableRawIoCapture?: boolean }>,
 ): { writable: WritableStream<Uint8Array>; readable: ReadableStream<Uint8Array> } {
     const isBenignWriteError = (error: unknown): boolean => {
         const e = error as { message?: unknown };
@@ -36,7 +37,7 @@ export function nodeToWebStreams(
     };
 
     const capture = (() => {
-        if (!parseBooleanEnv(sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO, false)) return null;
+        if (options?.disableRawIoCapture || !parseBooleanEnv(sessionProcessEnvironment().HAPPIER_ACP_CAPTURE_IO, false)) return null;
         const traceFile = (sessionProcessEnvironment().HAPPIER_STACK_TOOL_TRACE_FILE ?? '').toString().trim();
         const baseDir = traceFile ? dirname(resolve(sessionWorkingDirectory(), traceFile)) : sessionWorkingDirectory();
         const withCaptureErrorHandler = (stream: WriteStream, streamLabel: 'stdin' | 'stdout'): WriteStream => {
