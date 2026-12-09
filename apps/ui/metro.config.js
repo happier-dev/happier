@@ -554,7 +554,16 @@ if (privatePluginUiInventory && !path.isAbsolute(privatePluginUiInventory)) {
 }
 if (privatePluginUiInventory) config.watchFolders.push(path.dirname(privatePluginUiInventory));
 const pluginUiAvailabilityRoot = path.resolve(__dirname, 'sources/sync/domains/plugins/availability');
-const reactNativePrivateNodeModules = path.resolve(appNodeModules, "react-native/node_modules");
+// React Native can be hoisted even when its own dependencies are private.
+// Derive both watch roots and lookup paths from the active installation.
+const appReactNativeRoot = path.join(appNodeModules, "react-native");
+const reactNativeRoot = fs.existsSync(appReactNativeRoot)
+  ? appReactNativeRoot
+  : path.join(rootNodeModules, "react-native");
+const reactNativePrivateNodeModules = path.join(
+  fs.existsSync(reactNativeRoot) ? fs.realpathSync(reactNativeRoot) : reactNativeRoot,
+  "node_modules",
+);
 const patchedEnrichedMarkdownStreamingRevealModule =
   "react-native-enriched-markdown/lib/module/web/streamingReveal.js";
 

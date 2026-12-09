@@ -118,9 +118,12 @@ test('running and replacement Metro each serve the dependency generation they wa
   const ui = path.join(fixture, 'apps/ui');
   const entry = path.join(ui, 'entry.js');
   const mathEntry = path.join(ui, 'math.js');
+  const listsEntry = path.join(ui, 'lists.js');
   const configPath = path.resolve(uiRoot, 'metro.config.js');
   const runtimeRoot = path.dirname(require.resolve('metro-runtime/package.json'));
-  const originalGenerationRoot = process.env.HAPPIER_UI_METRO_GENERATION_ROOT;
+  const previousEnvironment = Object.fromEntries([
+    'HAPPIER_UI_METRO_GENERATION_ROOT', 'HAPPIER_UI_METRO_NARROW_WATCH_FOLDERS', 'EXPO_NO_METRO_WORKSPACE_ROOT',
+  ].map(name => [name, process.env[name]]));
   try {
     for (const generation of [generationA, generationB]) {
       mkdirSync(path.join(generation, 'node_modules/dep'), { recursive: true });
@@ -139,6 +142,13 @@ test('running and replacement Metro each serve the dependency generation they wa
       }));
       writeFileSync(path.join(katex, 'dist/katex.js'), 'module.exports = "katex-cjs";\n');
       writeFileSync(path.join(katex, 'dist/katex.mjs'), `export default "katex-${path.basename(generation)}";\n`);
+      const reactNative = path.join(generation, 'node_modules/react-native');
+      const lists = path.join(reactNative, 'node_modules/@react-native/virtualized-lists');
+      mkdirSync(lists, { recursive: true });
+      writeFileSync(path.join(reactNative, 'package.json'), '{"name":"react-native","main":"index.js"}');
+      writeFileSync(path.join(reactNative, 'index.js'), 'module.exports = require("@react-native/virtualized-lists");');
+      writeFileSync(path.join(lists, 'package.json'), '{"name":"@react-native/virtualized-lists","main":"index.js"}');
+      writeFileSync(path.join(lists, 'index.js'), `module.exports = "lists-${path.basename(generation)}";`);
       const expo = path.join(generation, 'node_modules/expo');
       mkdirSync(path.join(expo, 'internal'), { recursive: true });
       writeFileSync(path.join(expo, 'package.json'), '{"name":"expo"}');
@@ -147,9 +157,10 @@ test('running and replacement Metro each serve the dependency generation they wa
     mkdirSync(rootModules, { recursive: true });
     mkdirSync(ui, { recursive: true });
     writeFileSync(entry, 'module.exports = require("dep");\n');
+    writeFileSync(listsEntry, 'module.exports = require("react-native");');
     writeFileSync(mathEntry, 'import "katex";\nmodule.exports = require("katex");\n');
     const selectGeneration = generation => {
-      for (const pkg of ['dep', 'katex', 'expo']) {
+      for (const pkg of ['dep', 'katex', 'expo', 'react-native']) {
         const link = path.join(rootModules, pkg);
         rmSync(link, { force: true });
         symlinkSync(path.join(generation, 'node_modules', pkg), link, 'junction');
@@ -157,11 +168,13 @@ test('running and replacement Metro each serve the dependency generation they wa
     };
     const loadConfig = generation => {
       process.env.HAPPIER_UI_METRO_GENERATION_ROOT = generation;
+      process.env.HAPPIER_UI_METRO_NARROW_WATCH_FOLDERS = '1';
+      process.env.EXPO_NO_METRO_WORKSPACE_ROOT = '1';
       delete require.cache[require.resolve(configPath)];
       const configured = require(configPath);
       configured.projectRoot = ui;
-      configured.watchFolders = [ui,
-        path.join(generation, 'node_modules'), path.join(generation, 'apps/ui/node_modules'), runtimeRoot];
+      configured.watchFolders = [ui, runtimeRoot,
+        ...configured.watchFolders.filter(folder => folder.startsWith(generation + path.sep))];
       configured.resolver.useWatchman = false;
       configured.watcher = { ...(configured.watcher ?? {}), useWatchman: false };
       configured.fileMapCacheDirectory = path.join(fixture, 'filemap');
@@ -179,8 +192,8 @@ test('running and replacement Metro each serve the dependency generation they wa
       const { default: Server } = require('metro/private/Server');
       const server = new Server(configured, { watch: true });
       try {
-        return await run((entryFile) => server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
-          entryFile, platform: 'web', dev: true, minify: false, lazy: false }), configured);
+        return await run((entryFile, platform = 'web') => server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
+          entryFile, platform, dev: true, minify: false, lazy: false, runModule: false }), configured);
       } finally { await server.end(); }
     };
     // Expo resolves the async loader through Node from projectRoot, outside Metro's package resolver.
@@ -194,6 +207,9 @@ test('running and replacement Metro each serve the dependency generation they wa
       // Node's ambient checkout import is also outside these fixture watch roots.
       selectGeneration(generationB);
       assert.equal(resolveAsyncLoader(config), path.join(generationA, 'node_modules/expo/internal/async-require-module.js'));
+      const lists = await build(listsEntry, 'ios');
+      assert.match(lists.code, /lists-gA/);
+      assert.doesNotMatch(lists.code, /lists-gB/);
       const pendingReplacement = await build(mathEntry);
       assert.match(pendingReplacement.code, /katex-gA/);
       assert.doesNotMatch(pendingReplacement.code, /katex-(gB|cjs)/);
@@ -203,13 +219,18 @@ test('running and replacement Metro each serve the dependency generation they wa
       const after = await build(entry);
       assert.match(after.code, /gB/);
       assert.doesNotMatch(after.code, /gA/);
+      const lists = await build(listsEntry, 'android');
+      assert.match(lists.code, /lists-gB/);
+      assert.doesNotMatch(lists.code, /lists-gA/);
       const math = await build(mathEntry);
       assert.match(math.code, /katex-gB/);
       assert.doesNotMatch(math.code, /katex-(gA|cjs)/);
     });
   } finally {
-    if (originalGenerationRoot === undefined) delete process.env.HAPPIER_UI_METRO_GENERATION_ROOT;
-    else process.env.HAPPIER_UI_METRO_GENERATION_ROOT = originalGenerationRoot;
+    for (const [name, value] of Object.entries(previousEnvironment)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     delete require.cache[require.resolve(configPath)];
     rmSync(fixture, { recursive: true, force: true });
   }
