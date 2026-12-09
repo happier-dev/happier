@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, open } from 'node:fs/promises';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
-import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { createExternalSessionUnsupportedTranscriptItem, readFileHandleRange } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 
 const CURSOR_WITNESS_BOUNDARY_BYTES = 4096;
@@ -34,14 +34,8 @@ async function readExactSlice(
   length: number,
   signal: AbortSignal,
 ): Promise<Buffer> {
-  const buffer = Buffer.alloc(length);
-  let offset = 0;
-  while (offset < length) {
-    signal.throwIfAborted();
-    const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset);
-    if (bytesRead === 0) throw new Error('Cursor source changed while reading');
-    offset += bytesRead;
-  }
+  const buffer = await readFileHandleRange(handle, position, length, signal);
+  if (buffer.byteLength !== length) throw new Error('Cursor source changed while reading');
   return buffer;
 }
 

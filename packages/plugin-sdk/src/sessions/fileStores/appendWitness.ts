@@ -20,9 +20,7 @@ async function readSlice(filePath: string, offset: number, length: number, signa
   signal.throwIfAborted();
   const handle = await open(filePath, 'r');
   try {
-    const buffer = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buffer, 0, length, offset);
-    return buffer.subarray(0, bytesRead);
+    return await readFileHandleRange(handle, offset, length, signal);
   } finally {
     await handle.close();
   }

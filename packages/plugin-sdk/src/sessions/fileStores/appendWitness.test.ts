@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { appendFile, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, open, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as fileStores from '../file-stores/index.public.js';
 
@@ -55,6 +55,29 @@ describe('native append history witnesses', () => {
     const witness = await fileStores.computeFileAppendWitness(file, bytes.length, signal);
     expect(witness).toEqual({ witnessOffset: 0, lastRecordWitness: sha256(bytes), headWitness: sha256(bytes) });
     await expect(fileStores.verifyFileAppendWitness(file, bytes.length, witness, signal)).resolves.toBe(true);
+  });
+
+  it('keeps released digests and verifies the same prefix when the OS returns short reads', async () => {
+    const bytes = Buffer.concat([Buffer.alloc(400, 'a'), Buffer.alloc(400, 'b')]);
+    const file = await createFile(bytes);
+    const signal = new AbortController().signal;
+    const expected = await fileStores.computeFileAppendWitness(file, bytes.length, signal);
+    const handle = await open(file, 'r');
+    const prototype: Pick<FileHandle, 'read'> = Object.getPrototypeOf(handle);
+    // POSIX and Node permit a successful read to fill only part of the buffer.
+    const read = prototype.read;
+    const shortRead = vi.spyOn(prototype, 'read');
+    const fillPart = function (this: FileHandle, buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number; buffer: Buffer }> {
+      return Reflect.apply(read, this, [buffer, offset, Math.min(length, 113), position]);
+    };
+    shortRead.mockImplementation(fillPart as FileHandle['read']);
+    try {
+      await expect(fileStores.computeFileAppendWitness(file, bytes.length, signal)).resolves.toEqual(expected);
+      await expect(fileStores.verifyFileAppendWitness(file, bytes.length, expected, signal)).resolves.toBe(true);
+    } finally {
+      shortRead.mockRestore();
+      await handle.close();
+    }
   });
 
   it.each([
