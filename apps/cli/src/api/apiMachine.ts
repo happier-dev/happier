@@ -7373,6 +7373,17 @@ export class ApiMachineClient {
                 // This catch-up already reads every follow-relevant kind of this Account feed per wake;
                 // the shared observation consumes its pages instead of a second read per wake.
                 if (isV2ChangesSyncEnabled(process.env.HAPPY_ENABLE_V2_CHANGES)) observation.attachFeedOwner();
+                if (pqcWriterActivationEnabled) {
+                    // This authenticated publication can arrive while Machine feed catch-up is still pending.
+                    const lifetime = new AbortController();
+                    let enrolled = false;
+                    observation.subscribeWitness(witness => {
+                        const nextEnrolled = witness?.mode === 'e2ee' && witness.pqEnrollmentAvailable === true;
+                        const becameEnrolled = nextEnrolled && !enrolled;
+                        enrolled = nextEnrolled;
+                        if (becameEnrolled) this.wakeMachineContentRootUpgrades('enrolled', lifetime.signal);
+                    }, () => lifetime.abort());
+                }
                 try {
                     const currentness = await observation.read(signal);
                     if (pqcWriterActivationEnabled && currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
@@ -7856,11 +7867,15 @@ export class ApiMachineClient {
                 const pluginAccountCollectionInvalidations = readPluginAccountCollectionWatchInvalidations(changes);
 
                 const ownMachineChanges = changes.filter(c => c.kind === 'machine' && c.entityId === this.machine.id);
-                const enrollmentWake = changes.some(change => change.kind === 'account' && change.entityId === 'self'
+                const enrollmentWake = pqcWriterActivationEnabled && changes.some(change => change.kind === 'account' && change.entityId === 'self'
                     && asRecord(change.hint)?.pqEnrollmentAvailable === true);
                 const deliveryWake = ownMachineChanges.some(change => asRecord(change.hint)?.contentRootUpgradePhase === 'delivered');
-                if (deliveryWake || enrollmentWake) {
-                    this.wakeMachineContentRootUpgrades(deliveryWake ? 'delivered' : 'enrolled', signal);
+                if (deliveryWake) this.wakeMachineContentRootUpgrades('delivered', signal);
+                if (enrollmentWake && !peekObservedAccountEncryptionCurrentness({
+                    token: this.token, serverBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                })?.pqEnrollmentAvailable) {
+                    // Replay can encounter enrollment after its currentness publication was missed.
+                    await this.accountEncryptionCurrentness?.readWitness(signal, { refresh: true });
                 }
                 const hasRelevantMachineChange = ownMachineChanges.length > 0 && !changeRowsAlreadyHeld(
                     ownMachineChanges.map(change => change.entityId),

@@ -1,10 +1,9 @@
-import { randomBytes } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair, verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
-import { computeAccountPqEnrollmentPredecessorInstallationId, enrollAccountFromRecoverySecretV1,
+import { AccountPqEnrollmentMutationRequestV1Schema, computeAccountPqEnrollmentPredecessorInstallationId, verifyAccountPqEnrollmentV1,
     type AccountPqEnrollmentV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
@@ -76,8 +75,9 @@ it('does not probe the absent upgrade route when activation is off', async () =>
     });
 });
 
-it('acknowledges the retained 0.2 installation on the bound Home with a URL-only saved profile', async () => {
+it('acknowledges the retained 0.2 installation when authenticated Account currentness reports enrollment', async () => {
     vi.doMock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '1');
     await withPredecessorInstallation(async ({ scope, secret, incumbent, identity, readStoredCredentials }) => {
         const { readSettings, writeSettings } = await import('@/persistence');
         const { resolveServerProfileHomeIdentityId } = await import('@/server/serverProfiles');
@@ -92,17 +92,8 @@ it('acknowledges the retained 0.2 installation on the bound Home with a URL-only
         const facts = { accountId, homeId, ed25519Pk: encodeBase64(accountKey.publicKey, 'base64url'),
             predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId(machineId, incumbent.publicKey)] };
         let enrollment: z.infer<typeof AccountPqEnrollmentV1Schema> | undefined;
-        await enrollAccountFromRecoverySecretV1({
-            homeId, accountId, recoverySecret: secret, randomBytes, credentialIsCurrent: async () => true,
-            mutate: async body => {
-                if (body.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
-                const { operation: _, incumbentSignature, possessionSignature, ...keys } = body;
-                enrollment = { binding: { v: 1, ...facts, ...keys }, incumbentSignature, possessionSignature };
-                return { status: 'enrolled', enrollment };
-            },
-        });
-        if (!enrollment) throw new Error('Enrollment fixture failed');
-        const binding = enrollment.binding;
+        const predecessorCurrentness = { mode: 'e2ee' as const, version: 1, updatedAt: 1,
+            signingKeyFingerprint: 'signer', contentKeyFingerprint: 'content', accountScopedWriteV2At: null };
         const challenge = {
             challengeId: 'incumbent-challenge', nonce: 'incumbent-nonce',
             issuedAt: '2026-12-06T09:00:00.000Z', expiresAt: '2026-12-06T09:01:00.000Z',
@@ -114,15 +105,25 @@ it('acknowledges the retained 0.2 installation on the bound Home with a URL-only
             daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, installationId: identity.installationId };
         const network = (await import('axios')).default;
         vi.spyOn(network, 'get').mockImplementation(async url => {
-            if (url.endsWith('/content-root-upgrade')) return { status: 200, data: { enrollment, slot: null } };
+            if (url.endsWith('/content-root-upgrade') && enrollment) return { status: 200, data: { enrollment, slot: null } };
+            if (url.endsWith('/account/profile')) return { status: 200, data: { id: accountId } };
             if (url.endsWith('/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-            if (url.endsWith('/currentness')) return { status: 200, data: {
-                mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: 'signer', contentKeyFingerprint: 'content',
-            } };
+            if (url.endsWith('/currentness')) return { status: 200, data: predecessorCurrentness };
             if (url.endsWith(`/machines/${machineId}`)) return { status: 200, data: { machine: publishedMachine } };
             throw new Error(`Unexpected GET ${url}`);
         });
+        vi.spyOn(network, 'patch').mockImplementation(async (url, raw: unknown) => {
+            if (!url.endsWith('/v1/account/encryption')) throw new Error(`Unexpected PATCH ${url}`);
+            const body = AccountPqEnrollmentMutationRequestV1Schema.parse(raw);
+            if (body.operation === 'prepare_pq_enrollment') return { status: 200, data: { status: 'ready', ...facts } };
+            const { operation: _, incumbentSignature, possessionSignature, ...keys } = body;
+            enrollment = { binding: { v: 1, ...facts, ...keys }, incumbentSignature, possessionSignature };
+            expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();
+            return { status: 200, data: { status: 'enrolled', enrollment } };
+        });
         vi.spyOn(network, 'post').mockImplementation(async (url, body: unknown) => {
+            if (!enrollment) throw new Error('Expected enrolled Account before Machine re-pair');
+            const { binding } = enrollment;
             if (url.endsWith('/auth/challenge')) return { status: 200, data: challenge };
             if (url.endsWith('/v1/auth')) {
                 const proof = KeyChallengeV2AuthRequestSchema.parse(body);
@@ -158,13 +159,28 @@ it('acknowledges the retained 0.2 installation on the bound Home with a URL-only
         const { ApiMachineClient } = await import('@/api/apiMachine');
         const machine = { id: machineId, encryptionMode: 'e2ee' as const, metadata: null, metadataVersion: 0,
             daemonState: null, daemonStateVersion: 0, encryptionKey: secret, encryptionVariant: 'legacy' as const };
-        bindApiSessionSocketMock(io, createApiSessionSocketStub());
+        const accountSocket = createApiSessionSocketStub();
+        bindApiSessionSocketMock(io, accountSocket);
         const client = new ApiMachineClient(scope.credentials.token, machine, undefined, {
             loadMachine: async () => machine,
             resolveCurrentServerIdentityId: () => homeId,
         });
         try {
-            client['wakeMachineContentRootUpgrades']('reconnect', scope.signal);
+            await expect(client.resolveAuthenticatedAccountId()).resolves.toBe(accountId);
+            await vi.waitFor(() => expect(enrollment).toBeDefined());
+            const observe = vi.fn();
+            const account = client.readSessionHostAccountCurrentnessSource({ accountId, credentialEpoch: 0 });
+            expect(account).toBeDefined();
+            const detach = account?.subscribe(observe);
+            try {
+                const currentness = { ...predecessorCurrentness, version: 2, pqEnrollmentAvailable: true as const };
+                // The authenticated witness can arrive before Machine Account feed catch-up.
+                accountSocket.trigger('update', { id: 'enrollment', seq: 2, createdAt: 2,
+                    body: { t: 'update-account', id: accountId, encryptionCurrentness: currentness } });
+                expect(observe).toHaveBeenLastCalledWith(currentness);
+            } finally {
+                detach?.();
+            }
             await vi.waitFor(() => expect(row, 'retained Machine ACK').toMatchObject({
                 id: machineId, signInId: signedSignIn, ready: true,
             }), { timeout: 3_000 });
