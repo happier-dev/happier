@@ -43,25 +43,28 @@ export function useContextBarSelection(args: UseContextBarSelectionArgs) {
 
     const { machineScope, selectionKey } = args;
     const scoped = machineScope !== undefined;
-    const [automaticMachine, setAutomaticMachine] = React.useState<{
+    const [scopedMachine, setScopedMachine] = React.useState<{
         selectionKey: string;
         serverId: string | null;
-        id: string | null;
+        storedId: string | null;
+        id: string;
     } | null>(null);
     let machineId = unscopedMachineId;
     if (machineScope) {
         const { serverId, machineIds, resolveDefault } = machineScope;
         const stored = storedMachineId && machineIds.includes(storedMachineId) ? storedMachineId : null;
-        // Hold a valid default for this screen and server, including during sign-in.
-        const current = automaticMachine?.selectionKey === selectionKey && automaticMachine.serverId === serverId
-            ? automaticMachine
+        const current = scopedMachine?.selectionKey === selectionKey && scopedMachine.serverId === serverId
+            ? scopedMachine
             : null;
-        const retained = current?.id && machineIds.includes(current.id) ? current.id : null;
-        const automaticId = retained ?? (stored ? null : resolveDefault());
-        if (automaticMachine !== current || automaticId !== (current?.id ?? null)) {
-            setAutomaticMachine(automaticId === null ? null : { selectionKey, serverId, id: automaticId });
+        const retained = current && machineIds.includes(current.id) ? current.id : null;
+        // A saved preference arriving in settings can change the choice. A machine
+        // returning to the inventory leaves a valid selection and its sign-in in place.
+        const updatedPreference = current?.storedId !== storedMachineId ? stored : null;
+        machineId = updatedPreference ?? retained ?? stored ?? resolveDefault();
+        if (scopedMachine !== current || machineId !== (current?.id ?? null)
+            || (current && current.storedId !== storedMachineId)) {
+            setScopedMachine(machineId === null ? null : { selectionKey, serverId, storedId: storedMachineId, id: machineId });
         }
-        machineId = stored ?? automaticId;
     }
 
     React.useEffect(() => {
@@ -94,7 +97,7 @@ export function useContextBarSelection(args: UseContextBarSelectionArgs) {
     }, [args.selectionKey, contextSelectionsV1?.selectionsByKey, setContextSelectionsV1]);
 
     const setMachineId = React.useCallback((nextMachineId: string | null) => {
-        if ((machineId ?? null) === (nextMachineId ?? null)) {
+        if ((scoped ? storedMachineId : machineId) === nextMachineId) {
             return;
         }
         setMachineIdState(nextMachineId);
@@ -102,7 +105,7 @@ export function useContextBarSelection(args: UseContextBarSelectionArgs) {
             machineId: nextMachineId,
             workspacePath,
         });
-    }, [machineId, persistSelection, workspacePath]);
+    }, [machineId, persistSelection, scoped, storedMachineId, workspacePath]);
 
     const setWorkspacePath = React.useCallback((nextWorkspacePath: string) => {
         if (workspacePath === nextWorkspacePath) {

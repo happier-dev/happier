@@ -13,11 +13,12 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { BadgeGrid, type BadgeGridItem } from '@/components/ui/layout/BadgeGrid';
-import { useAllMachines, useMachineListByServerId, useSessionsReady, useSettings } from '@/sync/domains/state/storage';
+import { useAllMachines, useMachineListByServerId, useSettings } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readRecentSessionMachines } from '@/utils/sessions/recentMachines';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { useApplySettings } from '@/sync/store/settingsWriters';
+import { sync } from '@/sync/sync';
 import { isAgentId, getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { getProviderSettingsPlugin } from '@/agents/providers/registry/providerSettingsRegistry';
 import { getProviderLocalAuthPlugin } from '@/agents/providers/registry/providerLocalAuthRegistry';
@@ -302,7 +303,11 @@ const ProviderSettingsScreenInner = React.memo(function ProviderSettingsScreenIn
             .map((machineId: string) => machineMap.get(machineId) ?? null)
             .filter((machine: MachineRecord | null): machine is MachineRecord => machine !== null);
     }, [activeServerMachineIds, machines]);
-    const sessionsReady = useSessionsReady();
+    const sessionsReady = React.useSyncExternalStore(
+        sync.subscribeSessionListSnapshot,
+        sync.isSessionListSnapshotReady,
+        sync.isSessionListSnapshotReady,
+    );
     const selectableMachineIds = React.useMemo(
         () => activeServerMachines.map(machine => machine.id),
         [activeServerMachines],

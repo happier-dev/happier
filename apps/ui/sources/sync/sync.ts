@@ -1009,6 +1009,21 @@ class Sync {
     private sessionsSync: InvalidateSync;
     private fetchSessionsInFlight: { generation: number; promise: Promise<ReadonlySet<string> | undefined> } | null = null;
     private lastQueuedSessionListIds: ReadonlySet<string> | undefined;
+    private readonly sessionListSnapshotListeners = new Set<() => void>();
+
+    public isSessionListSnapshotReady = (): boolean => this.lastQueuedSessionListIds !== undefined;
+
+    public subscribeSessionListSnapshot = (listener: () => void): (() => void) => {
+        this.sessionListSnapshotListeners.add(listener);
+        return () => { this.sessionListSnapshotListeners.delete(listener); };
+    };
+
+    private updateQueuedSessionListIds(sessionIds: ReadonlySet<string> | undefined): void {
+        const wasReady = this.isSessionListSnapshotReady();
+        this.lastQueuedSessionListIds = sessionIds;
+        if (wasReady === this.isSessionListSnapshotReady()) return;
+        for (const listener of this.sessionListSnapshotListeners) listener();
+    }
     private fetchMoreSessionsInFlight: Promise<void> | null = null;
     private sessionListViewportHydrationInFlight = new Set<string>();
     private sessionListNextCursor: string | null = null;
@@ -1342,9 +1357,12 @@ class Sync {
                 // A direct list read may have started before this refresh was requested.
                 // Drain that shared read before fetching, so this cycle materializes a
                 // fresh snapshot rather than adopting the direct read's older basis.
+                const generation = this.serverScopeGeneration;
                 const inFlight = this.fetchSessionsInFlight;
-                if (inFlight?.generation === this.serverScopeGeneration) await inFlight.promise;
-                this.lastQueuedSessionListIds = await this.fetchSessions();
+                if (inFlight?.generation === generation) await inFlight.promise;
+                if (generation !== this.serverScopeGeneration) return;
+                const sessionIds = await this.fetchSessions();
+                if (generation === this.serverScopeGeneration) this.updateQueuedSessionListIds(sessionIds);
             }), { onError, onSuccess, onRetry, pause, backoff });
             this.settingsSync = new InvalidateSync(limitSnapshotSyncAttempt(this.syncSettings), {
                 onError: onSettingsError,
@@ -2208,7 +2226,7 @@ class Sync {
         this.deferredForwardLoadingSessions.clear();
         this.explicitSessionTailProbeIds.clear();
         this.activeServerSessionIds.clear();
-        this.lastQueuedSessionListIds = undefined;
+        this.updateQueuedSessionListIds(undefined);
         this.hasFetchedSessionsSnapshotForActiveServer = false;
         this.fetchMoreSessionsInFlight = null;
         this.sessionListNextCursor = null;
