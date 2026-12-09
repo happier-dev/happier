@@ -20,6 +20,6 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "electron": "43.4.0"
+    "electron": "45.6.1"
   }
 }

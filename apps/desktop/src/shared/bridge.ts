@@ -22,6 +22,7 @@ export const BRIDGE_CHANNELS = {
  * frame). The preload forwards that payload under this one arg.
  */
 export type RawInvokeBodyArg = 'rawBody';
+export type HttpFetchInvokeCommand = 'desktop_http_fetch';
 export const RAW_INVOKE_BODY_ARG: RawInvokeBodyArg = 'rawBody';
 
 /** Payload sent over {@link BRIDGE_CHANNELS.invoke}. */

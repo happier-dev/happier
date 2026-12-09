@@ -1,4 +1,4 @@
-import { RAW_INVOKE_BODY_ARG } from '../../shared/bridge';
+import { RAW_INVOKE_BODY_ARG, type HttpFetchInvokeCommand } from '../../shared/bridge';
 import type { CommandArgs, CommandContext, CommandHandler } from './types';
 
 /**
@@ -18,7 +18,7 @@ import type { CommandArgs, CommandContext, CommandHandler } from './types';
  */
 
 export const DESKTOP_HTTP_COMMANDS = {
-    fetch: 'desktop_http_fetch',
+    fetch: 'desktop_http_fetch' satisfies HttpFetchInvokeCommand,
     readBody: 'desktop_http_read_body',
     cancel: 'desktop_http_cancel',
 } as const;

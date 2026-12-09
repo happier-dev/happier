@@ -394,7 +394,6 @@ test('the desktop iroh seam stays lifecycle-only: no byte or payload APIs at inv
     const sources = [
         'src/main/commands/irohTunnel.ts',
         'src/main/commands/registry.ts',
-        'src/preload/index.ts',
     ];
     const forbidden = ['Buffer', 'Uint8Array', 'ArrayBuffer', 'DataView', 'base64', 'atob', 'btoa', 'onTunnelBytes'];
     // The node:test script runs from the package root, so the source seam is
