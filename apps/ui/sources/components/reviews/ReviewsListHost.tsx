@@ -15,6 +15,7 @@ import { detachedReviewStartSeed } from '@/components/sessions/runs/launcher/pre
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
@@ -292,6 +293,10 @@ function ReviewsControls({ view, layout, add }: Readonly<{
     view: ReviewsCollectionView; layout: 'wide' | 'narrow' | 'column'; add?: ReviewsAdd;
 }>): React.ReactElement {
     const narrow = layout !== 'wide';
+    // The phone's title band stands in the Side Chat launcher's corner, so its trailing "+" ends before the launcher.
+    const launcherReservePx = useSideChatLauncherReservePx();
+    const trailing = React.useMemo(() => layout === 'narrow' && launcherReservePx > 0
+        ? { paddingRight: HAPPIER_PAGE_METRICS.sheetInsetPx + launcherReservePx } : null, [launcherReservePx, layout]);
     // On a phone the saved view is the page's title; in the column it heads the rows under the shell's own title.
     const header = useReviewsSpaceHeader(view, 'reviews-space', layout === 'narrow' ? 'page' : 'section');
     const [searchOpen, setSearchOpen] = React.useState(false);
@@ -304,7 +309,7 @@ function ReviewsControls({ view, layout, add }: Readonly<{
     const searchToggle = <CollectionSearchToggle testID="reviews:search-toggle" accessibilityLabel={t('reviewWalkthrough.collection.search')}
         open={searching} onPress={() => (searching ? closeSearch() : setSearchOpen(true))} />;
     return <>
-        <View testID="reviews:scope-line" style={[styles.controlLine, narrow ? styles.controlLinePhone : null]}>
+        <View testID="reviews:scope-line" style={[styles.controlLine, narrow ? styles.controlLinePhone : null, trailing]}>
             {header.titleControl}
             {narrow ? <View style={styles.grow} /> : <View style={styles.strip}>{header.strip}</View>}
             {header.filterButton}

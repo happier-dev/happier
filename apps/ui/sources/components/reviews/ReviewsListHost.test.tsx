@@ -42,6 +42,7 @@ import { ReviewListRequestV1Schema } from '@happier-dev/protocol/reviews/reviewL
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { SideChatLauncherReserveContext } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 
 const routerPush = vi.hoisted(() => vi.fn());
@@ -743,9 +744,9 @@ describe('/reviews live host', () => {
     });
 
     it.each([
-        { layout: 'phone', width: 390, trigger: 'reviews:add' },
-        { layout: 'wide', width: 1024, trigger: 'reviews:more.trigger' },
-    ])('imports a saved review on the $layout page through the shared review.import form and its chosen Machine', async ({ width, trigger }) => {
+        { layout: 'phone', width: 390, trigger: 'reviews:add', launcherReservePx: 36 },
+        { layout: 'wide', width: 1024, trigger: 'reviews:more.trigger', launcherReservePx: 0 },
+    ])('imports a saved review on the $layout page through the shared review.import form and its chosen Machine', async ({ layout, width, trigger, launcherReservePx }) => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
         const serverId = await homes.addHome({ serverUrl: 'https://reviews-import.example', name: 'Reviews', accountId: 'alice',
             serverIdentityId: 'srv_reviews_import', currentAccount: true });
@@ -764,7 +765,9 @@ describe('/reviews live host', () => {
         await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine-1', installationId: 'machine-1-installation', actionId: 'review.import', tokenEpoch: 0,
             execute: input => { received.push(input); return answer; },
             failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null });
-        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>);
+        const screen = await renderScreen(<SideChatLauncherReserveContext.Provider value={launcherReservePx}>
+            <PluginSurfaceFocusEligibilityProvider active presentationActive><WorkspaceRouteBody /></PluginSurfaceFocusEligibilityProvider>
+        </SideChatLauncherReserveContext.Provider>);
         const openForm = async () => {
             modalShow.mockClear();
             await waitForHomeGovernance(() => expect(screen.findByTestId(trigger)).not.toBeNull());
@@ -779,6 +782,13 @@ describe('/reviews live host', () => {
             return { form: props.form, homeId: props.pickerContext.serverId! };
         };
         try {
+            if (layout === 'phone') {
+                // The phone's title band stands in the Side Chat launcher's corner: its "+" ends before the launcher (live 390: the launcher covered it).
+                await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:scope-line')).not.toBeNull());
+                const line = [screen.findByTestId('reviews:scope-line')?.props.style].flat(Infinity)
+                    .reduce<Record<string, unknown>>((merged, style) => (style && typeof style === 'object' ? { ...merged, ...style } : merged), {});
+                expect(Number(line.paddingRight ?? line.paddingHorizontal) - Number(line.paddingHorizontal)).toBe(launcherReservePx);
+            }
             // The Action's own fields, with its shared Machine picker and the document kept secret.
             const { form, homeId } = await openForm();
             const draft = { machine: { serverId: homeId, machineId: 'machine-1' }, engineId: 'deepsec', document: '{"findings":[]}' };
