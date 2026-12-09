@@ -11,7 +11,6 @@ import { createStablePluginExecService, issueAgentNativeLaunchQualifierForHost }
 
 import { createCodexNativeAppServerClient } from './appServer/client.js';
 import { withCodexNativeAttachFixture } from './appServer/runtime.nativeAttach.test-support.js';
-import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../cli/supportedRuntime.js';
 import { createCodexNativeSessionControls } from './controls.js';
 
 describe('Codex continuation native failure evidence', () => {
@@ -111,7 +110,7 @@ describe('Codex continuation native failure evidence', () => {
       } });
       expect(warn).toHaveBeenCalledWith('codex_continuation_unreachable', {
         phase: 'codex.thread_read', errorClass: 'JsonRpcApplicationError', errorCode: '-32000', httpStatus: null,
-        threadId, executablePath: '/fixture/codex', nativeVersion: CODEX_SUPPORTED_RUNTIME_VERSION,
+        threadId, executablePath: '/fixture/codex', nativeVersion: '0.162.1',
         codexHome: fixture.directory, requestedSqliteHome: sqliteHome,
       });
       if (result.status !== 'reachable') expect(AgentRuntimeDiagnosticDataV1Schema.safeParse(result.diagnostic).success).toBe(true);

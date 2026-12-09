@@ -29,7 +29,6 @@ import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPur
 import { readSessionTeamCredentialResourceCatalog } from '../../../../apps/cli/src/session/services/sessionTeamCredentialCatalog';
 import { writeExecutableShimSync } from '../../../../apps/cli/src/testkit/fs/executableShim';
 import { MUSE_MSP_PLAYBACK_SCRIPT, readMuseLoginRecording } from '../../../plugins/muse/src/agent/testkit/mspProcess';
-import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../../../plugins/codex/src/agent/cli/supportedRuntime';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fakeClaudeFixturePath, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
@@ -90,13 +89,13 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
   // Happier's app-server client, startup admission and socket readiness are real.
   await writeFile(codexScript, `const fs = require('node:fs');
 const path = require('node:path');
-if (process.argv.includes('--version')) { console.log('codex-cli ${CODEX_SUPPORTED_RUNTIME_VERSION}'); process.exit(0); }
+if (process.argv.includes('--version')) { console.log('codex-cli 0.162.1'); process.exit(0); }
 if (process.argv[2] === 'features') { console.log('realtime_conversation under development true'); process.exit(0); }
 const handle = (line, send) => {
   const message = JSON.parse(line); if (message.id === undefined) return;
   let result = {};
   switch (message.method) {
-    case 'initialize': result = { userAgent: 'happier_cli/${CODEX_SUPPORTED_RUNTIME_VERSION} (fixture)' }; break;
+    case 'initialize': result = { userAgent: 'happier_cli/0.162.1 (fixture)' }; break;
     case 'config/read': result = { config: { cli_auth_credentials_store: 'file', mcp_servers: {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } }; break;
     case 'model/list': result = { data: [{ id: 'gpt-5.4', model: 'gpt-5.4', displayName: 'GPT 5.4', isDefault: true }], nextCursor: null }; break;
     case 'experimentalFeature/list': result = { data: [{ name: 'realtime_conversation', enabled: true }], nextCursor: null }; break;

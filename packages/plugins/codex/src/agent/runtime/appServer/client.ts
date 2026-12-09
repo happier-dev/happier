@@ -32,7 +32,7 @@ import { withCodexNativeStartupLock } from './nativeStartupLock.js';
 import { applyCodexRuntimeStoreEnvironment, proveCodexNativeRuntimeStore, resolveCodexDaemonProxyStore, type CodexRuntimeStore } from '../../auth/services/state/sharing/files.js';
 import { reconcileCodexResumeRolloutPath } from '../../auth/services/state/sharing/reconcileResumeRolloutPath.js';
 import { buildCodexUserMcpServerDisableOverrides } from './config/overrides.js';
-import { assertCodexToolRestrictionRuntimeSupported, readCodexToolRestrictionEvidence } from './client/toolRestriction.js';
+import { assertCodexToolRestrictionRuntimeSupported } from './client/toolRestriction.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
 import { createCodexRealtimeEnabledAppServerLaunchUnavailableError, projectCodexContinuationInitializeFailure, readCodexAppServerProbeFailureCode } from './startupFailure.js';
 export { isCodexRealtimeEnabledAppServerLaunchUnavailableError } from './startupFailure.js';
@@ -542,12 +542,13 @@ type CodexNativeAppServerClientParams = Readonly<{
 }>;
 
 export async function createCodexNativeAppServerClient(params: CodexNativeAppServerClientParams): Promise<DisposableCodexAppServerClient> {
+    if (params.toolRestrictionRequired) assertCodexToolRestrictionRuntimeSupported();
     if (params.transport && params.transport.kind !== 'stdio') {
-        const needsExecutable = (params.transport.kind === 'unixWebSocket' && params.transport.nativeProxy) || params.toolRestrictionRequired;
+        const needsExecutable = params.transport.kind === 'unixWebSocket' && params.transport.nativeProxy;
         const executable = params.launchPreparation && needsExecutable
             ? (await params.launchPreparation.resolve('native')).executable
             : undefined;
-        const client = await verifyCodexNativeAppServerClient(params, await createUnlockedCodexNativeAppServerClient(params, undefined, executable), executable);
+        const client = await createUnlockedCodexNativeAppServerClient(params, undefined, executable);
         if (params.transport.kind !== 'daemonProxy') return client;
         const store = resolveCodexDaemonProxyStore({ env: params.processEnv ?? process.env, cwd: params.cwd ?? process.cwd() });
         return bindCodexNativeRuntimeStore(client, store);
@@ -563,8 +564,7 @@ export async function createCodexNativeAppServerClient(params: CodexNativeAppSer
         env,
         ...(params.signal ? { signal: params.signal } : {}),
     });
-    // Confinement and local store qualification can each require a version.
-    // When either needs it, discover both facts in one wave before admission.
+    // Qualify the local store and discover realtime support in one wave before admission.
     const readVersion = async () => {
         const [versionOutput] = await Promise.all([
             launchPreparation.readVersion('native', env).catch(error => {
@@ -575,10 +575,6 @@ export async function createCodexNativeAppServerClient(params: CodexNativeAppSer
         ]);
         return versionOutput;
     };
-    const versionOutput = params.toolRestrictionRequired ? await readVersion() : undefined;
-    if (params.toolRestrictionRequired) {
-        assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(versionOutput ?? '')?.value);
-    }
     const ready = await withCodexNativeStartupLock(
         async (configOverrides, admit, store) => {
             const realtimeConversationAdvertised = await readRealtimeConversation();
@@ -588,16 +584,15 @@ export async function createCodexNativeAppServerClient(params: CodexNativeAppSer
                     executable: resolvedSystemTool.executable, executablePath: resolvedSystemTool.executablePath,
                     realtimeConversationAdvertised, requestedSqliteHome: store?.sqliteHome ?? null,
                 }));
-            return { configOverrides, store, client };
+            return { store, client };
         },
         params.initializeRequestOptions?.signal ?? params.signal,
         params.logger,
-        { processEnv: env, readVersion, versionOutput, configOverrides: params.configOverrides, cwd: params.cwd,
+        { processEnv: env, readVersion, configOverrides: params.configOverrides, cwd: params.cwd,
             separateNativeIdentity: params.nativeLaunch?.separateNativeIdentity, runtimeStore: params.runtimeStore, deferUntilSpawn: true },
         params.onStartupWaiting,
     );
-    const verified = await verifyCodexNativeAppServerClient({ ...params, configOverrides: ready.configOverrides }, ready.client, resolvedSystemTool.executable);
-    return bindCodexNativeRuntimeStore(verified, ready.store);
+    return bindCodexNativeRuntimeStore(ready.client, ready.store);
 }
 
 /** Local resume and fork use the store of the native process receiving the request. */
@@ -625,25 +620,6 @@ export function bindCodexNativeRuntimeStore(client: DisposableCodexAppServerClie
             return await client.request(method, value, options);
         },
     };
-}
-
-export async function verifyCodexNativeAppServerClient(
-    params: CodexNativeAppServerClientParams,
-    client: DisposableCodexAppServerClient,
-    executable?: ManagedExecutableRef,
-): Promise<DisposableCodexAppServerClient> {
-    if (!params.toolRestrictionRequired) return client;
-    try {
-        const resolvedExecutable = executable ?? (await params.exec.systemTools.resolve({ toolId: 'codex-cli', purpose: 'Verify the Codex native tool catalog' })).executable;
-        const evidence = await readCodexToolRestrictionEvidence({ client, exec: params.exec, executable: resolvedExecutable,
-            env: buildCodexAppServerEnv(params.processEnv ?? process.env), timeoutMs: readCodexAppServerRpcTimeoutMs(params.processEnv ?? process.env), cwd: params.cwd, configOverrides: params.configOverrides,
-            nativeHome: params.nativeHome, signal: params.signal });
-        return { ...client, launchFeatures: { ...client.launchFeatures, ...evidence } };
-    } catch (error) {
-        await client.dispose().catch(() => undefined);
-        if (error instanceof PluginError || params.signal?.aborted || isCodexProxyTransport(params.transport) || !client.launchFeatures.realtimeConversationAdvertised) throw error;
-        throw createCodexRealtimeEnabledAppServerLaunchUnavailableError(error);
-    }
 }
 
 function annotateUnixSocketStartupFailure(error: unknown, transport: CodexNativeAppServerClientParams['transport']): void {

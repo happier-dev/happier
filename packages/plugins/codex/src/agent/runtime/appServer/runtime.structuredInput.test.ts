@@ -126,7 +126,6 @@ vi.mock('./client.js', async () => {
 import { createCodexAppServerClient } from './client.js';
 import { createCodexNativeAppServerSessionRuntime } from './native.js';
 import { createCodexAppServerRuntime, startCodexAppServerRuntime } from './runtime.js';
-import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../../cli/supportedRuntime.js';
 
 function createRuntime(inputFiles?: AgentSessionInputFilesService, mcpCapture?: {
   mcpServers: Record<string, unknown>;
@@ -192,7 +191,7 @@ describe('Codex app-server structured input dispatch', () => {
     clientState.reset();
   });
 
-  it.each([CODEX_SUPPORTED_RUNTIME_VERSION, '0.175.0'])('captures scoped MCP discovery counts on Codex %s', async (nativeVersion) => {
+  it.each(['0.162.1', '0.175.0'])('captures scoped MCP discovery counts on Codex %s', async (nativeVersion) => {
     const debug = vi.fn();
     const request = clientState.request;
     let finishDiscovery!: (response: unknown) => void;

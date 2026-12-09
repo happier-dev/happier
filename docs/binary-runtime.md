@@ -608,8 +608,11 @@ JavaScript runtime environment.
 In current 0.3 development, Codex's plugin manifest allows 384 MiB per archive
 file and inherits the shared 1 GiB expanded archive budget. The digest-verified
 Windows x64 `rust-v0.175.0` archive expands to 566,964,961 bytes and its largest
-file is 378,520,880 bytes. Restricted-session tool confinement has its own
-runtime qualification. Shared extraction accounts
+file is 378,520,880 bytes. Restricted Codex fails closed with
+`codex_tool_restriction_unsupported_runtime` until the App Server can prove the
+session's native tool inventory. Codex 0.175.0's native collaboration switch
+removes its collaboration tools, while the App Server's MCP inventory still
+covers only MCP tools. Shared extraction accounts
 for all members and retains its path, link, count, digest, and decompression
 protections. For the Codex tar packages, the extractor writes only the runtime
 files declared in the plugin manifest. A total-size refusal is carried from the extractor through the

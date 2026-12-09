@@ -21,7 +21,6 @@ import {
   createCodexAppServerLaunchPreparation,
   createCodexNativeAppServerClient,
   probeCodexRealtimeConversationFeature,
-  verifyCodexNativeAppServerClient,
   type CodexAppServerLaunchPreparation,
   type DisposableCodexAppServerClient,
 } from './client.js';
@@ -447,7 +446,7 @@ export async function createCodexSharedAppServer(params: Readonly<{
     nativeHome?: AgentSessionNativeHomeService;
   }>): Promise<ManagedExecutableRef> => {
     if (request.toolRestrictionRequired) {
-      assertCodexToolRestrictionRuntimeSupported(parseCodexCliStableVersion(versionOutput)?.value);
+      assertCodexToolRestrictionRuntimeSupported();
     }
     startPromise ??= (async () => {
       const lockStartedAt = Date.now();
@@ -556,16 +555,7 @@ export async function createCodexSharedAppServer(params: Readonly<{
       if (initialClient) {
         const client = initialClient;
         initialClient = null;
-        // Native readiness ends admission; Account/config/model verification
-        // must still succeed before the caller receives its restricted client.
-        try {
-          const verified = await verifyCodexNativeAppServerClient({ ...request, exec: params.exec, signal: params.signal,
-            transport: { ...transport, realtimeConversationAdvertised } }, client, executable);
-          return bindCodexNativeRuntimeStore(verified, runtimeStore);
-        } catch (error) {
-          await dispose().catch(() => undefined);
-          throw error;
-        }
+        return bindCodexNativeRuntimeStore(client, runtimeStore);
       }
       const client = await dependencies.createClient({
         exec: params.exec,

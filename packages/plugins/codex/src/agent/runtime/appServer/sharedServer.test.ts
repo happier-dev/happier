@@ -126,7 +126,8 @@ describe('createCodexSharedAppServer', () => {
       await expect(server.createClient({ cwd: osBoundary.home, processEnv: {},
         configOverrides: buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: ['mcp__context7__*'] }).processOverrides,
         disableUserMcpServers: true, toolRestrictionRequired: true,
-      })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime', retryable: false });
+      })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime',
+        retryable: false, message: expect.stringContaining('native tool inventory') });
       expect(spawn).not.toHaveBeenCalled();
     } finally { await server.dispose(); }
   });
@@ -926,33 +927,6 @@ describe('createCodexSharedAppServer', () => {
     } finally {
       await client.dispose();
     }
-  });
-
-  it('runs version and realtime feature probes in one parallel wave for confined stdio launches', async () => {
-    const started = new Set<string>();
-    const bothStarted = Promise.withResolvers<void>();
-    const exec = {
-      withSpawnAdmission: admitTestExecSpawn,
-      systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' }, executablePath: '/guest/codex' }) },
-      run: async (request: Parameters<ExecService['run']>[0]) => {
-        const key = request.args.join(' ');
-        started.add(key);
-        if (started.has('--version') && started.has('features list')) bothStarted.resolve();
-        await Promise.race([
-          bothStarted.promise,
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`Probes ran sequentially: ${[...started].join(', ')}`)), 250)),
-        ]);
-        return versionResult(key === '--version' ? 'codex-cli 0.167.0' : '');
-      },
-      clients: { spawn: vi.fn() },
-    } as unknown as ExecService;
-    await expect(createCodexNativeAppServerClient({
-      exec,
-      cwd: osBoundary.home,
-      processEnv: { CODEX_HOME: join(osBoundary.home, 'nonexistent-guest-home') },
-      toolRestrictionRequired: true,
-    })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime' });
-    expect([...started].sort()).toEqual(['--version', 'features list']);
   });
 
   it('overlaps version and realtime feature probes in one wave for shared app-server cold start', async () => {

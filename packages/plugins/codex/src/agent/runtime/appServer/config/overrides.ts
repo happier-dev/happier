@@ -61,7 +61,9 @@ function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestriction
         'features.apps': false,
         'features.plugins': false,
         'features.multi_agent': false,
-        'features.multi_agent_v2': false,
+        // Model-selected multi-agent V3 uses the same native-tool gate as V2.
+        'features.multi_agent_v2.enabled': true,
+        'features.multi_agent_v2.disable_native_tools': true,
         'features.browser_use': false,
         'features.browser_use_external': false,
         'features.computer_use': false,

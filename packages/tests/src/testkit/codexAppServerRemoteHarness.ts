@@ -4,7 +4,6 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CODEX_SUPPORTED_RUNTIME_VERSION } from '../../../plugins/codex/src/agent/cli/supportedRuntime';
 
 import { createTestAuth, type TestAuth } from './auth';
 import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
@@ -123,7 +122,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'import { dirname } from "node:path";',
     `import WebSocketPackage from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('ws')).href)};`,
     'const { WebSocketServer } = WebSocketPackage;',
-    `const nativeVersion = ${JSON.stringify(CODEX_SUPPORTED_RUNTIME_VERSION)};`,
+    `const nativeVersion = ${JSON.stringify('0.162.1')};`,
     'if (process.argv.includes("--version")) { console.log(`codex-cli ${nativeVersion}`); process.exit(0); }',
     'if (process.argv[2] === "features") process.exit(0);',
     'if (process.argv[3] === "proxy") {',

@@ -23,7 +23,6 @@ import { admitTestExecSpawn, prepareTestNativeSocketDirectory } from './client.t
 import { buildCodexAppServerConfigOverrides } from './config/overrides';
 import { createCodexAppServerRealtimeConversation } from './realtime';
 import { PLUGIN_MANIFEST } from '../../../manifest.js';
-import { buildCodexCloudAuthFile } from '../../auth/services/openai/cloud/authFile.js';
 import { createJsonRpcApplicationError } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { createCodexAppServerTurnFailure, readCodexAppServerFailureCause } from './turns/failure';
 import { createStableRunnerPluginExecService, issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -279,53 +278,15 @@ describe('createCodexAppServerClient', () => {
             mcpServers: { context7: { command: '/fixture/context7', enabledTools: ['resolve-library-id'] } },
         }, context).then(async runtime => { await runtime.dispose(); return null; }, error => error);
         expect(failure).toMatchObject({ code: 'codex_tool_restriction_unsupported_runtime',
-            message: expect.stringContaining('qualified for tool confinement'), diagnostic: {
+            message: expect.stringContaining('native tool inventory'), diagnostic: {
                 code: 'codex_tool_restriction_unsupported_runtime', severity: 'error',
-                message: expect.stringContaining('qualified for tool confinement'),
+                message: expect.stringContaining('native tool inventory'),
             } });
         expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error',
             error: sanitizeNativeAgentSessionBoundaryError(failure, true) }).code)
             .toBe('codex_tool_restriction_unsupported_runtime');
         expect(capture.specs).toEqual([]);
         expect(capture.connections).toEqual([]);
-    });
-
-    it.each(['config/read', 'auth', 'models'] as const)('releases native admission before pending %s without a first turn', async stage => {
-        let release!: () => void;
-        let enter!: () => void;
-        const held = new Promise<void>(resolve => { release = resolve; });
-        const entered = new Promise<void>(resolve => { enter = resolve; });
-        const pause = async (point: typeof stage) => { if (stage === point) { enter(); await held; } };
-        const methods: string[] = [];
-        const capture = createCapturingExec({
-            async request(method): Promise<JsonValue> {
-                methods.push(method);
-                if (method === 'initialize') return { userAgent: 'happier_cli/0.162.1 (fixture)' };
-                await pause('config/read');
-                return { config: { mcp_servers: {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
-            },
-        }, processResult(''));
-        capture.exec.run = async request => {
-            if (request.args.includes('models')) { await pause('models'); return processResult('{"models":[]}'); }
-            if (request.args.includes('--version')) return processResult('codex-cli 0.162.1');
-            return processResult('');
-        };
-        const opening = createCodexNativeAppServerClient({ exec: capture.exec, processEnv: {}, toolRestrictionRequired: true,
-            nativeHome: { readFiles: async () => { await pause('auth'); return {}; } } });
-        let first: Awaited<typeof opening> | undefined;
-        let second: Awaited<typeof opening> | undefined;
-        try {
-            await entered;
-            await expect(access(join(osBoundary.home, '.happier-codex-native-startup.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
-            second = await createCodexNativeAppServerClient({ exec: createCapturingExec().exec, processEnv: {} });
-            expect(methods).toContain('initialize');
-            expect(methods).not.toContain('turn/start');
-        } finally {
-            release();
-            first = await opening;
-            await first.dispose();
-            await second?.dispose();
-        }
     });
 
     it('opens a historical native fork with Session MCP credentials scoped to its RPC', async () => {
@@ -577,35 +538,6 @@ describe('createCodexAppServerClient', () => {
         expect(capture.specs[0]?.launch.args).toEqual(expect.arrayContaining(['--enable', 'realtime_conversation']));
     });
 
-    it.each([
-        { credentialStore: 'file', env: {}, accountProof: 'selected-account' },
-        { credentialStore: 'keyring', env: {}, accountProof: undefined },
-        { credentialStore: 'file', env: { CODEX_API_KEY: 'fixture-other-auth' }, accountProof: undefined },
-    ])('binds confined model evidence to the Session materialized Account and launch environment ($credentialStore, $accountProof)', async ({ credentialStore, env, accountProof }) => {
-        const capture = createCapturingExec({
-            async request(method): Promise<JsonValue> {
-                if (method === 'initialize') return { userAgent: 'happier_cli/0.162.1 (fixture)' };
-                return { config: { cli_auth_credentials_store: credentialStore, mcp_servers: {},
-                    features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
-            },
-        }, processResult(JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: 'code_mode_only' }] })));
-        const authBytes = new TextEncoder().encode(JSON.stringify(buildCodexCloudAuthFile({
-            accessToken: 'fixture-access', idToken: null, accountId: 'selected-account', lastRefreshIso: '2026-10-26T00:00:00.000Z',
-        })));
-        const client = await createCodexNativeAppServerClient({
-            exec: capture.exec, cwd: '/workspace', processEnv: { CODEX_HOME: '/session/materialized', SESSION_PROXY: 'fixture', ...env },
-            toolRestrictionRequired: true,
-            nativeHome: { readFiles: async () => ({ 'auth.json': authBytes }) },
-        });
-        try {
-            expect(client.launchFeatures.toolRestrictionAccountId).toBe(accountProof);
-            expect(client.launchFeatures.toolRestrictionSupportedModelIds).toEqual(['fixture-model']);
-            const probes = vi.mocked(capture.exec.run).mock.calls.filter(([request]) => request.args.includes('models'));
-            expect(probes).toHaveLength(1);
-            expect(probes[0]?.[0].env).toEqual(capture.specs[0]?.launch.env);
-            expect(probes[0]?.[0].env).toMatchObject({ CODEX_HOME: '/session/materialized', SESSION_PROXY: 'fixture' });
-        } finally { await client.dispose(); }
-    });
     it.skipIf(process.platform !== 'linux')('leaves the configured SQLite root unpinned and admits both warm stdio clients before either initializes', async () => {
         await mkdir(join(osBoundary.home, '.codex'));
         await writeFile(join(osBoundary.home, '.codex', 'config.toml'), 'cli_auth_credentials_store = "keyring"\n');
@@ -648,22 +580,24 @@ describe('createCodexAppServerClient', () => {
             expect(results.every(result => result.status === 'fulfilled')).toBe(true);
         }
     });
-    it('accepts the qualified runtime for confinement while managed acquisition follows stable', async () => {
+    it('uses the stable channel for managed Codex and refuses Restricted when no native tool inventory can prove confinement', async () => {
         const recipe = PLUGIN_MANIFEST.contributes.agents[0]?.cli.install.managed;
         expect(recipe).toMatchObject({ kind: 'github_release_binary', githubRepo: 'openai/codex' });
         expect(recipe).not.toHaveProperty('releaseTag');
-        const version = '0.162.1';
         const capture = createCapturingExec({
             async request(method): Promise<JsonValue> {
-                if (method === 'initialize') return { userAgent: `happier_cli/${version} (fixture)` };
+                if (method === 'initialize') return { userAgent: 'happier_cli/0.162.1 (fixture)' };
                 return { config: { mcp_servers: {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
             },
         }, processResult(JSON.stringify({ models: [{ slug: 'fixture', tool_mode: 'code_mode_only' }] })));
-        const client = await createCodexNativeAppServerClient({
+        await expect(createCodexNativeAppServerClient({
             exec: capture.exec, processEnv: {}, toolRestrictionRequired: true,
             configOverrides: buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: [] }).processOverrides,
+        })).rejects.toMatchObject({
+            code: 'codex_tool_restriction_unsupported_runtime',
+            message: expect.stringContaining('native tool inventory'),
         });
-        await client.dispose();
+        expect(capture.connections).toEqual([]);
     });
     it('preserves typed host native launch refusals when realtime is advertised', async () => {
         const capture = createCapturingExec({}, processResult('realtime_conversation stable true\n'));
@@ -690,7 +624,7 @@ describe('createCodexAppServerClient', () => {
         }
         await client.dispose();
     });
-    it('refuses enabled native MCP entries from the selected session cwd outside the injected subset', async () => {
+    it('refuses Restricted launch when the selected cwd would expose an ambient MCP server', async () => {
         const capture = createCapturingExec({
             async request(method, params): Promise<JsonValue> {
                 if (method === 'initialize') return { userAgent: 'happier_cli/0.162.1 (fixture)' };
@@ -719,7 +653,7 @@ describe('createCodexAppServerClient', () => {
             configOverrides: buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: [] }).processOverrides,
         })).rejects.toMatchObject({
             code: 'codex_tool_restriction_unsupported_runtime',
-            message: expect.stringContaining('qualified for tool confinement'),
+            message: expect.stringContaining('native tool inventory'),
         });
         expect(capture.specs).toEqual([]);
         expect(capture.connections).toEqual([]);
@@ -1614,52 +1548,5 @@ describe('createCodexAppServerClient', () => {
         expect({ versionRuns, featureRuns }).toEqual({ versionRuns: 2, featureRuns: 2 });
     });
 
-    it('overlaps config/read and codex debug models during tool-restriction verification', async () => {
-        let releaseConfigRead!: () => void;
-        const configReadGate = new Promise<void>((resolve) => { releaseConfigRead = resolve; });
-        let debugModelsStarted = false;
-        const capture = createCapturingExec({
-            async request(method) {
-                if (method === 'initialize') {
-                    return { userAgent: 'codex-cli/0.162.1' };
-                }
-                if (method === 'config/read') {
-                    await configReadGate;
-                    return {
-                        config: {
-                            features: { code_mode: { excluded_tool_namespaces: ['functions'] } },
-                            mcp_servers: {},
-                        },
-                    };
-                }
-                return { ok: true };
-            },
-        });
-        vi.spyOn(capture.exec, 'run').mockImplementation(async (request) => {
-            if (request.args.includes('--version')) return processResult('codex-cli 0.162.1\n');
-            if (request.args[0] === 'features' && request.args[1] === 'list') {
-                return processResult('realtime_conversation under development false\n');
-            }
-            if (request.args[0] === 'debug' && request.args[1] === 'models') {
-                debugModelsStarted = true;
-                return processResult(JSON.stringify({ models: [{ slug: 'gpt-5.4', tool_mode: 'code_mode_only' }] }));
-            }
-            return processResult('');
-        });
 
-        const pending = createCodexNativeAppServerClient({
-            exec: capture.exec,
-            processEnv: {},
-            toolRestrictionRequired: true,
-            configOverrides: buildCodexAppServerConfigOverrides({}, { unlistedTools: 'deny', allowedTools: [] }).processOverrides,
-        });
-        try {
-            await vi.waitFor(() => expect(debugModelsStarted).toBe(true));
-        } finally {
-            releaseConfigRead();
-        }
-        const client = await pending;
-        expect(client.launchFeatures.toolRestrictionSupportedModelIds).toEqual(['gpt-5.4']);
-        await client.dispose();
-    });
 });
