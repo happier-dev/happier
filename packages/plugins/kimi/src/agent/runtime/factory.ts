@@ -3,6 +3,7 @@ import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenReque
 import { KIMI_ACP_COMMAND, resolveKimiSessionModeIds } from '../acp/preflight.js';
 import { KIMI_BUILD_MODE_ID, KIMI_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
 import { createKimiWireSource } from '../acp/wireSource.js';
+import { projectKimiChildTasks, resolveKimiAgentToolName } from '../acp/childTasks.js';
 import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 export { kimiExternalSessionsContribution } from '../externalSessions/contribution.js';
 
@@ -35,6 +36,8 @@ const options: AgentAcpRuntimeOptions = {
     },
     modelConfigOptionId: 'model', mcp: { policy: 'pass_through' },
     stderrRules: { authenticationErrorDetail: 'Authentication error. Run `kimi login` to re-authenticate, then retry.' },
+    toolNameResolver: resolveKimiAgentToolName,
+    sessionUpdates: { project: () => null, projectToolChildObservations: projectKimiChildTasks },
   },
 };
 
