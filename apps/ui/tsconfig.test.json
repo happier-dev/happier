@@ -9956,7 +9956,6 @@
     "sources/voice/settings/resolveSessionVoicePreference.test.ts",
     "sources/voice/settings/resolveVoiceProviderAvailability.test.ts",
     "sources/voice/settings/resolveVoiceProviderId.spec.ts",
-    "sources/voice/settings/screens/VoiceServiceListScreen.test.tsx",
     "sources/voice/settings/setup/VoiceSetupFirstSuccessRuntime.local.test.tsx",
     "sources/voice/settings/setup/VoiceSetupFirstSuccessRuntime.test.tsx",
     "sources/voice/settings/setup/VoiceSetupPanel.test.tsx",
