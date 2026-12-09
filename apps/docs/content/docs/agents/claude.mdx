@@ -109,7 +109,7 @@ For the full workflow, see [Attach to a running session](/sessions/attach-to-ses
 
 ## Permissions and modes
 
-In Agent SDK remote sessions, Claude can accept a model or reasoning-effort change while a turn is running. The update applies to subsequent model requests in that same Claude session. Changes that also reconfigure the Provider binding, fallback model, or Ultracode take the existing next-prompt path. Unified terminal sessions apply these controls when the terminal is idle.
+In Agent SDK remote sessions, Claude can accept a model or reasoning-effort change while a turn is running. The update applies to subsequent model requests in that same Claude session. Changes that also reconfigure the Provider binding, fallback model, or Ultracode take the existing next-prompt path. In unified terminal sessions with Claude Code 2.1.73 or later, Happier can apply these changes during a turn when the composer is free. Claude can use the new model on its next model request and the new reasoning effort on your next message. If the composer is busy, the change waits for a safe input window.
 
 Happier uses:
 

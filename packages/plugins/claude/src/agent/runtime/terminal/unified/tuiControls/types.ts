@@ -201,6 +201,7 @@ export type ClaudeTuiControlControllerDeps = Readonly<{
   port: TerminalControlPort;
   /** Resolved feature-gate decision. When false the controller returns fallback outcomes only. */
   featureEnabled: boolean;
+  supportsInFlightSettings?: boolean;
   settingsGuard: SettingsGuard;
   telemetry?: ClaudeTuiControlTelemetrySink | undefined;
   nowMs?: (() => number) | undefined;

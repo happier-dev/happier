@@ -28,6 +28,7 @@ export type FakeControlPort = TerminalControlPort &
 
 export function createFakeControlPort(params: Readonly<{
   captures: readonly string[];
+  cursors?: readonly ({ x: number; y: number } | undefined)[];
   hostKind?: TerminalHostKind | undefined;
   hostDead?: boolean | undefined;
   capturedAtMs?: number | undefined;
@@ -91,7 +92,7 @@ export function createFakeControlPort(params: Readonly<{
       captureIndex += 1;
       return {
         status: 'captured',
-        capture: { text, capturedAtMs: params.capturedAtMs ?? 0, hostKind },
+        capture: { text, capturedAtMs: params.capturedAtMs ?? 0, hostKind, cursor: params.cursors?.[idx] },
       };
     },
   };

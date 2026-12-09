@@ -211,7 +211,7 @@ const AUTO_MODE_MARKER = /\bauto(?: mode)? on\b/i;
 const BYPASS_MARKER = /\bbypass permissions on\b/i;
 
 // `[1m]`-tolerant: the echo carries whatever id was typed, suffix included.
-const MODEL_CONFIRMATION = /set model to\s+(.+?)(?:\s+and saved\b|\s*$)/im;
+const MODEL_CONFIRMATION = /set model to\s+(.+?)(?:\s+and saved\b|\s*$)/gim;
 const MODEL_STATUS_LINE = /\bmodel:\s*([^\n]+?)\s*$/im;
 // Real 2.1.170 text is "Set effort level to <x>" (including `ultracode`); older builds
 // said "Set reasoning effort to <x>".
@@ -570,7 +570,7 @@ function resolveModeMarker(footer: string): ClaudeTuiModeMarker | null {
 }
 
 function resolveVisibleModel(text: string): string | null {
-  const confirmation = MODEL_CONFIRMATION.exec(text);
+  const confirmation = lastMatch(MODEL_CONFIRMATION, text);
   if (confirmation?.[1]) return confirmation[1].trim();
   const status = MODEL_STATUS_LINE.exec(text);
   return status?.[1] ? status[1].trim() : null;
@@ -998,11 +998,14 @@ function hasClaudeInteractiveComposer(state: ClaudeScreenState): boolean {
   return state.inputBoxInteractive && hasCapturedClaudeComposer(state);
 }
 
-function hasBlockingOverlay(state: ClaudeScreenState): boolean {
+function hasBlockingOverlay(state: ClaudeScreenState, options: Readonly<{
+  allowGenerating?: boolean;
+  allowSlashDraft?: boolean;
+}> = {}): boolean {
   return (
-    state.generating
+    (state.generating && !options.allowGenerating)
     || state.slashPickerOpen
-    || (state.composerContent?.startsWith('/') ?? false)
+    || (!options.allowSlashDraft && (state.composerContent?.startsWith('/') ?? false))
     || state.permissionEditorOpen
     || state.permissionPromptVisible
     || state.trustFolderPromptVisible
@@ -1031,7 +1034,13 @@ export function isClaudeScreenReadyForInput(state: ClaudeScreenState): boolean {
 }
 
 /** Safe to type `/model` / `/effort` and submit only on a clean, interactive composer. */
-export function isSafeWindowForSlashControl(state: ClaudeScreenState): boolean {
+export function isSafeWindowForSlashControl(state: ClaudeScreenState, expectedInFlightComposer?: string): boolean {
+  if (expectedInFlightComposer !== undefined) {
+    return state.composerContent === expectedInFlightComposer
+      && state.composerCursorRelation !== null
+      && !state.usageLimitWaitVisible
+      && !hasBlockingOverlay(state, { allowGenerating: true, allowSlashDraft: true });
+  }
   return hasClaudeInteractiveComposer(state) && !hasBlockingOverlay(state);
 }
 

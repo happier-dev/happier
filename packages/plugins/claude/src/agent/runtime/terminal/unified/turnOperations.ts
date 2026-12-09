@@ -37,8 +37,7 @@ import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/plugin-sdk/age
 import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../../../protocol/providerIdentity.js';
 import type { ClaudeUnifiedTerminalWorkspaceTrustPolicy } from '../../../../agentSettings/definition.js';
 import { createClaudeRuntimeActivityPublisher } from '../../shared/runtimeActivityPublisher.js';
-import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/protocol/agents/claude/settings-policy';
-import type { ClaudeSettingSourceV2 } from '@happier-dev/protocol/agents/claude/settings-policy';
+import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
 import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
 import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
@@ -409,7 +408,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
   mcpServers?: Readonly<Record<string, unknown>>;
   providerSettingsEnv?: ClaudeProviderSettingsEnv;
-  settingSources?: readonly ClaudeSettingSourceV2[];
+  settingSources?: Parameters<typeof buildClaudeSettingSourcesArgs>[0];
   supportsEffort?: boolean;
   supportsSystemPromptSnapshotOff?: boolean;
   startupInstructions?: string;
@@ -441,9 +440,10 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
     windowMs?: number;
     pollIntervalMs?: number;
   }>;
-  /** Test seam for the TUI runtime-control controller (settle/verification delays). */
+  /** Managed terminal capabilities and optional timing overrides for the control controller. */
   tuiControl?: Readonly<{
     timings?: Partial<ClaudeTuiControlTimings>;
+    readInFlightSettingsSupport?: () => Promise<boolean>;
   }>;
   /**
    * Startup policy for Claude's heavy-session interstitial ("Resume from summary" vs full
@@ -1666,6 +1666,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const controller = createClaudeUnifiedTuiControlController({
           port,
           featureEnabled: true,
+          supportsInFlightSettings: await params.tuiControl?.readInFlightSettingsSupport?.() ?? false,
           settingsGuard: createClaudeSettingsGuard({
             // The SPAWNED process env decides which config root `/model`/`/effort` mutate.
             configDir: resolveClaudeConfigRootFromEnv(params.launchEnv),

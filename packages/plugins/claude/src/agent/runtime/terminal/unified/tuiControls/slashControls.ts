@@ -17,9 +17,8 @@ import {
 } from './dialogRegistry.js';
 
 /**
- * `/model` and `/effort` controls. These are next-idle/before-next-prompt controls: a live probe
- * (P-D) proved a slash command typed mid-generation is QUEUED by Claude, not applied, so the
- * controller never types one during generation. Every command runs inside a settings guard
+ * `/model` and `/effort` controls. Newer Claude CLIs run them while generating; older clients
+ * can queue them for later. Every command runs inside a settings guard
  * (snapshot/restore) because `/model` and `/effort` persist defaults into the active config root, and
  * recaptures immediately before Enter to catch slash-picker/user-draft drift (TOCTOU).
  */
@@ -27,6 +26,7 @@ export type SlashControlContext = Readonly<{
   runtime: ControlRuntime;
   settingsGuard: SettingsGuard;
   reason: ApplyRuntimeConfigReason;
+  supportsInFlightSettings?: boolean;
   telemetry?: ClaudeTuiControlTelemetrySink | undefined;
   /**
    * Fired when a command was actually SUBMITTED to the TUI (Enter sent). Used to register the
@@ -173,15 +173,16 @@ function appliedTiming(reason: ApplyRuntimeConfigReason): 'before_next_prompt' |
 async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec): Promise<ControlAttemptResult> {
   const { runtime } = ctx;
   const { port, wait, timings } = runtime;
+  const allowGenerating = ctx.supportsInFlightSettings === true && ctx.reason === 'out_of_band';
 
   const initial = await captureScreenState(port);
   if (initial.kind !== 'state') return captureFailureToResult(initial);
   let state0 = initial.state;
 
-  // Mid-generation slash commands are queued by Claude, never applied this turn (probe P-D).
-  if (state0.generating || state0.queuedMessageBannerVisible) {
+  if (state0.queuedMessageBannerVisible || (state0.generating && !allowGenerating)) {
     return { kind: 'scheduled', timing: 'next_idle', reason: 'generating' };
   }
+  const startedWhileGenerating = state0.generating;
 
   if (isClaudeUsageLimitWaitBlockingComposerClear(state0)) {
     return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'usage_limit_wait' };
@@ -190,7 +191,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
   // Leftover own-dialog (incident cmq8y3nlx, L6): a queued `/effort` executed at turn end leaves
   // its confirmation dialog on screen. It IS the pending command — answer it deliberately instead
   // of failing the safe-window check on every retry (which could never converge).
-  let leftoverDialog = spec.ownsDialog?.(state0) === true && spec.resolveLeftoverDialog !== undefined;
+  let leftoverDialog = !startedWhileGenerating && spec.ownsDialog?.(state0) === true && spec.resolveLeftoverDialog !== undefined;
 
   // Unrecognized confirmation dialog (P-B): fail closed immediately — no Escape (it would decline
   // the dialog), no typing (it would answer it). Surfaces once as requires_interactive_control.
@@ -205,7 +206,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     // the picker but can leave the text) it PASSES the safe-window check and typing into it submits
     // a concatenated command (`/effort medium/effort medium`). Bounded Escapes clear it before any
     // typing; a GENUINE user draft (non-slash text) is never escaped away.
-    if (state0.inputBoxInteractive && hasLeftoverSlashDraft(state0)) {
+    if (!startedWhileGenerating && state0.inputBoxInteractive && hasLeftoverSlashDraft(state0)) {
       for (let attempt = 0; attempt < MAX_LEFTOVER_SLASH_DRAFT_CLEAR_ATTEMPTS; attempt += 1) {
         await port.sendSpecialKey('Escape');
         await wait(timings.slashPickerSettleMs);
@@ -227,12 +228,13 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
         return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'leftover_slash_draft' };
       }
     }
-    if (!leftoverDialog && !isSafeWindowForSlashControl(state0)) {
+    if (!leftoverDialog && !isSafeWindowForSlashControl(state0, startedWhileGenerating ? '' : undefined)) {
       // Transient overlay (picker/user draft on an otherwise interactive composer) → defer; an
       // unknown / non-interactive screen is never a best-effort write.
       if (state0.inputBoxInteractive) {
         return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'unsafe_overlay' };
       }
+      if (startedWhileGenerating) return { kind: 'scheduled', timing: 'next_idle', reason: 'generating' };
       return { kind: 'failed', reason: 'unsafe_or_unknown_screen' };
     }
     // Resume re-apply skip (incident cmq7pyqkj, U2): the safe-window screen already proves the
@@ -277,6 +279,15 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     }
 
     if (preVerifyState === null) {
+      if (startedWhileGenerating) {
+        // The settings lock can wait on another Session while this composer changes.
+        const beforeType = await captureScreenState(port);
+        if (beforeType.kind !== 'state') return captureFailureToResult(beforeType);
+        if (!isSafeWindowForSlashControl(beforeType.state, '')) {
+          return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'unsafe_overlay' };
+        }
+        state0 = beforeType.state;
+      }
       const sendCommand = sendResultToFailure(await port.sendLiteralText(spec.commandText));
       if (sendCommand) return sendCommand;
       ctx.onCommandTyped?.(spec.commandText);
@@ -285,7 +296,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       const afterType = await captureScreenState(port);
       if (afterType.kind !== 'state') {
         // Capture failure does not revoke the last observed provider-owned wait.
-        if (!state0.usageLimitWaitVisible) await port.sendSpecialKey('Escape');
+        if (!startedWhileGenerating && !state0.usageLimitWaitVisible) await port.sendSpecialKey('Escape');
         return captureFailureToResult(afterType);
       }
       if (afterType.state.unrecognizedConfirmationDialogVisible) {
@@ -297,8 +308,8 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
         return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'unsafe_overlay' };
       }
       // TOCTOU: a turn started or a user draft replaced the command between typing and submitting.
-      if (afterType.state.generating || afterType.state.userDraftPresent) {
-        if (!isClaudeUsageLimitWaitBlockingComposerClear(afterType.state)) {
+      if ((!startedWhileGenerating && afterType.state.generating) || afterType.state.userDraftPresent) {
+        if (!startedWhileGenerating && !isClaudeUsageLimitWaitBlockingComposerClear(afterType.state)) {
           await port.sendSpecialKey('Escape');
         }
         return { kind: 'failed', reason: 'toctou_drift_before_submit' };
@@ -309,6 +320,9 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       // failure instead. An EMPTY composer stays on the existing path: captures can lag the render
       // and the post-Enter verification poll owns that ambiguity.
       const composerAfterType = afterType.state.composerContent;
+      if (startedWhileGenerating && !isSafeWindowForSlashControl(afterType.state, spec.commandText)) {
+        return { kind: 'failed', reason: COMPOSER_CONTENT_MISMATCH_REASON };
+      }
       if (composerAfterType !== null && composerAfterType.length > 0 && composerAfterType !== spec.commandText) {
         ctx.telemetry?.emit({
           name: 'unified.control.verification_mismatch',
@@ -331,6 +345,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     // queued-by-provider evidence, or a bounded ceiling.
     const verifyPollIntervalMs = Math.max(1, timings.verifyPollIntervalMs);
     const maxVerifyPolls = Math.max(1, Math.ceil(timings.verifyPollTimeoutMs / verifyPollIntervalMs));
+    const previousEffective = startedWhileGenerating ? spec.verify(state0) : null;
 
     type PollEvaluation = Readonly<{
       declinedReason: string | null;
@@ -348,8 +363,10 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       const declined = spec.detectDeclined?.(state) ?? null;
       if (declined !== null) return { declinedReason: declined, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: true };
       const verified = spec.verify(state);
-      if (verified !== null) return { declinedReason: null, effective: verified, queuedByProvider: false, unrecognizedDialog: false, settled: true };
-      if (state.generating || state.queuedMessageBannerVisible) {
+      if (verified !== null && verified !== previousEffective) {
+        return { declinedReason: null, effective: verified, queuedByProvider: false, unrecognizedDialog: false, settled: true };
+      }
+      if ((!startedWhileGenerating && state.generating) || state.queuedMessageBannerVisible) {
         // A turn started while the command was in flight: Claude queued it (probe P-D). It was
         // DELIVERED and will run at turn end — report delivered-pending, never a failure.
         return { declinedReason: null, effective: null, queuedByProvider: true, unrecognizedDialog: false, settled: true };
@@ -402,14 +419,14 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       if (finalState !== null && spec.ownsDialog?.(finalState) === true) {
         // The dialog never accepted the bounded answers: cancel it cleanly (dialog Escape =
         // "No, go back", a no-op for the running session) and fail precisely.
-        await port.sendSpecialKey('Escape');
+        if (!startedWhileGenerating) await port.sendSpecialKey('Escape');
         const restore = await restoreOnce();
         return {
           kind: 'failed',
           reason: restore.ok ? 'control_dialog_unresponsive' : `settings_guard:${restore.reason}`,
         };
       }
-      if (finalState !== null && (finalState.slashPickerOpen || finalState.userDraftPresent)) {
+      if (!startedWhileGenerating && finalState !== null && (finalState.slashPickerOpen || finalState.userDraftPresent)) {
         // The command never left the composer: genuinely not delivered. Clear it and fail.
         ctx.telemetry?.emit({
           name: 'unified.control.verification_mismatch',
@@ -518,7 +535,7 @@ export async function applyEffortControl(ctx: SlashControlContext, effort: strin
     return after.kind === 'state' ? after.state : state;
   };
 
-  return runSlashControl(ctx, {
+  return runSlashControl(requested === 'ultracode' ? { ...ctx, supportsInFlightSettings: false } : ctx, {
     key: 'reasoningEffort',
     commandText: `/effort ${requested}`,
     ownsDialog: (state) => state.effortChangeDialogVisible,

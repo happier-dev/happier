@@ -51,7 +51,74 @@ const SWITCH_DIALOG = ['Switch model?', '❯ 1. Yes, switch', '  2. No, go back'
 const GENERATING = ['● working', '✶ Forging… (10s · esc to interrupt)'].join('\n');
 const EFFORT_CONFIRMATION = ['Set reasoning effort to high', '╭─────╮', '│ >   │', '╰─────╯'].join('\n');
 
+it('waits for new effort evidence when advertising an applied in-flight setting', async () => {
+  const active = `Set effort level to medium\n${IDLE}\n${GENERATING}`;
+  const port = createFakeControlPort({
+    captures: [active, active, active.replace('│ >   │', '│ > /effort high │'), active, `${EFFORT_CONFIRMATION}\n${GENERATING}`],
+    cursors: [{ x: 4, y: 2 }, { x: 4, y: 2 }, { x: 17, y: 2 }],
+  });
+  const { guard } = await makeGuard();
+  const context = { ...contextFor(port, guard, 'out_of_band'), supportsInFlightSettings: true };
+
+  await expect(applyEffortControl(context, 'high')).resolves.toMatchObject({
+    kind: 'applied', timing: 'current_window', effective: 'high',
+  });
+  expect(port.sentKeys).toEqual(['Enter']);
+});
+
 describe('applyModelControl', () => {
+  it('confirms the model change on a capable CLI while its current turn is still running', async () => {
+    const active = `${MODEL_CONFIRMATION}\n${GENERATING}`;
+    const port = createFakeControlPort({
+      captures: [
+        active,
+        active,
+        active.replace('│ >   │', '│ > /model haiku │'),
+        active,
+        SWITCH_DIALOG,
+        `${active}\nSet model to Haiku 5.5 and saved as your default for new sessions`,
+      ],
+      cursors: [{ x: 4, y: 2 }, { x: 4, y: 2 }, { x: 16, y: 2 }],
+    });
+    const { guard } = await makeGuard();
+    const context = { ...contextFor(port, guard, 'out_of_band'), supportsInFlightSettings: true };
+
+    await expect(applyModelControl(context, 'haiku')).resolves.toMatchObject({
+      kind: 'applied', timing: 'current_window', effective: 'Haiku 5.5',
+    });
+    expect(port.sentLiteral).toContain('/model haiku');
+    expect(port.sentKeys).not.toContain('Escape');
+  });
+
+  it('preserves a user draft when the in-flight model command is displaced before submission', async () => {
+    const active = `${IDLE}\n${GENERATING}`;
+    const port = createFakeControlPort({
+      captures: [active, active, active.replace('│ >   │', '│ > user draft │')],
+      cursors: [{ x: 4, y: 1 }, { x: 4, y: 1 }, { x: 15, y: 1 }],
+    });
+    const { guard } = await makeGuard();
+    const context = { ...contextFor(port, guard, 'out_of_band'), supportsInFlightSettings: true };
+
+    await expect(applyModelControl(context, 'haiku')).resolves.toMatchObject({ kind: 'failed' });
+    expect(port.sentLiteral).toEqual(['/model haiku']);
+    expect(port.sentKeys).toEqual([]);
+  });
+
+  it('leaves a pending slash draft and the active Claude turn alone', async () => {
+    const active = `${IDLE}\n${GENERATING}`;
+    const draft = active.replace('│ >   │', '│ > /compact │');
+    const port = createFakeControlPort({
+      captures: [active, draft],
+      cursors: [{ x: 4, y: 1 }, { x: 12, y: 1 }],
+    });
+    const { guard } = await makeGuard();
+    const context = { ...contextFor(port, guard, 'out_of_band'), supportsInFlightSettings: true };
+
+    await expect(applyModelControl(context, 'haiku')).resolves.toMatchObject({ kind: 'scheduled' });
+    expect(port.sentLiteral).toEqual([]);
+    expect(port.sentKeys).toEqual([]);
+  });
+
   it.each(['sonnet\nrun arbitrary prompt', 'sonnet\u0000extra'])(
     'rejects control characters before typing a model command',
     async (model) => {

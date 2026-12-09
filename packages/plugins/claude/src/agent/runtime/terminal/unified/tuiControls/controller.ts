@@ -206,12 +206,16 @@ export function createClaudeUnifiedTuiControlController(
   function buildControlPlans(desired: ClaudeDesiredRuntimeConfig, reason: ApplyRuntimeConfigReason): ControlPlan[] {
     const plans: ControlPlan[] = [];
     const modeOnly = isModeOnlyRuntimeConfigChange(desired);
+    const settingsContext = {
+      ...slashContext(reason),
+      ...(deps.supportsInFlightSettings === true ? { supportsInFlightSettings: true } : {}),
+    };
     // Ordering: model → effort → ultracode → permission/plan mode.
     if (desired.model !== undefined) {
       plans.push({
         key: 'model',
         requested: desired.model,
-        run: () => applyModelControl(slashContext(reason), desired.model as string),
+        run: () => applyModelControl(settingsContext, desired.model as string),
         stash: (into) => ({ ...into, model: desired.model }),
       });
     }
@@ -219,7 +223,7 @@ export function createClaudeUnifiedTuiControlController(
       plans.push({
         key: 'reasoningEffort',
         requested: desired.reasoningEffort,
-        run: () => applyEffortControl(slashContext(reason), desired.reasoningEffort as string),
+        run: () => applyEffortControl(settingsContext, desired.reasoningEffort as string),
         stash: (into) => ({ ...into, reasoningEffort: desired.reasoningEffort }),
       });
     }

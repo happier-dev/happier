@@ -4256,6 +4256,7 @@
 | `./settings` | `SettingsScopeRef` | type | daemon |
 | `./settings` | `SettingsService` | type | daemon |
 | `./settings` | `SettingsSnapshot` | type | daemon |
+| `./settings` | `resolveClaudeUnifiedTerminalResponseLocations` | value | daemon |
 | `./storage` | `AccountKvEntry` | type | any |
 | `./storage` | `AccountKvListItem` | type | any |
 | `./storage` | `AccountKvService` | type | any |

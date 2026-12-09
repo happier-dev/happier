@@ -26,3 +26,6 @@ export type {
 } from '../services/core.js';
 
 export { PluginSettingFieldSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
+
+/** @realm daemon */
+export { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/protocol/agents/claude/settings-policy';

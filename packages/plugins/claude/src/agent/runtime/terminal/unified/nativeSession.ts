@@ -1,9 +1,10 @@
 import {
   AgentRuntimeJsonValueSchema,
+  compareVersions,
   type AgentSessionOpenRequest,
   type AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/protocol/agents/claude/settings-policy';
+import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
 import type { TerminalHostPreference } from '@happier-dev/plugin-sdk/agents/runtime';
 import { join } from 'node:path';
 import {
@@ -42,6 +43,7 @@ import {
 } from '../../reasoningEffort.js';
 import { readClaudeTerminalRuntimeSelection } from './selection.js';
 import { CLAUDE_CODE_MODE_ENV, resolveClaudeCodeModeEligibility } from '../../codeModeEligibility.js';
+import { AGENT_DEFINITION } from '../../../definition.js';
 
 const CLAUDE_UNIFIED_TERMINAL_HOST_SETTING_KEY = 'claudeUnifiedTerminalHost';
 const CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE_SETTING_KEY = 'claudeUnifiedTerminalResumeChoice';
@@ -213,6 +215,24 @@ export async function openClaudeNativeUnifiedTerminalSession(
     hostPreference: readClaudeTerminalRuntimeSelection(input.request.runtimeDescriptorV1)?.host
       ?? readHostPreference(hostSetting),
     launchEnv,
+    tuiControl: {
+      async readInFlightSettingsSupport() {
+        try {
+          const readiness = await input.context.services.exec.agentCli.checkReadiness({
+            candidates: [AGENT_DEFINITION.id],
+            requirement: 'all',
+            includeVersion: true,
+            cwd: input.request.cwd,
+            signal: input.context.signal,
+          });
+          const version = readiness.launchable[0]?.version;
+          // Claude Code 2.1.73 made /effort executable during a response, matching /model.
+          return typeof version === 'string' && compareVersions(version, '2.1.73') >= 0;
+        } catch {
+          return false;
+        }
+      },
+    },
     idleCompaction: input.request.idleCompaction,
     skills: input.request.skills,
     mcpToolPolicy: input.request.mcpToolPolicy,
