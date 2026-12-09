@@ -3,8 +3,6 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { verifyMinisign } from '@happier-dev/release-runtime/minisign';
-
 export const LIBSODIUM_VERSION = '1.0.22';
 const ARCHIVE = `libsodium-${LIBSODIUM_VERSION}.tar.gz`;
 const SOURCE_SHA256 = 'adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349';
@@ -41,6 +39,7 @@ export async function readVerifiedLibsodiumSource({
     throw new Error(`[native] libsodium ${LIBSODIUM_VERSION} source SHA-256 mismatch (${archivePath})`);
   }
   const signature = cachedSignature ?? await download(`${ARCHIVE}.minisig`, fetchImpl);
+  const { verifyMinisign } = await import('@happier-dev/release-runtime/minisign');
   if (!verifyMinisign({ message: bytes, pubkeyFile: PUBLIC_KEY, sigFile: signature.toString('utf8') })) {
     throw new Error(`[native] libsodium ${LIBSODIUM_VERSION} upstream minisign verification failed (${signaturePath})`);
   }
