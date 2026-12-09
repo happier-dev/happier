@@ -60,10 +60,11 @@ it('resolves only the displayed name after real naming changes, across 150 Machi
   await quietSelection.unmount();
   delivery.restore();
   expect(hook.getCurrent().machineLabel).toBe('Machine 0');
-  // React may render more than once while mounting. Each demanded label must
-  // qualify one row, independently of that mount lifecycle; the settled change
-  // below separately requires exactly one resolution/render/commit.
-  expect(new Set(qualifications.mock.calls.map(([inputs]) => inputs.length))).toEqual(new Set([1]));
+  // The canonical naming owner qualifies a whole inventory once per identity
+  // (2726e44c378); the selected label still stays quiet on unrelated arrivals.
+  // React may render more than once while mounting; the settled change below
+  // separately requires exactly one resolution/render/commit.
+  expect(new Set(qualifications.mock.calls.map(([inputs]) => inputs.length))).toEqual(new Set([machines.length]));
   counter.reset();
   names.mockClear();
   qualifications.mockClear();
@@ -81,7 +82,7 @@ it('resolves only the displayed name after real naming changes, across 150 Machi
   expect(hook.getCurrent().machineLabel).toBe('Renamed');
   expect({ resolutions: names.mock.calls.length, ...counter.read() })
     .toEqual({ resolutions: 1, renders: 1, commits: 1 });
-  expect(qualifications.mock.calls.flatMap(([inputs]) => inputs)).toHaveLength(1);
+  expect(qualifications.mock.calls.flatMap(([inputs]) => inputs)).toHaveLength(machines.length);
   counter.reset();
   names.mockClear();
   await act(async () => {

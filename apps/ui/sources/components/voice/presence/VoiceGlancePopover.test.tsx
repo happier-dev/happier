@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, type RenderScreenResult } from '@/dev/testkit';
+import { act, renderScreen, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
 import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
@@ -112,10 +112,16 @@ afterEach(async () => {
 
 async function renderOverlay(model: VoiceSurfaceViewModel, onRequestClose: () => void) {
     const anchorRef = React.createRef<View>();
-    return await renderScreen(<>
+    const rendered = await renderScreen(<>
         <View ref={anchorRef} testID="anchor" />
         <VoiceGlanceOverlay model={model} anchorRef={anchorRef} placement="top" onRequestClose={onRequestClose} />
     </>);
+    // The real glance body is lazy (0db98425e66). Both layouts must reach its
+    // painted host before asserting header or control presence and absence.
+    await act(async () => { await import('./VoiceGlance'); });
+    await waitForTestEvent(rendered.subscribe,
+        () => expect(rendered.findHostByTestId('voice-glance-popover')).not.toBeNull());
+    return rendered;
 }
 
 describe('Voice glance presentation', () => {
