@@ -24,19 +24,25 @@ export function createDeploymentDataSizeActionForHost(
                 deploymentId: input.deploymentId, serviceId: input.service };
             let connection: Awaited<ReturnType<typeof openOwnServerDatabaseConnectionForHost>> | undefined;
             try {
+                const openTarget = async () => {
+                    connection = await openOwnServerDatabaseConnectionForHost({ host, target: selected,
+                        environment, expectedRevision: input.expectedRevision, installationId: input.installationId, context, signal,
+                        operationId: context.actionRequestId ?? randomUUID() });
+                    const descriptor: DatabaseDescriptorV1 = { target: { ...selected, database: connection.database },
+                        engine: connection.engine, label: input.service, origin: { label: 'Active deployment' },
+                        placement: { serverId: input.serverId, accountId: context.runtimeAccountId ?? '',
+                            machineId: input.machineId, installationId: input.installationId }, capabilities: [] };
+                    return { targets: [descriptor], completeness: { complete: true } };
+                };
+                const templateData = environment.content.template?.data?.filter(row => row.service === input.service) ?? [];
+                const opened = templateData.length === 0 ? await openTarget() : undefined;
+                const entries = templateData.length > 0
+                    ? templateData
+                    : [{ service: input.service, engine: connection!.engine }];
                 const sizes = await readDeploymentDatabaseSizesV1({ environment: environment.environment,
-                    content: { ...environment.content, template: environment.content.template && {
-                        ...environment.content.template, data: environment.content.template.data?.filter(row => row.service === input.service) } },
-                    readTargets: async () => {
-                        connection = await openOwnServerDatabaseConnectionForHost({ host, target: selected,
-                            environment, expectedRevision: input.expectedRevision, installationId: input.installationId, context, signal,
-                            operationId: context.actionRequestId ?? randomUUID() });
-                        const descriptor: DatabaseDescriptorV1 = { target: { ...selected, database: connection.database },
-                            engine: connection.engine, label: input.service, origin: { label: 'Active deployment' },
-                            placement: { serverId: input.serverId, accountId: context.runtimeAccountId ?? '',
-                                machineId: input.machineId, installationId: input.installationId }, capabilities: [] };
-                        return { targets: [descriptor], completeness: { complete: true } };
-                    },
+                    content: environment.content,
+                    entries,
+                    readTargets: opened ? async () => opened : openTarget,
                     run: request => connection!.execute(request, signal), previous: input.previous ? [input.previous] : [] });
                 const size = sizes[0];
                 return size ? { ok: true as const, size }

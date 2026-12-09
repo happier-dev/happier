@@ -11,12 +11,13 @@ import type { DeploymentDatabaseSizeV1 } from '@happier-dev/protocol/deployments
 /** Page measurements consume the shared operation owner's typed size observation. */
 export async function readDeploymentDatabaseSizesV1(input: Readonly<{
     environment: DeploymentEnvironmentHeaderV1; content: DeploymentEnvironmentContentV1;
+    entries?: readonly Readonly<{ service: string; engine: string }>[] | undefined;
     readTargets(): Promise<DatabaseTargetsListResultV1>;
     run(input: DatabaseStatsOperationInputV1, placement: DatabaseDescriptorV1['placement']): Promise<unknown>;
     previous?: readonly DeploymentDatabaseSizeV1[] | undefined; now?: () => number;
 }>): Promise<readonly DeploymentDatabaseSizeV1[]> {
-    const entries = input.content.template?.data ?? [];
-    const supported = (engine: string) => engine === 'postgres' || engine === 'mysql';
+    const entries = input.entries ?? input.content.template?.data ?? [];
+    const supported = (engine: string) => engine === 'postgres' || engine === 'postgresql' || engine === 'mysql';
     let listed: DatabaseTargetsListResultV1 | undefined;
     let targetsError: string | undefined;
     if (entries.some(data => supported(data.engine))) {
