@@ -90,14 +90,14 @@ function useCredentialScopeEntries(
     const normalizedServerIds = [...new Set(serverIds
         .map(resolveScopeId)
         .filter(Boolean))].sort();
-    const serverIdsKey = JSON.stringify(normalizedServerIds);
+    const serverIdsKey = normalizedServerIds.length === 0 ? '[]' : JSON.stringify(normalizedServerIds);
     // Credential lookup consumes the exact Home's URL. Labels, last-used times
     // and unrelated Home publications do not change credential custody.
     const credentialTargets = React.useMemo(() => new Map(normalizedServerIds.map(serverId => [serverId, getServerProfileById(serverId)?.serverUrl ?? null])),
         // The sorted set and profile publication are the complete lookup inputs.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [profilesGeneration, serverIdsKey]);
-    const credentialTargetsKey = JSON.stringify([...credentialTargets]);
+    const credentialTargetsKey = credentialTargets.size === 0 ? '[]' : JSON.stringify([...credentialTargets]);
     const embedEntriesRef = React.useRef<ReadonlyMap<string, ScopeEntry>>(new Map());
     const embedEntries = React.useMemo(() => {
         if (!embedded) return embedEntriesRef.current;

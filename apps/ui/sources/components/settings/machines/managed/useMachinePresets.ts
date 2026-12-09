@@ -381,12 +381,13 @@ export function useMachinePresetConfiguration(input: Readonly<{
 export function useMachinePresets(serverIds: readonly string[], onApprovalPending?: (approval: ActionApprovalRegistration, serverId: string) => void,
     filter?: MachinePresetResourceFilter & Readonly<{ demandContent?: boolean }>) {
     const sharedWithTeamId = filter?.sharedWithTeamId;
-    const presetIdsKey = filter?.presetIds === undefined ? undefined : JSON.stringify(filter.presetIds);
+    // An inert demand (no preset, no Home) costs no serialization on every render of its host.
+    const presetIdsKey = filter?.presetIds === undefined ? undefined : filter.presetIds.length === 0 ? '[]' : JSON.stringify(filter.presetIds);
     const presetIds = React.useMemo(() => presetIdsKey === undefined ? undefined : JSON.parse(presetIdsKey) as string[], [presetIdsKey]);
     const demandContent = filter?.demandContent !== false;
     const presented = useLayoutPresentationActive();
     const accountScopes = useServerCredentialAccountScopeStates(serverIds);
-    const requestedIdsKey = JSON.stringify(serverIds);
+    const requestedIdsKey = serverIds.length === 0 ? '[]' : JSON.stringify(serverIds);
     const requestedIds = React.useMemo(() => JSON.parse(requestedIdsKey) as string[], [requestedIdsKey]);
     const approvalRef = React.useRef(onApprovalPending);
     approvalRef.current = onApprovalPending;
