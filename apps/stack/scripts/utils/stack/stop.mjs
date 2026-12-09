@@ -691,6 +691,9 @@ async function stopStackWithEnvInternal({
         options: { stackName, services: state.services, serverUrl: internalServerUrl,
           runtimeMode, preserveDaemon } },
       { runProcess: input => runDevTargetControlProcess(input, { capture: runCaptureResultImpl }) });
+      if (state.services.daemon === true && retirement?.daemonStopped === true && runtimeState.placement?.daemon === name) {
+        actions.remoteDaemonStopped = true;
+      }
       actions.warnings.push(...(retirement?.warnings ?? []).map(warning => ({ ...warning, target: name })));
       await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: {
         status: preserveDaemon && state.services.daemon === true ? (state.serviceStatus?.daemon ?? state.status) : 'stopped',

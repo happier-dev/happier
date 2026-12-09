@@ -10,6 +10,7 @@ import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { resolveStackRootFromMeta } from '../testkit/core/stack_root.mjs';
 import { recordStackRuntimeStart } from '../utils/stack/runtime_state.mjs';
 import { readStackInfoSnapshot } from './stack_info_snapshot.mjs';
+import { waitForBackgroundStackReadiness } from './run_script_with_stack_env.mjs';
 import { probeStackAgentStart, runVerifiedStackStart, verifyStartedStack } from './stack_reload_verification.mjs';
 
 /** This reload's own record and a working QA sign-in: the validity evidence every READY needs. */
@@ -95,7 +96,8 @@ test('missing baseline reaches the start owner and reports its failure instead o
   await mkdir(base);
   await writeFile(join(base, 'env'), 'HAPPIER_STACK_RUNTIME_MODE=source\nHAPPIER_STACK_SERVE_UI=0\n');
   await recordStackRuntimeStart(join(base, 'stack.runtime.json'), { stackName, ownerPid: null,
-    placement: { daemon: 'worker' }, remoteTargets: { worker: { serviceStatus: { daemon: 'stopped' } } } });
+    placement: { daemon: 'worker' }, remoteTargets: { worker: { serviceStatus: { daemon: 'stopped' } } } },
+  { env: { HAPPIER_STACK_REPO_DIR: storage } });
   const rootDir = resolveStackRootFromMeta(import.meta.url);
   const before = await readStackInfoSnapshot({ rootDir, stackName });
   assert.equal(before.runtime.managedCli, null);
@@ -119,6 +121,48 @@ test('reload failure retains the cleanup owner reason without exposing its diagn
   });
   assert.deepEqual(projectStackReloadVerification({ failure: { check: 'auth', error: new Error('private boundary diagnostic') } }), {
     status: 'NOT_READY', check: 'auth', evidence: { code: null }, baseline: 'unavailable',
+  });
+});
+
+test('verification preserves the restart owner outcome alongside its own verdict', () => {
+  const daemonRestart = 'daemon_stopped_not_restarted';
+  const info = readyInfo();
+  const input = {
+    info, start: { readiness: 'ready', daemonRestart },
+    beforeManagedCli: info.runtime.managedCli, auth: { authenticated: true }, agent: { status: 'ready' },
+    ...validity(),
+  };
+  const ready = projectStackReloadVerification(input);
+  assert.equal(ready.status, 'READY');
+  assert.equal(ready.daemonRestart, daemonRestart);
+  const refused = projectStackReloadVerification({ ...input, auth: { authenticated: false } });
+  assert.equal(refused.check, 'auth');
+  assert.equal(refused.daemonRestart, daemonRestart);
+  const failedStart = projectStackReloadVerification({
+    failure: { check: 'start', error: { code: 'ESTACKRUNTIMECLEANUPINCOMPLETE', daemonRestart } },
+  });
+  assert.equal(failedStart.evidence.code, 'ESTACKRUNTIMECLEANUPINCOMPLETE');
+  assert.equal(failedStart.daemonRestart, daemonRestart);
+});
+
+test('a remote daemon sign-in refusal reports an incumbent stopped by restart', async t => {
+  const storage = await mkdtemp(join(tmpdir(), 'hstack-reload-daemon-sign-in-'));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const runtimeStatePath = join(storage, 'stack.runtime.json');
+  const expectedRuntimeState = await recordStackRuntimeStart(runtimeStatePath, {
+    stackName: 'qa', ownerPid: process.pid, placement: { server: 'worker', daemon: 'worker' },
+    remoteTargets: { worker: {
+      status: 'running', services: { server: true, daemon: true },
+      serviceStatus: { server: 'running', daemon: 'sign-in-required' },
+    } },
+  }, { env: { HAPPIER_STACK_REPO_DIR: storage } });
+  const input = {
+    stackName: 'qa', scriptPath: 'run.mjs', env: { HAPPIER_STACK_STORAGE_DIR: storage },
+    runtimeStatePath, expectedRuntimeState, internalServerUrl: 'http://localhost:3101',
+  };
+  assert.deepEqual(await waitForBackgroundStackReadiness(input), { status: 'sign-in-required' });
+  assert.deepEqual(await waitForBackgroundStackReadiness({ ...input, stoppedDaemonForRestart: true }), {
+    status: 'sign-in-required', daemonRestart: 'daemon_stopped_not_restarted',
   });
 });
 

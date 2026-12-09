@@ -56,7 +56,7 @@ async function fixture(t, { inheritedTargets = false, targetName = 'linux1' } = 
   const statePath = join(baseDir, 'stack.runtime.json');
   await recordStackRuntimeStart(statePath, { stackName: 'test-remote', ownerPid: null,
     placement: { daemon: targetName }, sourceRuntimeIdentities: {},
-    remoteTargets: { [targetName]: { services: { daemon: true }, status: 'running', serviceStatus: { daemon: 'running' } } } });
+    remoteTargets: { [targetName]: { services: { daemon: true }, status: 'running', serviceStatus: { daemon: 'running' } } } }, { env });
   return { baseDir, statePath, target, input: { rootDir: root, baseDir, stackName: 'test-remote',
     env,
     json: true, noDocker: true, autoSweep: false } };
@@ -616,11 +616,12 @@ test('parent stop retires a native target without a healthy source synchronizati
     const command = String(args.at(-1));
     if (command.includes('stack stop')) {
       nativeAlive = false;
-      return { ok: true, exitCode: 0 };
+      return { ok: true, exitCode: 0, out: JSON.stringify({ ok: true, stopped: { daemonStopped: true } }) };
     }
     return { ok: !nativeAlive, exitCode: nativeAlive ? 1 : 0 };
   } });
   assert.equal(nativeAlive, false);
+  assert.equal(result.remoteDaemonStopped, true);
   assert.equal(result.finalization.finalized, true);
   assert.deepEqual(result.browsers.warnings, [], 'browser cleanup does not consume source synchronization');
   assert.equal(await readStackRuntimeStateFile(f.statePath), null);

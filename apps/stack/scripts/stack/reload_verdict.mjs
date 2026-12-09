@@ -8,7 +8,9 @@ export function projectStackReloadVerification({ info, beforeManagedCli, start, 
   const hasBaseline = beforeManagedCli?.status === 'installed' && Boolean(beforeManagedCli.binaryPath);
   const baseline = hasBaseline ? {} : { baseline: 'unavailable' };
   const participants = runtime && Object.hasOwn(runtime, 'daemonParticipants') ? { participants: runtime.daemonParticipants } : {};
-  const notReady = (check, evidence) => ({ status: 'NOT_READY', check, evidence, ...baseline, ...participants });
+  const daemonRestart = failure?.error?.daemonRestart ?? start?.daemonRestart;
+  const restart = daemonRestart ? { daemonRestart } : {};
+  const notReady = (check, evidence) => ({ status: 'NOT_READY', check, evidence, ...baseline, ...participants, ...restart });
   if (failure) {
     const reason = failure.error?.reason ?? failure.error?.actions?.finalization?.reason;
     return notReady(failure.check, {
@@ -94,7 +96,7 @@ export function projectStackReloadVerification({ info, beforeManagedCli, start, 
     server: runtime.sourceRuntimeIdentities?.server?.sourceTime ?? null,
     daemon: runtime.sourceRuntimeIdentities?.daemon?.sourceTime ?? null,
   } } : {};
-  return { status: 'READY', ...baseline, ...participants, ...sourceTimes, ...(Object.keys(validity).length ? { validity } : {}), identities: runtime.sourceRuntimeIdentities ?? {
+  return { status: 'READY', ...baseline, ...participants, ...restart, ...sourceTimes, ...(Object.keys(validity).length ? { validity } : {}), identities: runtime.sourceRuntimeIdentities ?? {
     snapshot: { selected: runtime.selectedSnapshotId, loaded: runtime.loadedSnapshotId },
   }, managedCli: afterManagedCli, agent, render: info.urls?.uiUrl ? render : { status: 'disabled' } };
 }

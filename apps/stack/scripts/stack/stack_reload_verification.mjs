@@ -81,6 +81,7 @@ export async function runVerifiedStackStart({ rootDir, stackName, scriptPath, ar
   const startedAt = Date.now();
   let check = 'baseline';
   let beforeManagedCli = null;
+  let start;
   try {
     const { readStackInfoSnapshot } = await import('./stack_info_snapshot.mjs');
     // A broken incumbent cannot provide a baseline; start remains the repair owner.
@@ -88,16 +89,16 @@ export async function runVerifiedStackStart({ rootDir, stackName, scriptPath, ar
     beforeManagedCli = before?.runtime?.managedCli ?? null;
     check = 'start';
     const { runStackScriptWithStackEnv } = await import('./run_script_with_stack_env.mjs');
-    const start = await runStackScriptWithStackEnv({ rootDir, stackName, scriptPath, args, background: true });
+    start = await runStackScriptWithStackEnv({ rootDir, stackName, scriptPath, args, background: true });
     check = 'observation';
     const info = await readStackInfoSnapshot({ rootDir, stackName });
     if (start?.readiness === 'pending') {
       return { ...projectStackReloadVerification({ info, beforeManagedCli, start }), durationMs: Date.now() - startedAt };
     }
-    return await verifyStartedStack({ rootDir, stackName, info, beforeManagedCli, startedAt, requireSharedUi });
+    return await verifyStartedStack({ rootDir, stackName, info, beforeManagedCli, start, startedAt, requireSharedUi });
   } catch (error) {
     // Never expose command output, auth envelopes or environment values in a verdict.
-    return { ...projectStackReloadVerification({ beforeManagedCli, failure: { check, error } }), durationMs: Date.now() - startedAt };
+    return { ...projectStackReloadVerification({ beforeManagedCli, start, failure: { check, error } }), durationMs: Date.now() - startedAt };
   }
 }
 
@@ -105,7 +106,7 @@ export async function runVerifiedStackStart({ rootDir, stackName, scriptPath, ar
  * start's own readiness budget: a probe that never answers (a UI that never sends its first API request, a CLI that
  * never prints its envelope) settles NOT_READY at its check instead of holding the verify, and a QA green check's lock,
  * forever (P03-QA-TRAIN-2). */
-export async function verifyStartedStack({ rootDir, stackName, info, beforeManagedCli, startedAt, run, smokeWebBoot, requireSharedUi = false }) {
+export async function verifyStartedStack({ rootDir, stackName, info, beforeManagedCli, start, startedAt, run, smokeWebBoot, requireSharedUi = false }) {
   let check = 'daemon_tree';
   const { resolveBackgroundReadyTimeoutMs } = await import('./run_script_with_stack_env.mjs');
   const budgetMs = resolveBackgroundReadyTimeoutMs(process.env);
@@ -140,14 +141,14 @@ export async function verifyStartedStack({ rootDir, stackName, info, beforeManag
     const serverUrl = String(info?.urls?.canonicalServerUrl ?? info?.urls?.internalServerUrl ?? '').replace(/\/+$/, '');
     const signIn = serverUrl ? await probeKeyLogin(serverUrl) : { status: null };
     // Spawn the probe Agent only on an otherwise ready, signed-in runtime.
-    const verdict = projectStackReloadVerification({ info, beforeManagedCli, auth, reload, signIn, enforceValidity, requireSharedUi });
+    const verdict = projectStackReloadVerification({ info, beforeManagedCli, start, auth, reload, signIn, enforceValidity, requireSharedUi });
     if (verdict.status === 'NOT_READY' && verdict.check !== 'agent') {
       return { ...verdict, durationMs: Date.now() - startedAt };
     }
     check = 'agent';
     const agent = await probeStackAgentStart({ rootDir, stackName, runtimeMode, machineId: status.data?.machineId, run, remainingMs });
     // Resolve all non-render failures before acquiring a managed browser.
-    const agentVerdict = projectStackReloadVerification({ info, beforeManagedCli, auth, agent, reload, signIn, enforceValidity, requireSharedUi });
+    const agentVerdict = projectStackReloadVerification({ info, beforeManagedCli, start, auth, agent, reload, signIn, enforceValidity, requireSharedUi });
     if (agentVerdict.status === 'NOT_READY' && agentVerdict.check !== 'render') {
       return { ...agentVerdict, durationMs: Date.now() - startedAt };
     }
@@ -170,10 +171,10 @@ export async function verifyStartedStack({ rootDir, stackName, info, beforeManag
         process.removeListener('SIGTERM', cancel);
       }
     }
-    return { ...projectStackReloadVerification({ info, beforeManagedCli, auth, agent, render, reload, signIn, enforceValidity, requireSharedUi }),
+    return { ...projectStackReloadVerification({ info, beforeManagedCli, start, auth, agent, render, reload, signIn, enforceValidity, requireSharedUi }),
       durationMs: Date.now() - startedAt };
   } catch (error) {
     // Never expose command output, auth envelopes or environment values in a verdict.
-    return { ...projectStackReloadVerification({ beforeManagedCli, failure: { check, error } }), durationMs: Date.now() - startedAt };
+    return { ...projectStackReloadVerification({ beforeManagedCli, start, failure: { check, error } }), durationMs: Date.now() - startedAt };
   }
 }

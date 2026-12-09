@@ -106,6 +106,8 @@ function createStackReadinessPendingError(message) {
   return error;
 }
 
+const DAEMON_STOPPED_NOT_RESTARTED = 'daemon_stopped_not_restarted';
+
 export function shouldPreserveBackgroundRunnerAfterReadinessFailure(
   error,
   { runnerAlive = false } = {},
@@ -172,6 +174,7 @@ export async function waitForBackgroundStackReadiness({
   internalServerUrl,
   expectedDaemonDistClosureFingerprint = null,
   sourceDaemonLaunchAttempt = null,
+  stoppedDaemonForRestart = false,
   timeoutMs = DEFAULT_BACKGROUND_READY_TIMEOUT_MS,
   checkDaemonStateImpl = checkDaemonStatePingAware,
   isRunnerAlive = null,
@@ -190,6 +193,8 @@ export async function waitForBackgroundStackReadiness({
   const serverReadyDeadline = Date.now() + readyTimeoutMs;
   const stackBaseDir = resolveStackEnvPath(stackName, env).baseDir;
   const cliHomeDir = getCliHomeDirFromEnvOrDefault({ stackBaseDir, env });
+  const withoutDaemon = readiness => stoppedDaemonForRestart
+    ? { ...readiness, daemonRestart: DAEMON_STOPPED_NOT_RESTARTED } : readiness;
   const serverConnection = scriptPath === 'dev.mjs' || scriptPath === 'run.mjs'
     ? resolveDevServerConnection({ ...parseArgs(args), env, resolvedLocalUrls: {
       internalServerUrl: readinessServerUrl, publicServerUrl: readinessServerUrl,
@@ -207,7 +212,7 @@ export async function waitForBackgroundStackReadiness({
       stackName, scriptPath, args, env, internalServerUrl: readinessServerUrl,
       serverReadiness,
     });
-    if (!awaitDaemon) return serverReadiness;
+    if (!awaitDaemon) return withoutDaemon(serverReadiness);
   }
 
   // Build admission owns preparation's lifetime. Only begin the daemon
@@ -270,7 +275,7 @@ export async function waitForBackgroundStackReadiness({
         stackName, scriptPath, args, env, internalServerUrl: readinessServerUrl, runtimeState,
         serverReadiness,
       });
-      if (!awaitDaemon) return serverReadiness;
+      if (!awaitDaemon) return withoutDaemon(serverReadiness);
       daemonReadyStartedAt = Date.now();
     }
     const remoteDaemon = resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon');
@@ -301,7 +306,7 @@ export async function waitForBackgroundStackReadiness({
       const publication = readBackgroundServicePublication(runtimeState, expectedRuntimeState, 'daemon');
       if (publication.status === 'failed') throw publication.error;
       if (publication.status === 'published' && publication.readiness === 'sign-in-required') {
-        return { status: publication.readiness };
+        return withoutDaemon({ status: publication.readiness });
       }
       const target = runtimeState.remoteTargets?.[remoteDaemon.target];
       const identity = runtimeState.sourceRuntimeIdentities?.daemon;
@@ -851,29 +856,46 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
  */
 export async function runStackScriptWithStackEnv(input, dependencies = {}) {
   try {
-    return await runStackScriptWithStackEnvOnce(input, dependencies);
+    const outcome = await runStackScriptWithStackEnvOnce(input, dependencies);
+    if (outcome?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED) {
+      console.warn(`[stack] ${input.stackName}: daemon stopped, not restarted (${outcome.daemonRestart})`);
+    }
+    return outcome;
   } catch (error) {
     const rollback = error?.sourceReloadRollback;
-    if (!rollback) throw error;
+    if (!rollback) {
+      if (error?.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED) {
+        console.warn(`[stack] ${input.stackName}: daemon stopped, not restarted (${error.daemonRestart})`);
+      }
+      throw error;
+    }
     delete error.sourceReloadRollback;
     const reason = error instanceof Error ? error.message.split('\n')[0] : String(error);
     console.error(`[reload] replacement failed after the incumbent was retired (${reason}); restarting the incumbent revision`);
+    let restored;
     try {
       await restoreSourceSelectionRollback({ stackBaseDir: rollback.baseDir });
-      await runStackScriptWithStackEnvOnce({ ...input, args: rollback.args,
+      restored = await runStackScriptWithStackEnvOnce({ ...input, args: rollback.args,
+        stoppedDaemonForRollback: error.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED,
         extraEnv: { ...input.extraEnv, HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1', HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK: '1' } },
       dependencies);
     } catch (rollbackError) {
       throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent revision did not restart: ${
         rollbackError instanceof Error ? rollbackError.message.split('\n')[0] : String(rollbackError)}`, { cause: error }),
-      { code: 'ESOURCERELOADROLLBACKFAILED', reason: rollbackError?.code ?? null });
+      { code: 'ESOURCERELOADROLLBACKFAILED', reason: rollbackError?.code ?? null,
+        ...(error.daemonRestart ? { daemonRestart: error.daemonRestart } : {}) });
+    }
+    if (error.daemonRestart && (restored?.daemonRestart || restored?.readiness === 'pending')) {
+      throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent daemon has not restarted: ${reason}`,
+        { cause: error }), { code: 'ESOURCERELOADROLLEDBACK', reason: error?.code ?? null, daemonRestart: error.daemonRestart });
     }
     throw Object.assign(new Error(`[reload] replacement failed after retirement; the incumbent revision is serving again: ${reason}`,
       { cause: error }), { code: 'ESOURCERELOADROLLEDBACK', reason: error?.code ?? null });
   }
 }
 
-async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, args, extraEnv = {}, background = false },
+async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, args, extraEnv = {}, background = false,
+  stoppedDaemonForRollback = false },
   { runCaptureResult: capture = runCaptureResult, runProcess = runDevTargetControlProcess } = {}) {
   const isStartLikeScript = scriptPath === 'dev.mjs' || scriptPath === 'run.mjs';
   const isStartLikeJsonDryRun = isStartLikeScript && args.includes('--json');
@@ -991,6 +1013,14 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       };
       let preservedDaemonForRestart = false;
       let preserveDaemonForRestart = true;
+      let stoppedDaemonForRestart = stoppedDaemonForRollback;
+      const daemonStopConfirmed = result => {
+        if (!background || result?.stopAuthorization?.authorized !== true) return false;
+        const remote = resolveRuntimeRemoteServiceObservation(runtimeState, 'daemon');
+        return remote.target
+          ? remote.running && result.remoteDaemonStopped === true
+          : Number(runtimeState?.processes?.daemonPid) > 1 && result.daemonStopped === true;
+      };
       let pendingDevSource;
       let preparedRestartRunner;
       let preparedRestartLogPath;
@@ -1129,6 +1159,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               preserveDaemon: preserveDaemonForRestart,
               preparationSignal: pendingDevSource?.signal,
             });
+            stoppedDaemonForRestart ||= daemonStopConfirmed(stopResult);
             preservedDaemonForRestart = preserveDaemonForRestart
               && stopResult?.stopAuthorization?.authorized === true;
             if (preparedDevServer) {
@@ -1481,7 +1512,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             });
             const readyPromise = (async () => {
               const timeoutMs = resolveBackgroundReadyTimeoutMs(process.env);
-              await waitForBackgroundStackReadiness({
+              const readiness = await waitForBackgroundStackReadiness({
                 stackName,
                 scriptPath,
                 args,
@@ -1490,6 +1521,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 expectedRuntimeState,
                 internalServerUrl,
                 expectedDaemonDistClosureFingerprint: runtimeLaunchContext.snapshot?.daemonDistClosureFingerprint ?? null,
+                stoppedDaemonForRestart,
                 sourceDaemonLaunchAttempt: createSourceDaemonLaunchAttempt({
                   runtimeSnapshotId,
                   startedRuntime: expectedRuntimeState,
@@ -1499,7 +1531,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 timeoutMs,
                 isRunnerAlive: () => isPidAlive(child.pid),
               });
-              return { kind: 'ready' };
+              return { kind: 'ready', daemonRestart: readiness?.daemonRestart };
             })();
 
             const first = await Promise.race([exitPromise, readyPromise]);
@@ -1518,6 +1550,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                   `[stack] log: ${logPath}`
               );
             }
+            stoppedDaemonForRestart = first.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
             await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env: childEnv });
           } catch (e) {
             // Attach some log context so failures are debuggable even when a higher-level
@@ -1547,7 +1580,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           if (startOutcome.readiness === 'ready') await preparedRestartRunner?.completeRestart();
           release();
           await settleSourceReload(child.pid);
-          return startOutcome;
+          return { ...startOutcome, ...(stoppedDaemonForRestart ? { daemonRestart: DAEMON_STOPPED_NOT_RESTARTED } : {}) };
         }
 
         let exit = { code: null, sig: null, ok: false };
@@ -1669,7 +1702,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             const timeoutMs = timeoutMsRaw
               ? Number(timeoutMsRaw)
               : DEFAULT_BACKGROUND_READY_TIMEOUT_MS;
-            await waitForBackgroundStackReadiness({
+            const readiness = await waitForBackgroundStackReadiness({
               stackName,
               scriptPath,
               args,
@@ -1678,6 +1711,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               expectedRuntimeState,
               internalServerUrl,
               expectedDaemonDistClosureFingerprint: runtimeLaunchContext.snapshot?.daemonDistClosureFingerprint ?? null,
+              stoppedDaemonForRestart,
               sourceDaemonLaunchAttempt: createSourceDaemonLaunchAttempt({
                 runtimeSnapshotId,
                 startedRuntime: expectedRuntimeState,
@@ -1687,7 +1721,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               timeoutMs,
               isRunnerAlive: () => isPidAlive(child.pid),
             });
-            return { kind: 'ready' };
+            return { kind: 'ready', daemonRestart: readiness?.daemonRestart };
           })();
 
           const first = await Promise.race([exitPromise, readyPromise]);
@@ -1704,6 +1738,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
                 `[stack] log: ${logPath}`
             );
           }
+          stoppedDaemonForRestart = first.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED;
           await restartStackIdentityDaemons({ rootDir, stackName, identities: restartIdentityDaemons, skipped: skippedIdentityDaemons, stackBaseDir: baseDir, env });
         } catch (e) {
           e = await readBackgroundRunnerFailure(e, { logPath, env,
@@ -1731,7 +1766,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         if (startOutcome.readiness === 'ready') await preparedRestartRunner?.completeRestart();
         release();
         await settleSourceReload(child.pid);
-        return startOutcome;
+        return { ...startOutcome, ...(stoppedDaemonForRestart ? { daemonRestart: DAEMON_STOPPED_NOT_RESTARTED } : {}) };
         }
         if (isTrueRestart && !wantsJson) {
         const pinnedPort = coercePort(env.HAPPIER_STACK_SERVER_PORT);
@@ -1754,6 +1789,9 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           await run(process.execPath, [join(rootDir, 'scripts', scriptPath), ...resolveChildArgs()], { cwd: rootDir, env, followLauncher: true });
         }
       } catch (error) {
+        if (error && typeof error === 'object' && (stoppedDaemonForRestart || daemonStopConfirmed(error.actions))) {
+          error.daemonRestart = DAEMON_STOPPED_NOT_RESTARTED;
+        }
         if (preparedRestartRunner) {
           await preparedRestartRunner.failRestart({ code: error.code ?? 'ESOURCERESTARTFAILED', reason: 'restart_failed' })
             .catch(publicationError => console.error('[stack] restart failure publication failed:', publicationError));

@@ -237,7 +237,9 @@ ordinary restart; no version negotiation is performed.
 Use `hstack stack start <stack> --runtime=source --restart --verify` for a
 background reload followed by one `READY` or `NOT_READY` verdict. Verification
 consumes Stack's selected/loaded identities and authenticated daemon-control
-observation, checks the retained runtime's sign-in through `auth status`,
+observation. When restart stopped the daemon and finished before authenticating
+its replacement, the verdict carries `daemonRestart: "daemon_stopped_not_restarted"`
+alongside the verification status. Verification checks the retained runtime's sign-in through `auth status`,
 starts one real Agent Session through the daemon's Session host, runner and
 attach (`session create` with no prompt, so no model turn), then stops and
 archives it, and boots the current UI in the managed QA browser pool. A failed
