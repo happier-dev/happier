@@ -101,6 +101,7 @@ export async function attemptProviderNativeFork(params: Readonly<{
         const inheritedForkOverrides = createConnectedServiceForkLaunchContext({
             inherited: params.inheritedForkOverrides,
         }).inherited;
+        const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
 
         const result = await params.spawnSession({
             directory: nativeFork.launch.directory ?? params.directory,
@@ -111,7 +112,8 @@ export async function attemptProviderNativeFork(params: Readonly<{
             ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
             ...(nativeFork.launch.environmentVariables ? { environmentVariables: { ...nativeFork.launch.environmentVariables } } : {}),
             ...inheritedForkOverrides.spawn,
-            ...prepareManagedForkDirectory(params),
+            ...launchProfile,
+            ...prepareManagedForkDirectory(params, launchProfile),
         } satisfies SpawnSessionOptions);
 
         if (isAmbiguousSpawnSessionFailure(result)) {

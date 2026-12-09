@@ -14,7 +14,7 @@ export function prepareManagedForkDirectory(input: Readonly<{
   parentMetadata: Record<string, unknown>;
   directory: string;
   spawnNonce: string;
-}>): Readonly<{ directory: string; directoryKind: 'managed'; sessionCreationTag: SessionCreationTagV1 } & Pick<SpawnSessionOptions,
+}>, launchProfile?: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'>): Readonly<{ directory: string; directoryKind: 'managed'; sessionCreationTag: SessionCreationTagV1 } & Pick<SpawnSessionOptions,
   'sessionCreationCorrespondence' | 'managedTargetPlacement' | 'managedDirectorySeed'
 >> | null {
   const correspondence = readSessionCreationCorrespondence(input.parentMetadata);
@@ -35,6 +35,7 @@ export function prepareManagedForkDirectory(input: Readonly<{
       execution: { machineId, directory: { kind: 'managed' } },
       organization: { folderId: null, tagIds: [] },
       agentTarget: parentRecipe.agentTarget,
+      ...launchProfile,
       ...(inPlaceWorkspace ? { inPlaceWorkspace } : {}),
     },
   }) : undefined;

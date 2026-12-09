@@ -75,22 +75,26 @@ describe('attemptNativeForkOpen', () => {
         expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({ approvalProfileId: 'builtin:apply-safe' });
     });
 
-    it('gives a managed fork its own creation identity and directory before daemon admission', async () => {
+    it('gives a managed native fork its own creation identity while retaining launch profile references', async () => {
         const sourceTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'managed-parent' });
+        const profileId = 'retained-launch-profile';
+        const secretReferenceOverlay = { v: 1 as const, bindings: { OPENROUTER_API_KEY: { ref: 'saved-secret-1' } } };
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: sourceTag, recipe: {
             execution: { machineId: 'a', directory: { kind: 'managed' } }, organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
-            modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+            modelSelection: null, profileId, secretReferenceOverlay, requestedPermissionMode: null, agentModeId: null,
             configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
             terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         } });
+        const metadata = { ...parentMetadata, sessionDirectoryV1: { v: 1, kind: 'managed' }, sessionCreationCorrespondenceV1: correspondence };
         const spawnSession = vi.fn<ForkSpawnSession>(async () => ({ type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: 'Boundary rejection' }));
         await attemptNativeForkOpen({
             credentials, parentSessionId: 'host-parent',
-            parentMetadata: { ...parentMetadata, nativeResumeIdentityV1: { v: 1, vendorResumeId: 'provider-parent' }, sessionDirectoryV1: { v: 1, kind: 'managed' }, sessionCreationCorrespondenceV1: correspondence },
+            parentMetadata: metadata,
             directory: '/source-managed-allocation', forkPoint: { type: 'latest' },
             effectiveCutoffSeqInclusive: 9, spawnNonce: 'fork:managed-native',
-            forkBackendResolution, inheritedForkOverrides: { spawn: {}, metadata: {} },
+            forkBackendResolution,
+            inheritedForkOverrides: resolveForkInheritedOverridesFromMetadata(metadata, forkBackendResolution.backendTargetV2),
             spawnSession, stopSession: vi.fn(),
         });
         const request = spawnSession.mock.calls[0]?.[0];
@@ -99,6 +103,10 @@ describe('attemptNativeForkOpen', () => {
             managedDirectorySeed: { sourceSessionId: 'host-parent', sourcePath: '/source-managed-allocation', sourceSessionCreationTag: sourceTag },
         });
         expect(request?.directory).not.toBe('/source-managed-allocation');
+        expect(request).toMatchObject({
+            profileId, secretReferenceOverlay,
+            sessionCreationCorrespondence: { recipe: { profileId, secretReferenceOverlay } },
+        });
     });
 
     it.each([

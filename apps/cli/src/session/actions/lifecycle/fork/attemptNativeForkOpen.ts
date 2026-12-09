@@ -148,7 +148,8 @@ export async function attemptNativeForkOpen(params: Readonly<{
         target = Object.freeze(resolvedTarget);
     }
 
-    const managedDirectory = prepareManagedForkDirectory(params);
+    const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
+    const managedDirectory = prepareManagedForkDirectory(params, launchProfile);
     const workspace = managedDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
     const nativeForkSource: NativeForkSource = Object.freeze({
         sessionId: params.parentSessionId,
@@ -169,6 +170,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
         nativeForkSource,
         ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
         ...inheritedForkOverrides.spawn,
+        ...launchProfile,
         ...managedDirectory,
     } satisfies SpawnSessionOptions);
 

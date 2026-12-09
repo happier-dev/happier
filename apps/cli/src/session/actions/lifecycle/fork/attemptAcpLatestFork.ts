@@ -64,6 +64,7 @@ export async function attemptAcpLatestFork(params: Readonly<{
             const inheritedForkOverrides = createConnectedServiceForkLaunchContext({
                 inherited: params.inheritedForkOverrides,
             }).inherited;
+            const launchProfile = params.inheritedForkOverrides.nativeLaunchProfile;
             const result = await params.spawnSession({
                 directory: forked.launch.directory ?? params.directory,
                 backendTarget: params.forkBackendResolution.backendTargetV2,
@@ -73,7 +74,8 @@ export async function attemptAcpLatestFork(params: Readonly<{
                 ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
                 ...(forked.launch.environmentVariables ? { environmentVariables: { ...forked.launch.environmentVariables } } : {}),
                 ...inheritedForkOverrides.spawn,
-                ...prepareManagedForkDirectory(params),
+                ...launchProfile,
+                ...prepareManagedForkDirectory(params, launchProfile),
             } satisfies SpawnSessionOptions);
 
             if (isAmbiguousSpawnSessionFailure(result)) {
