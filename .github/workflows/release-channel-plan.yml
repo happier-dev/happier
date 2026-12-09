@@ -164,7 +164,7 @@ jobs:
               authorized_promotion_source_sha: admitted.source_sha,
               validation_profile: devProfile.profile,
               checks_profile: devProfile.checksProfile,
-              resume_run_id: "",
+              resume_run_id: request.resume_run_id || "",
               deploy_targets: "",
               ui_expo_action: "none",
               desktop_mode: "none",

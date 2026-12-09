@@ -19,7 +19,8 @@ async function workflow(name) {
 test('all release selections share one static channel tree and one source-risk union', async () => {
   const [combined, release] = await Promise.all([workflow('release.yml'), workflow('release-channel.yml')]);
   await assert.rejects(readFile(join(repoRoot, '.github/workflows/release-preview-and-production.yml')), { code: 'ENOENT' });
-  assert.deepEqual(combined.on.workflow_dispatch.inputs.environment.options, ['production']);
+  // Run 2 leaves standard intent empty for dev; production remains the only non-empty standard choice.
+  assert.deepEqual(combined.on.workflow_dispatch.inputs.environment.options.filter(Boolean), ['production']);
   assert.equal(combined.jobs.source_validation.uses, './.github/workflows/release-source-validation.yml');
   for (const [environment, base] of [['preview', 'preview'], ['production', 'main'], ['preview-and-production', 'preview,main']]) assert.equal(evaluateCondition(combined.jobs.source_validation.with.base_refs, { environment }, { release_preflight: { outputs: {} } }, { event_name: 'workflow_dispatch' }), base);
   assert.equal(evaluateCondition(combined.jobs.source_validation.with.base_refs, { environment: 'production', validation_profile: 'hotfix' }, { release_preflight: { outputs: { base_ref: 'server-v0.2.0' } } }, { event_name: 'workflow_dispatch' }), 'server-v0.2.0');

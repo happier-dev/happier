@@ -49,7 +49,7 @@ test('shared scheduled dev recovery binds scoped status and exact candidate SHA 
   assert.throws(() => resolveReleaseResume({ ...input, expected: { ...input.expected, sourceSha: controlSha } }), /source SHA/);
   assert.throws(() => resolveReleaseResume({ ...input, expected: { ...input.expected, channel: 'production' } }), /channel|schedule/);
   assert.throws(() => resolveReleaseResume({ ...input, artifacts: [statusArtifact({ workflow_run: { id: RUN_ID, head_sha: controlSha } })] }), /status/);
-  assert.throws(() => resolveReleaseResume({ ...input, originRun: { ...input.originRun, event: 'workflow_dispatch' } }), /event|schedule/);
+  assert.equal(resolveReleaseResume({ ...input, originRun: { ...input.originRun, event: 'workflow_dispatch' } }).sourceSha, SOURCE_SHA);
   assert.throws(() => resolveReleaseResume({ ...input, originRun: { ...input.originRun, path: '.github/workflows/arbitrary.yml' } }), /workflow/);
   assert.throws(() => resolveReleaseResume({ ...input, artifacts: [input.artifacts[0], { ...input.artifacts[1], name: 'tauri-candidate-linux-x86_64' }] }), /channel-scoped/);
   const completedDesktop = structuredClone(projected);

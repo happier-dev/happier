@@ -88,14 +88,28 @@ Notes:
 - Maintainers may push directly to `dev` when needed (depending on branch rules).
 - External contributors should assume **PRs must target `dev`**, not `main`.
 
-## Scheduled development releases
+## Development releases
 
 The dev cron runs the top-level `release.yml`; `nightly-dev.yml` no longer
 executes releases. GitHub activates schedules only from the default branch.
 `release.yml` admits scheduled events as dev only, then uses
 `release-channel-plan.yml` and `release-channel.yml` for planning and execution.
-Standard manual releases remain private-conductor (`hmaint`) operations. Moving
-the cron does not enable manual dev dispatch or reactivate retired preview.
+Standard manual releases remain private-conductor (`hmaint`) operations. Manual
+dev requests use `release.yml` on the trusted `dev` ref with `channel=dev` and
+only the existing release actor admission. They need no confirmation, operation,
+or release-notes fields. Production fields, deployment selections, policy overrides,
+and non-default validation profiles are refused for dev. Retired preview stays inactive.
+
+For a fresh manual dev request, omit `source_ref` and `ci_run_id` to select the
+newest certified dev ancestor, or supply an exact 40-character `source_ref` SHA
+and its canonical successful dev push `ci_run_id`. `resume_run_id` reuses verified
+candidates from a terminal dev run through the canonical resume resolver, including
+historical nightly origins and new scheduled or manual `release.yml` dev origins.
+The resumed source wins over moving branch HEAD; an explicitly supplied source
+must match it. Supply the original source CI run ID if it is no longer in the
+recent canonical CI history. Manual dev uses the same fixed product and side-effect
+policy as scheduled dev; it cannot select production, deploy, promote branches,
+submit to production stores, or publish latest tags.
 
 A schedule selects the newest completed successful canonical `tests.yml` push
 run on `dev`, and requires its source SHA to be an ancestor of current dev HEAD.
@@ -507,7 +521,7 @@ outputs, which expose only one completed entry's value.
 
 ### Release status and recovery
 
-New scheduled dev runs write `happier-release-status-dev`. Combined historical
+New scheduled and manual dev runs write `happier-release-status-dev`. Combined historical
 operations use `happier-release-status-preview` and
 `happier-release-status-production`; existing single-channel standard operations
 retain `happier-release-status`. The canonical
@@ -520,9 +534,10 @@ Use GitHub's failed-job rerun when workflow control is unchanged. For a standard
 operation whose control changes, resume its prior run through `hmaint`; each
 channel reads its own terminal status artifact and reuses only verified work for
 that channel. The conductor commands below apply to standard operations, not a
-manual dev release. A control-changing dev recovery needs release-owner tooling
-that admits that operation; do not manufacture a dev confirmation, operation ID
-or direct privileged dispatch.
+manual dev release. For dev recovery after a control correction, dispatch
+`release.yml` on `dev` with `channel=dev` and `resume_run_id=<terminal-dev-run-id>`.
+This uses the same canonical resume resolver, actor guard and fixed dev policy;
+no dev confirmation or operation ID is required.
 
 Successful native flows remain reusable when the candidate source differs from
 the origin run's workflow-control SHA. Candidate-bound status must match the
@@ -539,6 +554,9 @@ updater signatures, and runs the applicable desktop-setup gate before production
 publication. Full release callers forward the canonical resolver's admitted
 artifact maps and original run number. Historical nightly artifact names are
 translated only by the canonical resume resolver, not by a second release path.
+For dev recovery, dispatch `release.yml` on `dev` with `channel=dev` and
+`resume_run_id=<terminal-dev-run-id>` (optionally its `ci_run_id`). Standard
+recovery continues through `hmaint` as described below.
 
 When only desktop publication remains, an authorized maintainer can dispatch
 `build-tauri.yml` from corrected `dev` control with `source_ref` set to the exact

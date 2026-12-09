@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { projectReleaseStatus } from '../pipeline/release/project-release-status.mjs';
-import { evaluate } from './releaseConditionsTestkit.mjs';
+import { createAdmittedDevPlan, evaluate } from './releaseConditionsTestkit.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 async function workflow(name) { return YAML.parse(await readFile(join(repoRoot, '.github/workflows', name), 'utf8')); }
@@ -261,4 +261,96 @@ for (const name of ['release.yml', 'release-channel.yml']) test(`${name} passes 
     for (const input of Object.keys(job.with ?? {})) assert.ok(Object.hasOwn(inputs, input), `${name}/${id}: undeclared ${input}`);
     for (const [input, schema] of Object.entries(inputs)) if (schema.required) assert.ok(Object.hasOwn(job.with ?? {}, input), `${name}/${id}: missing ${input}`);
   }
+});
+
+// Run 2 owner amendment: manual dev uses the same admitted execution policy.
+test('manual dev and resume enter the dev plan without standard admission or production policy', async () => {
+  const entry = await workflow('release.yml');
+  for (const resume_run_id of ['', '123']) {
+    const inputs = { channel: 'dev', resume_run_id };
+    const github = { event_name: 'workflow_dispatch' };
+    assert.equal(evaluate(entry.jobs.release_preflight.if, inputs, {}, github), false);
+    assert.equal(evaluate(entry.jobs.release_priority.if, inputs, {}, github), true);
+    const context = { prepare_release_candidate: { result: 'success', outputs: { release_needed: 'true', source_sha: 'a'.repeat(40) } },
+      plan_dev: { result: 'success', outputs: { plan_json: '{}' } }, release_preflight: { result: 'skipped', outputs: {} } };
+    assert.equal(evaluate(entry.jobs.source_validation.if, inputs, context, github), true);
+    assert.equal(evaluate(entry.jobs.source_validation.with.nightly, inputs, context, github), true);
+    assert.equal(evaluate(entry.jobs.prepare_cli_production.with.channel, inputs, context, github), 'dev');
+    assert.equal(evaluate(entry.jobs.prepare_cli_production.with.allow_stable, inputs, context, github), false);
+    assert.equal(entry.jobs.plan_dev.with.request_json, '${{ toJSON(inputs) }}');
+  }
+});
+
+test('manual dev entry rejects production fields, overrides and non-dev without hmaint', async () => {
+  const { validateReleaseEntryInputs } = await import('../pipeline/release/validate-release-dispatch.mjs');
+  for (const inputs of [{ channel: 'dev' }, { channel: 'dev', resume_run_id: '123' },
+    { channel: 'dev', source_ref: 'a'.repeat(40), ci_run_id: '456' }]) {
+    assert.doesNotThrow(() => validateReleaseEntryInputs(inputs));
+  }
+  for (const field of ['environment', 'confirm', 'deploy_targets', 'ui_expo_action', 'desktop_mode',
+    'waive_ci', 'force_deploy', 'override_reason', 'waive_validation_suites', 'include_validation_suites',
+    'authorized_promotion_source_sha', 'workflow_control_sha', 'hmaint_operation_id', 'hotfix_base_ref', 'release_notes_id']) {
+    assert.throws(() => validateReleaseEntryInputs({ channel: 'dev', [field]: 'production' }), /dev/i, field);
+  }
+  assert.throws(() => validateReleaseEntryInputs({ channel: 'dev', validation_profile: 'hotfix' }), /dev/i);
+  assert.throws(() => validateReleaseEntryInputs({ channel: 'dev', source_ref: 'dev' }), /SHA/);
+  assert.throws(() => validateReleaseEntryInputs({ channel: 'dev', source_ref: 'a'.repeat(40) }), /ci_run_id/);
+  assert.throws(() => validateReleaseEntryInputs({ environment: 'production' }), /hmaint/);
+  assert.throws(() => validateReleaseEntryInputs({ channel: 'production' }), /hmaint/);
+  assert.doesNotThrow(() => validateReleaseEntryInputs({environment: 'production',
+    hmaint_operation_id: 'rel_12345678', hmaint_attempt_id: 'attempt_1',
+    confirm: 'release dev to main', authorized_promotion_source_sha: 'a'.repeat(40)}));
+});
+
+test('manual dev schema defaults pass the real hosted policy step and preserve resume into the plan', async (t) => {
+  const entry = await workflow('release.yml');
+  const inputs = Object.fromEntries(Object.entries(entry.on.workflow_dispatch.inputs).map(([key, spec]) => [key, spec.default ?? '']));
+  inputs.channel = 'dev'; inputs.resume_run_id = '123';
+  const step = entry.jobs.schedule_admission.steps.find(step => step.name === 'Validate release entry policy');
+  execFileSync('bash', ['-c', step.run], { cwd: repoRoot, env: { ...process.env, REQUEST_JSON: JSON.stringify(inputs) } });
+  const planner = (await workflow('release-channel-plan.yml')).jobs.plan;
+  const compose = planner.steps.find(step => step.id === 'request');
+  const scratch = await mkdtemp(join(tmpdir(), 'release-manual-resume-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const output = join(scratch, 'output');
+  execFileSync('bash', ['-c', compose.run], { cwd: repoRoot, env: { ...process.env,
+    REQUEST_JSON: JSON.stringify(inputs), ADMISSION_JSON: JSON.stringify({source_sha: 'a'.repeat(40)}),
+    RELEASE_ENVIRONMENT: 'dev', GITHUB_OUTPUT: output } });
+  const request = (await readFile(output, 'utf8')).trim().slice('request_json='.length);
+  const resolver = planner.steps.find(step => step.id === 'resolve_resume');
+  assert.equal(evaluate(resolver.with.origin_run_id, {}, {}, {}, {request: {outputs: {request_json: request}}}), '123');
+  const plan = createAdmittedDevPlan();
+  for (const key of ['deploy_ui_requested', 'deploy_server', 'deploy_website', 'deploy_docs', 'publish_homebrew']) {
+    if (key in plan) assert.notEqual(plan[key], 'true', key);
+  }
+});
+
+test('manual dev retains trusted dev control and rejects an actor without release authority', async (t) => {
+  const entry = await workflow('release.yml');
+  const admission = entry.jobs.schedule_admission;
+  const control = admission.steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');
+  const env = { ...process.env, CALLER_REPOSITORY: 'happier-dev/happier', WORKFLOW_REPOSITORY: 'happier-dev/happier' };
+  for (const ref of ['main', 'preview', 'untrusted']) {
+    assert.throws(() => execFileSync('bash', ['-c', control.run], {env: {...env,
+      WORKFLOW_REF: `happier-dev/happier/.github/workflows/release.yml@refs/heads/${ref}`}, stdio: 'pipe'}));
+  }
+  execFileSync('bash', ['-c', control.run], {env: {...env,
+    WORKFLOW_REF: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev'}});
+  assert.ok(admission.steps.some(step => step.uses === './.github/actions/release-actor-guard' && !step.if));
+  const action = YAML.parse(await readFile(join(repoRoot, '.github/actions/release-actor-guard/action.yml'), 'utf8'));
+  const authorize = action.runs.steps.find(step => step.name === 'Verify triggering actor is in release admin team');
+  const scratch = await mkdtemp(join(tmpdir(), 'manual-dev-actor-'));
+  t.after(() => rm(scratch, {recursive: true, force: true}));
+  // curl is the GitHub permission boundary; admission logic executes unchanged.
+  await writeFile(join(scratch, 'curl'), `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then shift; printf '{"permission":"%s"}' "$TEST_PERMISSION" > "$1"; fi
+  shift
+done
+printf 200
+`, {mode: 0o755});
+  const actorEnv = {...process.env, PATH: `${scratch}:${process.env.PATH}`, ACTOR: 'requester', ORG: 'happier-dev',
+    TEAM_SLUG: 'release-admins', INPUT_TRUSTED_ACTORS: '', APP_TOKEN: '', REPO: 'happier-dev/happier', REPO_TOKEN: 'fixture'};
+  assert.throws(() => execFileSync('bash', ['-c', authorize.run], {env: {...actorEnv, TEST_PERMISSION: 'read'}, stdio: 'pipe'}));
+  execFileSync('bash', ['-c', authorize.run], {env: {...actorEnv, TEST_PERMISSION: 'admin'}, stdio: 'pipe'});
 });

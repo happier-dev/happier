@@ -256,8 +256,7 @@ export function inspectReleaseResumeOrigin(input) {
   if (!allowedEvents || !allowedEvents.has(requiredString(run.event, 'resume origin event'))) {
     throw new Error('[release] resume origin event is not supported for the expected workflow');
   }
-  if ((workflowPath === '.github/workflows/release.yml' && (run.event === 'schedule' || input.expected.channel === 'dev')
-    && !(run.event === 'schedule' && input.expected.channel === 'dev'))
+  if ((workflowPath === '.github/workflows/release.yml' && run.event === 'schedule' && input.expected.channel !== 'dev')
     || (workflowPath === '.github/workflows/nightly-dev.yml' && input.expected.channel !== 'dev')) {
     throw new Error('[release] resume origin event and channel do not match the scheduled dev release contract');
   }
