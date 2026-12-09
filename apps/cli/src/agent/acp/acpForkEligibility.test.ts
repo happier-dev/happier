@@ -51,6 +51,37 @@ describe('isAcpForkEligibleForAgent', () => {
     })).toBe(false);
   });
 
+  it('matches the bundled contribution identity in published ACP metadata', () => {
+    expect(isAcpForkEligibleForAgent({
+      agentId: 'codex',
+      metadata: {
+        runtimeDescriptorV1: { v: 1, agentId: 'happier.agent.codex/codex', agent: {} },
+        agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { protocol: 'acp' } } },
+      },
+    })).toBe(true);
+  });
+
+  it('keeps canonical descriptor precedence over legacy ACP metadata with either bundled spelling', () => {
+    expect(isAcpForkEligibleForAgent({
+      agentId: 'happier.agent.codex/codex',
+      metadata: {
+        runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
+        acpTransportV1: { v: 1, provider: 'happier.agent.codex/codex' },
+      },
+    })).toBe(false);
+  });
+
+  it('reads legacy ACP state when it belongs to the same bundled contribution identity', () => {
+    expect(isAcpForkEligibleForAgent({
+      agentId: 'happier.agent.codex/codex',
+      metadata: { codexRuntimeDescriptorV1: { v: 1, backendMode: 'acp' } },
+    })).toBe(true);
+    expect(isAcpForkEligibleForAgent({
+      agentId: 'codex',
+      metadata: { acpTransportV1: { v: 1, provider: 'happier.agent.codex/codex' } },
+    })).toBe(true);
+  });
+
   it('does not infer ACP fork from a bundled Agent id or tool-delivery convention', () => {
     expect(
       isAcpForkEligibleForAgent({

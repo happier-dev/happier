@@ -1,4 +1,4 @@
-import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from '@happier-dev/agents';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
@@ -79,21 +79,21 @@ function resolveLegacyRuntimeBackendModeEligibility(metadata: Record<string, unk
 }
 
 export function isAcpForkEligibleForAgent(params: Readonly<{ agentId: string; metadata: unknown }>): boolean {
-  const agentId = params.agentId.trim();
+  const agentId = normalizeBundledAgentRoutingId(params.agentId.trim());
   if (!agentId) return false;
 
   if (!isRecord(params.metadata)) return false;
   const metadata = params.metadata;
 
   const descriptorAgentId = readCurrentRuntimeDescriptorAgentId(metadata);
-  if (descriptorAgentId && descriptorAgentId !== agentId) return false;
+  if (descriptorAgentId && !areSameAgentRoutingIdentity(descriptorAgentId, agentId)) return false;
   if (hasPublishedAcpForkProtocol(metadata)) return true;
 
   // runtimeDescriptorV1.agent is intentionally provider-owned and opaque to
   // generic host code. A current descriptor without the typed capability fact
   // must fail closed instead of allowing stale legacy breadcrumbs to override
   // the concrete runtime.
-  if (descriptorAgentId === agentId) return false;
+  if (descriptorAgentId) return false;
 
   // Released pre-runtime-capability Session rows remain readable at this one
   // fork seam. New runtimes publish sessionFork.protocol above; these readers
@@ -101,15 +101,9 @@ export function isAcpForkEligibleForAgent(params: Readonly<{ agentId: string; me
   const legacyRuntimeBackendModeEligibility = resolveLegacyRuntimeBackendModeEligibility(metadata, agentId);
   if (legacyRuntimeBackendModeEligibility !== null) return legacyRuntimeBackendModeEligibility;
 
-  const eligible = (
-    readAgentIdFromMetadataEntry(metadata, 'acpTransportV1') === agentId ||
-    readAgentIdFromMetadataEntry(metadata, 'acpSessionModesV1') === agentId ||
-    readAgentIdFromMetadataEntry(metadata, 'acpSessionModelsV1') === agentId ||
-    readAgentIdFromMetadataEntry(metadata, 'acpConfigOptionsV1') === agentId ||
-    readAgentIdFromMetadataEntry(metadata, 'acpHistoryImportV1') === agentId
-  );
-
-  if (eligible) return true;
-
-  return false;
+  return ['acpTransportV1', 'acpSessionModesV1', 'acpSessionModelsV1', 'acpConfigOptionsV1', 'acpHistoryImportV1']
+    .some((key) => {
+      const observedAgentId = readAgentIdFromMetadataEntry(metadata, key);
+      return observedAgentId !== null && areSameAgentRoutingIdentity(observedAgentId, agentId);
+    });
 }
