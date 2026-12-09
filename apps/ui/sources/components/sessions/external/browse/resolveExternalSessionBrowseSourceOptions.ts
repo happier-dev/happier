@@ -154,22 +154,26 @@ function enrichProjectedSourceOptions(params: Readonly<{
     const getSourceOptions = resolveAgentUiBehavior(params.providerId, params.machineId, params.accountScope)
         .externalSessions?.browse?.getSourceOptions;
     if (!getSourceOptions) return [...params.projectedOptions];
+    const declarationByKind = new Map<string, PluginBackendExternalSessionSourceDeclarationV1>();
+    for (const declaration of params.declarations) {
+        if (!declarationByKind.has(declaration.sourceKind)) {
+            declarationByKind.set(declaration.sourceKind, declaration);
+        }
+    }
     const presentationBySourceKey = new Map<string, ExternalSessionBrowseSourceOption>();
     for (const option of getSourceOptions({
         agentId: params.providerId,
         profile: params.profile,
         labelsByKey: params.labelsByKey,
     })) {
-        const declaration = params.declarations.find((candidate) => candidate.sourceKind === option.source.kind);
+        const declaration = declarationByKind.get(option.source.kind);
         if (!declaration) continue;
         const parsed = parseExternalSessionsSourceForDeclaration(declaration, option.source);
         if (!parsed) continue;
         presentationBySourceKey.set(resolveExternalSessionsSourceKeyForDeclaration(declaration, parsed), option);
     }
     return params.projectedOptions.map((projectedOption) => {
-        const declaration = params.declarations.find(
-            (candidate) => candidate.sourceKind === projectedOption.source.kind,
-        );
+        const declaration = declarationByKind.get(projectedOption.source.kind);
         if (!declaration) return projectedOption;
         const sourceKey = resolveExternalSessionsSourceKeyForDeclaration(declaration, projectedOption.source);
         const presentation = presentationBySourceKey.get(sourceKey);
@@ -231,6 +235,7 @@ export function resolveExternalSessionBrowseSourceOption(params: Readonly<{
     if (!parsedSource) return null;
     const sourceKey = resolveExternalSessionsSourceKeyForDeclaration(declaration, parsedSource);
     return resolveExternalSessionBrowseSourceOptions(params).find((option) => {
+        if (option.source.kind !== params.source.kind) return false;
         const parsedOptionSource = parseExternalSessionsSourceForDeclaration(declaration, option.source);
         if (!parsedOptionSource) return false;
         return resolveExternalSessionsSourceKeyForDeclaration(declaration, parsedOptionSource) === sourceKey;
@@ -269,20 +274,27 @@ export function listExternalSessionBrowseProviderIds(params: Readonly<{
 }>): ExternalSessionsAgentId[] {
     const projection = params.projection;
     if (!projection) return [];
-    return Object.keys(projection.agentsById)
-        .filter((providerId) => resolveProjectedExternalSessionBrowseAgent({
+    const sortable: Array<{ providerId: ExternalSessionsAgentId; order: number; title: string }> = [];
+    for (const providerId of Object.keys(projection.agentsById)) {
+        if (resolveProjectedExternalSessionBrowseAgent({
             providerId,
             projection,
             interaction: params.interaction,
-        }) !== null)
-        .sort((a, b) => {
-            const orderA = resolveAgentUiBehavior(a, params.machineId, params.accountScope).externalSessions?.browse?.order ?? Number.MAX_SAFE_INTEGER;
-            const orderB = resolveAgentUiBehavior(b, params.machineId, params.accountScope).externalSessions?.browse?.order ?? Number.MAX_SAFE_INTEGER;
-            if (orderA !== orderB) return orderA - orderB;
-            const titleA = projection.agentsById[a]?.title ?? a;
-            const titleB = projection.agentsById[b]?.title ?? b;
-            return titleA.localeCompare(titleB);
+        }) === null) {
+            continue;
+        }
+        sortable.push({
+            providerId,
+            order: resolveAgentUiBehavior(providerId, params.machineId, params.accountScope).externalSessions?.browse?.order
+                ?? Number.MAX_SAFE_INTEGER,
+            title: projection.agentsById[providerId]?.title ?? providerId,
         });
+    }
+    sortable.sort((a, b) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return a.title.localeCompare(b.title);
+    });
+    return sortable.map((entry) => entry.providerId);
 }
 
 /**

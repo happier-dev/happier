@@ -252,11 +252,15 @@ function readJob(value: unknown): HistoricalImportJob | null {
                 || new Set(record.insertedMessageIds).size !== record.insertedMessageIds.length
             )
         )
-        || (
-            record.insertedSequenceSpans !== undefined
-            && record.insertedSequenceSpans !== null
-            && readInsertedSequenceSpans(record.insertedSequenceSpans) === null
-        )
+    ) {
+        return null;
+    }
+    const parsedInsertedSequenceSpans = record.insertedSequenceSpans !== undefined
+        && record.insertedSequenceSpans !== null
+        ? readInsertedSequenceSpans(record.insertedSequenceSpans)
+        : undefined;
+    if (
+        (parsedInsertedSequenceSpans === null)
         || (
             Array.isArray(record.insertedMessageIds)
             && Array.isArray(record.insertedSequenceSpans)
@@ -322,9 +326,7 @@ function readJob(value: unknown): HistoricalImportJob | null {
         insertedMessageIds: Array.isArray(record.insertedMessageIds)
             ? record.insertedMessageIds as string[]
             : null,
-        insertedSequenceSpans: Array.isArray(record.insertedSequenceSpans)
-            ? readInsertedSequenceSpans(record.insertedSequenceSpans)
-            : null,
+        insertedSequenceSpans: parsedInsertedSequenceSpans ?? null,
         ...(publication === undefined ? {} : { publication }),
         state: record.state,
         admission,
@@ -591,7 +593,15 @@ async function readExternalLinkedTakeoverAdmissionInTx(
     tx: Tx,
     actorUserId: string,
     command: ExternalLinkedTakeoverAdmissionCommand,
-): Promise<DurableAuthorityRead<ExternalLinkedTakeoverAdmissionRecord>> {
+): Promise<
+    | Exclude<DurableAuthorityRead<ExternalLinkedTakeoverAdmissionRecord>, { kind: "valid" } | { kind: "missing" }>
+    | Readonly<{ kind: "missing"; observed: ExactHostSessionSystemRecordLookup }>
+    | Readonly<{
+        kind: "valid";
+        record: ExternalLinkedTakeoverAdmissionRecord;
+        observed: ExactHostSessionSystemRecordLookup;
+    }>
+> {
     const lookup = await findExactHostSessionSystemRecordInTx(tx, {
         accountId: actorUserId,
         sessionId: command.claim.sessionId,
@@ -599,12 +609,12 @@ async function readExternalLinkedTakeoverAdmissionInTx(
         localId: localIdForTakeoverAdmission(command.claim.operationId),
     });
     if (!lookup.ok) throw new HistoricalImportSystemRecordAddressCollisionError();
-    if (!lookup.row) return { kind: "missing" };
+    if (!lookup.row) return { kind: "missing", observed: lookup };
     if (lookup.row.kind !== TAKEOVER_ADMISSION_KIND) {
         throw new HistoricalImportSystemRecordKindConflictError();
     }
     const record = readExternalLinkedTakeoverAdmissionRecord(lookup.row.content, command);
-    return record ? { kind: "valid", record } : { kind: "invalid_present" };
+    return record ? { kind: "valid", record, observed: lookup } : { kind: "invalid_present" };
 }
 
 async function writeExternalLinkedTakeoverAdmissionInTx(
@@ -612,6 +622,7 @@ async function writeExternalLinkedTakeoverAdmissionInTx(
     actorUserId: string,
     command: ExternalLinkedTakeoverAdmissionCommand,
     machineId: string,
+    observed?: ExactHostSessionSystemRecordLookup,
 ): Promise<void> {
     const localId = localIdForTakeoverAdmission(command.claim.operationId);
     const result = await writeExternalSessionHistoricalImportRecordInTx(tx, {
@@ -620,6 +631,7 @@ async function writeExternalLinkedTakeoverAdmissionInTx(
         kind: TAKEOVER_ADMISSION_KIND,
         localId,
         content: externalLinkedTakeoverAdmissionRecordFromCommand(command, machineId),
+        observed,
     });
     if (result.ok) return;
     if (result.code === "address_collision") throw new HistoricalImportSystemRecordAddressCollisionError();
@@ -730,6 +742,7 @@ async function admitExternalLinkedTakeoverInTx(input: Readonly<{
         input.actorUserId,
         command,
         input.transportMachineId,
+        existingRead.observed,
     );
     return externalLinkedTakeoverAdmissionResponse(command);
 }
@@ -1039,7 +1052,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
         );
     }
     if (command.kind !== "batch") {
-        const serializedBytes = new TextEncoder().encode(JSON.stringify(command)).byteLength;
+        const serializedBytes = Buffer.byteLength(JSON.stringify(command), "utf8");
         if (serializedBytes > params.limits.maxSerializedBytes) {
             return errorResponse("serialized_bytes_exceeded", "Historical import command exceeds the socket byte ceiling.");
         }
@@ -1180,46 +1193,6 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             return errorResponse("upgrade_required", DURABLE_AUTHORITY_UNREADABLE_MESSAGE);
         }
         let job: HistoricalImportJob | null = jobRead.kind === "valid" ? jobRead.record : null;
-        if (command.kind === "inspect") {
-            if (job) {
-                const rejection = authorizeResumeJob(
-                    job,
-                    params.transportMachineId,
-                    command,
-                );
-                if (rejection) return rejection;
-                const priorStableStorage = job.priorStorageState === "machine_only"
-                    ? { state: "machine_only" as const }
-                    : job.state === "importing"
-                        ? readPriorStableStorage(job, session)
-                        : null;
-                return priorStableStorage
-                    ? {
-                        v: 1,
-                        kind: "authority",
-                        claim: command.claim,
-                        revision: command.expectedRevision,
-                        priorStableStorage,
-                    }
-                    : errorResponse(
-                        "internal_error",
-                        "Historical import prior storage authority is unavailable.",
-                    );
-            }
-            const priorStableStorage = inspectPriorStableStorage(session);
-            return priorStableStorage
-                ? {
-                    v: 1,
-                    kind: "authority",
-                    claim: command.claim,
-                    revision: command.expectedRevision,
-                    priorStableStorage,
-                }
-                : errorResponse(
-                    "storage_mode_conflict",
-                    "Session has no inspectable historical storage authority.",
-                );
-        }
         const isNewBegin = command.kind === "begin" && !job;
         if (command.kind === "begin" && !job) {
             const currentPriorStableStorage = inspectPriorStableStorage(session);
@@ -1361,7 +1334,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             if (!job) return errorResponse("wrong_operation", "Historical import operation was not begun.");
             const rejection = authorizeResumeJob(job, params.transportMachineId, command);
             if (rejection) return rejection;
-            job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command);
+            job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
             const terminal = terminalResponse(job);
             if (terminal) return terminal;
             const priorStableStorage = readPriorStableStorage(job, session);
@@ -1425,7 +1398,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                         "Persisted takeover link retirement no longer matches canonical metadata.",
                     );
                 }
-                job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command);
+                job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
                 return takeoverAdmittedResponse(job, command.attemptId);
             }
 
@@ -1660,14 +1633,17 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 );
             }
             const publishedAt = new Date();
-            const { _max: sourceTimes } = await tx.sessionMessage.aggregate({
-                where: { sessionId: session.id, seq: { lte: acceptedThroughServerSeq } },
-                _max: { sourceCreatedAt: true, sourceUpdatedAt: true },
-            });
-            const latestSourceMs = Math.max(
-                sourceTimes.sourceCreatedAt?.getTime() ?? -1,
-                sourceTimes.sourceUpdatedAt?.getTime() ?? -1,
-            );
+            let latestSourceMs = -1;
+            if (acceptedThroughServerSeq > 0) {
+                const { _max: sourceTimes } = await tx.sessionMessage.aggregate({
+                    where: { sessionId: session.id, seq: { lte: acceptedThroughServerSeq } },
+                    _max: { sourceCreatedAt: true, sourceUpdatedAt: true },
+                });
+                latestSourceMs = Math.max(
+                    sourceTimes.sourceCreatedAt?.getTime() ?? -1,
+                    sourceTimes.sourceUpdatedAt?.getTime() ?? -1,
+                );
+            }
             const publication: ExternalSessionMaterializationPublicationV1 = {
                 materializationPublicationId: randomUUID(),
                 materializedThroughSourceAt: Math.min(

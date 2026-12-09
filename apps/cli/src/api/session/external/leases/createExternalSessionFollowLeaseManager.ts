@@ -220,6 +220,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
      * renewal and expiry are all decided from the same record.
      */
     const viewerLeasesById = new Map<string, FollowDemandRecord>();
+    const viewerLeasesBySessionId = new Map<string, Map<string, FollowDemandRecord>>();
     const backgroundFollowEnabledBySessionId = new Map<string, boolean>();
     const statesBySessionId = new Map<string, SessionFollowState>();
     let disposed = false;
@@ -576,8 +577,11 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         const previous = state.source;
         if (previous && previous.key !== key) {
             previous?.removeRetirementListener?.();
-            for (const record of viewerLeasesById.values()) {
-                if (record.sessionId === sessionId) record.acceptedTailCursor = null;
+            const sessionLeases = viewerLeasesBySessionId.get(sessionId);
+            if (sessionLeases) {
+                for (const record of sessionLeases.values()) {
+                    record.acceptedTailCursor = null;
+                }
             }
             state.refreshPending = false;
             state.reacquisitionCursor = null;
@@ -602,8 +606,9 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                     current.source = null;
                     current.refreshPending = false;
                     current.reacquisitionCursor = null;
-                    for (const record of viewerLeasesById.values()) {
-                        if (record.sessionId === sessionId) {
+                    const sessionLeases = viewerLeasesBySessionId.get(sessionId);
+                    if (sessionLeases) {
+                        for (const record of sessionLeases.values()) {
                             record.acceptedTailCursor = null;
                         }
                     }
@@ -631,18 +636,36 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         }
     };
 
+    const setViewerLease = (recordKey: string, record: FollowDemandRecord): void => {
+        viewerLeasesById.set(recordKey, record);
+        let sessionLeases = viewerLeasesBySessionId.get(record.sessionId);
+        if (!sessionLeases) {
+            sessionLeases = new Map();
+            viewerLeasesBySessionId.set(record.sessionId, sessionLeases);
+        }
+        sessionLeases.set(recordKey, record);
+    };
+
     const forgetViewerLease = (recordKey: string): void => {
         const record = viewerLeasesById.get(recordKey);
         if (!record) return;
         clearViewerTimer(record);
         viewerLeasesById.delete(recordKey);
+        const sessionLeases = viewerLeasesBySessionId.get(record.sessionId);
+        if (sessionLeases) {
+            sessionLeases.delete(recordKey);
+            if (sessionLeases.size === 0) {
+                viewerLeasesBySessionId.delete(record.sessionId);
+            }
+        }
     };
 
     const pruneExpiredViewerLeases = (sessionId: string): void => {
+        const sessionLeases = viewerLeasesBySessionId.get(sessionId);
+        if (!sessionLeases || sessionLeases.size === 0) return;
         const cutoff = now();
         let expired = false;
-        for (const [recordKey, record] of viewerLeasesById) {
-            if (record.sessionId !== sessionId) continue;
+        for (const [recordKey, record] of sessionLeases) {
             if (record.refreshDelivery === 'scoped_listener') continue;
             if (record.expiresAtMs > cutoff) continue;
             forgetViewerLease(recordKey);
@@ -660,11 +683,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
 
     const countActiveViewerLeases = (sessionId: string): number => {
         pruneExpiredViewerLeases(sessionId);
-        let active = 0;
-        for (const record of viewerLeasesById.values()) {
-            if (record.sessionId === sessionId) active += 1;
-        }
-        return active;
+        return viewerLeasesBySessionId.get(sessionId)?.size ?? 0;
     };
 
     const detachViewerLease = (input: Readonly<{
@@ -723,14 +742,22 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         ) {
             return false;
         }
-        const hasCursorDemand = [...viewerLeasesById.values()].some((record) =>
-                record.sessionId === input.sessionId
-                && record.acceptedTailCursor !== null
-                && (
-                    record.requestTranscriptRefresh !== null
-                    || state.source?.requestTranscriptRefresh !== null
-                )
-            );
+        let hasCursorDemand = false;
+        const sessionLeases = viewerLeasesBySessionId.get(input.sessionId);
+        if (sessionLeases) {
+            for (const record of sessionLeases.values()) {
+                if (
+                    record.acceptedTailCursor !== null
+                    && (
+                        record.requestTranscriptRefresh !== null
+                        || state.source?.requestTranscriptRefresh !== null
+                    )
+                ) {
+                    hasCursorDemand = true;
+                    break;
+                }
+            }
+        }
         const hasActualRefresh = state.actual?.key === expectedKey
             && state.actual.released === false
             && state.actual.requestTranscriptRefresh !== null;
@@ -742,11 +769,10 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         sessionId: string,
     ): Array<() => Promise<void>> => {
         const settlements: Array<() => Promise<void>> = [];
-        for (const [recordKey, record] of viewerLeasesById) {
-            if (
-                record.sessionId !== sessionId
-                || record.refreshDelivery !== 'scoped_listener'
-            ) {
+        const sessionLeases = viewerLeasesBySessionId.get(sessionId);
+        if (!sessionLeases) return settlements;
+        for (const [recordKey, record] of sessionLeases) {
+            if (record.refreshDelivery !== 'scoped_listener') {
                 continue;
             }
             forgetViewerLease(recordKey);
@@ -789,8 +815,9 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 input.state.reacquisitionCursor = null;
                 input.state.source?.removeRetirementListener?.();
                 input.state.source = null;
-                for (const record of viewerLeasesById.values()) {
-                    if (record.sessionId === input.sessionId) {
+                const sessionLeases = viewerLeasesBySessionId.get(input.sessionId);
+                if (sessionLeases) {
+                    for (const record of sessionLeases.values()) {
                         record.acceptedTailCursor = null;
                     }
                 }
@@ -981,12 +1008,18 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 refreshSource = state.source;
                 const refreshActual = state.actual;
                 const refreshAuthorityEpoch = state.authorityEpoch;
-                const viewerRefreshes = [...viewerLeasesById.values()]
-                    .filter((record) =>
-                        record.sessionId === sessionId
-                        && record.acceptedTailCursor !== null
-                        && record.requestTranscriptRefresh !== null,
-                    );
+                const viewerRefreshes: FollowDemandRecord[] = [];
+                const sessionLeases = viewerLeasesBySessionId.get(sessionId);
+                if (sessionLeases) {
+                    for (const record of sessionLeases.values()) {
+                        if (
+                            record.acceptedTailCursor !== null
+                            && record.requestTranscriptRefresh !== null
+                        ) {
+                            viewerRefreshes.push(record);
+                        }
+                    }
+                }
                 if (viewerRefreshes.length > 0) {
                     const refreshGroups: Array<Readonly<{
                         cursor: string;
@@ -1031,16 +1064,20 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                             && state.suspensionReasons.size === 0
                             && (
                                 group.delivery === 'session_invalidation'
-                                    ? [...viewerLeasesById.values()].some(
-                                        (currentRecord) =>
-                                            currentRecord.sessionId === sessionId
-                                            && currentRecord.refreshDelivery
-                                                === 'session_invalidation'
-                                            && currentRecord.acceptedTailCursor
-                                                === group.cursor
-                                            && currentRecord.requestTranscriptRefresh
-                                                !== null,
-                                    )
+                                    ? (() => {
+                                        const currentSessionLeases = viewerLeasesBySessionId.get(sessionId);
+                                        if (!currentSessionLeases) return false;
+                                        for (const currentRecord of currentSessionLeases.values()) {
+                                            if (
+                                                currentRecord.refreshDelivery === 'session_invalidation'
+                                                && currentRecord.acceptedTailCursor === group.cursor
+                                                && currentRecord.requestTranscriptRefresh !== null
+                                            ) {
+                                                return true;
+                                            }
+                                        }
+                                        return false;
+                                    })()
                                     : viewerLeasesById.get(
                                         viewerLeaseKey(record.sessionId, record.leaseId),
                                     ) === record
@@ -1167,9 +1204,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         releasedAttachedLeases: number;
         releasedBackgroundLease: boolean;
     }>> => {
-        const attachedLeaseKeys = [...viewerLeasesById.entries()]
-            .filter(([, record]) => record.sessionId === sessionId)
-            .map(([key]) => key);
+        const attachedLeaseKeys = [...(viewerLeasesBySessionId.get(sessionId)?.keys() ?? [])];
         const hadBackgroundPolicy =
             backgroundFollowEnabledBySessionId.get(sessionId) === true;
         for (const recordKey of attachedLeaseKeys) {
@@ -1230,7 +1265,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                     input.requestTranscriptRefresh,
                     input.resource,
                 );
-                viewerLeasesById.set(recordKey, {
+                setViewerLease(recordKey, {
                     sessionId: input.sessionId,
                     leaseId: attached.leaseId,
                     expiresAtMs: attached.expiresAtMs,
@@ -1287,7 +1322,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                     undefined,
                     input.resource,
                 );
-                viewerLeasesById.set(recordKey, {
+                setViewerLease(recordKey, {
                     sessionId: input.sessionId,
                     leaseId,
                     acceptedTailCursor: input.acceptedTailCursor,
@@ -1416,9 +1451,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                         true,
                     );
                 }
-                const attachedLeaseKeys = [...viewerLeasesById.entries()]
-                    .filter(([, record]) => record.sessionId === input.sessionId)
-                    .map(([key]) => key);
+                const attachedLeaseKeys = [...(viewerLeasesBySessionId.get(input.sessionId)?.keys() ?? [])];
                 for (const recordKey of attachedLeaseKeys) {
                     forgetViewerLease(recordKey);
                 }
@@ -1473,14 +1506,22 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         }>) {
             return await runSessionExclusive(input.sessionId, async () => {
                 const state = stateFor(input.sessionId);
-                const hasViewerCatchUp = [...viewerLeasesById.values()].some((record) =>
-                    record.sessionId === input.sessionId
-                    && record.acceptedTailCursor !== null
-                    && (
-                        record.requestTranscriptRefresh !== null
-                        || state.source?.requestTranscriptRefresh !== null
-                    )
-                );
+                let hasViewerCatchUp = false;
+                const sessionLeases = viewerLeasesBySessionId.get(input.sessionId);
+                if (sessionLeases) {
+                    for (const record of sessionLeases.values()) {
+                        if (
+                            record.acceptedTailCursor !== null
+                            && (
+                                record.requestTranscriptRefresh !== null
+                                || state.source?.requestTranscriptRefresh !== null
+                            )
+                        ) {
+                            hasViewerCatchUp = true;
+                            break;
+                        }
+                    }
+                }
                 const reacquisitionCursor = hasViewerCatchUp
                     ? null
                     : state.actual?.readAcceptedCursor?.()?.trim() || null;
@@ -1563,7 +1604,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 const sessionIds = new Set([
                     ...statesBySessionId.keys(),
                     ...backgroundFollowEnabledBySessionId.keys(),
-                    ...[...viewerLeasesById.values()].map((record) => record.sessionId),
+                    ...viewerLeasesBySessionId.keys(),
                 ]);
                 // Inventory changes do not retire an admitted host operation.
                 // Its scoped listener and source retirement signal own that
@@ -1590,6 +1631,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                 disposed = true;
                 for (const record of viewerLeasesById.values()) clearViewerTimer(record);
                 viewerLeasesById.clear();
+                viewerLeasesBySessionId.clear();
                 backgroundFollowEnabledBySessionId.clear();
                 for (const [sessionId, state] of statesBySessionId) {
                     state.source?.removeRetirementListener?.();
@@ -1646,14 +1688,22 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
             if (!hasCurrentTranscriptDemand(input)) {
                 return { requested: false, reason: 'not-demanded' } as const;
             }
-            const hasCursorRefresh = [...viewerLeasesById.values()].some((record) =>
-                    record.sessionId === input.sessionId
-                    && record.acceptedTailCursor !== null
-                    && (
-                        record.requestTranscriptRefresh !== null
-                        || state.source?.requestTranscriptRefresh !== null
-                    )
-                );
+            let hasCursorRefresh = false;
+            const sessionLeases = viewerLeasesBySessionId.get(input.sessionId);
+            if (sessionLeases) {
+                for (const record of sessionLeases.values()) {
+                    if (
+                        record.acceptedTailCursor !== null
+                        && (
+                            record.requestTranscriptRefresh !== null
+                            || state.source?.requestTranscriptRefresh !== null
+                        )
+                    ) {
+                        hasCursorRefresh = true;
+                        break;
+                    }
+                }
+            }
             if (
                 !hasCursorRefresh
                 && !state.actual?.requestTranscriptRefresh

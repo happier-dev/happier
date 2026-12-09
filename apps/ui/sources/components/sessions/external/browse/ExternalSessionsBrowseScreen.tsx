@@ -27,8 +27,12 @@ import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layou
 import { PopoverScope } from '@/components/ui/popover';
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
-import { storage, useSetting, useMachineListForServer } from '@/sync/domains/state/storage';
-import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { storage, useSetting } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import {
+    useMachinePresenceSummary,
+    type MachinePresenceSummary,
+} from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import {
     machineAdministrationTargetsEqual,
@@ -37,7 +41,7 @@ import {
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
-import { useProfile, useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useProfile, useActiveServerAccountScope, useMachineListForServerSelection } from '@/sync/store/hooks';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -118,6 +122,19 @@ const stylesheet = StyleSheet.create((theme: AppTheme) => ({
     },
 }));
 
+const EMPTY_MACHINE_FIELD_DEMAND = Object.freeze({
+    machineIds: Object.freeze([] as readonly string[]),
+    fields: Object.freeze([] as const),
+});
+
+function areSelectedMachinePresenceFactsEqual(
+    left: MachinePresenceSummary,
+    right: MachinePresenceSummary,
+): boolean {
+    return (left.reachability === 'unreachable') === (right.reachability === 'unreachable')
+        && left.homeDir === right.homeDir;
+}
+
 export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     interaction?: ExternalSessionsBrowseInteraction;
     lockScope?: ExternalSessionsBrowseScopeLock | null;
@@ -186,7 +203,6 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         ?? (selectedAdministrationHome?.kind === 'resolved' ? selectedAdministrationTarget?.machineId ?? null : null);
     const effectiveSelectedServerId = lockScope?.serverId
         ?? (selectedAdministrationHome?.kind === 'resolved' ? selectedAdministrationHome.profile.id : null);
-    const machines = useMachineListForServer(effectiveSelectedServerId ?? activeServerId);
     const lockedSettingsScopeMatches = props.accountLifetime
         ? areServerAccountScopesEqual(expectedSettingsScope, props.accountLifetime.scope)
         : !lockScope?.serverId || areServerProfileIdentifiersEquivalent(lockScope.serverId, expectedSettingsScope?.serverId);
@@ -617,13 +633,27 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
             setAutoLinkMutationPending(false);
         }
     }, [accountSettingsTargetAvailable, autoLinkPolicyScope, resolveCurrentOperationTarget, writeSetting]);
-    const selectedMachinePresence = useMachinePresenceSummary(effectiveSelectedServerId, effectiveSelectedMachineId);
+    const selectedMachinePresence = useMachinePresenceSummary(
+        effectiveSelectedServerId,
+        effectiveSelectedMachineId,
+        undefined,
+        areSelectedMachinePresenceFactsEqual,
+    );
     const selectedMachineIsOffline = selectedMachinePresence.reachability === 'unreachable';
+    const selectLockedMachineLabel = React.useCallback((machines: readonly Machine[]) => {
+        if (!lockScope || !effectiveSelectedMachineId) return null;
+        const machine = machines.find((candidate) => candidate.id === effectiveSelectedMachineId);
+        // Same rule as the administration branch below: no name reads "this machine" in the copy.
+        return readDisplayedMachineName(machine);
+    }, [effectiveSelectedMachineId, lockScope]);
+    const lockedMachineLabel = useMachineListForServerSelection(
+        effectiveSelectedServerId ?? activeServerId,
+        selectLockedMachineLabel,
+        lockScope ? undefined : EMPTY_MACHINE_FIELD_DEMAND,
+    );
     const selectedMachineLabel = React.useMemo(() => {
         if (lockScope) {
-            const machine = machines?.find((candidate) => candidate.id === effectiveSelectedMachineId);
-            // Same rule as the administration branch below: no name reads "this machine" in the copy.
-            return readDisplayedMachineName(machine);
+            return lockedMachineLabel;
         }
         const selectedTarget = administrationTargetSelection.selectedTarget;
         const candidate = selectedTarget
@@ -633,14 +663,11 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
             : undefined;
         // A machine with no name is "this machine" in the copy, never its id.
         return candidate ? readMachineAdministrationCandidateName(candidate) : null;
-    }, [administrationTargetSelection, effectiveSelectedMachineId, lockScope, machines]);
+    }, [administrationTargetSelection, lockScope, lockedMachineLabel]);
     const contentCoverageLabel = contentResults.result && !contentFailure ? describeConversationSearchCoverage({
         machines: contentResults.result.machines, machineName: () => selectedMachineLabel ?? effectiveSelectedMachineId ?? '',
     }) : '';
-    const selectedMachineHomeDir = React.useMemo(() => {
-        const machine = machines?.find((candidate) => candidate.id === effectiveSelectedMachineId);
-        return machine?.metadata?.homeDir ?? null;
-    }, [effectiveSelectedMachineId, machines]);
+    const selectedMachineHomeDir = selectedMachinePresence.homeDir;
 
     /**
      * Pending candidate work belongs to the scope that started it. When the
@@ -668,7 +695,9 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     }, [candidateActionAuthorityGeneration, presentationActive, effectiveSelectedMachineId, administrationTargetKey]);
     React.useEffect(() => () => cancelExternalSessionCandidateOpen(candidateOpenStateRef.current), []);
 
-    const candidateAccountCurrentness = props.accountLifetime ?? captureActiveServerAccountScopeCurrentness();
+    const accountLifetime = props.accountLifetime;
+    const onPickRemoteSessionId = props.onPickRemoteSessionId;
+    const candidateAccountCurrentness = accountLifetime ?? captureActiveServerAccountScopeCurrentness();
     const handleOpenCandidate = React.useCallback(async (
         candidate: ExternalSessionBrowseCandidate,
         selectionAuthorityGeneration: number,
@@ -691,12 +720,12 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
             },
             state: candidateOpenStateRef.current,
             onLinkingChange: setLinkingSessionId,
-            onPickRemoteSessionId: props.onPickRemoteSessionId,
+            onPickRemoteSessionId,
             ...(searchTarget === 'content' && candidate.match ? {
                 find: { query: searchQuery, sourceItemId: candidate.match.sourceItemId },
             } : {}),
             openSession: (sessionId, target, find) => {
-                const authority = props.accountLifetime ?? (target.serverId
+                const authority = accountLifetime ?? (target.serverId
                     ? paneContext?.fileFindSeedAccountBindings.get(resolveServerProfileScopeIdForIdentifier(target.serverId)) : null);
                 return openChatWithFindSeed({
                     handoff: paneContext?.fileFindSeedHandoff,
@@ -705,7 +734,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 });
             },
         });
-    }, [presentationActive, candidateActionsAllowed, candidateAccountCurrentness, searchQuery, effectiveSelectedMachineId, effectiveSelectedServerId, interaction, paneContext, props, resolveCurrentOperationTarget, router, searchTarget, selectedMachineIsOffline, selectedProviderId, selectedSource]);
+    }, [accountLifetime, candidateAccountCurrentness, presentationActive, candidateActionsAllowed, searchQuery, effectiveSelectedMachineId, effectiveSelectedServerId, interaction, onPickRemoteSessionId, paneContext, resolveCurrentOperationTarget, router, searchTarget, selectedMachineIsOffline, selectedProviderId, selectedSource]);
 
     /**
      * Delete one Agent-owned session behind the canonical destructive

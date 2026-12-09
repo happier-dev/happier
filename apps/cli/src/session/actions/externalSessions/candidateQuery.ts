@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, opendir, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdir, opendir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
@@ -118,10 +118,12 @@ async function retireExternalSessionCandidateIndexAtPaths(
     if (signal?.aborted) return;
     await withCandidateIndexLock(paths.lockPath, signal, async () => {
         if (signal?.aborted) return;
+        rowStateCache.delete(paths.statePath);
         await rm(paths.statePath, { force: true });
         for (const retired of paths.retiredIndexPaths) await rm(retired, { recursive: true, force: true });
     });
     if (signal?.aborted) return;
+    rowStateCache.delete(paths.statePath);
     await rm(paths.directory, { recursive: true, force: true });
 }
 
@@ -252,7 +254,57 @@ function readStrictJson(value: unknown): StrictJson | null {
     return Object.freeze(parsed);
 }
 
-type CandidateRowStateStore = Map<string, StrictJsonObject>;
+type CandidateRowStateStore = ReadonlyMap<string, StrictJsonObject>;
+
+type RowStateStatKey = Readonly<{
+    dev: bigint;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+}>;
+
+type CachedRowStateEntry = Readonly<{
+    statKey: RowStateStatKey;
+    store: CandidateRowStateStore;
+}>;
+
+const MAX_ROW_STATE_CACHE_ENTRIES = 64;
+const rowStateCache = new Map<string, CachedRowStateEntry>();
+
+function sameRowStateStatKey(left: RowStateStatKey, right: RowStateStatKey): boolean {
+    return left.dev === right.dev
+        && left.ino === right.ino
+        && left.size === right.size
+        && left.mtimeNs === right.mtimeNs
+        && left.ctimeNs === right.ctimeNs;
+}
+
+async function readRowStateStatKey(statePath: string): Promise<RowStateStatKey | null> {
+    try {
+        const info = await stat(statePath, { bigint: true });
+        return {
+            dev: info.dev,
+            ino: info.ino,
+            size: info.size,
+            mtimeNs: info.mtimeNs,
+            ctimeNs: info.ctimeNs,
+        };
+    } catch {
+        return null;
+    }
+}
+
+function setRowStateCacheEntry(statePath: string, entry: CachedRowStateEntry): void {
+    rowStateCache.delete(statePath);
+    rowStateCache.set(statePath, entry);
+    if (rowStateCache.size > MAX_ROW_STATE_CACHE_ENTRIES) {
+        const oldestKey = rowStateCache.keys().next().value;
+        if (oldestKey !== undefined) {
+            rowStateCache.delete(oldestKey);
+        }
+    }
+}
 
 function readStrictJsonObject(value: unknown): StrictJsonObject | null {
     const parsed = readStrictJson(value);
@@ -260,11 +312,22 @@ function readStrictJsonObject(value: unknown): StrictJsonObject | null {
 }
 
 async function readCandidateRowStateStore(statePath: string): Promise<CandidateRowStateStore> {
-    const store: CandidateRowStateStore = new Map();
+    const statKey = await readRowStateStatKey(statePath);
+    if (!statKey) {
+        rowStateCache.delete(statePath);
+        return new Map();
+    }
+    const cached = rowStateCache.get(statePath);
+    if (cached && sameRowStateStatKey(cached.statKey, statKey)) {
+        setRowStateCacheEntry(statePath, cached);
+        return cached.store;
+    }
+    const store = new Map<string, StrictJsonObject>();
     let raw: string;
     try {
         raw = await readFile(statePath, 'utf8');
     } catch {
+        rowStateCache.delete(statePath);
         return store;
     }
     let parsed: unknown;
@@ -272,16 +335,21 @@ async function readCandidateRowStateStore(statePath: string): Promise<CandidateR
         parsed = JSON.parse(raw);
     } catch {
         // A torn or foreign file is a lost checkpoint set; heads are re-read.
+        setRowStateCacheEntry(statePath, { statKey, store });
         return store;
     }
     const rows = parsed && typeof parsed === 'object' && Reflect.get(parsed, 'v') === ROW_STATE_STORE_VERSION
         ? Reflect.get(parsed, 'rows')
         : null;
-    if (!rows || typeof rows !== 'object' || Array.isArray(rows)) return store;
+    if (!rows || typeof rows !== 'object' || Array.isArray(rows)) {
+        setRowStateCacheEntry(statePath, { statKey, store });
+        return store;
+    }
     for (const [identity, value] of Object.entries(rows as Record<string, unknown>)) {
         const state = readStrictJsonObject(value);
         if (state) store.set(identity, state);
     }
+    setRowStateCacheEntry(statePath, { statKey, store });
     return store;
 }
 
@@ -321,12 +389,18 @@ async function recordCandidateRowStates(params: Readonly<{
     })) return;
     await ensurePrivateDirectory(params.paths.directory);
     await withCandidateIndexLock(params.paths.lockPath, params.signal, async () => {
-        const current = await readCandidateRowStateStore(params.paths.statePath);
+        const current = new Map(await readCandidateRowStateStore(params.paths.statePath));
         for (const [identity, state] of changed) current.set(identity, state);
         await writeJsonAtomic(params.paths.statePath, {
             v: ROW_STATE_STORE_VERSION,
             rows: Object.fromEntries(current),
         });
+        const writtenStatKey = await readRowStateStatKey(params.paths.statePath);
+        if (writtenStatKey) {
+            setRowStateCacheEntry(params.paths.statePath, { statKey: writtenStatKey, store: current });
+        } else {
+            rowStateCache.delete(params.paths.statePath);
+        }
         for (const retired of params.paths.retiredIndexPaths) await rm(retired, { recursive: true, force: true });
     });
 }
@@ -383,7 +457,7 @@ function publishCandidatePage(
     });
     if (
         published.candidates.length > maxItems
-        || new TextEncoder().encode(JSON.stringify(published)).byteLength > maxBytes
+        || Buffer.byteLength(JSON.stringify(published), 'utf8') > maxBytes
     ) {
         throw new ExternalSessionProviderFailureError({
             code: 'agent_error',

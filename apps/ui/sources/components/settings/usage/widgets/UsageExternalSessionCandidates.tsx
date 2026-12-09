@@ -44,7 +44,7 @@ type OutsideBrowseRequests = Readonly<{ request: OutsideBrowseRequest; register:
 const OutsideBrowseContext = React.createContext<OutsideBrowseRequests | null>(null);
 
 /** Vendor-backed candidate titles require consent or an explicit browse; linking never enables capture. */
-export function UsageExternalSessionCandidates(props: Readonly<{
+export const UsageExternalSessionCandidates = React.memo(function UsageExternalSessionCandidates(props: Readonly<{
     source: UsageSourceV1;
     lifetime: ServerAccountScopeLifetime;
     online: boolean;
@@ -127,7 +127,10 @@ export function UsageExternalSessionCandidates(props: Readonly<{
     const openSources = useUsageOpenView('sources');
     const theme = useUsagePluginTheme();
     const visible = props.visible !== false && !!target && props.lifetime.isCurrent();
-    const outside = visible && historyAllowed ? listing.candidates.filter(candidate => !candidate.linkedSessionId) : [];
+    const outside = React.useMemo(
+        () => (visible && historyAllowed ? listing.candidates.filter(candidate => !candidate.linkedSessionId) : []),
+        [visible, historyAllowed, listing.candidates],
+    );
     const canContinue = listing.candidatesAuthoritative && props.online && linking === null;
     const commands = useCurrentUiContextLocalCommands([
         ...(visible && !historyAllowed && !pageBrowse && props.online ? [{ key: 'browse', title: t('externalSessions.browseTitle'),
@@ -179,7 +182,7 @@ export function UsageExternalSessionCandidates(props: Readonly<{
         homeDir={props.homeDir} hasMore={!!listing.nextCursor} loadingMore={listing.loadingMore} linking={linking}
         canContinue={canContinue} openOnArrival={browsedHere} testID={props.testID}
         onContinue={key => { void commands.invoke(`continue:${key}`); }} onMore={() => { void commands.invoke('next'); }} />);
-}
+});
 
 /**
  * Outside sessions under their Source: a titled, counted section of rows (Agent mark, the session's title or
@@ -187,7 +190,7 @@ export function UsageExternalSessionCandidates(props: Readonly<{
  * with its most recent rows and keeps the rest one Show all away, so it never pushes the page's other cards away
  * (USAGE-VISUAL-80B B1, 81 R8); a list the person asked for with Browse opens whole as it arrives.
  */
-function UsageOutsideCandidateList(props: Readonly<{
+const UsageOutsideCandidateList = React.memo(function UsageOutsideCandidateList(props: Readonly<{
     candidates: readonly ExternalSessionBrowseCandidate[];
     agentId: string;
     serverId: string;
@@ -205,11 +208,14 @@ function UsageOutsideCandidateList(props: Readonly<{
     const [toggled, setToggled] = React.useState<boolean | null>(null);
     const open = toggled ?? props.openOnArrival;
     // A short list leads with its most recent rows; the rest is one Show all away (81 R8), as every led Usage list.
-    const candidates = [...props.candidates].sort((a, b) =>
-        (b.sourceDates?.createdAtMs ?? b.updatedAtMs) - (a.sourceDates?.createdAtMs ?? a.updatedAtMs));
+    const { candidates, sharedPath } = React.useMemo(() => {
+        const sorted = [...props.candidates].sort((a, b) =>
+            (b.sourceDates?.createdAtMs ?? b.updatedAtMs) - (a.sourceDates?.createdAtMs ?? a.updatedAtMs));
+        const firstPath = sorted[0] && readExternalSessionBrowseCandidatePath(sorted[0]);
+        const samePath = Boolean(firstPath && sorted.every(candidate => readExternalSessionBrowseCandidatePath(candidate) === firstPath));
+        return { candidates: sorted, sharedPath: samePath };
+    }, [props.candidates]);
     const { rows, hidden } = leadingUsageRows(candidates, open);
-    const firstPath = candidates[0] && readExternalSessionBrowseCandidatePath(candidates[0]);
-    const sharedPath = firstPath && candidates.every(candidate => readExternalSessionBrowseCandidatePath(candidate) === firstPath);
     const title = t('externalSessions.settingsTitle');
     return <View testID={props.testID} style={styles.list}>
         <HappierList accessibilityLabel={title}>
@@ -237,20 +243,23 @@ function UsageOutsideCandidateList(props: Readonly<{
         {hidden === 0 && props.hasMore ? <View style={styles.action}><RoundButton size="small" display="inverted" title={t('common.next')}
             loading={props.loadingMore} onPress={props.onMore} /></View> : null}
     </View>;
-}
+});
 
-function OutsideMachine(props: Readonly<{ machineId: string; online: boolean; lifetime: ServerAccountScopeLifetime;
+const OutsideMachine = React.memo(function OutsideMachine(props: Readonly<{ machineId: string; online: boolean; lifetime: ServerAccountScopeLifetime;
     query: UsageQuery; homeDir?: string; testID: string }>) {
     const { controller, snapshot } = useUsageSourcesController({ machineId: props.machineId, lifetime: props.lifetime });
     React.useEffect(() => { if (controller && props.online) void controller.discover(); }, [controller, props.online]);
+    const matchingSources = React.useMemo(
+        () => snapshot.sources.filter(source => source.externalSessionSource && matchesUsageSourceAccountingScope(source, props.query.sources)),
+        [snapshot.sources, props.query.sources],
+    );
     return <View>
         {snapshot.dismissalReadWarning ? <SurfaceFreshnessLine testID={`${props.testID}.dismissalReadWarning`} tone="warning"
             reason={t('usage.board.sources.dismissalsUnreadable')} /> : null}
-        {snapshot.sources.filter(source => source.externalSessionSource && matchesUsageSourceAccountingScope(source, props.query.sources))
-            .map(source => <UsageExternalSessionCandidates key={source.sourceId} source={source} online={props.online}
-                agentIds={props.query.agents} lifetime={props.lifetime} homeDir={props.homeDir} summary testID={`${props.testID}.${source.sourceId}`} />)}
+        {matchingSources.map(source => <UsageExternalSessionCandidates key={source.sourceId} source={source} online={props.online}
+            agentIds={props.query.agents} lifetime={props.lifetime} homeDir={props.homeDir} summary testID={`${props.testID}.${source.sourceId}`} />)}
     </View>;
-}
+});
 
 /** The same admitted Source/candidate owners as Sources, restricted to the Work query's scope. */
 export function UsageOutsideSessions(props: Readonly<{ serverId: string; query: UsageQuery; testID: string }>) {

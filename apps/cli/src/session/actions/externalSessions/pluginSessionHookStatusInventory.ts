@@ -48,6 +48,7 @@ type InventoryEntry = Readonly<{ key: string }> & (
 );
 
 const CURSOR_VERSION = 6;
+const HOOK_STATUS_RESOLVE_CONCURRENCY = 8;
 
 function agentKey(agent: PluginContributionIdentityV1): string {
     return JSON.stringify([agent.pluginId, agent.localId]);
@@ -139,7 +140,8 @@ export async function projectPluginSessionHookStatusInventory(
     // Only the transported response is paged. Every request reads custody once,
     // and only the rows on this page need live status resolution.
     const limit = input.limit ?? PLUGIN_SESSION_HOOK_STATUS_INVENTORY_DEFAULT_LIMIT;
-    const rows: PluginSessionHookStatusInventoryRowV1[] = [];
+    type PageRowEntry = Exclude<InventoryEntry, Readonly<{ diagnostic: PluginSessionHookStatusInventoryDiagnosticV1 }>>;
+    const pageRows: PageRowEntry[] = [];
     const diagnostics: PluginSessionHookStatusInventoryDiagnosticV1[] = [];
     let lastKey = after;
     let hasMore = false;
@@ -148,7 +150,7 @@ export async function projectPluginSessionHookStatusInventory(
         const diagnostic = 'diagnostic' in entry;
         const pageIsFull = diagnostic
             ? diagnostics.length === PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_DIAGNOSTICS
-            : rows.length === limit;
+            : pageRows.length === limit;
         if (pageIsFull) {
             hasMore = true;
             break;
@@ -156,15 +158,28 @@ export async function projectPluginSessionHookStatusInventory(
         if (diagnostic) {
             diagnostics.push(entry.diagnostic);
         } else {
-            const status = 'status' in entry
-                ? entry.status
-                : await dependencies.resolveCurrentStatus({
-                    agent: entry.agent,
-                    custody: entry.custody,
-                });
-            rows.push({ agent: entry.agent, status });
+            pageRows.push(entry);
         }
         lastKey = entry.key;
+    }
+    const rows: PluginSessionHookStatusInventoryRowV1[] = new Array(pageRows.length);
+    if (pageRows.length > 0) {
+        let nextIndex = 0;
+        const workerCount = Math.min(HOOK_STATUS_RESOLVE_CONCURRENCY, pageRows.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (nextIndex < pageRows.length) {
+                const index = nextIndex;
+                nextIndex += 1;
+                const entry = pageRows[index]!;
+                const status = 'status' in entry
+                    ? entry.status
+                    : await dependencies.resolveCurrentStatus({
+                        agent: entry.agent,
+                        custody: entry.custody,
+                    });
+                rows[index] = { agent: entry.agent, status };
+            }
+        }));
     }
     const parsed = PluginSessionHookStatusResponseV1Schema.safeParse({
         ok: true,

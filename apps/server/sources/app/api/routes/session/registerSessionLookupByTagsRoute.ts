@@ -41,7 +41,7 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
         },
     }, async (request, reply) => {
         const userId = request.userId;
-        const tags = request.body.tags;
+        const uniqueTags = [...new Set(request.body.tags)];
         const matchExternalIdentity = request.body.matchExternalIdentity === true;
         return await inReadSnapshot(async (tx) => {
             // Each arm is served by its own unique (accountId, …) index.
@@ -49,11 +49,11 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                 where: matchExternalIdentity
                     ? {
                         accountId: userId,
-                        OR: [{ tag: { in: tags } }, { externalIdentityTag: { in: tags } }],
+                        OR: [{ tag: { in: uniqueTags } }, { externalIdentityTag: { in: uniqueTags } }],
                     }
                     : {
                         accountId: userId,
-                        tag: { in: tags },
+                        tag: { in: uniqueTags },
                     },
                 orderBy: { tag: "asc" },
                 take: resolveSessionLookupByTagsLimitV2(matchExternalIdentity),
@@ -63,6 +63,13 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                     externalIdentityTag: true,
                 }),
             }).then(decodeSessionStoredContent);
+            if (sessions.length === 0) {
+                return reply.serializer(JSON.stringify).send(
+                    matchExternalIdentity
+                        ? { sessions: [], externalIdentities: [] }
+                        : { sessions: [] },
+                );
+            }
             if (
                 sessions.some((session) =>
                     session.metadataLayoutVersion
@@ -90,7 +97,7 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                 const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, sessions);
                 const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, { accountId: userId,
                     authentication: readSessionAccessAuthenticationFromRequest(request), rows: sessions });
-                const matchedTags = matchExternalIdentity ? new Set(tags) : null;
+                const matchedTags = matchExternalIdentity ? new Set(uniqueTags) : null;
                 return reply.serializer(JSON.stringify).send(parseProjectedSessionLookupResponse({
                     sessions: sessions.map((session) =>
                         mapV2SessionOwnerRow(

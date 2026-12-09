@@ -358,9 +358,12 @@ async function removeEmptyInstallationRecordAgentDirectory(recordPath: string): 
 }
 
 function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-    const keys = Object.keys(value).sort();
-    return keys.length === expected.length
-        && keys.every((key, index) => key === [...expected].sort()[index]);
+    const keys = Object.keys(value);
+    if (keys.length !== expected.length) return false;
+    for (const key of expected) {
+        if (!Object.hasOwn(value, key)) return false;
+    }
+    return true;
 }
 
 function isBoundedRecordString(value: unknown, maxCodeUnits: number): value is string {
@@ -525,9 +528,15 @@ async function readBoundedFile(path: string, maximumBytes: number): Promise<Boun
         if (information.size > maximumBytes) {
             return { kind: 'too_large' };
         }
-        const buffer = Buffer.allocUnsafe(maximumBytes + 1);
+        const maxBufferBytes = maximumBytes + 1;
+        let buffer = Buffer.allocUnsafe(Math.min(Math.max(1, information.size + 1), maxBufferBytes));
         let length = 0;
-        while (length < buffer.length) {
+        while (length < maxBufferBytes) {
+            if (length === buffer.length) {
+                const grown = Buffer.allocUnsafe(maxBufferBytes);
+                buffer.copy(grown, 0, 0, length);
+                buffer = grown;
+            }
             const { bytesRead } = await handle.read(
                 buffer,
                 length,
@@ -618,6 +627,7 @@ export async function readExternalSessionHookInstallationInventory(input: Readon
             recordRef: installationInventoryDescriptorRef('agent-directory', directoryName),
         });
     };
+    const pendingRecordReads: Array<Readonly<{ recordRef: string; path: string }>> = [];
     const readAgentDirectory = async (directoryName: string): Promise<void> => {
         const directoryPath = join(rootPath, directoryName);
         const result = await visitInstallationInventoryDirectory(directoryPath, async (entry) => {
@@ -628,46 +638,59 @@ export async function readExternalSessionHookInstallationInventory(input: Readon
                 diagnostics.push({ code: 'invalid_record', recordRef });
                 return;
             }
-            const path = join(directoryPath, entry.name);
-            const result = await readInstallationRecordResult(path);
-            if (result.kind !== 'found') {
-                diagnostics.push({
-                    code: result.kind === 'invalid' ? 'invalid_record' : 'record_read_failed',
-                    recordRef,
-                });
-                return;
-            }
-            const record = result.record;
-            const expectedPath = resolveExternalSessionHookInstallationRecordPath({
-                activeServerDir: input.activeServerDir,
-                qualifiedAgent: record.qualifiedAgent,
-                hostInstallationId: record.hostInstallationId,
-            });
-            if (
-                expectedPath !== path
-                || (
-                    input.qualifiedAgent
-                    && (
-                        record.qualifiedAgent.pluginId !== input.qualifiedAgent.pluginId
-                        || record.qualifiedAgent.localId !== input.qualifiedAgent.localId
-                    )
-                )
-            ) {
-                diagnostics.push({ code: 'invalid_record', recordRef });
-                return;
-            }
-            records.push({
-                recordRef,
-                machineId: record.machineId,
-                qualifiedAgent: record.qualifiedAgent,
-                installationId: record.hostInstallationId,
-                variantId: record.variantId,
-                state: record.state,
-                updatedAtMs: record.updatedAtMs,
-                revision: record.revision,
-            });
+            pendingRecordReads.push({ recordRef, path: join(directoryPath, entry.name) });
         });
         if (result !== 'found') reportAgentDirectoryReadFailure(directoryName);
+    };
+    const drainPendingRecordReads = async (): Promise<void> => {
+        if (pendingRecordReads.length === 0) return;
+        const INVENTORY_READ_CONCURRENCY = 16;
+        let nextIndex = 0;
+        const workerCount = Math.min(INVENTORY_READ_CONCURRENCY, pendingRecordReads.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (nextIndex < pendingRecordReads.length) {
+                const index = nextIndex;
+                nextIndex += 1;
+                const { recordRef, path } = pendingRecordReads[index]!;
+                const result = await readInstallationRecordResult(path);
+                if (result.kind !== 'found') {
+                    diagnostics.push({
+                        code: result.kind === 'invalid' ? 'invalid_record' : 'record_read_failed',
+                        recordRef,
+                    });
+                    continue;
+                }
+                const record = result.record;
+                const expectedPath = resolveExternalSessionHookInstallationRecordPath({
+                    activeServerDir: input.activeServerDir,
+                    qualifiedAgent: record.qualifiedAgent,
+                    hostInstallationId: record.hostInstallationId,
+                });
+                if (
+                    expectedPath !== path
+                    || (
+                        input.qualifiedAgent
+                        && (
+                            record.qualifiedAgent.pluginId !== input.qualifiedAgent.pluginId
+                            || record.qualifiedAgent.localId !== input.qualifiedAgent.localId
+                        )
+                    )
+                ) {
+                    diagnostics.push({ code: 'invalid_record', recordRef });
+                    continue;
+                }
+                records.push({
+                    recordRef,
+                    machineId: record.machineId,
+                    qualifiedAgent: record.qualifiedAgent,
+                    installationId: record.hostInstallationId,
+                    variantId: record.variantId,
+                    state: record.state,
+                    updatedAtMs: record.updatedAtMs,
+                    revision: record.revision,
+                });
+            }
+        }));
     };
     if (input.qualifiedAgent) {
         const directoryPath = resolveExternalSessionHookInstallationAgentDirectory({
@@ -679,6 +702,7 @@ export async function readExternalSessionHookInstallationInventory(input: Readon
             const directory = await lstat(directoryPath);
             if (directory.isDirectory()) {
                 await readAgentDirectory(directoryName);
+                await drainPendingRecordReads();
             } else {
                 reportAgentDirectoryReadFailure(directoryName);
             }
@@ -689,16 +713,30 @@ export async function readExternalSessionHookInstallationInventory(input: Readon
         }
     } else {
         const configurationLockName = basename(resolveConfigurationLockPath(input.activeServerDir));
+        const agentDirectoryNames: string[] = [];
         const result = await visitInstallationInventoryDirectory(rootPath, async (entry) => {
             if (
                 entry.isDirectory()
                 && entry.name !== configurationLockName
                 && !entry.name.startsWith(`${configurationLockName}.`)
             ) {
-                await readAgentDirectory(entry.name);
+                agentDirectoryNames.push(entry.name);
             }
         });
         if (result === 'read_failed') return { ok: false, code: 'inventory_read_failed' };
+        if (agentDirectoryNames.length > 0) {
+            const DIR_READ_CONCURRENCY = 16;
+            let nextDirIndex = 0;
+            const dirWorkers = Math.min(DIR_READ_CONCURRENCY, agentDirectoryNames.length);
+            await Promise.all(Array.from({ length: dirWorkers }, async () => {
+                while (nextDirIndex < agentDirectoryNames.length) {
+                    const index = nextDirIndex;
+                    nextDirIndex += 1;
+                    await readAgentDirectory(agentDirectoryNames[index]!);
+                }
+            }));
+            await drainPendingRecordReads();
+        }
     }
     return { ok: true, records, diagnostics };
 }

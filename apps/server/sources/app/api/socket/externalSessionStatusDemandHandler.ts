@@ -17,6 +17,10 @@ type DemandIo = Readonly<{
     }>;
 }>;
 
+function compareCodeUnits(left: string, right: string): number {
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function machineRoom(userId: string, machineId: string): string {
     const room = getSocketRooms({
         userId,
@@ -60,6 +64,14 @@ export function externalSessionStatusDemandHandler(
         }
 
         const nextEntriesByMachineId = new Map<string, string>();
+        const normalizedEntriesByMachineId = new Map<
+            string,
+            Array<{
+                sessionId: string;
+                linkGeneration: string;
+                demand: ExternalSessionStatusDemandReplaceV1['entries'][number]['demand'];
+            }>
+        >();
         for (const [machineId, entries] of entriesByMachineId) {
             const normalized = entries
                 .map((entry) => ({
@@ -67,9 +79,10 @@ export function externalSessionStatusDemandHandler(
                     linkGeneration: entry.linkGeneration,
                     demand: entry.demand,
                 }))
-                .sort((a, b) => a.sessionId.localeCompare(b.sessionId)
-                    || a.linkGeneration.localeCompare(b.linkGeneration)
-                    || a.demand.localeCompare(b.demand));
+                .sort((a, b) => compareCodeUnits(a.sessionId, b.sessionId)
+                    || compareCodeUnits(a.linkGeneration, b.linkGeneration)
+                    || compareCodeUnits(a.demand, b.demand));
+            normalizedEntriesByMachineId.set(machineId, normalized);
             nextEntriesByMachineId.set(machineId, JSON.stringify(normalized));
         }
 
@@ -90,11 +103,7 @@ export function externalSessionStatusDemandHandler(
                     type: 'replace',
                     clientConnectionId: socket.id,
                     revision: message.revision,
-                    entries: (entriesByMachineId.get(machineId) ?? []).map((entry) => ({
-                        sessionId: entry.sessionId,
-                        linkGeneration: entry.linkGeneration,
-                        demand: entry.demand,
-                    })),
+                    entries: normalizedEntriesByMachineId.get(machineId) ?? [],
                 },
             );
         }

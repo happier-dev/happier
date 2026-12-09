@@ -117,6 +117,7 @@ export function createExternalSessionObservationProjection(
     const setTimer = params.setTimer ?? setTimeout;
     const clearTimer = params.clearTimer ?? clearTimeout;
     const recordsBySessionId = new Map<string, ProjectionRecord>();
+    const recordsByRemoteSessionId = new Map<string, Set<ProjectionRecord>>();
     const mutationTailsBySessionId = new Map<string, Promise<void>>();
     const publicationStatesBySessionId = new Map<string, SessionPublicationState>();
     const pendingPublications = new Set<Promise<void>>();
@@ -127,6 +128,55 @@ export function createExternalSessionObservationProjection(
     let publicationRetryTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
     let disposalTail: Promise<void> | null = null;
+
+    const indexRecordByRemoteSessionId = (record: ProjectionRecord): void => {
+        const remoteSessionId = record.link.linkedSource.remoteSessionId;
+        let bucket = recordsByRemoteSessionId.get(remoteSessionId);
+        if (!bucket) {
+            bucket = new Set();
+            recordsByRemoteSessionId.set(remoteSessionId, bucket);
+        }
+        bucket.add(record);
+    };
+
+    const unindexRecordByRemoteSessionId = (record: ProjectionRecord): void => {
+        const remoteSessionId = record.link.linkedSource.remoteSessionId;
+        const bucket = recordsByRemoteSessionId.get(remoteSessionId);
+        if (!bucket) return;
+        bucket.delete(record);
+        if (bucket.size === 0) {
+            recordsByRemoteSessionId.delete(remoteSessionId);
+        }
+    };
+
+    const setProjectionRecord = (sessionId: string, record: ProjectionRecord): void => {
+        const previous = recordsBySessionId.get(sessionId);
+        if (previous && previous !== record) {
+            unindexRecordByRemoteSessionId(previous);
+        }
+        recordsBySessionId.set(sessionId, record);
+        indexRecordByRemoteSessionId(record);
+    };
+
+    const updateProjectionRecordLink = (
+        record: ProjectionRecord,
+        nextLink: ExternalSessionObservationLinkIdentity,
+    ): void => {
+        if (record.link.linkedSource.remoteSessionId !== nextLink.linkedSource.remoteSessionId) {
+            unindexRecordByRemoteSessionId(record);
+            record.link = nextLink;
+            indexRecordByRemoteSessionId(record);
+            return;
+        }
+        record.link = nextLink;
+    };
+
+    const deleteProjectionRecord = (record: ProjectionRecord): void => {
+        if (recordsBySessionId.get(record.sessionId) === record) {
+            recordsBySessionId.delete(record.sessionId);
+        }
+        unindexRecordByRemoteSessionId(record);
+    };
 
     const isCurrentRecord = (record: ProjectionRecord): boolean => (
         !disposed
@@ -408,19 +458,23 @@ export function createExternalSessionObservationProjection(
         ) {
             return;
         }
+        const previousExpiryAtMs = record.reduction?.nextExpiryAtMs;
         const unknown = reduceRecordToUnknown(record);
         if (unknown && record.publicationActive) {
             trackPublication(record, unknown, { allowAfterRecordRemoval: true });
         }
         if (current === record) {
-            recordsBySessionId.delete(record.sessionId);
+            deleteProjectionRecord(record);
         }
         cancelRemovedRecordPublication(record);
         releasePublicationStateIfIdle(record.sessionId);
-        scheduleExpiry();
+        scheduleExpiry({ previousExpiryAtMs, nextExpiryAtMs: undefined });
     };
 
-    const scheduleExpiry = (): void => {
+    const scheduleExpiry = (hint?: Readonly<{
+        previousExpiryAtMs?: number;
+        nextExpiryAtMs?: number;
+    }>): void => {
         if (expiryScheduleDeferDepth > 0) {
             expiryScheduleDirty = true;
             return;
@@ -435,13 +489,35 @@ export function createExternalSessionObservationProjection(
         }
 
         let earliestExpiryAtMs: number | undefined;
-        for (const record of recordsBySessionId.values()) {
-            const candidate = record.reduction?.nextExpiryAtMs;
-            if (
-                candidate !== undefined
-                && (earliestExpiryAtMs === undefined || candidate < earliestExpiryAtMs)
-            ) {
-                earliestExpiryAtMs = candidate;
+        let resolvedFromHint = false;
+        if (hint !== undefined) {
+            if (expiryTimer !== null && scheduledExpiryAtMs !== null) {
+                if (hint.nextExpiryAtMs !== undefined && hint.nextExpiryAtMs < scheduledExpiryAtMs) {
+                    earliestExpiryAtMs = hint.nextExpiryAtMs;
+                    resolvedFromHint = true;
+                } else if (
+                    hint.previousExpiryAtMs !== scheduledExpiryAtMs
+                    && (hint.nextExpiryAtMs === undefined || hint.nextExpiryAtMs >= scheduledExpiryAtMs)
+                ) {
+                    return;
+                }
+            } else if (expiryTimer === null && hint.previousExpiryAtMs === undefined) {
+                if (hint.nextExpiryAtMs === undefined) {
+                    return;
+                }
+                earliestExpiryAtMs = hint.nextExpiryAtMs;
+                resolvedFromHint = true;
+            }
+        }
+        if (!resolvedFromHint) {
+            for (const record of recordsBySessionId.values()) {
+                const candidate = record.reduction?.nextExpiryAtMs;
+                if (
+                    candidate !== undefined
+                    && (earliestExpiryAtMs === undefined || candidate < earliestExpiryAtMs)
+                ) {
+                    earliestExpiryAtMs = candidate;
+                }
             }
         }
         if (earliestExpiryAtMs === undefined) {
@@ -492,7 +568,7 @@ export function createExternalSessionObservationProjection(
                     });
                 }
                 if (shouldReleaseInertRecord) {
-                    recordsBySessionId.delete(record.sessionId);
+                    deleteProjectionRecord(record);
                     releasePublicationStateIfIdle(record.sessionId);
                 }
             }
@@ -512,6 +588,7 @@ export function createExternalSessionObservationProjection(
             record.target,
             facts,
         );
+        const previousExpiryAtMs = record.reduction?.nextExpiryAtMs;
         record.reduction = reduceExternalAgentObservationEvidenceV1({
             target: record.target,
             current: record.reduction,
@@ -521,7 +598,10 @@ export function createExternalSessionObservationProjection(
         if (hasObservationDemand(record.demand)) {
             trackPublication(record, record.reduction.snapshot);
         }
-        scheduleExpiry();
+        scheduleExpiry({
+            previousExpiryAtMs,
+            nextExpiryAtMs: record.reduction.nextExpiryAtMs,
+        });
     };
 
     const removeProjectionRecord = (
@@ -539,10 +619,11 @@ export function createExternalSessionObservationProjection(
         ) {
             return;
         }
-        recordsBySessionId.delete(sessionId);
+        const previousExpiryAtMs = record.reduction?.nextExpiryAtMs;
+        deleteProjectionRecord(record);
         cancelRemovedRecordPublication(record);
         releasePublicationStateIfIdle(sessionId);
-        scheduleExpiry();
+        scheduleExpiry({ previousExpiryAtMs, nextExpiryAtMs: undefined });
     };
 
     const runSerialized = async <T>(
@@ -602,11 +683,11 @@ export function createExternalSessionObservationProjection(
             if (existing) {
                 failClosedAndRemoveRecord(existing);
             }
-            recordsBySessionId.set(input.link.sessionId, record);
-            scheduleExpiry();
+            setProjectionRecord(input.link.sessionId, record);
+            scheduleExpiry({ previousExpiryAtMs: undefined, nextExpiryAtMs: undefined });
         } else {
             record.resource = input.resource;
-            record.link = input.link;
+            updateProjectionRecordLink(record, input.link);
             if (persistDemand) {
                 record.demand = input.demand;
             }
@@ -776,24 +857,31 @@ export function createExternalSessionObservationProjection(
             linkGeneration: string;
         }> | null {
             if (disposed) return null;
-            const matches = [...recordsBySessionId.values()].filter((record) => (
-                deepEqual(
-                    record.target.qualifiedLinkIdentity,
-                    input.qualifiedIdentity,
-                )
-                && deepEqual(record.link.linkedSource.source, input.source)
-                && record.link.linkedSource.remoteSessionId
-                    === input.remoteSessionId
-                && deepEqual(
-                    record.link.linkedSource.linkData ?? {},
-                    input.linkData ?? {},
-                )
-            ));
-            if (matches.length !== 1) return null;
-            const [record] = matches;
+            const candidates = recordsByRemoteSessionId.get(input.remoteSessionId);
+            if (!candidates || candidates.size === 0) return null;
+            let matched: ProjectionRecord | null = null;
+            for (const record of candidates) {
+                if (
+                    deepEqual(
+                        record.target.qualifiedLinkIdentity,
+                        input.qualifiedIdentity,
+                    )
+                    && deepEqual(record.link.linkedSource.source, input.source)
+                    && record.link.linkedSource.remoteSessionId
+                        === input.remoteSessionId
+                    && deepEqual(
+                        record.link.linkedSource.linkData ?? {},
+                        input.linkData ?? {},
+                    )
+                ) {
+                    if (matched !== null) return null;
+                    matched = record;
+                }
+            }
+            if (!matched) return null;
             return {
-                sessionId: record.sessionId,
-                linkGeneration: record.link.linkGeneration,
+                sessionId: matched.sessionId,
+                linkGeneration: matched.link.linkGeneration,
             };
         },
 
@@ -833,10 +921,10 @@ export function createExternalSessionObservationProjection(
 
                 if (record !== existing) {
                     if (existing) failClosedAndRemoveRecord(existing);
-                    recordsBySessionId.set(sessionId, record);
+                    setProjectionRecord(sessionId, record);
                 } else {
                     record.resource = input.resolved.resource;
-                    record.link = input.resolved.link;
+                    updateProjectionRecordLink(record, input.resolved.link);
                 }
 
                 acceptFacts(record, input.facts);
@@ -1090,6 +1178,7 @@ export function createExternalSessionObservationProjection(
                 publicationRetryTimer = null;
             }
             recordsBySessionId.clear();
+            recordsByRemoteSessionId.clear();
             for (const state of publicationStatesBySessionId.values()) {
                 state.desiredItem = null;
                 state.retryAtMs = null;

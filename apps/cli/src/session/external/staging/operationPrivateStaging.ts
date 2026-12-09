@@ -385,30 +385,33 @@ function normalizeJsonValue(
             'External session staging items must not contain cycles',
         );
     }
-    const nextAncestors = new Set(ancestors);
-    nextAncestors.add(value as object);
-    if (Array.isArray(value)) {
-        return Object.freeze(value.map((entry) => normalizeJsonValue(entry, nextAncestors)));
-    }
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) {
-        throw new ExternalSessionStagingError(
-            'external_session_staging_invalid_item',
-            'External session staging items must be plain JSON objects',
-        );
-    }
-    const normalized: Record<string, ExternalSessionStagingJsonValue> = {};
-    for (const key of Object.keys(value).sort()) {
-        const entry = (value as Readonly<Record<string, ExternalSessionStagingJsonValue>>)[key];
-        if (entry === undefined) {
+    ancestors.add(value as object);
+    try {
+        if (Array.isArray(value)) {
+            return Object.freeze(value.map((entry) => normalizeJsonValue(entry, ancestors)));
+        }
+        const prototype = Object.getPrototypeOf(value);
+        if (prototype !== Object.prototype && prototype !== null) {
             throw new ExternalSessionStagingError(
                 'external_session_staging_invalid_item',
-                'External session staging items must not contain undefined values',
+                'External session staging items must be plain JSON objects',
             );
         }
-        normalized[key] = normalizeJsonValue(entry, nextAncestors);
+        const normalized: Record<string, ExternalSessionStagingJsonValue> = {};
+        for (const key of Object.keys(value).sort()) {
+            const entry = (value as Readonly<Record<string, ExternalSessionStagingJsonValue>>)[key];
+            if (entry === undefined) {
+                throw new ExternalSessionStagingError(
+                    'external_session_staging_invalid_item',
+                    'External session staging items must not contain undefined values',
+                );
+            }
+            normalized[key] = normalizeJsonValue(entry, ancestors);
+        }
+        return Object.freeze(normalized);
+    } finally {
+        ancestors.delete(value as object);
     }
-    return Object.freeze(normalized);
 }
 
 function normalizeSourceCapture(
@@ -930,20 +933,30 @@ async function readGroupRow(
  * reservation whose header update never landed: it was never admitted, and the
  * next append at that index reconciles or replaces it.
  */
+const STAGING_DISK_READ_CONCURRENCY = 16;
+
 async function readAllGroupRows(
     operationDirectory: string,
     summary: StagingGroupSummary,
 ): Promise<readonly StagingPageReservation[]> {
-    const rows: StagingPageReservation[] = [];
-    for (let captureIndex = 0; captureIndex < summary.groupCount; captureIndex += 1) {
-        const row = await readGroupRow(operationDirectory, captureIndex);
-        if (!row) {
-            throw new ExternalSessionStagingError(
-                'external_session_staging_corrupt',
-                'External session staging page reservation is missing',
-            );
-        }
-        rows.push(row);
+    const rows: StagingPageReservation[] = new Array(summary.groupCount);
+    if (summary.groupCount > 0) {
+        let nextCaptureIndex = 0;
+        const workerCount = Math.min(STAGING_DISK_READ_CONCURRENCY, summary.groupCount);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (nextCaptureIndex < summary.groupCount) {
+                const captureIndex = nextCaptureIndex;
+                nextCaptureIndex += 1;
+                const row = await readGroupRow(operationDirectory, captureIndex);
+                if (!row) {
+                    throw new ExternalSessionStagingError(
+                        'external_session_staging_corrupt',
+                        'External session staging page reservation is missing',
+                    );
+                }
+                rows[captureIndex] = row;
+            }
+        }));
     }
     if (new Set(rows.map((row) => row.groupId)).size !== rows.length) {
         throw new ExternalSessionStagingError(
@@ -1210,10 +1223,24 @@ async function readAllHeaders(rootDirectory: string): Promise<readonly StagingHe
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Object.freeze([]);
         throw error;
     }
-    const headers: StagingHeader[] = [];
+    const manifestPaths: string[] = [];
     for (const entry of entries) {
         if (!entry.isDirectory() || !OPERATION_DIRECTORY_PATTERN.test(entry.name)) continue;
-        const header = await readHeader(join(rootDirectory, entry.name, 'manifest.json'));
+        manifestPaths.push(join(rootDirectory, entry.name, 'manifest.json'));
+    }
+    if (manifestPaths.length === 0) return Object.freeze([]);
+    const loaded: Array<StagingHeader | null> = new Array(manifestPaths.length).fill(null);
+    let nextIndex = 0;
+    const workerCount = Math.min(STAGING_DISK_READ_CONCURRENCY, manifestPaths.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < manifestPaths.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            loaded[index] = await readHeader(manifestPaths[index]!);
+        }
+    }));
+    const headers: StagingHeader[] = [];
+    for (const header of loaded) {
         if (header) headers.push(header);
     }
     return Object.freeze(headers);
@@ -1405,7 +1432,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
         async appendPageGroup(appendInput) {
             const operationId = readNonemptyString(appendInput.operationId, 'operationId');
             const page = createPageGroup(appendInput);
-            const serializedBytes = new TextEncoder().encode(serializePageGroup(page)).byteLength;
+            const serializedBytes = Buffer.byteLength(serializePageGroup(page), 'utf8');
             const contentSha256 = createHash('sha256')
                 .update(JSON.stringify(page), 'utf8')
                 .digest('hex');
@@ -1594,7 +1621,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                 const page = await readPageGroup(
                     resolvePageGroupPath(paths.operationDirectory, reservation.captureIndex),
                 );
-                const serializedBytes = new TextEncoder().encode(serializePageGroup(page)).byteLength;
+                const serializedBytes = Buffer.byteLength(serializePageGroup(page), 'utf8');
                 const contentSha256 = createHash('sha256')
                     .update(JSON.stringify(page), 'utf8')
                     .digest('hex');
@@ -1800,7 +1827,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                 const page = await readPageGroup(
                     resolvePageGroupPath(paths.operationDirectory, reservation.captureIndex),
                 );
-                const serializedBytes = new TextEncoder().encode(serializePageGroup(page)).byteLength;
+                const serializedBytes = Buffer.byteLength(serializePageGroup(page), 'utf8');
                 const contentSha256 = createHash('sha256')
                     .update(JSON.stringify(page), 'utf8')
                     .digest('hex');
