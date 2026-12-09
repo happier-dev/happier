@@ -25,8 +25,9 @@ import { applyTeamGroupContributionInTx } from "@/app/teams/groups/groupContribu
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { initEncrypt } from "@/modules/encrypt";
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
+import { setDiscussionGrant } from "@/app/discussions/accessService";
 import { createDiscussion, postDiscussionMessage } from "@/app/discussions/mutations";
-import { listDiscussions } from "@/app/discussions/queries";
+import { listDiscussions, readDiscussionMessageInTx } from "@/app/discussions/queries";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAttachmentApp } from '@/app/api/routes/discussions/discussionAttachments.testkit';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -393,5 +394,26 @@ describe("Design collaboration", () => {
         }] } });
         const unrelated = await listDiscussions({ authentication, actorAccountId: owner.id, anchorCanvasArtifactId: crypto.randomUUID() });
         expect(unrelated).toMatchObject({ ok: true, value: { discussions: [] } });
+
+        const reader = await db.account.create({ data: { encryptionMode: "plain" } });
+        await makeShareEligibleForTest(owner.id, reader.id);
+        const principal = { kind: "account" as const, accountId: reader.id };
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+            artifactId, actorAccountId: owner.id, principal, accessLevel: "view",
+        }))).toMatchObject({ ok: true });
+        const { discussion: { id: discussionId }, firstMessage } = discussion.value;
+        expect(await setDiscussionGrant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { principal, accessLevel: "view" },
+        })).toMatchObject({ ok: true });
+        const readCanvasQuote = () => inTx(tx => readDiscussionMessageInTx(tx, {
+            authentication, actorAccountId: reader.id, discussionId, messageId: firstMessage.id,
+        }));
+        expect(await readCanvasQuote()).toMatchObject({
+            ok: true, value: { content: { t: "plain", v: { node: target } } },
+        });
+        expect(await inTx(tx => removeArtifactAccessGrantInTx(tx, {
+            artifactId, actorAccountId: owner.id, principal,
+        }))).toMatchObject({ ok: true, value: { changed: true } });
+        expect(await readCanvasQuote()).toEqual({ ok: false, error: "discussion_content_unavailable" });
     });
 });

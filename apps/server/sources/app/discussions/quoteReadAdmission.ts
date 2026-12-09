@@ -11,11 +11,11 @@ import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextIn
 import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
-import { resolveDiscussionDocSourcesInTx, type DiscussionDocSource } from './docPassages';
+import { resolveDiscussionDocSourcesInTx, type DiscussionArtifactSource } from './docPassages';
 import type { AdmittedDiscussionMessageRow, DiscussionRow } from './projection';
 import { discussionFailure, discussionSuccess, type DiscussionFailureCode, type DiscussionResult } from './serviceTypes';
 
-export type DiscussionQuoteSource = Readonly<{ kind: 'doc'; doc: DiscussionDocSource }>
+export type DiscussionQuoteSource = Readonly<{ kind: 'doc'; doc: DiscussionArtifactSource }>
     | Readonly<{ kind: 'session'; sessionId: string; messageId: string }>;
 
 export function discussionQuoteSourceKey(source: DiscussionQuoteSource): string {
