@@ -4210,13 +4210,21 @@ sender keeps today's payloads byte for byte.
   content root. `payload` is base64 of `iv12 || AES-256-GCM ciphertext+tag16`.
 - **Binding.** The additional data is `happier:<domain>:v1` followed by one
   `key=value` line per routing id, in the order above, with missing or non-string values
-  left empty. The domain is `push-content` for alerts and `live-activity-content` for
-  Live Activity state, so neither can be opened as the other.
+  left empty. For `push-content`, append `homeServerIdentityId`, `registrationId` and
+  `serverUrl` in that order. The CLI uses the identity from its authenticated Home
+  and seals for each existing recipient registration. Native custody selects the
+  exact Home, Account and registration before opening. The URL is a delivery hint.
+  The separate `live-activity-content` domain keeps the original routing id lines.
 - **Fallback.** Content the sender cannot encrypt is sent as today, unless the Account's
   `attentionDeliveryPolicyV1.privacy.encryptedContentOnly` is on, in which case it is
   generic. Readers that fail to open the field show generic text. The notification
-  extension and Android service never receive the content root or the Account X-Wing key;
-  they hold only derived purpose keys in the prepared context.
+  extension and Android service prepare the derived Account-notice purpose key
+  from ordinary push consent. Following disclosure and remote-alert opt-in apply
+  to the separate Session and Machine remote alerts. The existing prepared context
+  excludes the content root and Account X-Wing key. For Session-key pushes the
+  native reader checks Account currentness and fetches the key envelope through the
+  authenticated Home's existing Session access projection. Both readers enforce the
+  device preview ceiling and restore answer data only with a full preview.
 - **Live Activities.** ActivityKit cannot decrypt, so by default remote updates send
   plaintext state to the Home, as before. With `encryptedContentOnly`, the update uses the
   background wake. Its `contentState` is the status-only projection, and
@@ -4224,9 +4232,9 @@ sender keeps today's payloads byte for byte.
   `serverId`/`sessionId`/`requestId`/`type`) carries the full state, which the app opens
   with the Account-notice purpose key. The Home forwards the sealed state only to
   targets whose preview ceiling is `include_preview`.
-- **Golden vectors** live in `encryptedPushContentV1.test.ts` and
-  `liveActivityEncryptedContent.test.ts`. The iOS and Android readers must pass these vectors before
-  the notification writers are activated.
+- **Golden vectors.** The Protocol test and the Swift and Kotlin reader tests
+  consume `packages/protocol/src/push/fixtures/encryptedPushContentV1.json`.
+  Live Activity vectors live in `liveActivityEncryptedContent.test.ts`.
 
 ### Account recipient bindings (development)
 

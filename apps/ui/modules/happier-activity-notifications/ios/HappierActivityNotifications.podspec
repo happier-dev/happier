@@ -27,6 +27,7 @@ Pod::Spec.new do |s|
   # the app process.
   s.exclude_files = [
     'ActivityNotificationEnricher.swift',
+    'ActivityProtectedPush.swift',
     'notificationService/**/*',
   ]
 end

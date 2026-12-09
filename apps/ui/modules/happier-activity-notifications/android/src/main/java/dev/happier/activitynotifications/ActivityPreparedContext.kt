@@ -19,6 +19,9 @@ data class ActivityPreparedHomeContext(
   val pushToken: String,
   val previewCeiling: String,
   val sessionSelfWrappingKey: String? = null,
+  val accountNoticeSelfWrappingKey: String? = null,
+  val homeServerIdentityId: String? = null,
+  val remoteAlertsAllowed: Boolean? = null,
 )
 
 object ActivityPreparedContext {
@@ -33,7 +36,12 @@ object ActivityPreparedContext {
     val homes = mutableListOf<ActivityPreparedHomeContext>()
     for (index in 0 until rows.length()) {
       val row = rows.opt(index) as? JSONObject ?: return null
-      if (!row.hasExactly("v", "serverId", "apiEndpoint", "accountId", "credential", "settingsVersion", "accountEncryptionVersion", "registrationId", "pushToken", "previewCeiling") || row.exactLong("v") != 1L) return null
+      val required = setOf("v", "serverId", "apiEndpoint", "accountId", "credential", "settingsVersion",
+        "accountEncryptionVersion", "registrationId", "pushToken", "previewCeiling")
+      if (row.keys().asSequence().toSet() - setOf("homeServerIdentityId", "remoteAlertsAllowed") != required ||
+        row.exactLong("v") != 1L) return null
+      val homeServerIdentityId = if (row.has("homeServerIdentityId")) row.requiredString("homeServerIdentityId") ?: return null else null
+      val remoteAlertsAllowed = if (row.has("remoteAlertsAllowed")) row.opt("remoteAlertsAllowed") as? Boolean ?: return null else null
       val serverId = row.requiredString("serverId") ?: return null
       val endpoint = row.requiredString("apiEndpoint") ?: return null
       if (!endpoint.startsWith("https://") && !endpoint.startsWith("http://")) return null
@@ -42,6 +50,7 @@ object ActivityPreparedContext {
       val token = credential.requiredString("token") ?: return null
       val mode = credential.requiredString("encryptionMode") ?: return null
       var sessionSelfWrappingKey: String? = null
+      var accountNoticeSelfWrappingKey: String? = null
       val machineKey = when (mode) {
         "plain" -> {
           if (!credential.hasExactly("token", "encryptionMode")) return null
@@ -55,10 +64,11 @@ object ActivityPreparedContext {
           } else null
           if (credential.has("sessionSelfWrappingKey")) {
             keys.add("sessionSelfWrappingKey")
-            val text = credential.requiredString("sessionSelfWrappingKey") ?: return null
-            val bytes = try { Base64.decode(text, Base64.NO_WRAP) } catch (_: IllegalArgumentException) { return null }
-            if (bytes.size != 32 || Base64.encodeToString(bytes, Base64.NO_WRAP) != text) return null
-            sessionSelfWrappingKey = text
+            sessionSelfWrappingKey = credential.wrappingKey("sessionSelfWrappingKey") ?: return null
+          }
+          if (credential.has("accountNoticeSelfWrappingKey")) {
+            keys.add("accountNoticeSelfWrappingKey")
+            accountNoticeSelfWrappingKey = credential.wrappingKey("accountNoticeSelfWrappingKey") ?: return null
           }
           if (!credential.hasExactly(*keys.toTypedArray()) || (recipient == null && sessionSelfWrappingKey == null)) return null
           recipient
@@ -75,7 +85,8 @@ object ActivityPreparedContext {
       if (ceiling !in setOf("status_only", "title_only", "include_preview")) return null
       if (!seen.add("$serverId\u0000$accountId")) return null
       homes.add(ActivityPreparedHomeContext(serverId, endpoint, accountId, token, mode, machineKey,
-        settingsVersion, accountEncryptionVersion, registrationId, pushToken, ceiling, sessionSelfWrappingKey))
+        settingsVersion, accountEncryptionVersion, registrationId, pushToken, ceiling, sessionSelfWrappingKey,
+        accountNoticeSelfWrappingKey, homeServerIdentityId, remoteAlertsAllowed))
     }
     return homes
   }
@@ -86,7 +97,12 @@ object ActivityPreparedContext {
   }
 
   @JvmStatic fun home(context: Context, serverId: String, accountId: String): ActivityPreparedHomeContext? =
-    load(context)?.firstOrNull { it.serverId == serverId && it.accountId == accountId }
+    load(context)?.firstOrNull { it.serverId == serverId && it.accountId == accountId && it.remoteAlertsAllowed != false }
+
+  internal fun protectedPushHome(context: Context, push: ActivityProtectedPush): ActivityPreparedHomeContext? =
+    load(context)?.singleOrNull {
+      it.homeServerIdentityId == push.homeServerIdentityId && it.accountId == push.accountId && it.registrationId == push.registrationId
+    }
 
   @JvmStatic fun write(context: Context, serialized: String): Boolean {
     val incoming = parse(serialized) ?: return false
@@ -140,12 +156,21 @@ object ActivityPreparedContext {
     .put("credential", JSONObject().put("token", home.token).put("encryptionMode", home.encryptionMode).apply {
       if (home.machineKey != null) put("machineKey", home.machineKey)
       if (home.sessionSelfWrappingKey != null) put("sessionSelfWrappingKey", home.sessionSelfWrappingKey)
+      if (home.accountNoticeSelfWrappingKey != null) put("accountNoticeSelfWrappingKey", home.accountNoticeSelfWrappingKey)
     })
     .put("settingsVersion", home.settingsVersion)
     .put("accountEncryptionVersion", home.accountEncryptionVersion)
     .put("registrationId", home.registrationId)
     .put("pushToken", home.pushToken)
     .put("previewCeiling", home.previewCeiling)
+    .put("homeServerIdentityId", home.homeServerIdentityId)
+    .put("remoteAlertsAllowed", home.remoteAlertsAllowed)
+
+  private fun JSONObject.wrappingKey(key: String): String? {
+    val text = requiredString(key) ?: return null
+    val bytes = try { Base64.decode(text, Base64.NO_WRAP) } catch (_: IllegalArgumentException) { return null }
+    return text.takeIf { bytes.size == 32 && Base64.encodeToString(bytes, Base64.NO_WRAP) == text }
+  }
 
   private fun JSONObject.requiredString(key: String): String? =
     (opt(key) as? String)?.takeIf { it.isNotEmpty() && it.trim() == it }

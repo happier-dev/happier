@@ -50,6 +50,13 @@ class ActivityFirebaseMessagingService : ExpoFirebaseMessagingService() {
   }
 
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
+    val data = ActivityProtectedPush.readData(remoteMessage.data["body"])
+    if (data != null && data.has(ActivityProtectedPush.field)) {
+      ActivityNotificationMainProcessHandoff.offerProtected(applicationContext, remoteMessage) {
+        super.onMessageReceived(ActivityNotificationEnricher.protectedMessage(applicationContext, remoteMessage, data))
+      }
+      return
+    }
     val alert = ActivityRemoteAlert.parse(remoteMessage)
     if (alert != null) {
       ActivityNotificationMainProcessHandoff.offer(applicationContext, remoteMessage, alert)

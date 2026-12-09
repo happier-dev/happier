@@ -24,6 +24,8 @@ import { fetchSessionById, type RawSessionRecord } from '@/session/transport/htt
 import { readAccountSessionDeliveryMutedScopes } from './sessionDeliveryMuteTransport';
 import { hasAccountDeliveryPresenceBinding, readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { readHeldAccountDeliveryMutes, readHeldSessionNotificationContext } from '@/notifications/activity/heldSessionNotificationFacts';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { NotificationQuestionAnswerV1Schema } from '@happier-dev/protocol/push/notificationQuestionActions';
 
@@ -500,25 +502,37 @@ export class PushNotificationClient {
 
             const accountId = readAccountIdFromToken(this.token)
             const { accountId: _untrustedAccountId, ...callerData } = data ?? {}
-            const shown = await protectPushContent({
-                title,
-                body,
-                data: accountId ? { ...callerData, accountId } : callerData,
-                topic: options?.protection?.topic,
-                previewBehavior: options?.protection?.previewBehavior,
-                encryptedContentOnly: options?.protection?.encryptedContentOnly === true,
-                keys: this.contentKeys,
-                originalPresentation: resolvePushPresentationFacts(data ?? {}),
-                presentationFacts: resolvePushPresentationFacts,
-            })
-            const scopedData = shown.data
+            const { homeServerIdentityId: _untrustedHome, registrationId: _untrustedRegistration,
+                ...protectedCallerData } = callerData
+            const snapshot = pqcWriterActivationEnabled && accountId
+                ? await fetchServerFeaturesSnapshot({ serverUrl: this.baseUrl, token: this.token })
+                : null
+            const homeServerIdentityId = snapshot?.status === 'ready' && snapshot.provenance === 'authenticated'
+                ? readServerIdentityIdFromFeaturesSnapshot(snapshot)
+                : null
+            const originalPresentation = resolvePushPresentationFacts(data ?? {})
 
-            // Create messages for all tokens
-            const messages: ExpoPushMessage[] = tokens.map((token, index) => {
+            const messages: ExpoPushMessage[] = await Promise.all(tokens.map(async (token, index) => {
                 if (debugPush) logger.debug(`[PUSH] Creating message ${index + 1} for token`)
                 const baseUrl = normalizeClientServerUrl(token.clientServerUrl) ?? this.notificationServerUrl
-                // Unprotected messages keep deriving presentation from the caller's data, as before.
-                const presentationData = shown.presentation ? scopedData : data;
+                const fields = pqcWriterActivationEnabled ? protectedCallerData : callerData
+                const scopedData = accountId ? { ...fields, accountId } : fields
+                const pushData = withServerUrlInPushData({
+                    baseUrl,
+                    data: homeServerIdentityId && token.id
+                        ? { ...scopedData, homeServerIdentityId, registrationId: token.id }
+                        : scopedData,
+                })
+                const shown = await protectPushContent({
+                    title, body, data: pushData,
+                    topic: options?.protection?.topic,
+                    previewBehavior: options?.protection?.previewBehavior,
+                    encryptedContentOnly: options?.protection?.encryptedContentOnly === true,
+                    keys: this.contentKeys,
+                    originalPresentation,
+                    presentationFacts: resolvePushPresentationFacts,
+                })
+                const presentationData = shown.presentation ? shown.data : data;
                 const categoryId = shown.presentation?.categoryId ?? resolveCategoryIdFromPushData(presentationData);
                 const channelId = resolveAndroidChannelIdFromPushData(presentationData, options);
                 const subtitle = shown.presentation?.subtitle === null ? undefined : resolveIosSubtitleFromPushData(presentationData);
@@ -526,7 +540,7 @@ export class PushNotificationClient {
                     to: token.token,
                     title: shown.title,
                     body: shown.body,
-                    data: withServerUrlInPushData({ baseUrl, data: scopedData }),
+                    data: shown.data,
                     priority: options?.priority ?? 'high',
                     categoryId,
                     channelId,
@@ -540,7 +554,7 @@ export class PushNotificationClient {
                     message.sound = sound
                 }
                 return message
-            })
+            }))
 
             // Send notifications
             if (debugPush) logger.debug(`[PUSH] Sending ${messages.length} push notifications...`)

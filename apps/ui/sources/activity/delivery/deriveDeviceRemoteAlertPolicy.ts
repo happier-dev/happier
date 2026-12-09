@@ -40,6 +40,16 @@ function projectQuietHoursOverride(
     };
 }
 
+export function readDeviceRemotePreviewCeiling(localSettings: unknown): DeviceRemoteAlertPolicyV1['previewCeiling'] {
+    const local = localSettingsParse(localSettings ?? {});
+    const overrides = AttentionDeviceOverridesV1Schema.parse(local.attentionDeviceOverridesV1);
+    return previewCeiling(overrides);
+}
+
+function previewCeiling(overrides: AttentionDeviceOverridesV1): DeviceRemoteAlertPolicyV1['previewCeiling'] {
+    return overrides.enabled === false ? 'account' : overrides.privacy.previewBehavior;
+}
+
 /**
  * Derive the narrow device overlay this device may publish with its push-token
  * registration.
@@ -77,7 +87,7 @@ export function deriveDeviceRemoteAlertPolicyV1(params: Readonly<{
         nativeConsumer: resolveDeviceRemoteAlertNativeConsumer(params.nativeSupport),
         quietHoursOverride: inherits ? { mode: 'account' } : projectQuietHoursOverride(overrides),
         foregroundBehavior: inherits ? 'account' : overrides.foregroundBehavior,
-        previewCeiling: inherits ? 'account' : overrides.privacy.previewBehavior,
+        previewCeiling: previewCeiling(overrides),
         soundVolume: inherits ? accountSoundVolume : overrides.sounds.volume,
     });
     return parsed.success ? parsed.data : null;

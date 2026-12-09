@@ -61,6 +61,9 @@ async function sendPermissionRequest(keys: PushContentKeys | undefined, encrypte
 describe('PushNotificationClient encrypted notification content (PQC switched on)', () => {
   beforeEach(() => {
     sent.mockClear();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_owner_home' } },
+    }), { status: 200 })));
     resetActiveAccountSettingsSnapshotForTests();
     vi.spyOn(axios, 'delete').mockImplementation(vi.fn());
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -71,6 +74,7 @@ describe('PushNotificationClient encrypted notification content (PQC switched on
     });
   });
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     resetActiveAccountSettingsSnapshotForTests();
   });
@@ -91,6 +95,22 @@ describe('PushNotificationClient encrypted notification content (PQC switched on
     expect(opened?.body).toContain('rm -rf build');
   });
 
+  it('binds an ordinary encrypted push to the recipient Home registration before sealing', async () => {
+    const dataKey = new Uint8Array(32).fill(7);
+    const message = await sendPermissionRequest({ readSessionDataKey: () => new Uint8Array(dataKey) }, false);
+    const { [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: sealed, ...routing } = message.data;
+    const key = { kind: 'session' as const, dataKey };
+
+    expect(await openEncryptedPushContentV1({ sealed, routing, key })).toMatchObject({ title: 'Fix the login bug' });
+    expect(routing).toMatchObject({ accountId, registrationId: '1', homeServerIdentityId: 'srv_owner_home' });
+    expect(await openEncryptedPushContentV1({
+      sealed, routing: { ...routing, homeServerIdentityId: 'srv_other_home' }, key,
+    })).toBeNull();
+    expect(await openEncryptedPushContentV1({
+      sealed, routing: { ...routing, registrationId: 'other-home-registration' }, key,
+    })).toBeNull();
+  });
+
   it('uses the Session data key when the sender has no content root', async () => {
     const dataKey = Uint8Array.from({ length: 32 }, () => 7);
     const message = await sendPermissionRequest({ readSessionDataKey: (sessionId) => sessionId.startsWith('s_') ? new Uint8Array(dataKey) : null }, true);
@@ -98,6 +118,35 @@ describe('PushNotificationClient encrypted notification content (PQC switched on
     expect(message.data[ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]).toMatchObject({ v: 1, key: 'session' });
     const { [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: sealed, serverUrl: _perToken, ...routing } = message.data;
     expect(await openEncryptedPushContentV1({ sealed, routing, key: { kind: 'session', dataKey } })).toMatchObject({ title: 'Fix the login bug' });
+  });
+
+  it('keeps content generic when a key is available but the Home identity cannot be authenticated', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
+    const message = await sendPermissionRequest({ readSessionDataKey: () => new Uint8Array(32).fill(7) }, false);
+
+    expect(message).toMatchObject({ title: 'Happier', body: 'A session needs permission.' });
+    expect(message.data).not.toHaveProperty(ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1);
+    expect(JSON.stringify(message)).not.toContain('login bug');
+  });
+
+  it('seals a no-Session Account notice to each registered device independently', async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [
+      { id: 'a', token: 'ExponentPushToken[a]' }, { id: 'b', token: 'ExponentPushToken[b]' },
+    ] } });
+    const sender = new PushNotificationClient(token, { encryption: {
+      type: 'rotatedContent', contentRoot: new Uint8Array(contentRoot), recoveryLocator: new Uint8Array(32),
+    } }, 'https://owner-home.example.test');
+    await sender.sendToAllDevicesAsync('Update complete', 'Ready to restart');
+    const messages = sent.mock.calls[0]?.[0] as Array<{ data: Record<string, unknown> }>;
+    expect(messages.map(({ data }) => data.registrationId)).toEqual(['a', 'b']);
+    const key = { kind: 'account_notice' as const,
+      selfWrappingKey: deriveDataKeySelfWrappingKeyV1(contentRoot, ACCOUNT_NOTICE_DATA_KEY_PURPOSE) };
+    for (const { data } of messages) {
+      expect(data).not.toHaveProperty('sessionId');
+      const sealed = data[ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1];
+      expect(await openEncryptedPushContentV1({ sealed, routing: data, key })).toMatchObject({ title: 'Update complete' });
+      expect(await openEncryptedPushContentV1({ sealed, routing: { ...data, registrationId: 'other' }, key })).toBeNull();
+    }
   });
 
   it('sends content it cannot encrypt as today by default', async () => {

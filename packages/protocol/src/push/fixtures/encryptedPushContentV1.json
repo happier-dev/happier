@@ -1,0 +1,42 @@
+{
+  "routing": {
+    "serverId": "srv_a",
+    "accountId": "acc_1",
+    "sessionId": "s1",
+    "requestId": "r1",
+    "type": "permission_request",
+    "kind": "permission_request",
+    "homeServerIdentityId": "srv_home_a",
+    "registrationId": "reg_1"
+  },
+  "content": {
+    "title": "Fix the login bug",
+    "body": "Claude asks permission to use Bash\nrm -rf build",
+    "subtitle": "Bash",
+    "previewBehavior": "include_preview",
+    "data": {
+      "tool": "Bash",
+      "questionAnswerV1": {
+        "questionKey": "q",
+        "values": [
+          "a",
+          "b"
+        ]
+      }
+    }
+  },
+  "accountNotice": {
+    "v": 1,
+    "key": "account_notice",
+    "envelope": "ASEiIyQlJicoKSorLC0uLzAxMjM0NTY3OI8ftMHmZM3BggVkgOh3X04kwe/ojyRHQL5YMi9NgAiKKAbtNRAYszZ//SCoYGzUyg==",
+    "payload": "OTo7PD0+P0BBQkNEiX0XvmKO/wHoJvCBf6SQ18/uDCh+LIYH9PrOx7EUMdS07vf41aoDoQ3Q/+Y/SU85j3eXlOXBwKkuG9iHjXLX7SLFk5+ph4lNhco5OKLPZshCAPT0klq0kEKoctG11dF/Bm9lwjvc0mv7VpQeQwEc1b0hRC46Os603X443RhyqFc4Bxhve2LyLJ1eoSNvNRigPzfl5hkutSvVhYA+O0ppTBlPEGuV7tIlugH77nSChYsIgS8UZs3qfbgqYxiDWgGi06RGMgmUYq8L7bnp9ZwMDWpKyFuZscCBS2GnKuE9RKlxQn20+O8l9AoGyhz+mA=="
+  },
+  "accountNoticeWrappingKey": "UA5Uz5PcsQD5KX7R4u1w8UEn4IZ2i2m0MPu3a9w44a8=",
+  "wrongPurposeWrappingKey": "4grSUXCWNmZrIlR+nSqmvG2SxLNvgTynZD69RSmCpHU=",
+  "sessionDataKey": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+  "session": {
+    "v": 1,
+    "key": "session",
+    "payload": "AwQFBgcICQoLDA0OZBYQznp8tK+5NuH7SJedK7w1e0/Q1Vh/sZBZEpa7JT1UxBh7zdmedOyE49R0L+yy8FocGgwnY4DJLpOhizFouzNEa0ZENM87qS+6zJJyJreGywgHTpAN2NDt38dJn89S/H4mKsU2K3czrg/DdXjlzTuJqk6FnGf4w4jWt1+jmAvAEkjMNkE94xEJxqCMu9XypsPt4Kk7ffKsvQKUZj/zvRvYtY+J99XRrQlfIPjuORUnxLhVgtt83GYplvpQEUsGRPvLURysrFE5VOa01bjmYK6F8+HIXwlHDDZEmfCR9orE3fuLMtyCAg++9QSk8Q=="
+  }
+}

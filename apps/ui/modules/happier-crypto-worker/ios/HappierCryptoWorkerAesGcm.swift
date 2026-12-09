@@ -100,7 +100,7 @@ enum HappierCryptoWorkerAesGcm {
             let key = HappierCryptoWorkerBase64.decode(item["keyBase64"] ?? ""),
             key.count == keyBytes, payload.count >= 1 + nonceBytes + tagBytes,
             payload.first == 0 || payload.first == 1 else { return ["status": "unsupported"] }
-      guard let opened = decryptAesGcm(payload: payload, key: key) else {
+      guard let opened = openCombined(payload.dropFirst(), key: key) else {
         return ["status": "authentication_failed"]
       }
       let json = payload.first == 1 ? HappierCryptoWorkerContentCodec.decode(opened) : opened
@@ -111,11 +111,11 @@ enum HappierCryptoWorkerAesGcm {
     }
   }
 
-  private static func decryptAesGcm(payload: Data, key: Data) -> Data? {
+  static func openCombined(_ payload: Data, key: Data, aad: Data = Data()) -> Data? {
+    guard key.count == keyBytes, payload.count >= nonceBytes + tagBytes else { return nil }
     do {
-      let sealedBox = try AES.GCM.SealedBox(combined: payload.dropFirst())
-      let symmetricKey = SymmetricKey(data: key)
-      return try AES.GCM.open(sealedBox, using: symmetricKey)
+      let sealedBox = try AES.GCM.SealedBox(combined: payload)
+      return try AES.GCM.open(sealedBox, using: SymmetricKey(data: key), authenticating: aad)
     } catch {
       return nil
     }

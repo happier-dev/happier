@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { Platform } from 'react-native';
 import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { AccountModeDowngradeUnverifiedError, admitReportedAccountMode } from '@happier-dev/sync-client';
@@ -839,7 +840,10 @@ export async function registerPushTokenIfAvailable(params: {
                     }).catch(() => null);
                     const remoteAlertsEnabled = featureSnapshot?.status === 'ready'
                         && readServerEnabledBit(featureSnapshot.features, 'sessions.following') === true;
-                    if (!remoteAlertsEnabled) {
+                    const pushHomeIdentity = pqcWriterActivationEnabled && featureSnapshot?.status === 'ready'
+                        ? featureSnapshot.serverIdentityId
+                        : null;
+                    if (!remoteAlertsEnabled && !pushHomeIdentity) {
                         if (settingsScope) {
                             persistHomeRemoteAlertPreparedContext({
                                 kind: 'remove',
@@ -855,6 +859,8 @@ export async function registerPushTokenIfAvailable(params: {
                         apiEndpoint: transport.canonicalServerUrl,
                         ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                         serverId: profileScopeId,
+                        remoteAlertsEnabled,
+                        ...(pushHomeIdentity ? { homeServerIdentityId: pushHomeIdentity } : {}),
                         accountId: settingsScope?.accountId ?? '',
                         accountSettings: currentHomeSettings,
                         accountConsentKnown: true,
@@ -865,7 +871,7 @@ export async function registerPushTokenIfAvailable(params: {
                             return { accountSettings, localSettings: readLocalSettings() };
                         },
                         scheduleReconciliation: () => schedulePushTokenReconciliationForHome(profileScopeId),
-                        ...(alreadyRegistered ? { registrationProjection: projection?.remoteAlerts ?? null } : {}),
+                        ...(alreadyRegistered ? { registrationProjection: projection } : {}),
                         isStillCurrent: () => isPushRegistrationStillCurrent({
                             ...registrationBasis,
                             knownAccountSettings: currentHomeSettings,

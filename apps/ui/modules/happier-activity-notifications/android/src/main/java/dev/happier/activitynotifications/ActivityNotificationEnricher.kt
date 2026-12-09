@@ -2,6 +2,7 @@ package dev.happier.activitynotifications
 
 import android.content.Context
 import android.net.Uri
+import com.google.firebase.messaging.RemoteMessage
 import dev.happier.cryptoworker.HappierCryptoWorkerSessionCrypto
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -74,19 +75,8 @@ object ActivityNotificationEnricher {
     val effectivePreview = effectivePreviewBehavior(alert.previewBehavior, prepared.previewCeiling)
     if (effectivePreview == "status_only") return null
 
-    val currentnessEndpoint = prepared.apiEndpoint.trimEnd('/') + "/v1/account/encryption/currentness"
-    val currentness = fetchJson(currentnessEndpoint, prepared.token) ?: return null
-    if (!isAccountEncryptionCurrent(currentness, prepared)) return null
-
-    val detailEndpoint = prepared.apiEndpoint.trimEnd('/') + "/v2/sessions/" +
-      Uri.encode(alert.sessionId) + "?accessProjectionVersion=1"
-    val detail = fetchJson(detailEndpoint, prepared.token) ?: return null
-    val session = detail.opt("session") as? JSONObject ?: return null
-    if (session.requiredString("id") != alert.sessionId) return null
-    val access = session.opt("effectiveAccess") as? JSONObject ?: return null
-    if (access.exactLong("v") != 1L) return null
-    val capabilities = access.opt("capabilities") as? JSONObject ?: return null
-    if (capabilities.opt("readTranscript") !is Boolean || !capabilities.getBoolean("readTranscript")) return null
+    if (!isCurrentAccount(prepared)) return null
+    val (session, access) = fetchSession(alert.sessionId, prepared) ?: return null
     if (!isCurrentAssignment(session, alert)) return null
     val sessionMode = session.requiredString("encryptionMode") ?: return null
     val contentKey = resolveContentKey(session, sessionMode, prepared, isOwner = access.opt("level") == "owner") ?: return null
@@ -122,6 +112,50 @@ object ActivityNotificationEnricher {
     return if (title == null && body == null) null else Enrichment(title, body)
   }
 
+  internal fun protectedMessage(context: Context, message: RemoteMessage, data: JSONObject): RemoteMessage {
+    val extras = message.toIntent().extras ?: return message
+    data.remove("questionAnswerV1")
+    val push = ActivityProtectedPush.parse(data)
+    val prepared = push?.let { ActivityPreparedContext.protectedPushHome(context, it) }
+    if (push != null && prepared != null) {
+      val preview = openProtectedPush(push, prepared)
+      if (preview != null && ActivityPreparedContext.protectedPushHome(context, push) == prepared) {
+        extras.putString("title", preview.title)
+        preview.body?.let { extras.putString("message", it) }
+        preview.subtitle?.let { extras.putString("subtitle", it) }
+        data.put("serverId", prepared.serverId)
+        preview.question?.let { data.put("questionAnswerV1", it) }
+      }
+    }
+    extras.putString("body", data.toString())
+    return RemoteMessage(extras)
+  }
+
+  private fun openProtectedPush(push: ActivityProtectedPush, prepared: ActivityPreparedHomeContext): ActivityProtectedPush.Preview? {
+    if (prepared.encryptionMode == "plain" || prepared.previewCeiling == "status_only" || !isCurrentAccount(prepared)) return null
+    if (push.envelope != null) {
+      return push.open(prepared.accountNoticeSelfWrappingKey, null, prepared.previewCeiling)
+    }
+    val (session, access) = fetchSession(push.sessionId ?: return null, prepared) ?: return null
+    val mode = session.requiredString("encryptionMode") ?: return null
+    val key = resolveContentKey(session, mode, prepared, isOwner = access.opt("level") == "owner") ?: return null
+    return push.open(null, key, prepared.previewCeiling)
+  }
+
+  private fun isCurrentAccount(prepared: ActivityPreparedHomeContext): Boolean {
+    val endpoint = prepared.apiEndpoint.trimEnd('/') + "/v1/account/encryption/currentness"
+    return fetchJson(endpoint, prepared.token)?.let { isAccountEncryptionCurrent(it, prepared) } == true
+  }
+
+  private fun fetchSession(sessionId: String, prepared: ActivityPreparedHomeContext): Pair<JSONObject, JSONObject>? {
+    val endpoint = prepared.apiEndpoint.trimEnd('/') + "/v2/sessions/" + Uri.encode(sessionId) + "?accessProjectionVersion=1"
+    val session = fetchJson(endpoint, prepared.token)?.optJSONObject("session") ?: return null
+    if (session.requiredString("id") != sessionId) return null
+    val access = session.optJSONObject("effectiveAccess") ?: return null
+    if (access.exactLong("v") != 1L || access.optJSONObject("capabilities")?.opt("readTranscript") != true) return null
+    return session to access
+  }
+
   @JvmStatic fun isCurrentAssignment(session: JSONObject, alert: ActivityRemoteAlert): Boolean =
     alert.eventType != "assigned" || session.opt("responsibleAccountId") == alert.accountId
 
@@ -144,12 +178,7 @@ object ActivityNotificationEnricher {
       && readiness.hasExactly("status") && readiness.opt("status") == "available"
   }
 
-  private fun effectivePreviewBehavior(submitted: String, prepared: String): String {
-    val order = listOf("status_only", "title_only", "include_preview")
-    val submittedIndex = order.indexOf(submitted)
-    val preparedIndex = order.indexOf(prepared)
-    return if (submittedIndex < 0 || preparedIndex < 0) "status_only" else order[minOf(submittedIndex, preparedIndex)]
-  }
+
 
   // Empty string is the plain-mode marker; null always fails closed.
   private fun resolveContentKey(session: JSONObject, sessionMode: String,

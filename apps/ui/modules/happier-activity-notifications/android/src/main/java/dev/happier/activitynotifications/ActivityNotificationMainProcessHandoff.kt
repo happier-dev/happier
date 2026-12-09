@@ -64,6 +64,14 @@ object ActivityNotificationMainProcessHandoff {
           try {
             val message = remoteMessage(intent) ?: return@execute
             val applicationContext = receiveContext.applicationContext
+            val data = ActivityProtectedPush.readData(message.data[EXTRA_BODY])
+            if (data != null && data.has(ActivityProtectedPush.field)) {
+              FirebaseMessagingDelegate(applicationContext).onMessageReceived(
+                ActivityNotificationEnricher.protectedMessage(applicationContext, message, data),
+              )
+              pending.setResultCode(RESULT_PRESENTED)
+              return@execute
+            }
             val alert = ActivityRemoteAlert.parse(message)
             if (alert != null) {
               val enrichedMessage = ActivityNotificationPresenter.enrichedMessage(applicationContext, message, alert)
@@ -136,6 +144,12 @@ object ActivityNotificationMainProcessHandoff {
     }
   }
 
+  internal fun offerProtected(context: Context, remoteMessage: RemoteMessage, presentFallback: () -> Unit) {
+    val extras = remoteMessage.toIntent().extras ?: return presentFallback()
+    val handoff = Intent(action(context)).setPackage(context.packageName).putExtras(extras)
+    sendForPresentation(context, handoff, presentFallback)
+  }
+
   private fun offer(context: Context, remoteMessage: RemoteMessage, replacementTag: String, presentFallback: () -> Unit) {
     val handoff = Intent(action(context)).setPackage(context.packageName)
     copy(remoteMessage.data, EXTRA_BODY, handoff)
@@ -144,7 +158,10 @@ object ActivityNotificationMainProcessHandoff {
     copy(remoteMessage.data, EXTRA_SOUND, handoff)
     copy(remoteMessage.data, EXTRA_CHANNEL_ID, handoff)
     handoff.putExtra(EXTRA_TAG, replacementTag)
+    sendForPresentation(context, handoff, presentFallback)
+  }
 
+  private fun sendForPresentation(context: Context, handoff: Intent, presentFallback: () -> Unit) {
     val fallback = object : BroadcastReceiver() {
       override fun onReceive(receiverContext: Context, intent: Intent) {
         if (resultCode != RESULT_PRESENTED) {
@@ -186,6 +203,9 @@ object ActivityNotificationMainProcessHandoff {
 
   private fun remoteMessage(intent: Intent): RemoteMessage? {
     val body = intent.getStringExtra(EXTRA_BODY) ?: return null
+    if (ActivityProtectedPush.readData(body)?.has(ActivityProtectedPush.field) == true) {
+      return intent.extras?.let { RemoteMessage(it) }
+    }
     val packageName = intent.`package` ?: return null
     val data = mutableMapOf(EXTRA_BODY to body)
     // A wake carries no replacement identity or presentation fields; an alert

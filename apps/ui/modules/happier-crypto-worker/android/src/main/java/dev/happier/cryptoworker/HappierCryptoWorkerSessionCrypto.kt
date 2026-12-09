@@ -7,6 +7,13 @@ import org.json.JSONObject
  * second envelope or payload implementation.
  */
 public object HappierCryptoWorkerSessionCrypto {
+
+  public fun openAuthenticatedPayload(ciphertextBase64: String, dataKeyBase64: String, aad: ByteArray): ByteArray? {
+    val ciphertext = HappierCryptoWorkerBase64.decode(ciphertextBase64) ?: return null
+    val key = HappierCryptoWorkerBase64.decode(dataKeyBase64) ?: return null
+    return try { HappierCryptoWorker.openAuthenticatedPayload(ciphertext, key, aad) } finally { key.fill(0) }
+  }
+
   /** Machine data-key content uses the canonical AES-GCM worker, not Session secretbox. */
   @JvmStatic
   public fun decryptMachinePayload(ciphertextBase64: String, machineDataKeyBase64: String): String? =

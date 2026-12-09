@@ -144,6 +144,8 @@ class JSONObject(private val raw: String = "{}") {
   fun keys(): Iterator<String> = values.keys.iterator()
   fun isNull(key: String): Boolean = values[key] == null
   fun getBoolean(key: String): Boolean = values[key] as Boolean
+  fun optJSONObject(key: String): JSONObject? = values[key] as? JSONObject
+  fun remove(key: String): Any? = values.remove(key)
   fun optJSONArray(key: String): JSONArray? = values[key] as? JSONArray
   fun put(key: String, value: Any?): JSONObject { values[key] = value; return this }
   override fun toString(): String = raw
@@ -345,6 +347,7 @@ class RemoteMessage(extras: Bundle) {
     val body = extras.values["gcm.n.body"] as? String
     val sound = extras.values["gcm.n.sound"] as? String
     val channelId = extras.values["gcm.n.android_channel_id"] as? String
+    val tag = extras.values["gcm.n.tag"] as? String
   }
 }`;
   const probe = `
@@ -367,13 +370,14 @@ fun main() {
       ['OrgJsonStub.kt', jsonRuntimeStub],
       ['Bundle.kt', 'package android.os\nclass Bundle(other: Bundle? = null) { val values: MutableMap<String, Any> = other?.values?.toMutableMap() ?: mutableMapOf(); fun keySet() = values.keys; fun remove(key: String) { values.remove(key) }; fun putString(key: String, value: String) { values[key] = value } }'],
       ['Intent.kt', 'package android.content\nimport android.os.Bundle\nclass Intent(other: Intent? = null) { var extras: Bundle? = other?.extras; fun replaceExtras(value: Bundle): Intent { extras = value; return this } }'],
+      ['Crypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerSessionCrypto { fun openSessionDataKey(envelope: String, key: String?, self: String?): String? = null; fun openAuthenticatedPayload(payload: String, key: String, aad: ByteArray): ByteArray? = null }'],
       ['Firebase.kt', transport], ['Probe.kt', probe],
     ].map(([name, source]) => { const path = join(work, name); writeFileSync(path, source); return path; });
     const machineParser = join(androidDir, 'MachineRemoteAlert.kt');
     const classes = join(work, 'classes');
     execFileSync('java', ['-cp', toolchain.compilerJars.join(delimiter), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
       '-classpath', toolchain.runtimeJars.join(delimiter), '-no-stdlib', '-d', classes, '-nowarn',
-      kotlinAlertSource, join(androidDir, 'ActivityRemoteAlertIntent.kt'), ...(existsSync(machineParser) ? [machineParser] : []), ...files],
+      kotlinAlertSource, join(androidDir, 'ActivityRemoteAlertIntent.kt'), join(androidDir, 'ActivityProtectedPush.kt'), ...(existsSync(machineParser) ? [machineParser] : []), ...files],
     { stdio: ['ignore', 'pipe', 'pipe'] });
     const output = execFileSync('java', ['-cp', [classes, ...toolchain.runtimeJars].join(delimiter), 'dev.happier.activitynotifications.ProbeKt'], { encoding: 'utf8' });
     assert.deepEqual(output.trim().split('\n'), [
@@ -626,6 +630,7 @@ class Intent(var action: String? = null) {
   fun setComponent(value: ComponentName) = this
   fun putExtra(key: String, value: String): Intent { if (extras == null) extras = android.os.Bundle(); extras!!.putString(key, value); return this }
   fun getStringExtra(key: String) = extras?.values?.get(key) as? String
+  fun putExtras(value: android.os.Bundle): Intent { extras = android.os.Bundle(value); return this }
 }
 class IntentFilter(action: String)
 class ComponentName(context: Context, type: Class<*>)
@@ -644,7 +649,8 @@ class ComponentName(context: Context, type: Class<*>)
 class RemoteMessage(val data: Map<String, String>) {
   constructor(extras: android.os.Bundle): this(extras.values.filterKeys { !it.startsWith("gcm.n.") }.mapValues { it.value as String }) { if (extras.values["gcm.n.e"] == "1") notification = Notification(extras) }
   var notification: Notification? = null
-  class Notification(extras: android.os.Bundle) { val title = extras.values["gcm.n.title"] as? String; val body = extras.values["gcm.n.body"] as? String; val sound = extras.values["gcm.n.sound"] as? String; val channelId = extras.values["gcm.n.android_channel_id"] as? String }
+  class Notification(extras: android.os.Bundle) { val title = extras.values["gcm.n.title"] as? String; val body = extras.values["gcm.n.body"] as? String; val sound = extras.values["gcm.n.sound"] as? String; val channelId = extras.values["gcm.n.android_channel_id"] as? String; val tag = extras.values["gcm.n.tag"] as? String }
+  fun toIntent() = android.content.Intent().replaceExtras(android.os.Bundle().apply { for ((key, value) in data) putString(key, value) })
   val from: String? = null; val messageId: String? = null; val sentTime: Long = 1
   class Builder(from: String) { var data = emptyMap<String, String>(); fun setMessageId(id: String) = this; fun setData(value: Map<String, String>): Builder { data=value; return this }; fun build() = RemoteMessage(data) }
 }`],
@@ -666,7 +672,7 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
       ['Probe.kt', probe],
     ].map(([name, source]) => { const path = join(work, name); writeFileSync(path, source); return path; });
     const classes = join(work, 'classes');
-    const realSources = ['ActivityRemoteAlert.kt', 'MachineRemoteAlert.kt', 'ActivityPreparedContext.kt', 'ActivityNotificationEnricher.kt', 'ActivityNotificationPresenter.kt', 'ActivityFirebaseMessagingService.kt', 'ActivityNotificationMainProcessHandoff.kt', 'ActivityRemoteAlertIntent.kt', 'ActivityNotificationProcess.kt', 'ActivityNotificationTokenBridge.kt', 'SessionChangedWake.kt'].map((name) => join(androidDir, name));
+    const realSources = ['ActivityRemoteAlert.kt', 'MachineRemoteAlert.kt', 'ActivityPreparedContext.kt', 'ActivityNotificationEnricher.kt', 'ActivityProtectedPush.kt', 'ActivityNotificationPresenter.kt', 'ActivityFirebaseMessagingService.kt', 'ActivityNotificationMainProcessHandoff.kt', 'ActivityRemoteAlertIntent.kt', 'ActivityNotificationProcess.kt', 'ActivityNotificationTokenBridge.kt', 'SessionChangedWake.kt'].map((name) => join(androidDir, name));
     const cryptoSources = ['HappierCryptoWorker.kt', 'HappierCryptoWorkerBase64.kt', 'HappierCryptoWorkerTypes.kt', 'HappierCryptoWorkerSessionCrypto.kt'].map((name) => join(cryptoDir, name));
     try {
       execFileSync('java', ['-cp', toolchain.compilerJars.join(delimiter), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-classpath', toolchain.runtimeJars.join(delimiter), '-no-stdlib', '-d', classes, '-nowarn', ...realSources, ...cryptoSources, ...sources], { stdio: ['ignore', 'pipe', 'pipe'] });

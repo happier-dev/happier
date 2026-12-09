@@ -4,6 +4,14 @@ import Foundation
 /// native batch worker. Native extensions can compose these primitives without
 /// copying the envelope or payload algorithms into another owner.
 public enum HappierCryptoWorkerSessionCrypto {
+
+  public static func openAuthenticatedPayload(ciphertextBase64: String, dataKeyBase64: String, aad: Data) -> Data? {
+    guard let ciphertext = HappierCryptoWorkerBase64.decode(ciphertextBase64),
+          var key = HappierCryptoWorkerBase64.decode(dataKeyBase64) else { return nil }
+    defer { key.resetBytes(in: 0..<key.count) }
+    return HappierCryptoWorkerAesGcm.openCombined(ciphertext, key: key, aad: aad)
+  }
+
   public static func openSessionDataKey(
     envelopeBase64: String,
     recipientSecretKeyOrSeedBase64: String?,

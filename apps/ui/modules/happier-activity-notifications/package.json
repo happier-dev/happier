@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "test:plugins": "node --test tests/androidPlugin.test.mjs tests/iosPlugin.test.mjs tests/nativeAlertContract.test.mjs",
-    "test:swift": "swiftc -o \"${TMPDIR:-/tmp}/happier-activity-notification-service-tests\" ios/ActivityNotificationEvents.swift ios/ActivityNotificationStorageLocation.swift ios/ActivityPreparedContext.swift ios/ActivityNotificationEnricher.swift ios/notificationService/HappierActivityNotificationService.swift tests/NotificationServiceTests.swift && \"${TMPDIR:-/tmp}/happier-activity-notification-service-tests\""
+    "test:swift": "swiftc -o \"${TMPDIR:-/tmp}/happier-activity-notification-service-tests\" ios/ActivityNotificationEvents.swift ios/ActivityNotificationStorageLocation.swift ios/ActivityPreparedContext.swift ios/ActivityNotificationEnricher.swift ios/ActivityProtectedPush.swift ios/notificationService/HappierActivityNotificationService.swift tests/NotificationServiceTests.swift && \"${TMPDIR:-/tmp}/happier-activity-notification-service-tests\""
   },
   "devDependencies": { "expo-modules-core": "55.0.20" },
   "peerDependencies": { "expo": "*" },

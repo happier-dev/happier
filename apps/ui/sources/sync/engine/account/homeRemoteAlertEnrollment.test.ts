@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { encodeBase64 } from '@/encryption/base64';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 const native = vi.hoisted(() => ({
@@ -80,6 +81,7 @@ type EnrollmentOverrides = Readonly<{
     readCurrentPolicyInputs?: () => Promise<Readonly<{ accountSettings: unknown; localSettings: unknown }> | null>;
     isStillCurrent?: () => Promise<boolean>;
     localSettings?: unknown;
+    ordinaryPush?: boolean;
 }>;
 
 async function runEnrollment(params: Readonly<{
@@ -87,12 +89,15 @@ async function runEnrollment(params: Readonly<{
     log?: { log: (message: string) => void };
 }> & EnrollmentOverrides): Promise<void> {
     await reconcileHomeRemoteAlertEnrollment({
-        credentials: { token: 'home-a-token' },
+        credentials: params.ordinaryPush
+            ? { token: 'home-a-token', secret: encodeBase64(new Uint8Array(32).fill(0x25), 'base64url') }
+            : { token: 'home-a-token' },
         token: HOME.token,
         apiEndpoint: HOME.apiEndpoint,
         serverId: HOME.serverId,
         accountId: HOME.accountId,
-        accountSettings: ACCOUNT_SETTINGS,
+        accountSettings: params.ordinaryPush ? {} : ACCOUNT_SETTINGS,
+        ...(params.ordinaryPush ? { homeServerIdentityId: 'srv_portable_a', remoteAlertsEnabled: false } : {}),
         accountConsentKnown: true,
         localSettings: params.localSettings ?? deviceSettings('include_preview'),
         readCurrentPolicyInputs: params.readCurrentPolicyInputs
@@ -109,6 +114,7 @@ async function runEnrollment(params: Readonly<{
  */
 function installHomeResponses(options: Readonly<{
     failPublish?: boolean;
+    followingProjectionUnavailable?: boolean;
     encryptionCurrentness?: Record<string, unknown>;
 }> = {}): {
     releaseEncryptionRead: () => void;
@@ -123,17 +129,14 @@ function installHomeResponses(options: Readonly<{
             throw new Error('home unreachable');
         }
         if (url.endsWith('/v1/push-tokens?projectionVersion=2')) {
+            const registration = {
+                id: HOME.registrationId, token: HOME.token, createdAt: 1, updatedAt: 1, clientServerUrl: null,
+            };
+            if (options.followingProjectionUnavailable) return Response.json({ tokens: [registration] });
             return Response.json({
                 v: 2,
                 accountRemoteAlerts: { settingsVersion: 1, status: 'current' },
-                tokens: [{
-                    id: HOME.registrationId,
-                    token: HOME.token,
-                    createdAt: 1,
-                    updatedAt: 1,
-                    clientServerUrl: null,
-                    remoteAlerts: null,
-                }],
+                tokens: [{ ...registration, remoteAlerts: null }],
             });
         }
         if (url.endsWith('/v1/account/encryption/currentness')) {
@@ -262,6 +265,24 @@ describe('exact-Home remote alert enrollment against device policy mutations', (
         expect(preparedPreviewCeilings()).toEqual([]);
         expect(publishedRemoteAlertBodies()).toEqual([]);
         expect(scheduleReconciliation).toHaveBeenCalledTimes(1);
+    });
+
+    it('prepares ordinary push for the exact registration without disclosing Following policy', async () => {
+        installHomeResponses({
+            followingProjectionUnavailable: true,
+            encryptionCurrentness: {
+                mode: 'e2ee', version: 1, settingsVersion: 4, signingKeyFingerprint: 'signing',
+                contentKeyFingerprint: 'content', updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
+            },
+        }).releaseEncryptionRead();
+        await runEnrollment({ ordinaryPush: true, scheduleReconciliation: vi.fn(), localSettings: deviceSettings('status_only') });
+        const [serialized] = native.prepareContext.mock.calls[0] ?? [];
+        expect(serialized && JSON.parse(serialized)).toMatchObject({
+            homes: [{ registrationId: HOME.registrationId, homeServerIdentityId: 'srv_portable_a',
+                remoteAlertsAllowed: false, previewCeiling: 'status_only', settingsVersion: 4,
+                credential: { accountNoticeSelfWrappingKey: expect.any(String) } }],
+        });
+        expect(publishedRemoteAlertBodies()).toEqual([]);
     });
 
     it('does not reschedule after a failed publish and keeps the current prepared context', async () => {

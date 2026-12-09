@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 
+import { openEncryptedPushContentV1, sealEncryptedPushContentV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -128,6 +129,28 @@ describe('native remote-alert exact-Home prepared context', () => {
             expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: decodeBase64(credential.machineKey, 'base64') }))
                 .toEqual(sessionDataKey);
         }
+    });
+
+    it('prepares only the derived Account-notice key needed for a no-Session push', async () => {
+        const secret = new Uint8Array(32).fill(0x25);
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const credential = buildHomeRemoteAlertPreparedCredential({
+            token: 'token', secret: encodeBase64(secret, 'base64url'),
+        }, { mode: 'e2ee' }, true);
+        if (!credential || credential.encryptionMode === 'plain' || !credential.accountNoticeSelfWrappingKey) {
+            throw new Error('expected Account-notice key');
+        }
+        const prepared = context({ credential, homeServerIdentityId: 'srv_home_portable', remoteAlertsAllowed: false });
+        const serialized = JSON.stringify({ v: 1, homes: [prepared] });
+        expect(serialized).not.toContain(encodeBase64(contentRoot));
+        expect(parseHomeRemoteAlertPreparedContextEnvelope(serialized)?.homes[0]).toEqual(prepared);
+        const routing = { homeServerIdentityId: prepared.homeServerIdentityId, accountId: prepared.accountId,
+            registrationId: prepared.registrationId };
+        const content = { title: 'Update complete', body: 'Ready to restart' };
+        const sealed = await sealEncryptedPushContentV1({ content, routing, key: { kind: 'account_notice', contentRoot },
+            randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index) });
+        expect(await openEncryptedPushContentV1({ sealed, routing, key: { kind: 'account_notice',
+            selfWrappingKey: decodeBase64(credential.accountNoticeSelfWrappingKey, 'base64') } })).toEqual(content);
     });
 
     it('opens rotated own Session previews using only the current Session wrapping key', () => {

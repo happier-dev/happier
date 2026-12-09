@@ -26,7 +26,9 @@ object ActivityRemoteAlertIntent {
     val originalExtras = intent.extras ?: return null
     val remoteMessage = RemoteMessage(Bundle(originalExtras))
     val replacementTag = ActivityRemoteAlert.parse(remoteMessage)?.replacementTag
-      ?: MachineRemoteAlert.parse(remoteMessage)?.replacementTag ?: return null
+      ?: MachineRemoteAlert.parse(remoteMessage)?.replacementTag
+    val protectedPush = ActivityProtectedPush.readData(remoteMessage.data["body"])?.has(ActivityProtectedPush.field) == true
+    if (replacementTag == null && !protectedPush) return null
     val notification = remoteMessage.notification ?: return null
 
     val adaptedExtras = Bundle(originalExtras)
@@ -41,7 +43,8 @@ object ActivityRemoteAlertIntent {
     notification.channelId?.let { adaptedExtras.putString("channelId", it) }
     // Expo's incumbent delegate consumes this field as its replacement
     // identifier when the main process owns foreground/background handling.
-    adaptedExtras.putString("tag", replacementTag)
+    if (replacementTag != null) adaptedExtras.putString("tag", replacementTag)
+    else notification.tag?.let { adaptedExtras.putString("tag", it) }
 
     return Intent(intent).replaceExtras(adaptedExtras)
   }

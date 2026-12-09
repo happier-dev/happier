@@ -1,11 +1,11 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import {
     areDeviceRemoteAlertPoliciesEqual,
     deriveDeviceRemoteAlertPolicyV1,
+    readDeviceRemotePreviewCeiling,
     type DeviceRemoteAlertNativeSupport,
 } from '@/activity/delivery/deriveDeviceRemoteAlertPolicy';
-import { fetchPushTokensRemoteAlertProjection, registerPushToken } from '@/sync/api/session/apiPush';
+import { fetchPushTokenRegistrationProjection, registerPushToken } from '@/sync/api/session/apiPush';
 import { readLocalAttentionSettingsMutationToken } from '@/sync/domains/state/settingsPersistence';
 import { readAccountSettingsPersistenceMutationToken } from '@/sync/domains/state/accountSettingsPersistence';
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -54,6 +54,8 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
     runtimeOrigin?: string;
     serverId?: string;
     accountId: string;
+    homeServerIdentityId?: string;
+    remoteAlertsEnabled?: boolean;
     accountSettings: unknown;
     /**
      * False when this cycle could not read the Home's Account settings and fell
@@ -67,7 +69,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         localSettings: unknown;
     }> | null>;
     scheduleReconciliation: () => void;
-    registrationProjection?: PushTokensRemoteAlertProjectionV2 | null;
+    registrationProjection?: Awaited<ReturnType<typeof fetchPushTokenRegistrationProjection>> | null;
     isStillCurrent: () => Promise<boolean>;
     log: { log: (message: string) => void };
 }>): Promise<void> {
@@ -96,12 +98,14 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         token: params.credentials.token,
     });
     const projection = params.registrationProjection === undefined
-        ? await fetchPushTokensRemoteAlertProjection(params.credentials, request)
+        ? await fetchPushTokenRegistrationProjection(params.credentials, request).catch(() => null)
         : params.registrationProjection;
     if (!projection) return;
 
     const row = projection.tokens.find((candidate) => candidate.token === params.token);
     if (!row) return;
+    const remoteProjection = params.remoteAlertsEnabled === false ? null : projection.remoteAlerts;
+    const remoteRow = remoteProjection?.tokens.find((candidate) => candidate.id === row.id);
     const writePolicy = async (policy: ReturnType<typeof deriveDeviceRemoteAlertPolicyV1>): Promise<void> => {
         await registerPushToken(params.credentials, params.token, {
             serverId,
@@ -113,7 +117,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
     };
     const publishPolicy = async (policy: ReturnType<typeof deriveDeviceRemoteAlertPolicyV1>): Promise<void> => {
         if (!await params.isStillCurrent()) return;
-        if (areDeviceRemoteAlertPoliciesEqual(row.remoteAlerts, policy)) return;
+        if (!remoteRow || areDeviceRemoteAlertPoliciesEqual(remoteRow.remoteAlerts, policy)) return;
         await writePolicy(policy);
     };
     const hasPreparedContextPolicyMoved = (): boolean => (
@@ -132,8 +136,9 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         });
         params.scheduleReconciliation();
     };
-    if (!storageReady || (Platform.OS !== 'ios' && Platform.OS !== 'android')
-        || projection.accountRemoteAlerts.status !== 'current') {
+    const ordinaryPush = params.homeServerIdentityId !== undefined;
+    const remoteAlerts = remoteRow !== undefined && remoteProjection?.accountRemoteAlerts.status === 'current';
+    if (!storageReady || (Platform.OS !== 'ios' && Platform.OS !== 'android') || (!ordinaryPush && !remoteAlerts)) {
         persistHomeRemoteAlertPreparedContext({
             kind: 'remove',
             serverId,
@@ -144,12 +149,12 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         return;
     }
     const provisionalSupport: DeviceRemoteAlertNativeSupport = { platform: Platform.OS };
-    const provisionalPolicy = deriveDeviceRemoteAlertPolicyV1({
+    const provisionalPolicy = remoteAlerts ? deriveDeviceRemoteAlertPolicyV1({
         accountSettings: params.accountSettings as Readonly<Record<string, unknown>> | null | undefined,
         localSettings: params.localSettings as Readonly<Record<string, unknown>> | null | undefined,
         nativeSupport: provisionalSupport,
-    });
-    if (!provisionalPolicy || !await params.isStillCurrent()) {
+    }) : null;
+    if ((!provisionalPolicy && !ordinaryPush) || !await params.isStillCurrent()) {
         persistHomeRemoteAlertPreparedContext({
             kind: 'remove',
             serverId,
@@ -161,11 +166,12 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
     }
     const accountEncryption = await fetchAccountEncryptionCurrentness(params.credentials, { request }).catch(() => null);
     const preparedCredential = accountEncryption
-        ? buildHomeRemoteAlertPreparedCredential(params.credentials, accountEncryption)
+        ? buildHomeRemoteAlertPreparedCredential(params.credentials, accountEncryption, ordinaryPush)
         : null;
     const encryptionReady = accountEncryption?.mode === 'plain'
         || accountEncryption?.recipientEnvelopeReadiness?.status === 'available';
-    if (!accountEncryption || !encryptionReady || !preparedCredential
+    const settingsVersion = remoteProjection?.accountRemoteAlerts.settingsVersion ?? accountEncryption?.settingsVersion;
+    if (!accountEncryption || !encryptionReady || !preparedCredential || settingsVersion === undefined
         || !await params.isStillCurrent()) {
         persistHomeRemoteAlertPreparedContext({
             kind: 'remove', serverId, accountId, registrationId: row.id,
@@ -180,21 +186,22 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         discardStaleCycle();
         return;
     }
+    const previewCeiling = provisionalPolicy?.previewCeiling ?? readDeviceRemotePreviewCeiling(params.localSettings);
     if (!persistHomeRemoteAlertPreparedContext({
         kind: 'upsert',
         context: {
             v: 1,
             serverId,
             apiEndpoint: params.apiEndpoint,
+            ...(ordinaryPush ? { homeServerIdentityId: params.homeServerIdentityId } : {}),
+            remoteAlertsAllowed: provisionalPolicy?.enabled === true,
             accountId,
             credential: preparedCredential,
-            settingsVersion: projection.accountRemoteAlerts.settingsVersion,
+            settingsVersion,
             accountEncryptionVersion: accountEncryption.version,
             registrationId: row.id,
             pushToken: params.token,
-            previewCeiling: provisionalPolicy.previewCeiling === 'account'
-                ? 'include_preview'
-                : provisionalPolicy.previewCeiling,
+            previewCeiling: previewCeiling === 'account' ? 'include_preview' : previewCeiling,
         },
     })) {
         await publishPolicy(null).catch(() => undefined);
@@ -222,11 +229,12 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
     const nativeSupport = readDeviceRemoteAlertNativeSupport();
     if (!nativeSupport) {
         persistHomeRemoteAlertPreparedContext({
-            kind: 'remove',
-            serverId,
-            accountId,
-            registrationId: row.id,
+            kind: 'remove', serverId, accountId, registrationId: row.id,
         });
+        await publishPolicy(null).catch(() => undefined);
+        return;
+    }
+    if (!remoteAlerts) {
         await publishPolicy(null).catch(() => undefined);
         return;
     }
@@ -259,7 +267,7 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
             discardStaleCycle();
             return;
         }
-        if (!areDeviceRemoteAlertPoliciesEqual(row.remoteAlerts, desired)) {
+        if (remoteRow && !areDeviceRemoteAlertPoliciesEqual(remoteRow.remoteAlerts, desired)) {
             await writePolicy(desired);
         }
     } catch (error) {

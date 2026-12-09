@@ -134,8 +134,10 @@ export async function protectPushContent(params: Readonly<{
   const { clear, sealed } = splitPushDataForEncryptionV1(params.data);
   const key = resolveSealKey(params.keys, clear.sessionId);
   const generic = resolveGenericPushTextV1(params.topic);
-  if (!key) {
-    if (!params.encryptedContentOnly) return { title: params.title, body: params.body, data: params.data };
+  if (!key || !clear.homeServerIdentityId || !clear.registrationId || !clear.accountId) {
+    if (!key && !params.encryptedContentOnly) return { title: params.title, body: params.body, data: params.data };
+    if (key?.kind === 'account_notice') key.contentRoot.fill(0);
+    else key?.dataKey.fill(0);
     return { title: generic.title, body: generic.body, data: clear, presentation: { subtitle: null } };
   }
 

@@ -273,6 +273,39 @@ class HappierActivityNotificationService: UNNotificationServiceExtension {
     self.contentHandler = contentHandler
     self.deliverableContent = request.content
 
+    if var data = ActivityProtectedPush.remoteData(request.content.userInfo), data[ActivityProtectedPush.field] != nil,
+       let content = request.content.mutableCopy() as? UNMutableNotificationContent {
+      data.removeValue(forKey: "questionAnswerV1")
+      var userInfo = content.userInfo
+      userInfo["body"] = data
+      content.userInfo = userInfo
+      self.deliverableContent = content
+      guard let push = ActivityProtectedPush(data),
+            let root = ActivityNotificationStorageLocation.appGroupRoot(bundle: .main, fileManager: .default) else {
+        finish(content)
+        return
+      }
+      func currentContext() -> ActivityPreparedHomeContext? {
+        ActivityPreparedContext.protectedPushHome(root: root, homeServerIdentityId: push.homeServerIdentityId,
+          accountId: push.accountId, registrationId: push.registrationId)
+      }
+      guard let prepared = currentContext() else { finish(content); return }
+      ActivityNotificationEnricher.openProtectedPush(push, prepared: prepared) { [weak self] preview in
+        guard let self, self.contentHandler != nil else { return }
+        guard currentContext() == prepared, let preview,
+              let rich = content.mutableCopy() as? UNMutableNotificationContent else { self.finish(content); return }
+        rich.title = preview.title
+        if let body = preview.body { rich.body = body }
+        if let subtitle = preview.subtitle { rich.subtitle = subtitle }
+        data["serverId"] = prepared.serverId
+        data["questionAnswerV1"] = preview.question
+        userInfo["body"] = data
+        rich.userInfo = userInfo
+        self.finish(rich)
+      }
+      return
+    }
+
     if let machine = MachineRemoteAlert(remoteUserInfo: request.content.userInfo),
        !request.content.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
        let content = request.content.mutableCopy() as? UNMutableNotificationContent {

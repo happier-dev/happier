@@ -159,6 +159,22 @@ internal object HappierCryptoWorker {
       HappierCryptoWorkerContentCodec.decodeLegacy(opened)?.let { HappierCryptoWorkerContentCodec.json(it) }
     }
 
+  fun openAuthenticatedPayload(payload: ByteArray, key: ByteArray, aad: ByteArray): ByteArray? {
+    if (key.size != aesGcmKeyBytes || payload.size < aesGcmNonceBytes + aesGcmTagBytes) return null
+    return try {
+      openCombined(Cipher.getInstance("AES/GCM/NoPadding"), payload, key, 0, aad)
+    } catch (_: java.security.GeneralSecurityException) { null }
+  }
+
+  private fun openCombined(cipher: Cipher, payload: ByteArray, key: ByteArray,
+                           nonceOffset: Int, aad: ByteArray? = null): ByteArray {
+    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"),
+      GCMParameterSpec(aesGcmTagBits, payload, nonceOffset, aesGcmNonceBytes))
+    if (aad != null) cipher.updateAAD(aad)
+    val offset = nonceOffset + aesGcmNonceBytes
+    return cipher.doFinal(payload, offset, payload.size - offset)
+  }
+
   fun decryptAesGcmJsonBatch(items: List<Map<String, String>>): List<String?> =
     openAesGcmContentBatch(items).map { it["serializedJson"] }
 
@@ -175,13 +191,7 @@ internal object HappierCryptoWorker {
         return@map mapOf("status" to "unsupported")
       }
       val opened = try {
-        val ciphertextOffset = 1 + aesGcmNonceBytes
-        cipher.init(
-          Cipher.DECRYPT_MODE,
-          SecretKeySpec(key, "AES"),
-          GCMParameterSpec(aesGcmTagBits, encryptedPayload, 1, aesGcmNonceBytes),
-        )
-        cipher.doFinal(encryptedPayload, ciphertextOffset, encryptedPayload.size - ciphertextOffset)
+        openCombined(cipher, encryptedPayload, key, 1)
       } catch (_: Exception) { return@map mapOf("status" to "authentication_failed") }
       val json = if (encryptedPayload[0] == 1.toByte()) {
         if (opened.firstOrNull() == 1.toByte() && scratchChunk == null) {

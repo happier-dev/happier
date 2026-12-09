@@ -14,6 +14,9 @@ struct ActivityPreparedHomeContext: Equatable {
   let pushToken: String
   let previewCeiling: String
   let sessionSelfWrappingKey: String?
+  var accountNoticeSelfWrappingKey: String? = nil
+  var homeServerIdentityId: String? = nil
+  var remoteAlertsAllowed: Bool? = nil
 }
 
 enum ActivityPreparedContext {
@@ -26,7 +29,9 @@ enum ActivityPreparedContext {
     var seen = Set<String>()
     var homes: [ActivityPreparedHomeContext] = []
     for row in rows {
-      guard exactKeys(row, ["v", "serverId", "apiEndpoint", "accountId", "credential", "settingsVersion", "accountEncryptionVersion", "registrationId", "pushToken", "previewCeiling"]),
+      let optional = Set(["homeServerIdentityId", "remoteAlertsAllowed"])
+      guard Set(row.keys).subtracting(optional) == ["v", "serverId", "apiEndpoint", "accountId", "credential",
+              "settingsVersion", "accountEncryptionVersion", "registrationId", "pushToken", "previewCeiling"],
             exactInteger(row["v"]) == 1,
             let serverId = requiredString(row["serverId"]),
             let endpointText = requiredString(row["apiEndpoint"]),
@@ -41,8 +46,13 @@ enum ActivityPreparedContext {
             let pushToken = requiredString(row["pushToken"]),
             let previewCeiling = requiredString(row["previewCeiling"]),
             ["status_only", "title_only", "include_preview"].contains(previewCeiling) else { return nil }
+      let homeServerIdentityId = requiredString(row["homeServerIdentityId"])
+      let remoteAlertsAllowed = row["remoteAlertsAllowed"] as? NSNumber
+      guard row["homeServerIdentityId"] == nil || homeServerIdentityId != nil,
+            row["remoteAlertsAllowed"] == nil || remoteAlertsAllowed.map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true else { return nil }
       let machineKey: String?
       var sessionSelfWrappingKey: String?
+      var accountNoticeSelfWrappingKey: String?
       if encryptionMode == "plain" {
         guard exactKeys(credential, ["token", "encryptionMode"]) else { return nil }
         machineKey = nil
@@ -61,6 +71,12 @@ enum ActivityPreparedContext {
                 let bytes = Data(base64Encoded: text), bytes.count == 32, bytes.base64EncodedString() == text else { return nil }
           sessionSelfWrappingKey = text
         }
+        if credential["accountNoticeSelfWrappingKey"] != nil {
+          keys.insert("accountNoticeSelfWrappingKey")
+          guard let text = requiredString(credential["accountNoticeSelfWrappingKey"]),
+                let bytes = Data(base64Encoded: text), bytes.count == 32, bytes.base64EncodedString() == text else { return nil }
+          accountNoticeSelfWrappingKey = text
+        }
         guard exactKeys(credential, keys), machineKey != nil || sessionSelfWrappingKey != nil else { return nil }
       } else { return nil }
       let identity = serverId + "\u{0}" + accountId
@@ -69,7 +85,8 @@ enum ActivityPreparedContext {
         token: token, encryptionMode: encryptionMode, machineKey: machineKey, settingsVersion: settingsVersion,
         accountEncryptionVersion: accountEncryptionVersion,
         registrationId: registrationId, pushToken: pushToken, previewCeiling: previewCeiling,
-        sessionSelfWrappingKey: sessionSelfWrappingKey))
+        sessionSelfWrappingKey: sessionSelfWrappingKey, accountNoticeSelfWrappingKey: accountNoticeSelfWrappingKey,
+        homeServerIdentityId: homeServerIdentityId, remoteAlertsAllowed: remoteAlertsAllowed?.boolValue))
     }
     return homes
   }
@@ -80,7 +97,14 @@ enum ActivityPreparedContext {
   }
 
   static func home(root: URL, serverId: String, accountId: String) -> ActivityPreparedHomeContext? {
-    load(root: root)?.first { $0.serverId == serverId && $0.accountId == accountId }
+    load(root: root)?.first { $0.serverId == serverId && $0.accountId == accountId && $0.remoteAlertsAllowed != false }
+  }
+
+  static func protectedPushHome(root: URL, homeServerIdentityId: String, accountId: String, registrationId: String) -> ActivityPreparedHomeContext? {
+    guard let matches = load(root: root)?.filter({
+      $0.homeServerIdentityId == homeServerIdentityId && $0.accountId == accountId && $0.registrationId == registrationId
+    }), matches.count == 1 else { return nil }
+    return matches.first
   }
 
   static func write(_ serialized: String, root: URL) throws -> Bool {
@@ -123,7 +147,7 @@ enum ActivityPreparedContext {
   }
 
   private static func jsonObject(_ home: ActivityPreparedHomeContext) -> [String: Any] {
-    [
+    var row: [String: Any] = [
       "v": 1,
       "serverId": home.serverId,
       "apiEndpoint": home.apiEndpoint.absoluteString,
@@ -134,13 +158,17 @@ enum ActivityPreparedContext {
       "registrationId": home.registrationId,
       "pushToken": home.pushToken,
       "previewCeiling": home.previewCeiling,
-  ]
+    ]
+    row["homeServerIdentityId"] = home.homeServerIdentityId
+    row["remoteAlertsAllowed"] = home.remoteAlertsAllowed
+    return row
   }
 
   private static func credentialObject(_ home: ActivityPreparedHomeContext) -> [String: Any] {
     var credential: [String: Any] = ["token": home.token, "encryptionMode": home.encryptionMode]
     if let machineKey = home.machineKey { credential["machineKey"] = machineKey }
     if let sessionSelfWrappingKey = home.sessionSelfWrappingKey { credential["sessionSelfWrappingKey"] = sessionSelfWrappingKey }
+    credential["accountNoticeSelfWrappingKey"] = home.accountNoticeSelfWrappingKey
     return credential
   }
 

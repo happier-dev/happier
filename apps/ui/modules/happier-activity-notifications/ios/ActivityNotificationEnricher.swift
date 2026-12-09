@@ -105,46 +105,82 @@ enum ActivityNotificationEnricher {
       return
     }
 
-    let currentnessURL = prepared.apiEndpoint.appendingPathComponent("v1")
-      .appendingPathComponent("account").appendingPathComponent("encryption")
-      .appendingPathComponent("currentness")
-    request(currentnessURL, prepared.token) { currentness in
-      guard let currentness,
-            isAccountEncryptionCurrent(currentness, prepared: prepared) else {
-        completion(nil)
-        return
-      }
-    var detail = URLComponents(url: prepared.apiEndpoint.appendingPathComponent("v2")
-      .appendingPathComponent("sessions").appendingPathComponent(alert.sessionId), resolvingAgainstBaseURL: false)
-    detail?.queryItems = [URLQueryItem(name: "accessProjectionVersion", value: "1")]
-    guard let detailURL = detail?.url else { completion(nil); return }
-    request(detailURL, prepared.token) { root in
-      guard let session = root?["session"] as? [String: Any],
-            session["id"] as? String == alert.sessionId,
-            let access = session["effectiveAccess"] as? [String: Any], exactInteger(access["v"]) == 1,
-            let capabilities = access["capabilities"] as? [String: Any],
-            exactBoolean(capabilities["readTranscript"]) == true,
-            isCurrentAssignment(session: session, alert: alert),
-            let sessionMode = session["encryptionMode"] as? String,
-            let contentKey = resolveContentKey(session: session, sessionMode: sessionMode, prepared: prepared,
-                                               isOwner: access["level"] as? String == "owner",
-                                               openSessionDataKey: openSessionDataKey) else {
-        completion(nil)
-        return
-      }
-      let title = openMetadataTitle(session: session, contentKey: contentKey,
-                                    decryptSessionPayload: decryptSessionPayload)
-      guard effectivePreviewBehavior(alert.previewBehavior, prepared.previewCeiling) == "include_preview",
-            alert.canFetchMessagePreview,
-            let sequence = alert.messageSeq, sequence > 0 else {
-        completion(title.map { Enrichment(title: $0, body: nil) })
-        return
-      }
-      fetchMessage(alert: alert, prepared: prepared, sequence: sequence, contentKey: contentKey,
-                   decryptSessionPayload: decryptSessionPayload) { body in
-        completion(title == nil && body == nil ? nil : Enrichment(title: title, body: body))
+    withCurrentAccount(prepared: prepared, request: request) { current in
+      guard current else { completion(nil); return }
+      fetchSession(sessionId: alert.sessionId, prepared: prepared, request: request) { session, access in
+        guard let session, let access, isCurrentAssignment(session: session, alert: alert),
+              let sessionMode = session["encryptionMode"] as? String,
+              let contentKey = resolveContentKey(session: session, sessionMode: sessionMode, prepared: prepared,
+                isOwner: access["level"] as? String == "owner", openSessionDataKey: openSessionDataKey) else {
+          completion(nil)
+          return
+        }
+        let title = openMetadataTitle(session: session, contentKey: contentKey,
+                                      decryptSessionPayload: decryptSessionPayload)
+        guard effectivePreviewBehavior(alert.previewBehavior, prepared.previewCeiling) == "include_preview",
+              alert.canFetchMessagePreview,
+              let sequence = alert.messageSeq, sequence > 0 else {
+          completion(title.map { Enrichment(title: $0, body: nil) })
+          return
+        }
+        fetchMessage(alert: alert, prepared: prepared, sequence: sequence, contentKey: contentKey,
+                     decryptSessionPayload: decryptSessionPayload) { body in
+          completion(title == nil && body == nil ? nil : Enrichment(title: title, body: body))
+        }
       }
     }
+  }
+
+  static func openProtectedPush(_ push: ActivityProtectedPush, prepared: ActivityPreparedHomeContext,
+                                completion: @escaping (ActivityProtectedPush.Preview?) -> Void) {
+    guard prepared.previewCeiling != "status_only", prepared.encryptionMode != "plain" else { completion(nil); return }
+    withCurrentAccount(prepared: prepared, request: productionRequest) { current in
+      guard current else { completion(nil); return }
+      if push.envelope != nil {
+        completion(push.open(accountNoticeKey: prepared.accountNoticeSelfWrappingKey, sessionKey: nil, ceiling: prepared.previewCeiling))
+        return
+      }
+      guard let sessionId = push.sessionId else { completion(nil); return }
+      fetchSession(sessionId: sessionId, prepared: prepared, request: productionRequest) { session, access in
+        guard let session, let access, let mode = session["encryptionMode"] as? String,
+              let key = resolveContentKey(session: session, sessionMode: mode, prepared: prepared,
+                isOwner: access["level"] as? String == "owner", openSessionDataKey: productionOpenSessionDataKey) else {
+          completion(nil)
+          return
+        }
+        completion(push.open(accountNoticeKey: nil, sessionKey: key, ceiling: prepared.previewCeiling))
+      }
+    }
+  }
+
+  private typealias JSONRequest = (URL, String, @escaping ([String: Any]?) -> Void) -> Void
+
+  private static func productionRequest(_ url: URL, _ token: String, _ completion: @escaping ([String: Any]?) -> Void) {
+    requestJSON(url: url, token: token, completion: completion)
+  }
+
+  private static func withCurrentAccount(prepared: ActivityPreparedHomeContext, request: JSONRequest,
+                                         completion: @escaping (Bool) -> Void) {
+    let url = prepared.apiEndpoint.appendingPathComponent("v1").appendingPathComponent("account")
+      .appendingPathComponent("encryption").appendingPathComponent("currentness")
+    request(url, prepared.token) { result in
+      completion(result.map { isAccountEncryptionCurrent($0, prepared: prepared) } == true)
+    }
+  }
+
+  private static func fetchSession(sessionId: String, prepared: ActivityPreparedHomeContext, request: JSONRequest,
+                                   completion: @escaping ([String: Any]?, [String: Any]?) -> Void) {
+    var detail = URLComponents(url: prepared.apiEndpoint.appendingPathComponent("v2")
+      .appendingPathComponent("sessions").appendingPathComponent(sessionId), resolvingAgainstBaseURL: false)
+    detail?.queryItems = [URLQueryItem(name: "accessProjectionVersion", value: "1")]
+    guard let url = detail?.url else { completion(nil, nil); return }
+    request(url, prepared.token) { root in
+      guard let session = root?["session"] as? [String: Any],
+            session["id"] as? String == sessionId,
+            let access = session["effectiveAccess"] as? [String: Any], exactInteger(access["v"]) == 1,
+            let capabilities = access["capabilities"] as? [String: Any],
+            exactBoolean(capabilities["readTranscript"]) == true else { completion(nil, nil); return }
+      completion(session, access)
     }
   }
 
@@ -173,7 +209,7 @@ enum ActivityNotificationEnricher {
       && readiness["status"] as? String == "available"
   }
 
-  private static func effectivePreviewBehavior(_ submitted: String, _ prepared: String) -> String {
+  static func effectivePreviewBehavior(_ submitted: String, _ prepared: String) -> String {
     let order = ["status_only", "title_only", "include_preview"]
     guard let submittedIndex = order.firstIndex(of: submitted),
           let preparedIndex = order.firstIndex(of: prepared) else { return "status_only" }

@@ -13,6 +13,7 @@ const EXTENSION_POINT_IDENTIFIER = 'com.apple.usernotifications.service';
 const SHARED_SOURCE_FILE_NAME = 'ActivityNotificationEvents.swift';
 const PREPARED_CONTEXT_SOURCE_FILE_NAME = 'ActivityPreparedContext.swift';
 const STORAGE_LOCATION_SOURCE_FILE_NAME = 'ActivityNotificationStorageLocation.swift';
+const PROTECTED_PUSH_SOURCE_FILE_NAME = 'ActivityProtectedPush.swift';
 const ENRICHER_SOURCE_FILE_NAME = 'ActivityNotificationEnricher.swift';
 const CRYPTO_SOURCE_FILE_NAMES = [
   'HappierCryptoWorkerBase64.swift',
@@ -21,12 +22,13 @@ const CRYPTO_SOURCE_FILE_NAMES = [
   'HappierCryptoWorkerSecretbox.swift',
   'HappierCryptoWorkerSessionCrypto.swift',
 ];
-const TARGET_SOURCE_FILE_NAMES = [SHARED_SOURCE_FILE_NAME, PREPARED_CONTEXT_SOURCE_FILE_NAME, STORAGE_LOCATION_SOURCE_FILE_NAME, ENRICHER_SOURCE_FILE_NAME, ...CRYPTO_SOURCE_FILE_NAMES, SOURCE_FILE_NAME];
+const TARGET_SOURCE_FILE_NAMES = [SHARED_SOURCE_FILE_NAME, PREPARED_CONTEXT_SOURCE_FILE_NAME, STORAGE_LOCATION_SOURCE_FILE_NAME, ENRICHER_SOURCE_FILE_NAME, PROTECTED_PUSH_SOURCE_FILE_NAME, ...CRYPTO_SOURCE_FILE_NAMES, SOURCE_FILE_NAME];
 const CRYPTO_WORKER_IOS_ROOT = path.join(__dirname, '..', 'happier-crypto-worker', 'ios');
 const MODULE_SOURCE_PATHS = {
   [SHARED_SOURCE_FILE_NAME]: path.join(__dirname, 'ios', SHARED_SOURCE_FILE_NAME),
   [PREPARED_CONTEXT_SOURCE_FILE_NAME]: path.join(__dirname, 'ios', PREPARED_CONTEXT_SOURCE_FILE_NAME),
   [STORAGE_LOCATION_SOURCE_FILE_NAME]: path.join(__dirname, 'ios', STORAGE_LOCATION_SOURCE_FILE_NAME),
+  [PROTECTED_PUSH_SOURCE_FILE_NAME]: path.join(__dirname, 'ios', PROTECTED_PUSH_SOURCE_FILE_NAME),
   [ENRICHER_SOURCE_FILE_NAME]: path.join(__dirname, 'ios', ENRICHER_SOURCE_FILE_NAME),
   ...Object.fromEntries(CRYPTO_SOURCE_FILE_NAMES.map((name) => [name, path.join(CRYPTO_WORKER_IOS_ROOT, name)])),
   [SOURCE_FILE_NAME]: path.join(__dirname, 'ios', 'notificationService', SOURCE_FILE_NAME),

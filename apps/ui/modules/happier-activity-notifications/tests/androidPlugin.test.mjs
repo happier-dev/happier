@@ -19,7 +19,8 @@ test('Android native alert enrichment consumes the existing crypto worker instea
   ), 'utf8');
   assert.match(cryptoFacade, /public object HappierCryptoWorkerSessionCrypto/);
   assert.match(cryptoFacade, /HappierCryptoWorker\.decryptDataKeyEnvelopeV1Batch/);
-  assert.match(cryptoFacade, /HappierCryptoWorker\.decryptSecretboxJsonBatch/);
+  assert.match(cryptoFacade, /HappierCryptoWorker\.decryptAesGcmJsonBatch/);
+  assert.match(cryptoFacade, /HappierCryptoWorker\.openAuthenticatedPayload/);
 });
 
 test('native Activity FCM service replaces the Expo entry point in its isolated process', () => {

@@ -33,7 +33,10 @@ export const ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1 = 'encryptedContentV1';
 const PUSH_CONTENT_BOUND_KEYS_V1 = ['serverId', 'accountId', 'sessionId', 'requestId', 'turnId', 'runId', 'kind', 'type', 'topic'] as const;
 /** Navigation-only facts that stay readable so a tap still opens the right place without decryption. */
 const PUSH_CLEAR_NAVIGATION_KEYS_V1 = ['url', 'page', 'machineId', 'artifactId', 'permissionId', 'primarySessionId', 'updateKind', 'pluginNotification', 'activityEvent'] as const;
-const PUSH_CLEAR_KEYS_V1: ReadonlySet<string> = new Set([...PUSH_CONTENT_BOUND_KEYS_V1, ...PUSH_CLEAR_NAVIGATION_KEYS_V1]);
+const PUSH_CONTENT_RECIPIENT_KEYS_V1 = ['homeServerIdentityId', 'registrationId', 'serverUrl'] as const;
+const PUSH_CLEAR_KEYS_V1: ReadonlySet<string> = new Set([
+  ...PUSH_CONTENT_BOUND_KEYS_V1, ...PUSH_CONTENT_RECIPIENT_KEYS_V1, ...PUSH_CLEAR_NAVIGATION_KEYS_V1,
+]);
 
 const AES_GCM_NONCE_BYTES = 12;
 const AES_GCM_TAG_BYTES = 16;
@@ -83,7 +86,10 @@ export function buildEncryptedPushContentAadV1(
   routing: Readonly<Record<string, unknown>>,
   domain: EncryptedPushPayloadDomainV1 = 'push-content',
 ): string {
-  return [`happier:${domain}:v1`, ...PUSH_CONTENT_BOUND_KEYS_V1.map((key) => {
+  const fields = domain === 'push-content'
+    ? [...PUSH_CONTENT_BOUND_KEYS_V1, ...PUSH_CONTENT_RECIPIENT_KEYS_V1]
+    : PUSH_CONTENT_BOUND_KEYS_V1;
+  return [`happier:${domain}:v1`, ...fields.map((key) => {
     const value = routing[key];
     return `${key}=${typeof value === 'string' ? value : ''}`;
   })].join('\n');

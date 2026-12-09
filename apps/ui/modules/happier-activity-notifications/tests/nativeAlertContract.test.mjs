@@ -38,6 +38,9 @@ const iosPodspec = read(moduleRoot, 'ios', 'HappierActivityNotifications.podspec
 const kotlinEnricherSource = read(
   moduleRoot, 'android', 'src', 'main', 'java', 'dev', 'happier', 'activitynotifications', 'ActivityNotificationEnricher.kt',
 );
+const kotlinProtectedPushSource = read(
+  moduleRoot, 'android', 'src', 'main', 'java', 'dev', 'happier', 'activitynotifications', 'ActivityProtectedPush.kt',
+);
 const installedExpoNotificationRecords = read(
   expoNotificationsRoot, 'ios', 'ExpoNotifications', 'Notifications',
   'NotificationRecords.swift',
@@ -194,6 +197,7 @@ test('the app-process pod excludes notification-service-only Swift sources', () 
 
   assert.deepEqual(exclusions, [
     'ActivityNotificationEnricher.swift',
+    'ActivityProtectedPush.swift',
     'notificationService/**/*',
   ]);
 });
@@ -248,7 +252,8 @@ test('both native enrichers use the existing Session messages route and generic 
     assert.match(source, /decryptSessionPayload/);
     assert.match(source, /metadataLayoutVersion/);
     assert.match(source, /summary/);
-    assert.match(source, /title_only/);
+    assert.match(source, /effectivePreviewBehavior/);
+    assert.match(name === 'swift' ? source : kotlinProtectedPushSource, /title_only/);
     assert.match(source, /["(]content["\)]/, `${name} does not open the canonical raw-record content field`);
     assert.match(source, /["(]text["\)]/, `${name} does not reconstruct canonical text content`);
     assert.match(source, /return null|completion\(nil\)/, `${name} has no generic fallback`);
