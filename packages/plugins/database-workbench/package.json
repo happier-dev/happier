@@ -62,11 +62,11 @@
     "@happier-dev/plugin-ui": "0.0.0",
     "@happier-dev/triage-protocol": "0.0.0",
     "@happier-dev/triage-sources": "0.0.0",
-    "pg": "8.23.1",
+    "pg": "^8.23.1",
     "mysql2": "3.26.1"
   },
   "devDependencies": {
-    "@types/pg": "8.23.1",
+    "@types/pg": "^8.23.1",
     "@types/react": "19.2.0",
     "react": "19.2.0",
     "react-native": "0.83.5",

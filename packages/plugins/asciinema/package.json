@@ -18,6 +18,6 @@
   },
   "dependencies": {
     "@happier-dev/plugin-sdk": "0.0.0",
-    "asciinema-player": "3.18.0"
+    "asciinema-player": "^3.18.0"
   }
 }

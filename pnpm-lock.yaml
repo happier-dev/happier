@@ -289,19 +289,19 @@ importers:
         specifier: npm:typescript@7.1.0-beta
         version: typescript@7.1.0-beta
       diff:
-        specifier: 8.0.2
+        specifier: ^8.0.2
         version: 8.0.2
       freeport-async:
         specifier: ^2.0.0
         version: 2.0.0
       hash-wasm:
-        specifier: 4.12.0
+        specifier: ^4.12.0
         version: 4.12.0
       oxfmt:
-        specifier: 0.72.0
+        specifier: ^0.72.0
         version: 0.72.0
       oxlint:
-        specifier: 1.87.0
+        specifier: ^1.87.0
         version: 1.87.0
       semver:
         specifier: ^7.7.3
@@ -316,7 +316,7 @@ importers:
         specifier: 8.1.5
         version: 8.1.5
       ts-morph:
-        specifier: 28.0.0
+        specifier: ^28.0.0
         version: 28.0.0
       tsrs:
         specifier: 0.18.0-ts7.1.0-dev.20260929
@@ -331,7 +331,7 @@ importers:
         specifier: 7.3.1
         version: 7.3.1(@types/node@25.0.10)(jiti@2.7.0(patch_hash=f482083d3e7992457b4e4ccbc3299aacad91124063456e4403af46c5ba8f3214))(lightningcss@1.31.1)(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)
       yaml:
-        specifier: 2.9.0
+        specifier: ^2.9.0
         version: 2.9.0
 
   apps/bootstrap:
@@ -794,10 +794,10 @@ importers:
         specifier: ^0.2.6
         version: 0.2.6
       '@xterm/addon-unicode-graphemes':
-        specifier: 0.4.0
+        specifier: ^0.4.0
         version: 0.4.0
       '@xterm/headless':
-        specifier: 6.0.0
+        specifier: ^6.0.0
         version: 6.0.0
       ajv:
         specifier: ^8.17.1
@@ -824,7 +824,7 @@ importers:
         specifier: ^5.12.8
         version: 5.12.8
       fastify-type-provider-zod:
-        specifier: 7.0.0
+        specifier: ^7.0.0
         version: 7.0.0(@fastify/swagger@9.9.6(supports-color@8.1.1))(fastify@5.12.8)(openapi-types@12.1.3)(zod@4.6.7)
       ffmpeg-static:
         specifier: 5.2.0
@@ -836,7 +836,7 @@ importers:
         specifier: ^7.0.6
         version: 7.0.6(supports-color@8.1.1)
       ignore:
-        specifier: 7.0.5
+        specifier: ^7.0.5
         version: 7.0.5
       ink:
         specifier: ^6.5.1
@@ -848,7 +848,7 @@ importers:
         specifier: ^2.2.3
         version: 2.2.3
       libsodium-wrappers-sumo:
-        specifier: 0.7.16
+        specifier: ^0.7.16
         version: 0.7.16
       node-pty:
         specifier: ^1.1.0
@@ -857,10 +857,10 @@ importers:
         specifier: 11.0.4
         version: 11.0.4
       openapi-types:
-        specifier: 12.1.3
+        specifier: ^12.1.3
         version: 12.1.3
       proper-lockfile:
-        specifier: 4.1.2
+        specifier: ^4.1.2
         version: 4.1.2
       qrcode-terminal:
         specifier: ^0.12.0
@@ -902,7 +902,7 @@ importers:
         specifier: ^8.14.1
         version: 8.14.1
       ws:
-        specifier: 8.21.1
+        specifier: ^8.21.1
         version: 8.21.1
       yaml:
         specifier: ^2.4.2
@@ -927,7 +927,7 @@ importers:
         specifier: ^7.7.0
         version: 7.7.1
       '@types/ws':
-        specifier: 8.18.1
+        specifier: ^8.18.1
         version: 8.18.1
       cross-env:
         specifier: ^10.1.0
@@ -1000,7 +1000,7 @@ importers:
         specifier: 16.5.1
         version: 16.5.1(@babel/core@7.29.0(supports-color@8.1.1))(@opentelemetry/api@1.9.1)(@playwright/test@1.58.2)(@types/node@25.0.10)(babel-plugin-react-compiler@1.0.0)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
       posthog-js:
-        specifier: 1.457.14
+        specifier: ^1.457.14
         version: 1.457.14(@types/react@19.2.14)(preact-render-to-string@6.6.4)(preact@10.29.8)(react@19.2.0)
       react:
         specifier: 19.2.0
@@ -1202,7 +1202,7 @@ importers:
         specifier: ^7.7.0
         version: 7.7.1
       '@workos-inc/node':
-        specifier: 10.13.0
+        specifier: ^10.13.0
         version: 10.13.0
       axios:
         specifier: ^1.22.0
@@ -1229,7 +1229,7 @@ importers:
         specifier: ^5.12.8
         version: 5.12.8
       fastify-type-provider-zod:
-        specifier: 7.0.0
+        specifier: ^7.0.0
         version: 7.0.0(@fastify/swagger@9.9.6(supports-color@8.1.1))(fastify@5.12.8)(openapi-types@12.1.3)(zod@4.6.7)
       ioredis:
         specifier: ^6.1.1
@@ -1238,7 +1238,7 @@ importers:
         specifier: ^9.0.2
         version: 9.0.3
       mariadb:
-        specifier: 3.5.5
+        specifier: ^3.5.5
         version: 3.5.5
       minio:
         specifier: ^8.0.7
@@ -1250,7 +1250,7 @@ importers:
         specifier: ^5.0.3
         version: 5.0.5
       openapi-types:
-        specifier: 12.1.3
+        specifier: ^12.1.3
         version: 12.1.3
       openid-client:
         specifier: ^6.0.0
@@ -1259,7 +1259,7 @@ importers:
         specifier: ^7.2.1
         version: 7.3.0
       pg:
-        specifier: 8.23.1
+        specifier: ^8.23.1
         version: 8.23.1
       pglite-pg17:
         specifier: npm:@electric-sql/pglite@0.3.15
@@ -1319,7 +1319,7 @@ importers:
         specifier: ^4.8.4
         version: 4.8.4(supports-color@8.1.1)
       tldts:
-        specifier: 6.1.86
+        specifier: ^6.1.86
         version: 6.1.86
       tmp:
         specifier: ^0.2.6
@@ -1331,7 +1331,7 @@ importers:
         specifier: ^1.0.3
         version: 1.0.3
       undici:
-        specifier: 8.5.0
+        specifier: ^8.5.0
         version: 8.5.0
       vite-tsconfig-paths:
         specifier: ^5.1.4
@@ -1362,7 +1362,7 @@ importers:
         specifier: ^22.15.3
         version: 22.20.5
       '@types/pg':
-        specifier: 8.23.1
+        specifier: ^8.23.1
         version: 8.23.1
       '@types/qrcode':
         specifier: ^1.5.5
@@ -1383,7 +1383,7 @@ importers:
         specifier: ^0.27.2
         version: 0.27.2
       jsqr:
-        specifier: 1.4.0
+        specifier: ^1.4.0
         version: 1.4.0
       redis-memory-server:
         specifier: ^0.18.1
@@ -1434,67 +1434,67 @@ importers:
         specifier: 7.29.2
         version: 7.29.2
       '@codemirror/autocomplete':
-        specifier: 6.20.0
+        specifier: ^6.20.0
         version: 6.20.0
       '@codemirror/commands':
-        specifier: 6.10.2
+        specifier: ^6.10.2
         version: 6.10.2
       '@codemirror/lang-cpp':
-        specifier: 6.0.3
+        specifier: ^6.0.3
         version: 6.0.3
       '@codemirror/lang-css':
-        specifier: 6.3.1
+        specifier: ^6.3.1
         version: 6.3.1
       '@codemirror/lang-go':
-        specifier: 6.0.1
+        specifier: ^6.0.1
         version: 6.0.1
       '@codemirror/lang-html':
-        specifier: 6.4.11
+        specifier: ^6.4.11
         version: 6.4.11
       '@codemirror/lang-java':
-        specifier: 6.0.2
+        specifier: ^6.0.2
         version: 6.0.2
       '@codemirror/lang-javascript':
-        specifier: 6.2.4
+        specifier: ^6.2.4
         version: 6.2.4
       '@codemirror/lang-json':
-        specifier: 6.0.2
+        specifier: ^6.0.2
         version: 6.0.2
       '@codemirror/lang-markdown':
-        specifier: 6.5.0
+        specifier: ^6.5.0
         version: 6.5.0
       '@codemirror/lang-php':
-        specifier: 6.0.2
+        specifier: ^6.0.2
         version: 6.0.2
       '@codemirror/lang-python':
-        specifier: 6.2.1
+        specifier: ^6.2.1
         version: 6.2.1
       '@codemirror/lang-rust':
-        specifier: 6.0.2
+        specifier: ^6.0.2
         version: 6.0.2
       '@codemirror/lang-sql':
-        specifier: 6.10.0
+        specifier: ^6.10.0
         version: 6.10.0
       '@codemirror/lang-xml':
-        specifier: 6.1.0
+        specifier: ^6.1.0
         version: 6.1.0
       '@codemirror/lang-yaml':
-        specifier: 6.1.2
+        specifier: ^6.1.2
         version: 6.1.2
       '@codemirror/language':
-        specifier: 6.12.1
+        specifier: ^6.12.1
         version: 6.12.1
       '@codemirror/legacy-modes':
-        specifier: 6.5.2
+        specifier: ^6.5.2
         version: 6.5.2
       '@codemirror/search':
-        specifier: 6.7.2
+        specifier: ^6.7.2
         version: 6.7.2
       '@codemirror/state':
-        specifier: 6.5.4
+        specifier: ^6.5.4
         version: 6.5.4
       '@codemirror/view':
-        specifier: 6.39.15
+        specifier: ^6.39.15
         version: 6.39.15
       '@config-plugins/react-native-webrtc':
         specifier: ^13.0.0
@@ -1761,19 +1761,19 @@ importers:
         specifier: 0.0.0
         version: link:../../packages/triage-protocol
       '@hugeicons/core-free-icons':
-        specifier: 4.2.3
+        specifier: ^4.2.3
         version: 4.2.3
       '@hugeicons/react-native':
-        specifier: 1.0.15
+        specifier: ^1.0.15
         version: 1.0.15(react-native-svg@15.15.3(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
       '@legendapp/list':
         specifier: 3.3.3
         version: 3.3.3(patch_hash=b716d8741711299b4e659ee34899a274161e9ed5aff69a2f373e02525ef60eae)(react-dom@19.2.0(react@19.2.0))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
       '@lezer/highlight':
-        specifier: 1.2.3
+        specifier: ^1.2.3
         version: 1.2.3
       '@lezer/markdown':
-        specifier: 1.6.3
+        specifier: ^1.6.3
         version: 1.6.3
       '@livekit/react-native':
         specifier: ^2.12.0
@@ -1794,7 +1794,7 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
       '@peoplesgrocers/seti-ui-file-icons':
-        specifier: 1.11.3
+        specifier: ^1.11.3
         version: 1.11.3
       '@pierre/diffs':
         specifier: 1.5.2
@@ -1806,7 +1806,7 @@ importers:
         specifier: ^1.1.11
         version: 1.1.11(@types/react-dom@19.1.11(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
       '@radix-ui/react-focus-scope':
-        specifier: 1.1.7
+        specifier: ^1.1.7
         version: 1.1.7(@types/react-dom@19.1.11(@types/react@19.2.14))(@types/react@19.2.14)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
       '@react-native-async-storage/async-storage':
         specifier: 2.2.0
@@ -1836,7 +1836,7 @@ importers:
         specifier: ^1.11.1
         version: 1.71.0
       '@ricky0123/vad-web':
-        specifier: 0.0.30
+        specifier: ^0.0.30
         version: 0.0.30
       '@sentry/react-native':
         specifier: 7.11.0
@@ -1890,7 +1890,7 @@ importers:
         specifier: ^0.10.0
         version: 0.10.0(@xterm/xterm@5.5.0)
       '@xterm/addon-search':
-        specifier: 0.15.0
+        specifier: ^0.15.0
         version: 0.15.0(@xterm/xterm@5.5.0)
       '@xterm/addon-web-links':
         specifier: ^0.11.0
@@ -1902,7 +1902,7 @@ importers:
         specifier: ^5.5.0
         version: 5.5.0
       '@zip.js/zip.js':
-        specifier: 2.7.73
+        specifier: ^2.7.73
         version: 2.7.73
       axios:
         specifier: ^1.22.0
@@ -1917,7 +1917,7 @@ importers:
         specifier: ^5.0.0
         version: 5.0.3
       css-tree:
-        specifier: 1.1.3
+        specifier: ^1.1.3
         version: 1.1.3
       diff:
         specifier: ^8.0.2
@@ -2040,7 +2040,7 @@ importers:
         specifier: 55.0.15
         version: 55.0.15(patch_hash=9f3fa43d2ad72b122ed9f41bac6cc54228b6592bb158095481cd3d31ded97a00)(@expo/dom-webview@55.0.5)(@expo/metro-runtime@55.0.9)(expo-router@55.0.10)(expo@55.0.11)(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
       fractional-indexing:
-        specifier: 3.2.0
+        specifier: ^3.2.0
         version: 3.2.0
       fuse.js:
         specifier: ^7.1.0
@@ -2049,10 +2049,10 @@ importers:
         specifier: ^0.16.22
         version: 0.16.28
       libsodium-wrappers:
-        specifier: 0.8.2
+        specifier: ^0.8.2
         version: 0.8.2
       libsodium-wrappers-sumo:
-        specifier: 0.7.16
+        specifier: ^0.7.16
         version: 0.7.16
       livekit-client:
         specifier: ^2.21.0
@@ -2067,7 +2067,7 @@ importers:
         specifier: 6.4.299
         version: 6.4.299
       phosphor-react-native:
-        specifier: 3.0.6
+        specifier: ^3.0.6
         version: 3.0.6(react-native-svg@15.15.3(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
       posthog-react-native:
         specifier: ^4.16.2
@@ -2157,7 +2157,7 @@ importers:
         specifier: 0.8.1
         version: 0.8.1(patch_hash=48ae9b1f23cd0b31ec1ad10a8483a0293583e640b96ab081fdf1772ef099a5d6)(@babel/core@7.29.0(supports-color@8.1.1))(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)(supports-color@8.1.1)
       reanimated-color-picker:
-        specifier: 4.2.0
+        specifier: ^4.2.0
         version: 4.2.0(757c67dd121aaca9feb3bfcaaab03555)
       remend:
         specifier: ^1.3.0
@@ -2178,7 +2178,7 @@ importers:
         specifier: 3.2.4
         version: 3.2.4(patch_hash=1445b1fbc0b609bd64853b082185b076a773bfdafe83a75f30c99d60a252fcd5)(@types/debug@4.1.12)(@types/node@25.0.10)(jiti@2.7.0(patch_hash=f482083d3e7992457b4e4ccbc3299aacad91124063456e4403af46c5ba8f3214))(jsdom@24.1.3(supports-color@8.1.1))(lightningcss@1.31.1)(supports-color@8.1.1)(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)
       yaml:
-        specifier: 2.9.0
+        specifier: ^2.9.0
         version: 2.9.0
       zod:
         specifier: 4.6.7
@@ -2227,7 +2227,7 @@ importers:
         specifier: ^6.2.5
         version: 6.2.5
       js-tiktoken:
-        specifier: 1.0.21
+        specifier: ^1.0.21
         version: 1.0.21
       jsdom:
         specifier: ^24.1.0
@@ -2263,13 +2263,13 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       posthog-js:
-        specifier: 1.414.0
+        specifier: ^1.414.0
         version: 1.414.0(preact-render-to-string@6.6.4)(preact@10.28.4)
       preact:
-        specifier: 10.28.4
+        specifier: ^10.28.4
         version: 10.28.4
       preact-render-to-string:
-        specifier: 6.6.4
+        specifier: ^6.6.4
         version: 6.6.4(preact@10.28.4)
       react:
         specifier: 19.2.0
@@ -2379,7 +2379,7 @@ importers:
         specifier: ^5.6.2
         version: 5.6.2
       proper-lockfile:
-        specifier: 4.1.2
+        specifier: ^4.1.2
         version: 4.1.2
       semver:
         specifier: ^7.7.3
@@ -2435,7 +2435,7 @@ importers:
         specifier: 3.26.1
         version: 3.26.1(patch_hash=3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02)(@types/node@22.20.5)
       pg:
-        specifier: 8.23.1
+        specifier: ^8.23.1
         version: 8.23.1
     devDependencies:
       '@happier-dev/protocol':
@@ -2445,7 +2445,7 @@ importers:
         specifier: '>=20'
         version: 22.20.5
       '@types/pg':
-        specifier: 8.23.1
+        specifier: ^8.23.1
         version: 8.23.1
       typescript:
         specifier: ^5.9.2
@@ -2690,7 +2690,7 @@ importers:
         specifier: 3.2.4
         version: 3.2.4(patch_hash=1445b1fbc0b609bd64853b082185b076a773bfdafe83a75f30c99d60a252fcd5)(@types/debug@4.1.12)(@types/node@22.20.5)(jiti@2.7.0(patch_hash=f482083d3e7992457b4e4ccbc3299aacad91124063456e4403af46c5ba8f3214))(jsdom@26.1.0(supports-color@8.1.1))(lightningcss@1.31.1)(supports-color@8.1.1)(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)
       yaml:
-        specifier: 2.9.0
+        specifier: ^2.9.0
         version: 2.9.0
 
   packages/plugin-ui:
@@ -2796,7 +2796,7 @@ importers:
         specifier: 0.0.0
         version: link:../../plugin-sdk
       asciinema-player:
-        specifier: 3.18.0
+        specifier: ^3.18.0
         version: 3.18.0
 
   packages/plugins/auggie:
@@ -3117,7 +3117,7 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0
       ws:
-        specifier: 8.21.1
+        specifier: ^8.21.1
         version: 8.21.1
       zod:
         specifier: 4.6.7
@@ -3127,7 +3127,7 @@ importers:
         specifier: 0.0.0
         version: link:../../protocol
       '@types/ws':
-        specifier: 8.18.1
+        specifier: ^8.18.1
         version: 8.18.1
       esbuild:
         specifier: ^0.27.2
@@ -3205,11 +3205,11 @@ importers:
         specifier: 3.26.1
         version: 3.26.1(patch_hash=3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02)(@types/node@25.0.10)
       pg:
-        specifier: 8.23.1
+        specifier: ^8.23.1
         version: 8.23.1
     devDependencies:
       '@types/pg':
-        specifier: 8.23.1
+        specifier: ^8.23.1
         version: 8.23.1
       '@types/react':
         specifier: 19.2.0
@@ -3399,10 +3399,10 @@ importers:
         specifier: 12.0.0
         version: 12.0.0
       postcss:
-        specifier: 8.5.6
+        specifier: ^8.5.6
         version: 8.5.6
       postcss-value-parser:
-        specifier: 4.2.0
+        specifier: ^4.2.0
         version: 4.2.0
       zod:
         specifier: 4.6.7
@@ -3471,10 +3471,10 @@ importers:
         specifier: 0.0.0
         version: link:../../plugin-ui
       fflate:
-        specifier: 0.4.9
+        specifier: ^0.4.9
         version: 0.4.9
       saxes:
-        specifier: 6.0.0
+        specifier: ^6.0.0
         version: 6.0.0
     devDependencies:
       '@happier-dev/protocol':
@@ -4055,7 +4055,7 @@ importers:
         specifier: 0.0.0
         version: link:../../plugin-sdk
       modal:
-        specifier: 0.11.0
+        specifier: ^0.11.0
         version: 0.11.0
     devDependencies:
       '@happier-dev/protocol':
@@ -5036,7 +5036,7 @@ importers:
         specifier: 0.7.1
         version: 0.7.1
       '@zip.js/zip.js':
-        specifier: 2.7.73
+        specifier: ^2.7.73
         version: 2.7.73
       ajv:
         specifier: ^8.17.1
@@ -5054,7 +5054,7 @@ importers:
         specifier: ^1.7.0
         version: 1.7.0
       fractional-indexing:
-        specifier: 3.2.0
+        specifier: ^3.2.0
         version: 3.2.0
       fuse.js:
         specifier: ^7.1.0
@@ -5069,7 +5069,7 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0
       tr46:
-        specifier: 5.1.1
+        specifier: ^5.1.1
         version: 5.1.1
       tweetnacl:
         specifier: ^1.0.3
@@ -5081,11 +5081,11 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
       zod-to-json-schema:
-        specifier: 3.25.1
+        specifier: ^3.25.1
         version: 3.25.1(zod@4.6.7)
     devDependencies:
       '@types/tr46':
-        specifier: 5.0.1
+        specifier: ^5.0.1
         version: 5.0.1
       esbuild:
         specifier: 0.27.2
@@ -5115,7 +5115,7 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
       '@openpgp/unbzip2-stream':
-        specifier: 2.1.0
+        specifier: ^2.1.0
         version: 2.1.0
       base64-js:
         specifier: ^1.5.1
@@ -5323,7 +5323,7 @@ importers:
         specifier: ^1.0.3
         version: 1.0.3
       ws:
-        specifier: 8.21.1
+        specifier: ^8.21.1
         version: 8.21.1
     devDependencies:
       '@homebridge/node-pty-prebuilt-multiarch':
@@ -5421,14 +5421,14 @@ importers:
         specifier: 0.0.0
         version: link:../protocol
       ws:
-        specifier: 8.21.1
+        specifier: ^8.21.1
         version: 8.21.1
     devDependencies:
       '@types/node':
         specifier: '>=20'
         version: 22.20.5
       '@types/ws':
-        specifier: 8.18.1
+        specifier: ^8.18.1
         version: 8.18.1
       vitest:
         specifier: 3.2.4

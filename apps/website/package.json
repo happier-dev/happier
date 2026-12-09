@@ -45,9 +45,9 @@
     "@happier-dev/brand": "0.0.0",
     "@happier-dev/protocol": "0.0.0",
     "clsx": "^2.1.1",
-    "posthog-js": "1.414.0",
-    "preact": "10.28.4",
-    "preact-render-to-string": "6.6.4",
+    "posthog-js": "^1.414.0",
+    "preact": "^10.28.4",
+    "preact-render-to-string": "^6.6.4",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },

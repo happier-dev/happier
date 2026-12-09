@@ -655,27 +655,27 @@
   },
   "dependencies": {
     "diff": "^8.0.2",
-    "@zip.js/zip.js": "2.7.73",
+    "@zip.js/zip.js": "^2.7.73",
     "es-module-lexer": "^1.7.0",
     "parse5": "^7.2.1",
     "smol-toml": "^1.9.0",
-    "tr46": "5.1.1",
+    "tr46": "^5.1.1",
     "@noble/curves": "^1.9.0",
     "@noble/hashes": "^1.8.0",
     "@noble/post-quantum": "0.7.1",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
     "base64-js": "^1.5.1",
-    "fractional-indexing": "3.2.0",
+    "fractional-indexing": "^3.2.0",
     "fuse.js": "^7.1.0",
     "tweetnacl": "^1.0.3",
     "yaml": "^2.4.2",
     "zod": "4.6.7",
     "semver": "^7.7.3",
-    "zod-to-json-schema": "3.25.1"
+    "zod-to-json-schema": "^3.25.1"
   },
   "devDependencies": {
-    "@types/tr46": "5.0.1",
+    "@types/tr46": "^5.0.1",
     "esbuild": "0.27.2",
     "typescript": "^5.9.2"
   }

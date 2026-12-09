@@ -78,13 +78,13 @@
   },
   "devDependencies": {
     "@happier-dev/protocol": "0.0.0",
-    "@types/pg": "8.23.1",
+    "@types/pg": "^8.23.1",
     "@types/node": ">=20",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   },
   "dependencies": {
-    "pg": "8.23.1",
+    "pg": "^8.23.1",
     "mysql2": "3.26.1",
     "@happier-dev/plugin-sdk": "0.0.0"
   }
