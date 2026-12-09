@@ -36,6 +36,7 @@ const requestHandling = {
   'cf-aig-retry-delay': '1000',
   'cf-aig-backoff': 'exponential',
 };
+const routingMetadata = { 'cf-aig-metadata': '{"tier":"trial"}' };
 
 it.each([
   ['cloudflare-ai-gateway', 'cloudflare-anthropic', 'anthropic'],
@@ -46,16 +47,17 @@ it.each([
   const endpoint = provider.endpointTemplates.find(row => row.id === endpointId);
   if (!endpoint) throw new Error('Expected the Cloudflare provider-native endpoint');
   const providerUrl = `https://gateway.ai.cloudflare.com/v1/account/gateway/${vendor}`;
-  for (const header of Object.keys(requestHandling)) {
+  const headers = { ...requestHandling, ...routingMetadata };
+  for (const header of Object.keys(headers)) {
     expect(endpoint.publicHeaderHints?.[header]).toBeDefined();
     expect(endpoint.publicHeaders?.[header]).toBeUndefined();
   }
   const nativeConnection = ProviderConnectionV1Schema.parse({ ...connection(),
     source: { kind: 'contribution', contributionKey: `${CLOUDFLARE_MANIFEST.id}/${providerId}` },
-    endpointOverrides: [{ endpointTemplateId: endpointId, baseUrl: providerUrl, publicHeaders: requestHandling }],
+    endpointOverrides: [{ endpointTemplateId: endpointId, baseUrl: providerUrl, publicHeaders: headers }],
   });
   expect(resolveEffectiveProviderEndpointV1({ connection: nativeConnection, template: endpoint }))
-    .toMatchObject({ baseUrl: providerUrl, ready: true, publicHeaders: { ...policies, ...requestHandling } });
+    .toMatchObject({ baseUrl: providerUrl, ready: true, publicHeaders: { ...policies, ...headers } });
 });
 
 it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('uses the account bearer and gateway routing controls for %s', protocol => {
@@ -69,6 +71,7 @@ it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('uses the acc
     'cf-aig-provider-order': 'google-vertex-ai',
     'cf-aig-provider-sort': 'price',
     ...requestHandling,
+    ...routingMetadata,
   };
   const headers = { 'cf-aig-gateway-id': 'gateway', ...routing };
   for (const header of Object.keys(routing)) expect(endpoint.publicHeaderHints?.[header]).toBeDefined();
@@ -145,7 +148,9 @@ it('binds Cloudflare Auto Router on its documented compatibility Chat gateway', 
   const agentTargetKey = `agent:${OPENCODE_MANIFEST.id}/${target.id}`;
   const contributionKey = `${CLOUDFLARE_MANIFEST.id}/${provider.id}`;
   const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/compat';
-  const filters = { 'cf-aig-allowed-models': 'anthropic/*', 'cf-aig-allowed-providers': 'anthropic' };
+  const filters = { 'cf-aig-allowed-models': 'anthropic/*', 'cf-aig-allowed-providers': 'anthropic', ...routingMetadata };
+  expect(endpoint.publicHeaderHints?.['cf-aig-metadata']).toBeDefined();
+  expect(endpoint.publicHeaders?.['cf-aig-metadata']).toBeUndefined();
   const routeConnection = ProviderConnectionV1Schema.parse({ ...connection(), source: { kind: 'contribution', contributionKey },
     endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl, publicHeaders: filters }] });
   const effective = resolveEffectiveProviderEndpointV1({ connection: routeConnection, template: endpoint });
