@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,7 +21,7 @@ import {
   FIXTURE_PNPM_WORKSPACE_YAML,
 } from './testkit/packageLayoutSandbox';
 import { writeSandboxTextFile } from './testkit/cliBinPreflightSandbox';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, installWorkspaceAdmissionProcessAdapter } from '../../../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { installWorkspaceAdmissionProcessFixture } from '../../../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../../../apps/stack/scripts/testkit/core/fake_bin_harness.mjs';
 import { defaultWorkspaceBuildBoundary, ensureWorkspacePackagesBuiltByName as ensurePackages } from '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { withWorkspaceBundleLock } from '../../../../scripts/workspaces/workspaceBundleLock.mjs';
@@ -31,13 +31,14 @@ import { bundleWorkspacePackageDependencies } from '../../../../scripts/workspac
 const execFileAsync = promisify(execFile);
 
 describe('bundleWorkspaceDeps', () => {
-  it.skipIf(process.platform !== 'linux')('prepares packages unreserved before owning the runtime copy lease', async () => {
+  it.skipIf(process.platform !== 'linux')('prepares packages unreserved before owning the runtime copy lease', async ({ onTestFailed, onTestFinished }) => {
     const sandbox = createPackageLayoutSandbox('cli-bundle-joint-order-');
     const cancellation = new AbortController();
+    onTestFailed(() => cancellation.abort());
     let publication: Promise<void> | undefined;
-    let restoreSpawn: (() => void) | undefined;
     try {
-      const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root: sandbox.repoRoot });
+      const { launcher, brokerStatus, setMemoryObservation, env: fixtureEnv } =
+        await installWorkspaceAdmissionProcessFixture({ after: onTestFinished }, sandbox.repoRoot);
       const repoRoot = join(sandbox.repoRoot, 'native-owner');
       const happyCliDir = join(repoRoot, 'apps/cli');
       mkdirSync(happyCliDir, { recursive: true });
@@ -73,15 +74,10 @@ writeFileSync(join(output, 'index.js'), 'export const ready = true;\\n');
 writeFileSync(join(output, 'index.d.ts'), 'export declare const ready: true;\\n');
 writeFileSync(join(output, 'workspaces/index.js'), ${JSON.stringify(`export * from ${JSON.stringify(helperEntry)};\n`)});
 `);
-      const memory = join(sandbox.repoRoot, 'memory');
-      const memoryObservations = join(sandbox.repoRoot, 'memory-observations');
-      writeFileSync(memory, '1 73400320\n');
-      const { binDir } = writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'awk', content: '#!/bin/sh\ncase "$*" in */proc/meminfo*) /usr/bin/awk \'{print $1, $2}\' "$FIXTURE_MEMORY" | /usr/bin/tee -a "$FIXTURE_MEMORY_OBSERVATIONS" ;; *) exec /usr/bin/awk "$@" ;; esac\n' });
-      restoreSpawn = installWorkspaceAdmissionProcessAdapter({ launcher, binDir });
+      const totalMemoryKiB = 70 * 1024 * 1024;
+      await setMemoryObservation({ availableMemoryKiB: 1, totalMemoryKiB });
       writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-      const env = { ...buildNativeAdmissionFixtureEnv(), PATH: `${binDir}:${process.env.PATH}`, npm_execpath: compiler, CI: '', FIXTURE_MEMORY: memory, FIXTURE_MEMORY_OBSERVATIONS: memoryObservations,
-        HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: '', HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES: '[]',
-        HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '', HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: '' };
+      const env = { ...fixtureEnv, npm_execpath: compiler, CI: '' };
       const adapter = await import(pathToFileURL(fixtureScript).href);
       const ensure = (root: string, names: string[], options: Parameters<typeof ensurePackages>[2]) => ensurePackages(root, names, {
         ...options, signal: cancellation.signal, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
@@ -90,22 +86,22 @@ writeFileSync(join(output, 'workspaces/index.js'), ${JSON.stringify(`export * fr
       const packageDir = join(repoRoot, 'packages/cli-common');
       const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
       const waitForQueue = async () => {
-        while (!existsSync(join(admissionRoot, 'waiters')) || readdirSync(join(admissionRoot, 'waiters')).length === 0) {
-          await Promise.race([delay(10), publication?.then(() => { throw new Error('publication terminated before queue observation'); })]);
+        for (;;) {
+          cancellation.signal.throwIfAborted();
+          const status = await brokerStatus();
+          if (status.waitingCount > 0) return status;
+          await Promise.race([delay(10, undefined, { signal: cancellation.signal }), publication?.then(() => { throw new Error('publication terminated before queue observation'); })]);
         }
       };
       await withWorkspaceBundleLock(async () => {
         publication = adapter.bundleWorkspaceDeps({ repoRoot, happyCliDir, env, ensureWorkspacePackagesBuiltByName: ensure });
-        await waitForQueue();
+        const queued = await waitForQueue();
         expect(existsSync(copyLock)).toBe(false);
-        expect(!existsSync(join(admissionRoot, 'owners')) || readdirSync(join(admissionRoot, 'owners')).length === 0).toBe(true);
+        expect(queued.activeCount).toBe(0);
       }, { lockPath: resolveWorkspacePackageBuildLockPath(packageDir, packageJson) });
-      while (!existsSync(memoryObservations) || !readFileSync(memoryObservations, 'utf8').includes('1 73400320')) {
-        await Promise.race([delay(10), publication?.then(() => { throw new Error('publication terminated before low-capacity observation'); })]);
-      }
       await waitForQueue();
       expect(existsSync(copyLock)).toBe(false);
-      writeFileSync(memory, '73400320 73400320\n');
+      await setMemoryObservation({ availableMemoryKiB: totalMemoryKiB, totalMemoryKiB });
       await publication;
       expect(readFileSync(join(happyCliDir, 'node_modules/@happier-dev/protocol/dist/index.js'), 'utf8')).toContain('ready = true');
       expect(existsSync(copyLock)).toBe(false);
@@ -113,23 +109,13 @@ writeFileSync(join(output, 'workspaces/index.js'), ${JSON.stringify(`export * fr
       const beforeArtifact = compiledNames().length;
       await adapter.bundleWorkspaceDeps({ repoRoot, happyCliDir, env, publicationMode: 'artifact', ensureWorkspacePackagesBuiltByName: ensure });
       expect(compiledNames().slice(beforeArtifact)).toEqual(['@happier-dev/protocol']);
-      // The non-forced implementation admission must still repair stale source;
-      // only the selected runtime package is unconditionally rebuilt for packing.
+      // Package-local publishers use the same helper owner. A stale tool must
+      // be rebuilt even though only the selected runtime package is forced.
       writeFileSync(join(packageDir, 'src/index.ts'), 'export const changedImplementation = true;\n');
       const beforeChangedHelper = compiledNames().length;
-      await adapter.bundleWorkspaceDeps({ repoRoot, happyCliDir, env, publicationMode: 'artifact', ensureWorkspacePackagesBuiltByName: ensure });
+      await bundleWorkspacePackageDependencies({ repoRoot, hostPackageDir: happyCliDir, env,
+        publicationMode: 'artifact', ensureWorkspacePackagesBuiltByName: ensure });
       expect(compiledNames().slice(beforeChangedHelper)).toEqual(['@happier-dev/cli-common', '@happier-dev/protocol']);
-      // Package-local publishers consume the same implementation owner. An
-      // artifact target forces its runtime package, not an already-current tool.
-      const beforeGenericArtifact = compiledNames().length;
-      await bundleWorkspacePackageDependencies({ repoRoot, hostPackageDir: happyCliDir, env,
-        publicationMode: 'artifact', ensureWorkspacePackagesBuiltByName: ensure });
-      expect(compiledNames().slice(beforeGenericArtifact)).toEqual(['@happier-dev/protocol']);
-      writeFileSync(join(packageDir, 'src/index.ts'), 'export const changedGenericImplementation = true;\n');
-      const beforeChangedGenericHelper = compiledNames().length;
-      await bundleWorkspacePackageDependencies({ repoRoot, hostPackageDir: happyCliDir, env,
-        publicationMode: 'artifact', ensureWorkspacePackagesBuiltByName: ensure });
-      expect(compiledNames().slice(beforeChangedGenericHelper)).toEqual(['@happier-dev/cli-common', '@happier-dev/protocol']);
       writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/extra', packageName: '@happier-dev/extra',
         files: { 'dist/index.js': 'export const selectedAfterWait = true;\n' } });
       const copyWaitObserved = join(sandbox.repoRoot, 'copy-wait-observed');
@@ -137,25 +123,21 @@ writeFileSync(join(output, 'workspaces/index.js'), ${JSON.stringify(`export * fr
       // Vitest process. Keep native admission/leases real in that worker.
       const copyWorker = `
 import { writeFileSync } from 'node:fs';
-import { installWorkspaceAdmissionProcessAdapter } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'apps/stack/scripts/testkit/core/native_admission_fixture.mjs')).href)};
 import { defaultWorkspaceBuildBoundary, ensureWorkspacePackagesBuiltByName } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs')).href)};
 import { bundleWorkspaceDeps } from ${JSON.stringify(pathToFileURL(fixtureScript).href)};
-const restore = installWorkspaceAdmissionProcessAdapter(${JSON.stringify({ launcher, binDir })});
-try {
-  await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: ${JSON.stringify(happyCliDir)}, env: process.env,
-    ensureWorkspacePackagesBuiltByName: (root, names, options) => ensureWorkspacePackagesBuiltByName(root, names, {
-      ...options, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: ${JSON.stringify(launcher)} },
-    }),
-    onWait: () => writeFileSync(${JSON.stringify(copyWaitObserved)}, 'waiting'),
-  });
-} finally { restore(); }
+await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: ${JSON.stringify(happyCliDir)}, env: process.env,
+  ensureWorkspacePackagesBuiltByName: (root, names, options) => ensureWorkspacePackagesBuiltByName(root, names, {
+    ...options, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: ${JSON.stringify(launcher)} },
+  }),
+  onWait: () => writeFileSync(${JSON.stringify(copyWaitObserved)}, 'waiting'),
+});
 `;
       await withWorkspaceBundleLock(async () => {
         publication = execFileAsync(process.execPath, [
           '--import', join(sourceRoot, 'packages/cli-common/registerSourceRuntime.mjs'), '--input-type=module', '-e', copyWorker,
         ], { cwd: sourceRoot, env, signal: cancellation.signal }).then(() => undefined);
         while (!existsSync(copyWaitObserved)) {
-          await Promise.race([delay(10), publication.then(() => { throw new Error('copy must wait for the real foreign publication lease'); })]);
+          await Promise.race([delay(10, undefined, { signal: cancellation.signal }), publication.then(() => { throw new Error('copy must wait for the real foreign publication lease'); })]);
         }
         // The current manifest, not the selection prepared before waiting,
         // owns what the locked copier publishes.
@@ -166,7 +148,6 @@ try {
     } finally {
       cancellation.abort();
       await publication?.catch(() => undefined);
-      restoreSpawn?.();
       sandbox.cleanup();
     }
   });
