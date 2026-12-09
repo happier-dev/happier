@@ -396,7 +396,7 @@ async function dispatchActivityNotification(params: Readonly<{
   channels?: readonly string[];
   channelDestinations?: readonly HealthCheckAlertChannelV1[];
   /** The selected-channel policy owner reports suppression to explicit diagnostic callers. */
-  onChannelSuppressed?: (channelId: string, reason: AttentionDeliveryDecision['reason']) => void;
+  onChannelSuppressed?: (channelId: string, reason: AttentionDeliveryDecision['reason'] | 'destination_required') => void;
   pluginNotifications?: Pick<StablePluginNotificationsOwner, 'availableHostChannels' | 'sendHostNotification'> | null;
   usageNoticeArtifactStore?: Readonly<{ accountId: string; store: Pick<ReturnType<typeof createAccountArtifactStore>, 'create'> }>;
   /** Existing source-owned personal Follow CAS before outward delivery. Inbox rows stay derived. */
@@ -719,6 +719,7 @@ async function dispatchActivityNotification(params: Readonly<{
         : channelDestinations.filter(selected => selected.channelId === channel.value).map(selected => selected.destination);
       // A destination-backed channel cannot deliver until a destination is selected.
       const eligibleDestinations = channel.destinationSetup ? destinations.filter(destination => destination != null) : destinations;
+      if (eligibleDestinations.length === 0) params.onChannelSuppressed?.(channel.value, 'destination_required');
       for (const destination of eligibleDestinations) {
         eligiblePluginDeliveries.push({ channel, decision, destination });
       }

@@ -6958,7 +6958,8 @@ still depend on the shared Account-placement relay. Missing Account credentials
 fail closed rather than borrowing ambient authority.
 
 An explicit Notify action returns `notification_delivery_unavailable` with a
-readable failure when it attempts delivery but no channel accepts it. Policy
+readable failure when no channel accepts delivery after an attempt or when an
+explicitly selected channel requires a destination and none was selected. Policy
 suppression and an already-delivered request replay still return zero attempts.
 The Activity file receipt retains a plugin sender's typed failure code so missing
 configuration can be distinguished from a provider refusal without logging

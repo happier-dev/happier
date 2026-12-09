@@ -4,8 +4,14 @@ import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDe
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import type { ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, type ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { createCliNotificationActionDeps } from '@/session/actions/cliActionDeps/notifications';
+import { createStablePluginNotificationsOwner } from '@/plugins/runtime/invocation/services/notifications';
+import { notificationCatalogFixture, notificationSettingsFixture } from '@/notifications/activity/activityNotification.testkit';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliReportBoardDigestAction } from './createReportBoardDigestAction';
 
 vi.mock('@/api/client/credentialAxios', () => ({ default: { post: vi.fn() } }));
@@ -29,6 +35,45 @@ const board = WorkBoardV1Schema.parse({
 });
 
 describe('createCliReportBoardDigestAction', () => {
+  it('reports an explicit email digest as undelivered when the email destination was not selected', async () => {
+    const credentials = { token: 'digest-account-token', encryption: null };
+    const serverHttpBaseUrl = 'https://home.example';
+    const settings = notificationSettingsFixture({});
+    setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
+      notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+    const send = vi.fn(async () => { throw new Error('Email must have an explicit destination'); });
+    const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.email',
+        definition: { id: 'digest', kind: 'plugin', title: 'Email', defaultEnabled: true,
+          metadata: { destinationSetup: { pluginId: 'acme.email', localId: 'setup' } } } }],
+      activateChannel: async () => {},
+      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true, send }),
+    });
+    vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
+    const reportsBoardDigest = createCliReportBoardDigestAction({ accountId: 'owner', serverHttpBaseUrl,
+      boardArtifacts: { readBoardAccess: async () => ({ board: { ...board, widgets: [] }, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: async () => ({ artifactId: 'digest-artifact' }) },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer fixture' }),
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: {}, release: async () => {} })) as never });
+    const notification = createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
+      resolvePluginNotifications: () => pluginNotifications }, null);
+    const executor = createActionExecutor({ reportsBoardDigest, ...notification } as ActionExecutorDeps);
+    const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      presentUserConfirmation: { actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1 } };
+    try {
+      await expect(executor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId: 'revenue', channels: [] }, context))
+        .resolves.toMatchObject({ ok: true, result: { artifactId: 'digest-artifact', attemptedChannels: 0, deliveredChannels: 0 } });
+      await expect(executor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1, { boardId: 'revenue', channels: ['acme.email/digest'] }, context))
+        .resolves.toMatchObject({ ok: false, errorCode: 'notification_delivery_unavailable',
+          details: { attemptedChannels: 0, deliveredChannels: 0 } });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(axios.post).mockReset();
+      resetActiveAccountSettingsSnapshotForTests();
+    }
+  });
+
   it('uses the admitted requester for an installed BI document Resource and report write', async () => {
     const installedBoard = WorkBoardV1Schema.parse({ ...board, widgets: [{ kind: 'widget', ref: board.widgets![0]!.ref,
       instance: { v: 1, id: 'sales', definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view' } },

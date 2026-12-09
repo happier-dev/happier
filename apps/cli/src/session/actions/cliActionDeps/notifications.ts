@@ -211,6 +211,7 @@ function createCliNotificationActionDepsForHost(
         ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
         filename: attachment.filename, mime: attachment.mime, bytes: decodeBase64(attachment.bytesBase64),
       }));
+      let missingDestination = false;
       const delivery = await dispatchActivityNotificationAsync({
         ...await readNotificationContext(context.signal),
         expoPushSender: new PushNotificationClient(params.credentials.token, { encryption: params.credentials.encryption },
@@ -218,6 +219,9 @@ function createCliNotificationActionDepsForHost(
           params.serverId ?? configuration.activeServerId),
         ...(params.resolvePluginNotifications ? { pluginNotifications: params.resolvePluginNotifications() } : {}),
         ...(input.channels ? { channels: input.channels } : {}),
+        onChannelSuppressed: (_channelId, reason) => {
+          if (reason === 'destination_required') missingDestination = true;
+        },
         event: { topic: 'notify_me', message: input.message,
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.html !== undefined ? { html: input.html } : {}),
@@ -225,7 +229,7 @@ function createCliNotificationActionDepsForHost(
           ...(input.open ? { open: input.open } : {}),
           ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
       });
-      if (delivery.attemptedChannels > 0 && delivery.deliveredChannels === 0) {
+      if (delivery.deliveredChannels === 0 && (delivery.attemptedChannels > 0 || (input.channels?.length && missingDestination))) {
         return { ok: false, errorCode: 'notification_delivery_unavailable',
           error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',
           details: delivery };
