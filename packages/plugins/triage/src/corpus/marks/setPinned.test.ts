@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it } from 'vitest';
 import { normalizePluginAccountCollectionContractV1, PluginAccountCollectionContributionV1Schema } from '@happier-dev/protocol';
@@ -108,7 +109,7 @@ describe('setPinned', () => {
         const collections: Pick<CorpusCollectionsV1, 'userMarks'> = { userMarks: {
             ...fixture.collections.userMarks,
             async batch(operations, options) {
-                const prepared = preparePluginCollectionLogicalMutationRequestV1({ contract, operations,
+                const prepared = preparePluginCollectionLogicalMutationRequestV1({ writePolicy: admitAccountWritePolicy({ mode: encryptionMode }), contract, operations,
                     isValidLogicalValue: (candidate: CorpusStoredValueV1): candidate is CorpusStoredValueV1 =>
                         isValidPluginJsonSchemaValue(validate, candidate),
                     encryptionMode, material, randomBytes: length => new Uint8Array(length).fill(3), absenceEpoch: 0 });

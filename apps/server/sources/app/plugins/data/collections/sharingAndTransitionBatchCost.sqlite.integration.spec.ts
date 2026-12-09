@@ -383,6 +383,7 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
                         t: 'encrypted' as const,
                         k: 'collection' as const,
                         c: sealPluginCollectionPrivatePayloadV1({
+                            writeRule: 'predecessor',
                             material: { type: 'dataKey', machineKey: rowKey },
                             payload: {},
                             randomBytes,
@@ -403,6 +404,7 @@ describe('Plugin collection multi-owner sharing & encryption transition SQL cost
                     targetEnvelope: {
                         t: 'encrypted' as const,
                         c: sealPluginCollectionPrivatePayloadV1({
+                            writeRule: 'predecessor',
                             material: { type: 'dataKey', machineKey: accountDataKey },
                             payload: {},
                             randomBytes,

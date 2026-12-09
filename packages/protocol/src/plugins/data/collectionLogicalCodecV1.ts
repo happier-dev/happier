@@ -16,7 +16,7 @@
  * pulling a JSON Schema compiler into this module graph.
  */
 import type { JsonValue } from '../../json/strictJsonValue.js';
-import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import {
@@ -186,7 +186,8 @@ export function encodePluginCollectionLogicalValueV1(input: Readonly<{
   isValidLogicalValue: (value: PluginCollectionLogicalValueV1) => boolean;
   value: PluginCollectionLogicalValueV1;
   encryptionMode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  writePolicy: AdmittedAccountWritePolicy | null;
   /** Host-opened per-row key. It never falls back to Account material. */
   resourceDataKey?: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
@@ -224,15 +225,18 @@ export function encodePluginCollectionLogicalValueV1(input: Readonly<{
   if (input.resourceDataKey && (input.encryptionMode !== 'e2ee' || input.resourceDataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES)) {
     return { status: 'failed', reason: 'encryption-material-unavailable' };
   }
-  if (input.encryptionMode === 'e2ee' && !material) {
+  // The existing per-row-key format can outlive any one Account's content root.
+  const writeRule = input.resourceDataKey ? 'predecessor' : input.writePolicy?.writeRule;
+  if (input.encryptionMode === 'e2ee' && (!material || !writeRule)) {
     return { status: 'failed', reason: 'encryption-material-unavailable' };
   }
   try {
-    const envelope = material && input.encryptionMode === 'e2ee'
+    const envelope = material && writeRule && input.encryptionMode === 'e2ee'
       ? {
         t: 'encrypted' as const,
         ...(input.resourceDataKey ? { k: 'collection' as const } : {}),
         c: sealPluginCollectionPrivatePayloadV1({
+          writeRule,
           material,
           payload: PluginCollectionPrivatePayloadV1Schema.parse(privatePayload),
           randomBytes: input.randomBytes,
@@ -279,7 +283,8 @@ export function preparePluginCollectionLogicalMutationRequestV1<
   isValidLogicalValue: PluginCollectionLogicalValueValidatorV1<TValue>;
   operations: readonly PluginCollectionLogicalMutationV1<TValue>[];
   encryptionMode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  writePolicy: AdmittedAccountWritePolicy | null;
   resourceDataKeys?: ReadonlyMap<string, Uint8Array>;
   randomBytes: (length: number) => Uint8Array;
   absenceEpoch?: number;
@@ -300,6 +305,7 @@ export function preparePluginCollectionLogicalMutationRequestV1<
       value: operation.value,
       encryptionMode: input.encryptionMode,
       material: input.material,
+      writePolicy: input.writePolicy,
       resourceDataKey: input.resourceDataKeys?.get(String(operation.value[input.contract.rowIdField])),
       randomBytes: input.randomBytes,
     });
@@ -362,7 +368,7 @@ export function decodePluginCollectionLogicalRowV1<
   parseStoredLogicalValue: (value: PluginCollectionLogicalValueV1) => TValue | null;
   row: PluginCollectionRowV1;
   encryptionMode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
   resourceDataKey?: Uint8Array;
 }>): PluginCollectionLogicalDecodeOutcomeV1<TValue> {
   let privatePayload: Readonly<Record<string, JsonValue>>;

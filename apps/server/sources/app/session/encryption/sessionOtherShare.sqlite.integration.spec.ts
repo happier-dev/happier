@@ -470,6 +470,7 @@ describe("protected Session share", () => {
                 promotion: {
                     expectedRevision: 1,
                     content: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
+                        writeRule: 'predecessor',
                         material: { type: "dataKey", machineKey: dataKey }, payload: privatePayload, randomBytes,
                     }) },
                     ownerKeyEnvelope: { recipientAccountId: recipient.id, encryptedDataKey: newPredecessorEnvelope,
@@ -564,6 +565,7 @@ describe("protected Session share", () => {
                     pluginId: manifest.id, collectionId, rowId: migratingRowId,
                     expectedRevision: migratingRow.revision, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest,
                     sourceEnvelope, targetEnvelope: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
+                        writeRule: 'predecessor',
                         material: { type: "dataKey", machineKey: dataKey }, payload: privatePayload, randomBytes,
                     }) },
                     recipientKeyEnvelopes: migrationKeys,

@@ -51,6 +51,7 @@ it('settles cold Sentry Watch Source options with zero and one Account source', 
     if (contribution === undefined) throw new Error('Triage is missing its configured sources Collection declaration');
     const contract = normalizePluginAccountCollectionContractV1({ pluginId: triage.id, contribution });
     const encoded = encodePluginCollectionLogicalValueV1({
+        writePolicy: null,
         contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema), value: stored,
         encryptionMode: 'plain', material: null, randomBytes: length => new Uint8Array(length),
     });

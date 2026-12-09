@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from './actionSpecs.js';
@@ -57,7 +58,7 @@ describe('Contributed Collection logical sharing Actions', () => {
       isValidLogicalValue: (value): value is { id: string } => typeof value.id === 'string',
       parseStoredLogicalValue: value => typeof value.id === 'string' ? { id: value.id } : null,
       requireCurrent: () => {},
-      crypto: { accountMaterial: null, randomBytes: length => new Uint8Array(length), openKey: async () => null },
+      crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes: length => new Uint8Array(length), openKey: async () => null },
       // Authenticated HTTP is the only substituted boundary; parsing and refusal classification stay real.
       request: async (_path, body) => {
         expect(PluginCollectionSharingGetRequestV1Schema.parse(body)).toMatchObject({ ownerAccountId: 'owner', rowId: 'document' });

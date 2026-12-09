@@ -28,7 +28,7 @@ const rowKey = new Uint8Array(32).fill(19);
 const initialValue = { id: 'record-1', status: 'open', note: 'shared private note' };
 
 function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen = false, additionalRowIds: readonly string[] = []) {
-    const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: () => true,
+    const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract, isValidLogicalValue: () => true,
         value: initialValue, encryptionMode: 'e2ee', material, resourceDataKey: rowKey, randomBytes });
     if (encoded.status !== 'encoded') throw new Error('Invalid fixture');
     let row: PluginCollectionRowV1 = { rowId: encoded.rowId, revision: 1, content: encoded.content,

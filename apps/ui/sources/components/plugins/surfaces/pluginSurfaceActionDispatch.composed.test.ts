@@ -2282,7 +2282,7 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
             localInstanceKey: 'github.com', configuration: { v: 1,
                 token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'repository', repositoryKey: 'happier-dev/triage-qa-sandbox' } }) } });
         const contract = contracts.find(contract => contract.collectionId === 'source-instances')!;
-        const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema),
+        const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema),
             value: { instanceTag: 'a'.repeat(CORPUS_IDENTITY_TAG_LENGTH), sourceQualifiedId: `${githubManifest.id}/github-forge`,
                 lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured }, encryptionMode: 'plain', material: null,
             randomBytes: length => new Uint8Array(length) });

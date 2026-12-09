@@ -340,6 +340,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         const sourceEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey" as const,
                     machineKey: new Uint8Array(32).fill(73),
@@ -487,6 +488,7 @@ describe("Account encryption transition coordinator Collection participant", () 
                 contentEnvelope: toPrismaJson({
                     t: "encrypted",
                     c: sealPluginCollectionPrivatePayloadV1({
+                        writeRule: 'predecessor',
                         material: {
                             type: "dataKey",
                             machineKey: new Uint8Array(32).fill(7),
@@ -1410,6 +1412,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         const sourceEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey" as const,
                     machineKey: new Uint8Array(32).fill(17),
@@ -2059,6 +2062,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         const sourceEnvelope = toPrismaJson({
             t: "encrypted",
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(97),
@@ -2193,6 +2197,7 @@ describe("Account encryption transition coordinator Collection participant", () 
         const encrypted = toPrismaJson({
             t: "encrypted",
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(61),

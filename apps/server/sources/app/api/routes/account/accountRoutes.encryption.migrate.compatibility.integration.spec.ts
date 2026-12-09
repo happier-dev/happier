@@ -105,6 +105,7 @@ async function createLiveCollectionBlocker(accountId: string) {
             contentEnvelope: {
                 t: "encrypted",
                 c: sealPluginCollectionPrivatePayloadV1({
+                    writeRule: 'predecessor',
                     material: {
                         type: "legacy",
                         secret: new Uint8Array(32).fill(19),
@@ -177,6 +178,7 @@ async function createLiveIdentityCollectionBlocker(accountId: string) {
             contentEnvelope: {
                 t: "encrypted",
                 c: sealPluginCollectionPrivatePayloadV1({
+                    writeRule: 'predecessor',
                     material: {
                         type: "legacy",
                         secret: new Uint8Array(32).fill(37),

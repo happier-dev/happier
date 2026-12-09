@@ -1356,7 +1356,7 @@ describe("plugin Collection candidate preparation", () => {
         const row = await seedLiveSourceRow({ accountId: ACCOUNT_ID, contract: { ...sourceContract, ...source }, rowId: 'shared-candidate' });
         const dataKey = tweetnacl.randomBytes(32);
         const material = { type: 'dataKey' as const, machineKey: dataKey };
-        const ciphertext = sealPluginCollectionPrivatePayloadV1({ material, payload: {}, randomBytes: tweetnacl.randomBytes });
+        const ciphertext = sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: {}, randomBytes: tweetnacl.randomBytes });
         const content = { t: 'encrypted' as const, c: ciphertext, k: 'collection' as const };
         await db.pluginCollectionRow.update({ where: { id: row.id }, data: { contentEnvelope: content } });
         await db.pluginCollectionGrant.create({ data: { principalKind: 'account', rowDbId: row.id, accountId: OTHER_ACCOUNT_ID,

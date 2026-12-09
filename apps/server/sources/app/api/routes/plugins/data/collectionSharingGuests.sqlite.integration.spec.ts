@@ -172,9 +172,9 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             const material = { type: 'legacy' as const, secret: randomBytes(32) };
             const dataKey = randomBytes(32);
             const content = mode === 'plain' ? { t: 'plain' as const, v: privatePayload }
-                : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({ material, payload: privatePayload, randomBytes }) };
+                : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material, payload: privatePayload, randomBytes }) };
             const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const,
-                c: sealPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: dataKey },
+                c: sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material: { type: 'dataKey', machineKey: dataKey },
                     payload: privatePayload, randomBytes }) };
             const wrap = (account: typeof owner) => ({ recipientAccountId: account.id,
                 encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey,

@@ -1558,6 +1558,7 @@ describe('Plugin Account Collection contracts', () => {
     const payload = { privateNote: 'only the direct Account client can open this' };
     const randomBytes = (length: number) => new Uint8Array(length).fill(3);
     const ciphertext = sealPluginCollectionPrivatePayloadV1({
+      writeRule: 'predecessor',
       material,
       payload,
       randomBytes,

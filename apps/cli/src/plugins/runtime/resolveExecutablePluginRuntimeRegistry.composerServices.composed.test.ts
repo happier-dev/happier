@@ -523,6 +523,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             projection: { sourceQualifiedId: `${sourceIdentity.pluginId}/${sourceIdentity.localId}`,
                 lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1 },
             content: requesterCredentials.encryption ? { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: requesterCredentials.encryption, payload: { configured: source.configuredInstance }, randomBytes: nacl.randomBytes,
             }) } : { t: 'plain', v: { configured: source.configuredInstance } },
         };

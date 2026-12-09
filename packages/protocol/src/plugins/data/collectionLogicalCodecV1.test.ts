@@ -10,6 +10,7 @@ import {
   measurePluginCollectionMutationRequestDecompositionV1,
   measurePluginCollectionMutationRequestEncodedBytesV1,
   normalizePluginAccountCollectionContractV1,
+  PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
   openPluginCollectionPrivatePayloadV1,
   sealPluginCollectionPrivatePayloadV1,
 } from './collectionsV1.js';
@@ -18,6 +19,7 @@ import {
   createPluginJsonSchemaZodValueAdapter,
   isValidPluginJsonSchemaValue,
 } from '../actions/jsonSchemaValidation.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from './collectionLimitsV1.js';
 
@@ -70,17 +72,49 @@ const parseStoredLogicalValue = (value: PluginCollectionLogicalValueV1): PluginC
 };
 
 const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(5) };
+const historicalWritePolicy = admitAccountWritePolicy({ mode: 'e2ee' });
 const randomBytes = (length: number): Uint8Array => new Uint8Array(length).fill(3);
 
 describe('plugin Collection logical row codec', () => {
+  it('writes and reopens private Collection rows with the current Account content root', () => {
+    const value = { id: 'current', connectionId: 'connection-1', attention: true, privateNote: 'current secret' };
+    const rotatedMaterial = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(19) };
+    const input = {
+      contract, isValidLogicalValue, value, encryptionMode: 'e2ee' as const, material: rotatedMaterial, randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+    };
+    const result = encodePluginCollectionLogicalValueV1(input);
+    expect(result.status).toBe('encoded');
+    if (result.status !== 'encoded' || result.content.t !== 'encrypted') throw new Error('Expected encrypted Collection row');
+    expect(openAccountScopedBlobCiphertext({
+      kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
+      material: { type: 'contentRoot', contentRoot: rotatedMaterial.contentRoot },
+      ciphertext: result.content.c,
+    })).toMatchObject({ format: 'account_scoped_v2', value: { privateNote: 'current secret' } });
+    expect(decodePluginCollectionLogicalRowV1({
+      contract, parseStoredLogicalValue, encryptionMode: 'e2ee', material: rotatedMaterial,
+      row: { rowId: result.rowId, content: result.content, projection: result.projection, revision: 1 },
+    })).toMatchObject({ status: 'decoded', value });
+    expect(preparePluginCollectionLogicalMutationRequestV1({
+      ...input, operations: [{ kind: 'put', value, expectedRevision: 1 }],
+    })).toMatchObject({ status: 'prepared', request: { operations: [{ content: result.content }] } });
+    expect(encodePluginCollectionLogicalValueV1({ ...input, material, writePolicy: null }))
+      .toEqual({ status: 'failed', reason: 'encryption-material-unavailable' });
+  });
+
   it('opens a shared row only with its resource key and preserves its projection', () => {
     const value = { id: 'shared', connectionId: 'connection-1', attention: true, privateNote: 'shared secret' };
     const resourceDataKey = new Uint8Array(32).fill(17);
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue, value,
-      encryptionMode: 'e2ee', material: null, resourceDataKey, randomBytes });
+      encryptionMode: 'e2ee', material: null, resourceDataKey,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes });
     expect(encoded.status).toBe('encoded');
     if (encoded.status !== 'encoded') return;
     expect(encoded.content).toMatchObject({ t: 'encrypted', k: 'collection' });
+    expect(encoded.content).toEqual({ t: 'encrypted', k: 'collection', c: sealPluginCollectionPrivatePayloadV1({
+      writeRule: 'predecessor', material: { type: 'dataKey', machineKey: resourceDataKey },
+      payload: { privateNote: 'shared secret' }, randomBytes,
+    }) });
     const row = { rowId: encoded.rowId, revision: 2, content: encoded.content, projection: encoded.projection };
     const input = { contract, parseStoredLogicalValue, row, encryptionMode: 'e2ee' as const, material };
     expect(decodePluginCollectionLogicalRowV1(input)).toEqual({ status: 'failed', reason: 'content-mode-mismatch' });
@@ -106,29 +140,30 @@ describe('plugin Collection logical row codec', () => {
     const envelope = encryptionMode === 'plain'
       ? { t: 'plain', v: { privateNote: value.privateNote } }
       : { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
+        writeRule: 'predecessor',
         material, payload: { privateNote: value.privateNote }, randomBytes,
       }) };
     const outcome = encodePluginCollectionLogicalValueV1({ contract: largeContract,
       isValidLogicalValue: accepts, value, encryptionMode,
-      material: encryptionMode === 'e2ee' ? material : null, randomBytes });
+      material: encryptionMode === 'e2ee' ? material : null, writePolicy: historicalWritePolicy, randomBytes });
     expect(outcome).toEqual({ status: 'failed', reason: 'private-payload-too-large',
       dimension: 'maxRowEncodedBytes', effectiveMaximum: maximum,
       encodedBytes: new TextEncoder().encode(JSON.stringify(envelope)).byteLength });
     expect(preparePluginCollectionLogicalMutationRequestV1({ contract: largeContract,
       isValidLogicalValue: accepts, operations: [{ kind: 'put', value, expectedRevision: 1 }],
-      encryptionMode, material: encryptionMode === 'e2ee' ? material : null, randomBytes,
+      encryptionMode, material: encryptionMode === 'e2ee' ? material : null, writePolicy: historicalWritePolicy, randomBytes,
     })).toEqual(outcome);
   });
 
   it('keeps malformed private JSON and crypto failures distinct from size refusals', () => {
     const input = { contract, isValidLogicalValue: () => true,
       value: { id: 'invalid', connectionId: 'connection-1', attention: true, privateNote: Number.NaN },
-      encryptionMode: 'plain' as const, material: null, randomBytes };
+      encryptionMode: 'plain' as const, material: null, writePolicy: null, randomBytes };
     expect(encodePluginCollectionLogicalValueV1(input)).toEqual({
       status: 'failed', reason: 'private-payload-invalid',
     });
     expect(encodePluginCollectionLogicalValueV1({ ...input,
-      value: { ...input.value, privateNote: 'valid' }, encryptionMode: 'e2ee', material,
+      value: { ...input.value, privateNote: 'valid' }, encryptionMode: 'e2ee', material, writePolicy: historicalWritePolicy,
       randomBytes: () => { throw new Error('too large'); },
     })).toEqual({ status: 'failed', reason: 'private-payload-invalid' });
     expect(encodePluginCollectionLogicalValueV1({ ...input, encryptionMode: 'e2ee' })).toEqual({
@@ -148,7 +183,7 @@ describe('plugin Collection logical row codec', () => {
       isValidLogicalValue: (value: PluginCollectionLogicalValueV1) => isValidPluginJsonSchemaValue(largeValidate, value),
       value: { id: 'boundary', connectionId: 'connection-1', attention: true,
         privateNote: 'a'.repeat(maximum - envelopeOverhead) },
-      encryptionMode: 'plain' as const, material: null, randomBytes };
+      encryptionMode: 'plain' as const, material: null, writePolicy: null, randomBytes };
     expect(encodePluginCollectionLogicalValueV1(input).status).toBe('encoded');
     expect(encodePluginCollectionLogicalValueV1({ ...input,
       value: { ...input.value, privateNote: `${input.value.privateNote}a` },
@@ -193,6 +228,7 @@ describe('plugin Collection logical row codec', () => {
       ],
       encryptionMode: 'plain',
       material: null,
+      writePolicy: null,
       randomBytes,
       absenceEpoch: 0,
     });
@@ -255,6 +291,7 @@ describe('plugin Collection logical row codec', () => {
       },
       encryptionMode: 'plain',
       material: null,
+      writePolicy: null,
       randomBytes,
     });
     expect(encoded).toMatchObject({
@@ -304,6 +341,7 @@ describe('plugin Collection logical row codec', () => {
       value,
       encryptionMode: 'plain',
       material: null,
+      writePolicy: null,
       randomBytes,
     });
     expect(encoded).toMatchObject({
@@ -384,6 +422,7 @@ describe('plugin Collection logical row codec', () => {
       },
       encryptionMode: 'e2ee',
       material,
+      writePolicy: historicalWritePolicy,
       randomBytes,
     });
     expect(encoded).toMatchObject({ status: 'encoded' });
@@ -429,6 +468,7 @@ describe('plugin Collection logical row codec', () => {
         content: {
           t: 'encrypted',
           c: sealPluginCollectionPrivatePayloadV1({
+            writeRule: 'predecessor',
             material: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
             payload: { privateNote: 'other account' },
             randomBytes,
@@ -448,6 +488,7 @@ describe('plugin Collection logical row codec', () => {
       value: { id: 'delivery-7', connectionId: 'connection-1', attention: true },
       encryptionMode: 'e2ee',
       material: null,
+      writePolicy: null,
       randomBytes,
     })).toEqual({ status: 'failed', reason: 'encryption-material-unavailable' });
   });
@@ -459,6 +500,7 @@ describe('plugin Collection logical row codec', () => {
       value: { id: 'delivery-8', connectionId: 'connection-1' },
       encryptionMode: 'plain',
       material: null,
+      writePolicy: null,
       randomBytes,
     })).toEqual({ status: 'failed', reason: 'value-schema-invalid' });
   });
@@ -470,6 +512,7 @@ describe('plugin Collection logical row codec', () => {
       value: { id: '', connectionId: 'connection-1', attention: true },
       encryptionMode: 'plain',
       material: null,
+      writePolicy: null,
       randomBytes,
     })).toEqual({ status: 'failed', reason: 'row-identity-invalid' });
   });

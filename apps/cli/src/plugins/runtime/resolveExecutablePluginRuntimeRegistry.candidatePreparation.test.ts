@@ -338,7 +338,7 @@ describe('Collection candidate preparation runtime owner', () => {
         } };
         const encodeCheckpoint = (contract: NormalizedPluginAccountCollectionContractV1) => {
             const validator = compilePluginJsonSchema(contract.schema);
-            const result = encodePluginCollectionLogicalValueV1({ contract, value: checkpoint,
+            const result = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract, value: checkpoint,
                 isValidLogicalValue: value => isValidPluginJsonSchemaValue(validator, value),
                 encryptionMode: 'plain', material: null, randomBytes,
             });

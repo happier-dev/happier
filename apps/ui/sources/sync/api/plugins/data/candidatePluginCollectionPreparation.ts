@@ -194,6 +194,8 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
             const prepared = await prepareCollectionOperation(
                 { signal: workAbort.signal },
                 input.candidate.accountLifetime,
+                undefined,
+                'fresh-authority',
             );
             if (prepared.status === 'unavailable') {
                 return { kind: 'failed', outcome: operationUnavailable(prepared.reason) };
@@ -360,6 +362,7 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                         value,
                         encryptionMode: operation.encryptionMode,
                         material: operation.material,
+                        writePolicy: operation.writePolicy,
                     });
                     if (!encoded) return rejected('collection_candidate_preparation_callback_invalid');
                     const beforeStage = currentness(operation);

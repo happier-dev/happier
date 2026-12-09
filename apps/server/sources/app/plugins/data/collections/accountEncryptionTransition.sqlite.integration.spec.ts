@@ -133,6 +133,7 @@ describe("Collection Account-encryption transition inventory", () => {
                 suite: 'legacy',
                 dataKey: rowKey, recipientPublicKey: identity.fields.contentPublicKey, randomBytes })) }));
         const encrypted = { t: 'encrypted' as const, k: 'collection' as const, c: sealPluginCollectionPrivatePayloadV1({
+            writeRule: 'predecessor',
             material: { type: 'dataKey', machineKey: rowKey }, payload: {}, randomBytes }) };
         const item = { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: row.rowId, expectedRevision: 1,
             sourceEnvelope: { t: 'plain' as const, v: {} }, targetEnvelope: encrypted, schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest };
@@ -277,6 +278,7 @@ describe("Collection Account-encryption transition inventory", () => {
         const targetEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(9),
@@ -508,6 +510,7 @@ describe("Collection Account-encryption transition with mode-derived identity", 
         const targetEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: { type: "dataKey", machineKey: new Uint8Array(32).fill(3) },
                 payload: {},
                 randomBytes: (length) => new Uint8Array(length).fill(5),

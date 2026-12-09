@@ -371,7 +371,7 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
                 linkPreviewPolicy: 'suppress', senderFeedback: 'off', authorityEpoch: 1, enabled: false, deletionState: 'none',
             });
             const { v, id, connectionId, createdAt, updatedAt, ...payload } = binding;
-            const encoded = encodePluginCollectionLogicalValueV1({ contract,
+            const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract,
                 isValidLogicalValue: (value) => isValidPluginJsonSchemaValue(validate, value),
                 value: { id, 'record-kind': 'binding', v, 'connection-id': connectionId, 'binding-id': id,
                     'session-id': sessionId, 'pr-binding': true,

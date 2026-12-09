@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import {
   EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
@@ -3034,6 +3035,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         pluginId: action.pluginId, contribution: { ...databaseConnections, schema: DatabaseConnectionV1Schema.jsonSchema, migrations: [] },
       });
       const connection = encodePluginCollectionLogicalValueV1({
+        writePolicy: admitAccountWritePolicy({ mode }),
         contract, encryptionMode: mode, material: encrypted ? contentMaterial : null, randomBytes: length => new Uint8Array(length),
         isValidLogicalValue: value => DatabaseConnectionV1Schema.safeParse(value).success,
         value: { ownerAccountId, connectionId: operation.target.connectionId, label: 'Fixture App', engine: 'postgres',

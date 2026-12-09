@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
@@ -23,6 +24,7 @@ const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'example
   uiQueries: [], relations: [], migrations: [],
 } });
 type Document = Readonly<{ id: string; title: string; note: string }>;
+const historicalWritePolicy = admitAccountWritePolicy({ mode: 'e2ee' });
 const valid = (value: unknown): value is Document => value !== null && typeof value === 'object'
   && 'id' in value && typeof value.id === 'string' && 'title' in value && typeof value.title === 'string'
   && 'note' in value && typeof value.note === 'string';
@@ -44,11 +46,11 @@ describe('Collection sharing client through authenticated transport', () => {
   ] satisfies PluginCollectionMutationErrorV1[])('preserves the canonical Collection quota refusal and recovery details on a shared edit: $error', async refusal => {
     const value = { id: 'document', title: 'Visible title', note: 'Private note' };
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: valid, value,
-      encryptionMode: 'plain', material: null, randomBytes });
+      encryptionMode: 'plain', material: null, writePolicy: null, randomBytes });
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
     const client = createPluginCollectionSharingClientV1<Document>({ accountId: 'peer', contract,
       isValidLogicalValue: valid, parseStoredLogicalValue: input => valid(input) ? input : null,
-      requireCurrent: () => {}, crypto: { accountMaterial: null, randomBytes, openKey: async () => null },
+      requireCurrent: () => {}, crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes, openKey: async () => null },
       request: async path => path.endsWith('/put')
         ? { status: 409, body: refusal }
         : { status: 200, body: { ownerAccountId: 'owner', pluginId: contract.pluginId,
@@ -62,11 +64,11 @@ describe('Collection sharing client through authenticated transport', () => {
   it('refuses a response addressed to a different owner before exposing its value', async () => {
     const value = { id: 'document', title: 'Visible title', note: 'Private note' };
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: valid, value,
-      encryptionMode: 'plain', material: null, randomBytes });
+      encryptionMode: 'plain', material: null, writePolicy: null, randomBytes });
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
     const client = createPluginCollectionSharingClientV1<Document>({ accountId: 'peer', contract,
       isValidLogicalValue: valid, parseStoredLogicalValue: input => valid(input) ? input : null,
-      requireCurrent: () => {}, crypto: { accountMaterial: null, randomBytes, openKey: async () => null },
+      requireCurrent: () => {}, crypto: { accountMaterial: null, readWritePolicy: async () => admitAccountWritePolicy({ mode: 'plain' }), randomBytes, openKey: async () => null },
       request: async () => ({ status: 200, body: { ownerAccountId: 'other-owner', pluginId: contract.pluginId,
         collectionId: contract.collectionId, rowId: 'document', access: 'view', encryptionMode: 'plain',
         encryptedDataKey: null, row: { rowId: 'document', revision: 1, content: encoded.content, projection: encoded.projection } } }),
@@ -80,7 +82,7 @@ describe('Collection sharing client through authenticated transport', () => {
     const material = { type: 'legacy' as const, secret: randomBytes(32) };
     const value = { id: 'document', title: 'Visible title', note: 'Private note' };
     const encoded = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: valid, value,
-      encryptionMode: mode, material: mode === 'e2ee' ? material : null, randomBytes });
+      encryptionMode: mode, material: mode === 'e2ee' ? material : null, writePolicy: historicalWritePolicy, randomBytes });
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
     let resource: PluginCollectionSharingResourceV1 = { ownerAccountId: 'owner', pluginId: contract.pluginId,
       collectionId: contract.collectionId, rowId: 'document', access: 'owner', encryptionMode: mode,
@@ -91,7 +93,7 @@ describe('Collection sharing client through authenticated transport', () => {
     const options = (accountId: 'owner' | 'peer') => ({ accountId, contract, isValidLogicalValue: valid,
       parseStoredLogicalValue: (input: unknown) => valid(input) ? input : null,
       requireCurrent: () => {},
-      crypto: { accountMaterial: accountId === 'owner' && mode === 'e2ee' ? material : null, randomBytes,
+      crypto: { accountMaterial: accountId === 'owner' && mode === 'e2ee' ? material : null, readWritePolicy: async () => historicalWritePolicy, randomBytes,
         openKey: async (envelope: string) => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
           recipientSecretKeyOrSeed: accountId === 'owner' ? owner.secret : peer.secret }) },
       request: async (path: string, body: unknown) => {

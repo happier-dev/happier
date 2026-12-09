@@ -282,6 +282,7 @@ describe("Account encryption transition Collection native database contract", ()
                 contentEnvelope: toPrismaJson({
                     t: "encrypted",
                     c: sealPluginCollectionPrivatePayloadV1({
+                        writeRule: 'predecessor',
                         material: {
                             type: "dataKey",
                             machineKey: new Uint8Array(32).fill(7),
@@ -477,6 +478,7 @@ describe("Account encryption transition Collection native database contract", ()
         const targetEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(9),
@@ -682,6 +684,7 @@ describe("Account encryption transition Collection native database contract", ()
                 contentEnvelope: toPrismaJson({
                     t: "encrypted",
                     c: sealPluginCollectionPrivatePayloadV1({
+                        writeRule: 'predecessor',
                         material: {
                             type: "dataKey",
                             machineKey: new Uint8Array(32).fill(23),
@@ -920,6 +923,7 @@ describe("Account encryption transition Collection native database contract", ()
         const sourceEnvelope = toPrismaJson({
             t: "encrypted",
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(71),
@@ -1042,6 +1046,7 @@ describe("Account encryption transition Collection native database contract", ()
         const sourceEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(31),
@@ -1195,6 +1200,7 @@ describe("Account encryption transition Collection native database contract", ()
         const sourceEnvelope = toPrismaJson({
             t: "encrypted",
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(41),
@@ -1359,6 +1365,7 @@ describe("Account encryption transition Collection native database contract", ()
         const sourceEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(47),
@@ -1465,6 +1472,7 @@ describe("Account encryption transition Collection native database contract", ()
         const sourceEnvelope = {
             t: "encrypted" as const,
             c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 material: {
                     type: "dataKey",
                     machineKey: new Uint8Array(32).fill(59),

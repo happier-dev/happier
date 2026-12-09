@@ -1,6 +1,6 @@
 import { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientErrorV1.js';
 export { PluginCollectionSharingClientErrorV1 } from './collectionSharingClientErrorV1.js';
-import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { PrincipalRefV1 } from '../../teams/principal.js';
 import { prepareResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
@@ -38,7 +38,8 @@ export type PluginCollectionSharingClientOptionsV1<TValue extends PluginCollecti
   requireCurrent: () => void | Promise<void>;
   request: (path: string, body: unknown, options: Readonly<{ kind: OperationKind }>) => Promise<Readonly<{ status: number; body: unknown }>>;
   crypto: Readonly<{
-    accountMaterial: AccountScopedCryptoMaterial | null;
+    accountMaterial: AccountScopedContentCryptoMaterial | null;
+    readWritePolicy: () => Promise<AdmittedAccountWritePolicy>;
     randomBytes: (length: number) => Uint8Array;
     openKey: (envelope: string) => Promise<Uint8Array | null>;
   }>;
@@ -142,9 +143,12 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     validateIdentity(resource, input);
     return open(resource);
   };
-  const encode = (value: TValue, current: Readonly<{ resource: PluginCollectionSharingResourceV1; dataKey: Uint8Array | null }>) => {
+  const encode = async (value: TValue, current: Readonly<{ resource: PluginCollectionSharingResourceV1; dataKey: Uint8Array | null }>) => {
+    const writePolicy = current.resource.encryptionMode === 'e2ee' && !current.dataKey
+      ? await options.crypto.readWritePolicy() : null;
     const encoded = encodePluginCollectionLogicalValueV1({ contract, value, isValidLogicalValue: options.isValidLogicalValue,
       encryptionMode: current.resource.encryptionMode, material: options.crypto.accountMaterial,
+      writePolicy,
       ...(current.dataKey ? { resourceDataKey: current.dataKey } : {}), randomBytes: options.crypto.randomBytes });
     if (encoded.status !== 'encoded') throw error('collection_content_unavailable');
     return encoded;
@@ -159,7 +163,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       const rowId = parse(PluginCollectionRowIdV1Schema, input.value[contract.rowIdField]);
       const target = address(input.ownerAccountId, rowId);
       const current = await read(target);
-      const encoded = encode(input.value, current);
+      const encoded = await encode(input.value, current);
       const resource = parse(PluginCollectionSharingResourceV1Schema, await request(paths.put, { ...target,
         writerContext: contractRef, expectedRevision: input.expectedRevision, content: encoded.content, projection: encoded.projection }, 'mutation'), 'mutation');
       validateIdentity(resource, target);
@@ -211,7 +215,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
         else {
           const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === options.accountId);
           if (!ownerKeyEnvelope) throw error('collection_content_unavailable');
-          const encoded = encode(current.logical.value, { resource: current.resource, dataKey });
+          const encoded = await encode(current.logical.value, { resource: current.resource, dataKey });
           body.promotion = { expectedRevision: input.expectedRevision, content: encoded.content, ownerKeyEnvelope,
             recipientKeyEnvelopes: prepared.filter(item => item.recipientAccountId !== options.accountId) };
         }

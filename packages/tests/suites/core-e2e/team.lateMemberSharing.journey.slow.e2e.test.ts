@@ -1,3 +1,4 @@
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -222,7 +223,7 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
   const collectionRef = { pluginId, collectionId: contract.collectionId, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest };
   const document = { id: 'before-join', note: 'Previously shared private Collection content' };
   const validateDocument = compilePluginJsonSchema(contract.schema);
-  const encoded = encodePluginCollectionLogicalValueV1({ contract, value: document,
+  const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee' }), contract, value: document,
     isValidLogicalValue: (value): value is typeof document => validateDocument(value),
     encryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: owner.auth.accountMachineKey }, randomBytes });
   if (encoded.status !== 'encoded') throw new Error('Collection producer did not encode');

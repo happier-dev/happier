@@ -6,6 +6,10 @@ import {
     PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
 } from '@happier-dev/protocol/plugins/availability/actions';
 import tweetnacl from 'tweetnacl';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import * as collectionCodec from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { PluginCollectionQueryRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
@@ -15,6 +19,7 @@ import {
     FeaturesResponseSchema,
     PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1,
     PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     PluginCollectionMutationRequestV1Schema,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
     createAccountScopedCryptoMaterialSnapshotV1,
@@ -128,6 +133,7 @@ function currentnessFor(credentials: StoredCredentials) {
             recipientEnvelopeReadiness: { status: 'unavailable' as const, reason: 'plain_account' as const },
         };
     }
+    if (credentials.encryption.type === 'rotatedContent') throw new Error('Provide the rotated Home currentness in the fixture');
     const material = credentials.encryption.type === 'legacy'
         ? { type: 'legacy' as const, secret: credentials.encryption.secret }
         : { type: 'dataKey' as const, machineKey: credentials.encryption.machineKey };
@@ -287,9 +293,11 @@ describe('Account plugin Data storage host', () => {
             contribution: { ...definition, migrations: [] } });
         const value = { id: 'retained-union', status: 'closed', privateNote: 'retained' };
         const encoded = collectionCodec.encodePluginCollectionLogicalValueV1({
+            writePolicy: admitAccountWritePolicy({ mode: credentials.encryption ? 'e2ee' : 'plain' }),
             contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema), value,
             encryptionMode: credentials.encryption ? 'e2ee' : 'plain',
             material: credentials.encryption ? { type: 'dataKey', machineKey: encryptedMachineKey } : null,
+            writePolicy: credentials.encryption ? admitAccountWritePolicy({ mode: 'e2ee' }) : null,
             randomBytes: length => new Uint8Array(length).fill(3),
         });
         if (encoded.status !== 'encoded') throw new Error('Expected the real Collection writer to accept the stored row');
@@ -808,6 +816,7 @@ describe('Account plugin Data storage host', () => {
         const content = credentials.encryption === null
             ? { t: 'plain' as const, v: { privateNote: 'selected page' } }
             : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 payload: { privateNote: 'selected page' },
                 material: { type: 'dataKey', machineKey: encryptedMachineKey },
                 randomBytes: length => new Uint8Array(length).fill(3),
@@ -867,6 +876,7 @@ describe('Account plugin Data storage host', () => {
         const content = credentials.encryption === null
             ? { t: 'plain' as const, v: { privateNote: 'retained', retired: true } }
             : { t: 'encrypted' as const, c: sealPluginCollectionPrivatePayloadV1({
+                writeRule: 'predecessor',
                 payload: { privateNote: 'retained', retired: true },
                 material: { type: 'dataKey', machineKey: encryptedMachineKey },
                 randomBytes: length => new Uint8Array(length).fill(3),
@@ -944,6 +954,7 @@ describe('Account plugin Data storage host', () => {
                     : credentials.encryption === null
                     ? { t: 'plain', v: { privateNote } }
                     : { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
+                        writeRule: 'predecessor',
                         payload: { privateNote }, material: { type: 'dataKey', machineKey: encryptedMachineKey },
                         randomBytes: length => new Uint8Array(length).fill(3),
                     }) } }, absenceEpoch: 0,
@@ -1073,6 +1084,63 @@ describe('Account plugin Data storage host', () => {
         await expect(account.kv.get('cursor')).rejects.toMatchObject({
             code: 'plugin_account_storage_unavailable',
         } satisfies Partial<PluginError>);
+    });
+
+    it('uses the current Collection write rule before the Account recipient rotates', async () => {
+        const contentRoot = new Uint8Array(32).fill(70);
+        const credentials = { ...encryptedCredentials, encryption: { ...encryptedCredentials.encryption, contentRoot } };
+        const mutation = vi.fn(async (_url: string, _body: string) => ({ status: 200, data: {
+            status: 'updated', results: [{ rowId: 'task-1', revision: 1, deleted: false }], changeCursor: 1,
+        } }));
+        const account = bindHost({ credentials,
+            currentness: () => ({ ...currentnessFor(credentials), accountScopedWriteV2At: 13 }),
+            post: mutation,
+        });
+        await account.collection(collectionDefinition).put({ id: 'task-1', status: 'open', privateNote: 'current private value' },
+            { expectedRevision: 'absent' });
+        const request = PluginCollectionMutationRequestV1Schema.parse(JSON.parse(mutation.mock.calls[0]![1]));
+        const operation = request.operations[0];
+        if (operation?.kind !== 'put' || operation.content.t !== 'encrypted') throw new Error('Expected encrypted Collection value');
+        expect(openAccountScopedBlobCiphertext({ kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
+            material: { type: 'contentRoot', contentRoot }, ciphertext: operation.content.c })).toMatchObject({
+            format: 'account_scoped_v2', value: { privateNote: 'current private value' },
+        });
+    });
+
+    it.each([true, false])('uses the admitted rotated-only Collection root (matches=%s)', async (matches) => {
+        const contentRoot = new Uint8Array(32).fill(71);
+        const locator = new Uint8Array(32).fill(72);
+        const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const credentials = { token: encryptedCredentials.token, encryption: {
+            type: 'rotatedContent', contentRoot, recoveryLocator: locator,
+        } } satisfies StoredCredentials;
+        const mutation = vi.fn(async (_url: string, _body: string) => ({ status: 200, data: {
+            status: 'updated', results: [{ rowId: 'task-1', revision: 1, deleted: false }], changeCursor: 1,
+        } }));
+        const account = bindHost({ credentials,
+            currentness: () => ({ mode: 'e2ee', version: 3, updatedAt: 7, signingKeyFingerprint,
+                contentKeyFingerprint: signingKeyFingerprint, accountScopedWriteV2At: 13,
+                rotatedContentKeyFingerprint: matches ? computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey)
+                    : signingKeyFingerprint,
+                recipientEnvelopeReadiness: { status: 'available' } }),
+            post: mutation,
+        });
+        const writing = account.collection(collectionDefinition).put({ id: 'task-1', status: 'open', privateNote: 'rotated private value' },
+            { expectedRevision: 'absent' });
+        if (!matches) {
+            await expect(writing).rejects.toMatchObject({ code: 'plugin_account_storage_unavailable', retryable: false });
+            expect(mutation).not.toHaveBeenCalled();
+            return;
+        }
+        await writing;
+        const request = PluginCollectionMutationRequestV1Schema.parse(JSON.parse(mutation.mock.calls[0]![1]));
+        const operation = request.operations[0];
+        if (operation?.kind !== 'put' || operation.content.t !== 'encrypted') throw new Error('Expected encrypted Collection value');
+        expect(openAccountScopedBlobCiphertext({ kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
+            material: { type: 'contentRoot', contentRoot }, ciphertext: operation.content.c })).toMatchObject({
+            format: 'account_scoped_v2', value: { privateNote: 'rotated private value' },
+        });
     });
 
     it('does not seal or mutate a Collection with stale local E2EE material', async () => {
@@ -1551,6 +1619,7 @@ describe('Account plugin Data storage host', () => {
     it.each([plainCredentials, encryptedCredentials])('drops retired Collection fields on $token stored reads while keeping writes strict', async credentials => {
         const privatePayload = { privateNote: 'retained', retired: true };
         const content = credentials.encryption ? { t: 'encrypted', c: sealPluginCollectionPrivatePayloadV1({
+            writeRule: 'predecessor',
             material: { type: 'dataKey', machineKey: credentials.encryption.machineKey }, payload: privatePayload,
             randomBytes: length => new Uint8Array(length).fill(3),
         }) } : { t: 'plain', v: privatePayload };

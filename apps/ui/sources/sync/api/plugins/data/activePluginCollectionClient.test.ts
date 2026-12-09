@@ -13,13 +13,17 @@ import {
 import {
     isValidPluginJsonSchemaValue} from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import {
-    createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
+    createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import {
+    computeAccountEncryptionMigrateKeyFingerprintV1,
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import {
     measurePluginCollectionMutationRequestEncodedBytesV1,
     normalizePluginAccountCollectionContractV1,
-    openPluginCollectionPrivatePayloadV1,
+    PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     PluginCollectionMutationRequestV1Schema,
     sealPluginCollectionPrivatePayloadV1,
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -107,6 +111,7 @@ const e2eeCredentials = {
 const e2eeMaterial = { type: 'legacy' as const, secret: e2eeSecret };
 const e2eeCurrentness = {
     mode: 'e2ee' as const,
+    accountScopedWriteV2At: null as number | null,
     version: 8,
     signingKeyFingerprint: 'signing-key-8',
     contentKeyFingerprint:
@@ -121,8 +126,9 @@ const e2eeCurrentness = {
 };
 
 type ClientHarnessOptions = Readonly<{
-    currentness?: typeof plainCurrentness | typeof e2eeCurrentness;
-    credentials?: typeof e2eeCredentials;
+    currentness?: AccountEncryptionCurrentnessResponse;
+    credentials?: typeof e2eeCredentials & { recoveryLocator?: string };
+    homeIdentityId?: string;
     responseForDataPath?: (path: string, init: RequestInit) => Response;
     retireDuringDataRequest?: boolean | string;
     advanceServerGenerationDuringDataRequest?: boolean;
@@ -193,7 +199,7 @@ async function loadClient(options: ClientHarnessOptions = {}) {
     }));
     vi.doMock('@/sync/domains/server/serverRuntime', () => ({
         getActiveServerSnapshot: () => ({
-            serverId: 'server-a',
+            serverId: lifetime.scope.serverId,
             serverUrl: 'https://server.example',
             generation,
         }),
@@ -202,6 +208,19 @@ async function loadClient(options: ClientHarnessOptions = {}) {
     vi.doMock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
         captureServerRequestAuthorityForServerAccountScope: captureAuthority,
     }));
+
+    if (options.homeIdentityId) {
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { installWebLockManagerMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
+        const locks = installWebLockManagerMock();
+        try {
+            const home = await adoptHomeProfile({ source: 'manual', descriptor: {
+                v: 1, revision: 1, homeServerIdentityId: options.homeIdentityId,
+                canonicalServerUrl: 'https://server.example', endpoints: [{ kind: 'https', url: 'https://server.example' }],
+            } });
+            lifetime.scope.serverId = home.id;
+        } finally { locks.restore(); }
+    }
 
     const client = await import('./activePluginCollectionClient');
     const { publishActivePluginCollectionChanges } = await import(
@@ -971,13 +990,14 @@ describe('active Account Collection direct client', () => {
         expect(bodies.every((body) => !('expectedAbsenceEpoch' in body))).toBe(true);
     });
 
-    it('opens and seals only the current Account E2EE collection envelope', async () => {
+    it.each([null, 13])('preserves predecessor reads and seals Collection writes with the admitted Account policy (%s)', async (writeV2At) => {
         const encryptedRow = {
             rowId: 'channel-1',
             revision: 4,
             content: {
                 t: 'encrypted' as const,
                 c: sealPluginCollectionPrivatePayloadV1({
+                    writeRule: 'predecessor',
                     material: e2eeMaterial,
                     payload: { pendingMachineReconciliation: true, privateNote: 'encrypted' },
                     randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -986,7 +1006,7 @@ describe('active Account Collection direct client', () => {
             projection: { status: 'enabled', title: 'Ops channel' },
         };
         const harness = await loadClient({
-            currentness: e2eeCurrentness,
+            currentness: { ...e2eeCurrentness, accountScopedWriteV2At: writeV2At },
             credentials: e2eeCredentials,
             responseForDataPath: (path) => path === '/v1/plugins/data/get'
                 ? new Response(JSON.stringify({ row: encryptedRow, absenceEpoch: 0 }), {
@@ -1030,11 +1050,49 @@ describe('active Account Collection direct client', () => {
         const mutationCall = harness.transport.mock.calls.find(([path]) => path === '/v1/plugins/data/mutate');
         const mutation = JSON.parse(String(mutationCall?.[1]?.body));
         expect(mutation.operations[0].content.t).toBe('encrypted');
-        expect(openPluginCollectionPrivatePayloadV1({
-            material: e2eeMaterial,
+        expect(openAccountScopedBlobCiphertext({
+            kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
+            material: { ...e2eeMaterial, contentRoot: deriveAccountContentRootV2(e2eeSecret) },
             ciphertext: mutation.operations[0].content.c,
-        })).toEqual({ privateNote: 'new encrypted private data' });
+        })).toMatchObject({
+            format: writeV2At === null ? 'account_scoped_v1' : 'account_scoped_v2',
+            value: { privateNote: 'new encrypted private data' },
+        });
         expect(mutation.operations[0].projection).toEqual({ status: 'disabled', title: 'Ops channel' });
+    });
+
+    it.each([true, false])('uses the admitted rotated-only Collection root (matches=%s)', async (matches) => {
+        const contentRoot = deriveAccountContentRootV2(e2eeSecret);
+        const locator = new Uint8Array(32).fill(70);
+        const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+        const harness = await loadClient({
+            homeIdentityId: 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z',
+            credentials: { ...e2eeCredentials, token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
+                recoveryLocator: Buffer.from(locator).toString('base64url') },
+            currentness: { ...e2eeCurrentness, signingKeyFingerprint, accountScopedWriteV2At: 13,
+                rotatedContentKeyFingerprint: matches ? computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey)
+                    : signingKeyFingerprint },
+        });
+        const collection = harness.createActivePluginCollectionClient({ contract });
+        const result = await collection.mutate([{
+            kind: 'put', expectedRevision: 'absent',
+            value: { id: 'channel-1', status: 'enabled', title: 'Ops channel', privateNote: 'rotated private value' },
+        }]);
+        const mutationCall = harness.transport.mock.calls.find(([path]) => path === '/v1/plugins/data/mutate');
+        if (!matches) {
+            expect(result).toEqual({ status: 'unavailable', reason: 'account-encryption-material-unavailable' });
+            expect(mutationCall).toBeUndefined();
+            return;
+        }
+        expect(result).toMatchObject({ status: 'updated' });
+        const mutation = PluginCollectionMutationRequestV1Schema.parse(JSON.parse(String(mutationCall?.[1]?.body)));
+        const operation = mutation.operations[0];
+        if (operation?.kind !== 'put' || operation.content.t !== 'encrypted') throw new Error('Expected encrypted Collection value');
+        expect(openAccountScopedBlobCiphertext({ kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
+            material: { type: 'contentRoot', contentRoot }, ciphertext: operation.content.c })).toMatchObject({
+            format: 'account_scoped_v2', value: { privateNote: 'rotated private value' },
+        });
     });
 
     it('refuses E2EE collection access when scoped credentials do not match current Account material', async () => {

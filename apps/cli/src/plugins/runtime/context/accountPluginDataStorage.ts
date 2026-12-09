@@ -1,4 +1,5 @@
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
+import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import axios from '@/api/client/credentialAxios';
@@ -62,6 +63,7 @@ import type {
 } from '@happier-dev/plugin-sdk/storage';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -188,7 +190,7 @@ type AdmittedCollection = {
         scopeKey: string;
         accountLifetimeToken: number;
         mode: 'plain' | 'e2ee';
-        material: AccountScopedCryptoMaterial | null;
+        material: AccountScopedContentCryptoMaterial | null;
         rows: Map<string, Readonly<{
             row: PluginCollectionRow<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>;
         }>>;
@@ -659,7 +661,8 @@ function splitLogicalPut(input: Readonly<{
     collection: BoundCollection;
     value: PluginAccountCollectionValue<PluginAccountCollectionDefinition>;
     encryptionMode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial | null;
+    material: AccountScopedContentCryptoMaterial | null;
+    writePolicy: AdmittedAccountWritePolicy | null;
     resourceDataKey?: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
 }>): Pick<Extract<PluginCollectionMutationOperationV1, { kind: 'put' }>, 'kind' | 'rowId' | 'content' | 'projection'> {
@@ -676,6 +679,7 @@ function splitLogicalPut(input: Readonly<{
         value,
         encryptionMode: input.encryptionMode,
         material: input.material,
+        writePolicy: input.writePolicy,
         resourceDataKey: input.resourceDataKey,
         randomBytes: input.randomBytes,
     });
@@ -717,7 +721,7 @@ function mergeLogicalRow<TValue extends PluginAccountCollectionValue<PluginAccou
     collection: BoundCollection;
     row: PluginCollectionRowV1;
     encryptionMode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial | null;
+    material: AccountScopedContentCryptoMaterial | null;
     resourceDataKey?: Uint8Array;
 }>): PluginCollectionRow<TValue> {
     const decoded = decodePluginCollectionLogicalRowV1<TValue>({
@@ -942,9 +946,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             current: StoredCredentials,
             operationSignal?: AbortSignal,
             freshness: 'observed' | 'fresh' = 'fresh',
+            consumer: 'collection' | 'account-kv' = 'collection',
         ): Promise<Readonly<{
             mode: 'plain' | 'e2ee';
-            material: AccountScopedCryptoMaterial | null;
+            material: AccountScopedContentCryptoMaterial | null;
+            writePolicy: AdmittedAccountWritePolicy;
             revision: number;
         }>> => {
             const signal = signalFor(operationSignal);
@@ -970,8 +976,23 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     return await waitForObservation(read, signal);
                 });
                 await assertCurrentAccount(current, operationSignal);
+                const writePolicy = admitAccountWritePolicy(currentness);
                 if (currentness.mode === 'plain') {
-                    return Object.freeze({ mode: 'plain', material: null, revision: currentness.version });
+                    return Object.freeze({ mode: 'plain', material: null, writePolicy, revision: currentness.version });
+                }
+                if (consumer === 'collection' && currentness.rotatedContentKeyFingerprint) {
+                    // API-token admission currently carries only the predecessor key.
+                    if (tokenCustody) throw requesterMaterialUnavailable();
+                    const admitted = await resolveCliAccountContentStorageForIdentity({
+                        currentness, credentials: current, predecessor: 'read', signal,
+                    }).catch(error => {
+                        if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') {
+                            throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Current Account content root is unavailable');
+                        }
+                        throw error;
+                    });
+                    await assertCurrentAccount(current, operationSignal);
+                    return Object.freeze({ mode: admitted.mode, material: admitted.material, writePolicy, revision: currentness.version });
                 }
                 let material: AccountScopedCryptoMaterial;
                 let contentPublicKeyFingerprint: string;
@@ -996,12 +1017,21 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         'Account encryption material does not match current Account state',
                     );
                 }
-                return Object.freeze({ mode: 'e2ee', material, revision: currentness.version });
+                return Object.freeze({ mode: 'e2ee', material, writePolicy, revision: currentness.version });
             } catch (error) {
                 await assertBoundCurrent(lifecycle, operationSignal);
                 if (isPluginError(error)) throw error;
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account encryption currentness request failed', true);
             }
+        };
+        const currentKvEncryption = async (current: StoredCredentials, operationSignal?: AbortSignal,
+            freshness?: 'observed' | 'fresh') => {
+            const encryption = await currentEncryption(current, operationSignal, freshness, 'account-kv');
+            const { material } = encryption;
+            if (material?.type === 'contentRoot') {
+                throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account KV requires predecessor custody');
+            }
+            return { ...encryption, material };
         };
         const post = async (input: Readonly<{
             path: string;
@@ -1327,6 +1357,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             signalFor,
             currentCredentials,
             currentEncryption,
+            currentKvEncryption,
             ensureWriterClaim,
             post,
             request,
@@ -1883,6 +1914,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 value: row.value,
                                 encryptionMode: targetEncryption.mode,
                                 material: targetEncryption.material,
+                                writePolicy: targetEncryption.writePolicy,
                                 resourceDataKey: row.resourceDataKey,
                                 randomBytes,
                             });
@@ -2048,6 +2080,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 signalFor,
                 currentCredentials,
                 currentEncryption,
+                currentKvEncryption,
                 ensureWriterClaim,
                 post,
                 request,
@@ -2112,7 +2145,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
 
             const readAccountKvSnapshot = async (operationSignal?: AbortSignal, fresh = false): Promise<AccountKvSnapshot> => {
                 const credentials = await currentCredentials(operationSignal);
-                const encryption = await currentEncryption(credentials, operationSignal, 'observed');
+                const encryption = await currentKvEncryption(credentials, operationSignal, 'observed');
                 const signal = signalFor(operationSignal);
                 const url = accountKvUrl();
                 const accountScopeKey = resolveBoundScopeKey();
@@ -2188,7 +2221,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             }>): Promise<'updated' | 'conflict'> => {
                 // Final sealing keeps a fresh Home witness even when opening
                 // the row borrowed the incumbent subscription's identity.
-                const encryption = await currentEncryption(input.snapshot.credentials, input.operationSignal);
+                const encryption = await currentKvEncryption(input.snapshot.credentials, input.operationSignal);
                 await assertCurrentAccount(input.snapshot.credentials, input.operationSignal);
                 let content: unknown;
                 try {
@@ -2535,7 +2568,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         } else if (encryption.mode === 'plain') {
                             continue;
                         }
-                        const { rowId } = splitLogicalPut({ collection, value: operation.value, encryptionMode: 'plain', material: null, randomBytes });
+                        const { rowId } = splitLogicalPut({ collection, value: operation.value, encryptionMode: 'plain', material: null, writePolicy: null, randomBytes });
                         putsToRead.push({ operation, rowId });
                     }
                     const resourceDataKeys = new Map<string, Uint8Array>();
@@ -2582,6 +2615,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         operations,
                         encryptionMode: encryption.mode,
                         material: encryption.material,
+                        writePolicy: encryption.writePolicy,
                         resourceDataKeys,
                         randomBytes,
                         absenceEpoch,
@@ -2692,7 +2726,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 const materialize = async (
                     row: PluginCollectionRowV1,
                     mode: 'plain' | 'e2ee',
-                    material: AccountScopedCryptoMaterial | null,
+                    material: AccountScopedContentCryptoMaterial | null,
                     credentials: StoredCredentials,
                 ): Promise<PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>> => {
                     // Transport and current Account admission still run for every
@@ -2701,13 +2735,17 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     const scopeKey = resolveBoundScopeKey();
                     const retainedForAccount = scopeKey ? admitted : undefined;
                     const prior = retainedForAccount?.reads;
-                    const sameMaterial = prior?.material === null ? material === null
-                        : prior?.material !== undefined && material !== null
-                            && prior.material.type === material.type
-                            && timingSafeEqual(
-                                prior.material.type === 'legacy' ? prior.material.secret : prior.material.machineKey,
-                                material.type === 'legacy' ? material.secret : material.machineKey,
-                            );
+                    const previousMaterial = prior?.material;
+                    const sameContentRoot = previousMaterial?.contentRoot && material?.contentRoot
+                        ? timingSafeEqual(previousMaterial.contentRoot, material.contentRoot)
+                        : previousMaterial?.contentRoot === material?.contentRoot;
+                    const sameMaterial = previousMaterial === null ? material === null
+                        : previousMaterial !== undefined && material !== null && sameContentRoot
+                            && (previousMaterial.type === 'contentRoot' && material.type === 'contentRoot'
+                                || previousMaterial.type === 'legacy' && material.type === 'legacy'
+                                    && timingSafeEqual(previousMaterial.secret, material.secret)
+                                || previousMaterial.type === 'dataKey' && material.type === 'dataKey'
+                                    && timingSafeEqual(previousMaterial.machineKey, material.machineKey));
                     if (retainedForAccount && (!prior || prior.scopeKey !== scopeKey
                         || prior.accountLifetimeToken !== lifecycle.accountLifetimeToken
                         || prior.mode !== mode || !sameMaterial)) {
@@ -2768,6 +2806,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         }) }),
                         crypto: {
                             accountMaterial: encryption.material,
+                            readWritePolicy: async () => encryption.writePolicy,
                             randomBytes,
                             openKey: async encryptedDataKey => {
                                 try {
@@ -2818,7 +2857,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         const resolved = resolvePluginCollectionIdentityTagV1({
                             contract: collection.contract,
                             accountEncryptionMode: encryption.mode,
-                            material: encryption.material,
+                            material: encryption.material?.type === 'contentRoot' ? null : encryption.material,
                             field: request.field,
                             components: request.components,
                         });
@@ -2869,6 +2908,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             value,
                             encryptionMode: 'plain',
                             material: null,
+                            writePolicy: null,
                             randomBytes,
                         });
                         if (entry.rowId !== logical.rowId) {

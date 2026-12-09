@@ -406,7 +406,7 @@ describe('Collection sharing database contract', () => {
                 }, required: ['id', 'title'], additionalProperties: false }, serverReadable: ['title'], indexes: [],
             }] } };
         const dataKey = tweetnacl.randomBytes(32);
-        const seal = () => sealPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: dataKey },
+        const seal = () => sealPluginCollectionPrivatePayloadV1({ writeRule: 'predecessor', material: { type: 'dataKey', machineKey: dataKey },
             payload: {}, randomBytes: tweetnacl.randomBytes });
         const wrap = (actor: typeof owner) => {
             if (!actor.contentPublicKey) throw new Error('Encrypted fixture needs a verified recipient key');

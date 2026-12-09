@@ -2,6 +2,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createPluginCollectionSharingActionExecuteV1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionsV1';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PluginCollectionContractReadResultV1Schema, PluginCollectionReadErrorV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { doesPluginCollectionContractMatchRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { preparePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -9,7 +10,7 @@ import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/acti
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import axios from '@/api/client/credentialAxios';
-import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { getRandomBytes } from '@/api/encryption';
 import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -61,7 +62,7 @@ export function createCliPluginCollectionSharingActionDeps(
         const code = refusal.success ? refusal.data.error : 'collection_content_unavailable';
         throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
       }
-      const storage = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: ports.serverHttpBaseUrl,
+      const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: ports.serverHttpBaseUrl,
         authorizationHeaders: await headers({ method: 'GET', path: '/v1/account/encryption/currentness' }),
         ...(args.signal ? { signal: args.signal } : {}) });
       await requireCurrent();
@@ -77,7 +78,9 @@ export function createCliPluginCollectionSharingActionDeps(
           return parsed.success && parsed.data !== null && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
             ? parsed.data as PluginCollectionLogicalValueV1 : null;
         },
-        crypto: { accountMaterial: storage.material, randomBytes: getRandomBytes,
+        crypto: { accountMaterial: storage.material,
+          readWritePolicy: async () => admitAccountWritePolicy({ mode: storage.mode, ...(storage.mode === 'e2ee' ? storage.writePolicy : {}) }),
+          randomBytes: getRandomBytes,
           openKey: async encryptedDataKey => {
             try {
               const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey });

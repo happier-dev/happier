@@ -69,7 +69,7 @@ afterEach(async () => {
 
 describe('logical Collection sharing Actions through UI and CLI HTTP adapters', () => {
   it.each(['ui', 'cli', 'ui-inactive'] as const)('reads, edits, manages grants and preserves refusal outcomes on %s', async host => {
-    const encoded = encodePluginCollectionLogicalValueV1({ contract, value: { id: 'document', note: 'Private note' },
+    const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract, value: { id: 'document', note: 'Private note' },
       isValidLogicalValue: (value): value is { id: string; note: string } => typeof value.id === 'string' && typeof value.note === 'string',
       encryptionMode: 'plain', material: null, randomBytes });
     if (encoded.status !== 'encoded') throw new Error(encoded.reason);
@@ -78,7 +78,7 @@ describe('logical Collection sharing Actions through UI and CLI HTTP adapters', 
       row: { rowId: 'document', revision: 1, content: encoded.content, projection: encoded.projection } };
     let denied = false;
     let granted = false;
-    const ownedEncoded = encodePluginCollectionLogicalValueV1({ contract, value: { id: 'owned', note: 'Owned note' },
+    const ownedEncoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract, value: { id: 'owned', note: 'Owned note' },
       isValidLogicalValue: (value): value is { id: string; note: string } => typeof value.id === 'string' && typeof value.note === 'string',
       encryptionMode: 'plain', material: null, randomBytes });
     if (ownedEncoded.status !== 'encoded') throw new Error(ownedEncoded.reason);

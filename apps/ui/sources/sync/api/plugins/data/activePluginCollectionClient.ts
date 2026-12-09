@@ -4,7 +4,7 @@ import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/pl
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -28,6 +28,8 @@ import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncr
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
+import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
@@ -260,7 +262,8 @@ export type PreparedCollectionOperation = Readonly<{
     authority: Awaited<ReturnType<typeof captureServerRequestAuthorityForServerAccountScope>>;
     encryptionMode: 'plain' | 'e2ee';
     encryptionIdentity: Awaited<ReturnType<typeof fetchAccountEncryptionIdentity>>;
-    material: AccountScopedCryptoMaterial | null;
+    writePolicy: AdmittedAccountWritePolicy;
+    material: AccountScopedContentCryptoMaterial | null;
     headers: Headers;
     signal: AbortSignal;
     /** Caller/invocation cancellation, distinct from Account retirement. */
@@ -368,25 +371,35 @@ export function getPreparedCollectionOperationCurrentness(
         : isScopeAndServerCurrent(operation.lifetime, operation.serverSnapshot);
 }
 
-function resolveCurrentAccountMaterial(input: Readonly<{
-    mode: 'plain' | 'e2ee';
-    contentKeyFingerprint: string | null;
+async function resolveCurrentAccountMaterial(input: Readonly<{
+    identity: PreparedCollectionOperation['encryptionIdentity'];
     credentials?: AuthCredentials;
     serverId: string;
-}>): AccountScopedCryptoMaterial | null {
-    if (input.mode === 'plain' || !input.credentials) return null;
-    return resolveCurrentAccountScopedCryptoMaterialSnapshot({
-        credentials: input.credentials,
-        serverId: input.serverId,
-        accountCurrentness: { mode: input.mode, contentKeyFingerprint: input.contentKeyFingerprint },
+    serverUrl: string;
+    includeContentRoot: boolean;
+}>): Promise<AccountScopedContentCryptoMaterial | null> {
+    const { identity, credentials, serverId, serverUrl } = input;
+    if (identity.mode === 'plain' || !credentials) return null;
+    const rotatedFingerprint = identity.rotatedContentKeyFingerprint;
+    const material = resolveCurrentAccountScopedCryptoMaterialSnapshot({
+        credentials,
+        serverId,
+        accountCurrentness: identity,
+        includeContentRoot: input.includeContentRoot && !rotatedFingerprint,
     })?.material ?? null;
+    if (!input.includeContentRoot || !rotatedFingerprint) return material;
+    const encryption = await resolveScopedAccountEncryption({ serverId, serverUrl, credentials, observedIdentity: identity });
+    const contentRoot = await encryption?.borrowAdmittedRotatedContentRoot(rotatedFingerprint);
+    if (!contentRoot) return null;
+    return material?.type === 'dataKey' && material.predecessorReadOnly
+        ? { ...material, contentRoot } : { type: 'contentRoot', contentRoot };
 }
 
 export async function prepareCollectionOperation(
     options: ActivePluginCollectionOperationOptionsV1 | undefined,
     accountLifetime?: ActiveServerAccountScopeLifetime,
     invocationSignal?: AbortSignal,
-    freshPlainIdentity = false,
+    currentnessUsage: 'identity' | 'fresh-if-plain' | 'fresh-authority' = 'identity',
 ): Promise<PreparedCollectionOperationOutcome> {
     if (options?.signal?.aborted || invocationSignal?.aborted) return unavailable('operation-cancelled');
     const lifetime = accountLifetime ?? captureActiveServerAccountScopeLifetime();
@@ -440,8 +453,8 @@ export async function prepareCollectionOperation(
         const credentials = capturedAuthority.context.credentials ?? { token: capturedAuthority.context.token };
         // A delayed Plain→E2EE push must not mint an unkeyed persistent identity.
         // Share only overlapping reads; the pending-only owner forgets on settle.
-        const freshIdentity = freshPlainIdentity
-            && readAccountEncryptionObservationBinding(capturedAuthority.request, credentials)?.peek()?.mode === 'plain';
+        const freshIdentity = currentnessUsage === 'fresh-authority' || (currentnessUsage === 'fresh-if-plain'
+            && readAccountEncryptionObservationBinding(capturedAuthority.request, credentials)?.peek()?.mode === 'plain');
         const transport = capturedAuthority.readTransport;
         const currentness = freshIdentity && transport
             ? await plainIdentityReads.run(transport.key, signal => fetchAccountEncryptionIdentity(credentials, {
@@ -468,12 +481,19 @@ export async function prepareCollectionOperation(
             await release();
             return unavailable(callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed');
         }
-        const material = resolveCurrentAccountMaterial({
-            mode: currentness.mode,
-            contentKeyFingerprint: currentness.contentKeyFingerprint,
+        const writePolicy = admitAccountWritePolicy(currentness);
+        const material = await resolveCurrentAccountMaterial({
+            identity: currentness,
             credentials: capturedAuthority.context.credentials,
             serverId: lifetime.scope.serverId,
+            serverUrl: capturedAuthority.context.targetServerUrl,
+            includeContentRoot: writePolicy.writeRule === 'current',
         });
+        const currentnessAfterMaterial = isScopeAndServerCurrent(lifetime, serverSnapshot);
+        if (currentnessAfterMaterial || controller.signal.aborted) {
+            await release();
+            return unavailable(currentnessAfterMaterial ?? (callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed'));
+        }
         if (currentness.mode === 'e2ee' && !material) {
             await release();
             return unavailable('account-encryption-material-unavailable');
@@ -486,6 +506,7 @@ export async function prepareCollectionOperation(
                 authority: capturedAuthority,
                 encryptionMode: currentness.mode,
                 encryptionIdentity: currentness,
+                writePolicy,
                 material,
                 headers: compatibility.headers,
                 signal: controller.signal,
@@ -493,11 +514,11 @@ export async function prepareCollectionOperation(
                 release,
             },
         };
-    } catch {
+    } catch (error) {
         await release();
-        return unavailable(controller.signal.aborted
-            ? (callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed')
-            : 'account-currentness-unavailable');
+        if (controller.signal.aborted) return unavailable(callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed');
+        return unavailable(error instanceof AccountEncryptionMaterialUnavailableError
+            ? 'account-encryption-material-unavailable' : 'account-currentness-unavailable');
     }
 }
 
@@ -616,7 +637,8 @@ export function encodePluginCollectionLogicalValue<TValue extends PluginAccountC
     validate: ReturnType<typeof compilePluginJsonSchema>;
     value: TValue;
     encryptionMode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial | null;
+    material: AccountScopedContentCryptoMaterial | null;
+    writePolicy: AdmittedAccountWritePolicy | null;
     sourceRow?: PluginCollectionRowV1;
 }>): EncodedPluginCollectionLogicalValueV1 | null {
     const resourceDataKey = input.sourceRow?.encryptedDataKey
@@ -628,6 +650,7 @@ export function encodePluginCollectionLogicalValue<TValue extends PluginAccountC
         value: input.value,
         encryptionMode: input.encryptionMode,
         material: input.material,
+        writePolicy: input.writePolicy,
         randomBytes: getRandomBytes,
         ...(resourceDataKey ? { resourceDataKey } : {}),
     });
@@ -646,7 +669,7 @@ export function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plug
     storedReadSchema: ReturnType<typeof createPluginJsonSchemaZodValueAdapter>;
     row: PluginCollectionRowV1;
     encryptionMode: 'plain' | 'e2ee';
-    material: AccountScopedCryptoMaterial | null;
+    material: AccountScopedContentCryptoMaterial | null;
 }>): ActivePluginCollectionLogicalRowV1<TValue> | null {
     const decoded = decodePluginCollectionLogicalRowV1<TValue>({
         contract: input.contract,
@@ -672,8 +695,8 @@ export function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plug
 }
 
 /** Resource wraps use the Account's existing recipient identity and envelope codec. */
-function openCollectionResourceKey(envelope: string, material: AccountScopedCryptoMaterial | null): Uint8Array | null {
-    if (!material) return null;
+function openCollectionResourceKey(envelope: string, material: AccountScopedContentCryptoMaterial | null): Uint8Array | null {
+    if (!material || material.type === 'contentRoot') return null;
     try {
         return openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope, 'base64'),
             recipientSecretKeyOrSeed: resolveAccountContentSecretKey(material) });
@@ -841,9 +864,9 @@ export function createActivePluginCollectionClient<
     // (an absent get, an empty page, a watch) does not need the schema.
     let preparedSchema: ReturnType<typeof prepareCollectionContractSchema> | undefined;
     const contractSchema = () => preparedSchema ??= prepareCollectionContractSchema(params.contract);
-    const prepare = async (options?: ActivePluginCollectionOperationOptionsV1, freshPlainIdentity = false) => {
+    const prepare = async (options?: ActivePluginCollectionOperationOptionsV1, currentnessUsage?: Parameters<typeof prepareCollectionOperation>[3]) => {
         params.assertAdmitted?.();
-        const prepared = await prepareCollectionOperation(options, params.accountLifetime, params.signal, freshPlainIdentity);
+        const prepared = await prepareCollectionOperation(options, params.accountLifetime, params.signal, currentnessUsage);
         if (prepared.status === 'ready') {
             try {
                 params.assertAdmitted?.();
@@ -976,6 +999,7 @@ export function createActivePluginCollectionClient<
         operations,
         encryptionMode: operation.encryptionMode,
         material: operation.material,
+        writePolicy: operation.writePolicy,
         randomBytes: getRandomBytes,
         absenceEpoch,
         resourceDataKeys,
@@ -1050,7 +1074,7 @@ export function createActivePluginCollectionClient<
         }
         const absence = await readAbsenceEpochForOperations(operations, options);
         if (absence.status !== 'ready') return absence;
-        const prepared = await prepare(options);
+        const prepared = await prepare(options, 'fresh-authority');
         if (prepared.status === 'unavailable') return prepared;
         try {
             const resourceKeys = await readMutationResourceKeys(operations, prepared.operation, options);
@@ -1143,13 +1167,13 @@ export function createActivePluginCollectionClient<
         request: Readonly<{ field: string; components: readonly string[] }>,
         options?: ActivePluginCollectionOperationOptionsV1,
     ): Promise<ActivePluginCollectionIdentityTagOutcomeV1> => {
-        const prepared = await prepare(options, params.contract.identityFields.length > 0);
+        const prepared = await prepare(options, params.contract.identityFields.length > 0 ? 'fresh-if-plain' : 'identity');
         if (prepared.status === 'unavailable') return prepared;
         try {
             const resolved = resolvePluginCollectionIdentityTagV1({
                 contract: params.contract,
                 accountEncryptionMode: prepared.operation.encryptionMode,
-                material: prepared.operation.material,
+                material: prepared.operation.material?.type === 'contentRoot' ? null : prepared.operation.material,
                 field: request.field,
                 components: request.components,
             });
@@ -1192,7 +1216,7 @@ export function createActivePluginCollectionClient<
         if (operations.length < 1) return rejected('collection_mutation_invalid');
         const absence = await readAbsenceEpochForOperations(operations, options);
         if (absence.status !== 'ready') return absence;
-        const prepared = await prepare(options);
+        const prepared = await prepare(options, 'fresh-authority');
         if (prepared.status === 'unavailable') return prepared;
         try {
             // A caller measures precisely because its candidates do not fit one
@@ -1228,8 +1252,9 @@ export function createActivePluginCollectionClient<
     };
 
     const withSharing = async <T>(options: ActivePluginCollectionOperationOptionsV1 | undefined,
-        run: (client: ReturnType<typeof createPluginCollectionSharingClientV1<TValue>>) => Promise<T>): Promise<T> => {
-        const prepared = await prepare(options);
+        run: (client: ReturnType<typeof createPluginCollectionSharingClientV1<TValue>>) => Promise<T>,
+        currentnessUsage?: Parameters<typeof prepareCollectionOperation>[3]): Promise<T> => {
+        const prepared = await prepare(options, currentnessUsage);
         if (prepared.status !== 'ready') throw new PluginError({ code: prepared.reason, message: 'Collection sharing is unavailable', details: { outcome: 'refused' } });
         const operation = prepared.operation;
         try {
@@ -1253,7 +1278,7 @@ export function createActivePluginCollectionClient<
                             : response.reason === 'mutation-outcome-unknown' ? 'uncertain' : 'refused' } });
                     return { status: response.httpStatus, body: response.body };
                 },
-                crypto: { accountMaterial: operation.material, randomBytes: getRandomBytes,
+                crypto: { accountMaterial: operation.material, readWritePolicy: async () => operation.writePolicy, randomBytes: getRandomBytes,
                     openKey: async envelope => openCollectionResourceKey(envelope, operation.material) },
                 createError: (code, outcome, details) => new PluginError({ code, message: 'Collection sharing operation failed', details: { ...details, outcome } }),
                 isTypedError: isPluginError,
@@ -1267,7 +1292,7 @@ export function createActivePluginCollectionClient<
         revokeGrant: (rowId, request, options) => withSharing(options, client => client.revokeGrant(rowId, request)),
         sharedWithMe: (request, options) => withSharing(options, client => client.sharedWithMe(request)),
         get: (address, options) => withSharing(options, client => client.get(address)),
-        put: (request, options) => withSharing(options, client => client.put(request)),
+        put: (request, options) => withSharing(options, client => client.put(request), 'fresh-authority'),
     });
 
     return Object.freeze({

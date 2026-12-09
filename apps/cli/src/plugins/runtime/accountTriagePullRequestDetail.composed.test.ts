@@ -67,6 +67,7 @@ it('reads a PR through Account Actions and reports stale saved Prepare custody t
         locator: { v: 1 as const, displayLabel: 'Fixture GitHub' },
     };
     const encoded = encodePluginCollectionLogicalValueV1({
+        writePolicy: null,
         contract, isValidLogicalValue: compilePluginJsonSchema(contract.schema),
         encryptionMode: 'plain', material: null, randomBytes: length => new Uint8Array(length),
         value: {
