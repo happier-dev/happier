@@ -2,11 +2,17 @@ import { isDeepStrictEqual } from 'node:util';
 import type { CaptureRuntime } from '../runtime.js';
 import { createTelemetryAssignments, telemetryPartition, TELEMETRY_PARTITION_PREFIX, type TelemetryAssignment } from './assignments.js';
 
+type CollectorRuntimeLease = { runtime: CaptureRuntime; release(): Promise<void> };
+
 export interface TelemetryCollectorOptions {
     signal?: AbortSignal;
     port: number;
     host?: '127.0.0.1' | '0.0.0.0';
-    runtime: CaptureRuntime;
+    /** Direct runtime for embedded collectors, which own its lifetime. */
+    runtime?: CaptureRuntime;
+    /** Production capture opens only for assignment demand or retained startup reconciliation. */
+    acquireRuntime?: (assignments: readonly TelemetryAssignment[]) => Promise<CollectorRuntimeLease | undefined>;
+    onRetainedStoreReconciled?: (runtime: CaptureRuntime) => Promise<void>;
     analytics?: import('../analytics/types.js').AnalyticsStore;
     readAssignments: () => Promise<readonly TelemetryAssignment[]>;
     /** The existing Machine-change transport invokes this once per addressed change. */
@@ -32,7 +38,12 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
     let stopped = false;
     // Reconcile offline removal from the same store, without a second persisted
     // assignment record. Local capture partitions are never selected for deletion.
-    const knownPartitions = new Set(await options.runtime.store.listPartitions(TELEMETRY_PARTITION_PREFIX));
+    const knownPartitions = new Set<string>();
+    let lease: CollectorRuntimeLease | undefined;
+    let cold = true;
+    if (options.runtime) {
+        for (const partition of await options.runtime.store.listPartitions(TELEMETRY_PARTITION_PREFIX)) knownPartitions.add(partition);
+    }
     let pending = Promise.resolve();
     let assignmentReads = Promise.resolve();
     let appliedAssignments: readonly TelemetryAssignment[] = [];
@@ -81,8 +92,18 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
         const assignments = await readAndApplyAssignments();
         if (stopped) return;
         const assigned = new Set(assignments.map(assignment => telemetryPartition(assignment.environmentId)));
+        const recoveringRetainedStore = cold && assigned.size === 0;
+        if (!lease && (cold || assigned.size > 0) && options.acquireRuntime) {
+            lease = await options.acquireRuntime(assignments);
+            if (lease) {
+                for (const partition of await lease.runtime.store.listPartitions(TELEMETRY_PARTITION_PREFIX)) knownPartitions.add(partition);
+            }
+        }
+        cold = false;
+        const runtime = lease?.runtime ?? options.runtime;
+        if (!runtime || stopped) return;
         if (assigned.size > 0 && !receiver) {
-            receiver = await options.runtime.acquireReceiver({
+            receiver = await runtime.acquireReceiver({
                 port: options.port,
                 host: options.host,
                 // Required only by the generic receiver; admission always supplies
@@ -92,7 +113,7 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
                 analytics: analytics && {
                     admit: (request, key) => admission.admitAnalytics(request, key, refreshOnMiss),
                     allowsOrigin: admission.allowsOrigin,
-                    ingest: (partition, events) => options.runtime.ingest.writeAnalytics(
+                    ingest: (partition, events) => runtime.ingest.writeAnalytics(
                         partition, events.length, () => analytics.ingest(partition, events),
                     ),
                 },
@@ -110,8 +131,14 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
         for (const partition of assigned) knownPartitions.add(partition);
         for (const partition of knownPartitions) {
             if (assigned.has(partition)) continue;
-            await options.runtime.clear(partition);
+            await runtime.clear(partition);
             knownPartitions.delete(partition);
+        }
+        if (assigned.size === 0 && lease) {
+            if (recoveringRetainedStore) await options.onRetainedStoreReconciled?.(runtime);
+            const idleLease = lease;
+            lease = undefined;
+            await idleLease.release();
         }
     }
 
@@ -132,8 +159,12 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
         finally {
             admission.replace([]);
             if (receiver) options.onEndpointChanged?.(null);
-            await receiver?.release();
-            receiver = null;
+            try { await receiver?.release(); }
+            finally {
+                receiver = null;
+                await lease?.release();
+                lease = undefined;
+            }
         }
     }
     try { await refresh(); }

@@ -86,7 +86,7 @@ export type PluginDaemonDatabaseQuiescence = Readonly<{
 }>;
 
 type PreparedDatabaseContract = PluginDaemonDatabasePreparedContract;
-type DatabaseStorageScope = DaemonDatabaseService;
+type DatabaseStorageScope = Required<DaemonDatabaseService>;
 type DatabaseHandle = DaemonDatabase;
 
 export type PluginDaemonDatabaseOwner = Readonly<{
@@ -759,15 +759,16 @@ function assertPluginDatabaseNamespace(pluginId: string): string {
 async function ensurePluginDatabasesDirectory(params: Readonly<{
     namespace: string;
     paths: PluginStorePaths;
+    probe?: true;
 }>): Promise<string> {
     const namespace = params.namespace;
-    await mkdir(params.paths.storageDir, { recursive: true });
+    if (!params.probe) await mkdir(params.paths.storageDir, { recursive: true });
     const storageRoot = await realpath(params.paths.storageDir);
     const pluginDirectory = resolve(storageRoot, namespace);
     if (relative(storageRoot, pluginDirectory) !== namespace) {
         fail('daemon_database_path_invalid', 'Plugin daemon database path escaped its storage namespace');
     }
-    await mkdir(pluginDirectory, { recursive: false }).catch((error: unknown) => {
+    if (!params.probe) await mkdir(pluginDirectory, { recursive: false }).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     });
     const pluginMetadata = await lstat(pluginDirectory);
@@ -782,7 +783,7 @@ async function ensurePluginDatabasesDirectory(params: Readonly<{
     if (relative(pluginRealPath, databasesDirectory) !== 'databases') {
         fail('daemon_database_path_invalid', 'Plugin daemon database directory escaped its namespace');
     }
-    await mkdir(databasesDirectory, { recursive: false }).catch((error: unknown) => {
+    if (!params.probe) await mkdir(databasesDirectory, { recursive: false }).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     });
     const databasesMetadata = await lstat(databasesDirectory);
@@ -832,10 +833,11 @@ async function ensurePluginDatabasePath(params: Readonly<{
     pluginId: string;
     paths: PluginStorePaths;
     localId: string;
+    probe?: true;
 }>): Promise<string> {
     const namespace = assertPluginDatabaseNamespace(params.pluginId);
     const localId = assertDatabaseLocalId(params.localId);
-    const databasesRealPath = await ensurePluginDatabasesDirectory({ namespace, paths: params.paths });
+    const databasesRealPath = await ensurePluginDatabasesDirectory({ namespace, paths: params.paths, ...(params.probe ? { probe: true as const } : {}) });
     const fileName = pluginDatabaseFileName(localId);
     const filePath = resolve(databasesRealPath, fileName);
     if (relative(databasesRealPath, filePath) !== fileName || filePath.includes(`..${sep}`)) {
@@ -847,7 +849,7 @@ async function ensurePluginDatabasePath(params: Readonly<{
             fail('daemon_database_path_invalid', 'Plugin daemon database file must be a regular non-symlink file');
         }
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if (params.probe || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     return filePath;
 }
@@ -1701,6 +1703,42 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         return initialized ? entry : undefined;
     };
     const storage: DatabaseStorageScope = Object.freeze({
+        async databaseExists(name: string, options?: DatabaseCancellation) {
+            assertOwnerUsable(options?.signal);
+            const localId = assertDatabaseLocalId(name);
+            if (!declarations.some(declaration => declaration.id === localId)) {
+                fail('daemon_database_declaration_mismatch', 'Daemon database must have exactly one static declaration');
+            }
+            const exists = await ensurePluginDatabasePath({ pluginId: params.pluginId, paths: params.paths, localId, probe: true })
+                .then(() => true, (error: unknown) => {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+                    throw error;
+                });
+            assertOwnerUsable(options?.signal);
+            return exists;
+        },
+        async acquireDatabase(name: string, options: DatabaseOpenOptions) {
+            const entry = await initializeDatabase(name, options);
+            if (!entry) fail('daemon_database_quota_exceeded', 'SQLite schema creation exceeds the daemon database byte budget');
+            let closing: Promise<void> | undefined;
+            const database = bindDatabaseHandle(publicHandle(entry), {
+                signal: options.signal ?? params.signal,
+                isOccurrenceCurrent: params.isOccurrenceCurrent,
+                assertOpen() {
+                    if (closing) fail('daemon_database_closed', 'Plugin daemon database acquisition is closed');
+                },
+            });
+            return Object.freeze({ database, close() {
+                closing ??= (async () => {
+                    // Ignore client cancellation for cleanup. The canonical queue
+                    // drains earlier work, and retirement closes a retired entry.
+                    if (entry.closed || params.signal.aborted || !params.isOccurrenceCurrent()) return;
+                    await queueEntry({ entry, ownerSignal: params.signal, isOccurrenceCurrent: params.isOccurrenceCurrent,
+                        releaseImmediatelyOnDrain: true, operation: async () => {} });
+                })();
+                return closing;
+            } });
+        },
         async database(name: string, options: DatabaseOpenOptions): Promise<DaemonDatabase> {
             const entry = await initializeDatabase(name, options);
             if (!entry) fail('daemon_database_quota_exceeded', 'SQLite schema creation exceeds the daemon database byte budget');
@@ -1862,7 +1900,7 @@ export type StablePluginDaemonDatabaseHost = Readonly<{
         occurrenceId: string;
         signal: AbortSignal;
         isOccurrenceCurrent(): boolean;
-    }>): DaemonDatabaseService;
+    }>): DatabaseStorageScope;
     /** Exact adopted fixture callbacks available to a successor candidate. */
     readPreparedContracts(pluginId: string): readonly PluginDaemonDatabasePreparedContract[];
     /** Stops only selected incumbent handles while a candidate proves its fixture. */
@@ -1968,17 +2006,16 @@ function normalizeRuntimeProjection(params: Readonly<{
 
 export function createUnavailablePluginDaemonDatabaseService(
     code: 'daemon_database_policy_unavailable' | 'daemon_database_unavailable',
-): DaemonDatabaseService {
-    return Object.freeze({
-        async database(): Promise<never> {
-            fail(
-                code,
-                code === 'daemon_database_policy_unavailable'
-                    ? 'Plugin daemon databases are unavailable until measured host limits are configured'
-                    : 'Plugin daemon database is unavailable for this invocation generation',
-            );
-        },
-    });
+): DatabaseStorageScope {
+    async function unavailable(): Promise<never> {
+        fail(
+            code,
+            code === 'daemon_database_policy_unavailable'
+                ? 'Plugin daemon databases are unavailable until measured host limits are configured'
+                : 'Plugin daemon database is unavailable for this invocation generation',
+        );
+    }
+    return Object.freeze({ database: unavailable, databaseExists: unavailable, acquireDatabase: unavailable });
 }
 
 function composeDatabaseOperationSignal(
@@ -2033,7 +2070,7 @@ function bindDatabaseTransaction(
 
 function bindDatabaseHandle(
     database: DatabaseHandle,
-    binding: Readonly<{ signal: AbortSignal; isOccurrenceCurrent(): boolean }>,
+    binding: Readonly<{ signal: AbortSignal; isOccurrenceCurrent(): boolean; assertOpen?(): void }>,
 ): DaemonDatabase {
     return Object.freeze({
         async query<TRow extends DatabaseRow = DatabaseRow>(
@@ -2041,6 +2078,7 @@ function bindDatabaseHandle(
             values: readonly DatabaseValue[] = [],
             options?: DatabaseCancellation,
         ): Promise<readonly TRow[]> {
+            binding.assertOpen?.();
             assertBoundDatabaseCurrent(binding);
             const signal = composeDatabaseOperationSignal(binding.signal, options?.signal);
             const rows = await database.query<TRow>(sql, values, { signal });
@@ -2052,6 +2090,7 @@ function bindDatabaseHandle(
             values: readonly DatabaseValue[] = [],
             options?: DatabaseCancellation,
         ): Promise<DatabaseExecutionResult> {
+            binding.assertOpen?.();
             assertBoundDatabaseCurrent(binding);
             const signal = composeDatabaseOperationSignal(binding.signal, options?.signal);
             const result = await database.execute(sql, values, { signal });
@@ -2062,6 +2101,7 @@ function bindDatabaseHandle(
             operation: (transaction: DatabaseTransaction) => Promise<T>,
             options?: DatabaseCancellation,
         ): Promise<T> {
+            binding.assertOpen?.();
             assertBoundDatabaseCurrent(binding);
             const signal = composeDatabaseOperationSignal(binding.signal, options?.signal);
             const result = await database.transaction(
@@ -2186,7 +2226,7 @@ export function createStablePluginDaemonDatabaseHost(params: Readonly<{
             }));
             unavailableCodesByPluginId.delete(input.pluginId);
         },
-        bind(input): DaemonDatabaseService {
+        bind(input): DatabaseStorageScope {
             const prepared = preparedByPluginId.get(input.pluginId);
             if (
                 !prepared
@@ -2206,6 +2246,25 @@ export function createStablePluginDaemonDatabaseHost(params: Readonly<{
                 isOccurrenceCurrent: input.isOccurrenceCurrent,
             });
             return Object.freeze({
+                async databaseExists(name: string, options?: DatabaseCancellation) {
+                    assertBoundDatabaseCurrent(binding);
+                    const signal = composeDatabaseOperationSignal(binding.signal, options?.signal);
+                    const exists = await prepared.owner.storage.databaseExists(name, { signal });
+                    assertBoundDatabaseCurrent(binding);
+                    return exists;
+                },
+                async acquireDatabase(name: string, options: DatabaseOpenOptions) {
+                    assertBoundDatabaseCurrent(binding);
+                    const signal = composeDatabaseOperationSignal(binding.signal, options.signal);
+                    const lease = await prepared.owner.storage.acquireDatabase(name, { ...options, signal });
+                    try {
+                        assertBoundDatabaseCurrent(binding);
+                        return Object.freeze({ database: bindDatabaseHandle(lease.database, binding), close: lease.close });
+                    } catch (error) {
+                        await lease.close();
+                        throw error;
+                    }
+                },
                 async database(name: string, options: DatabaseOpenOptions): Promise<DaemonDatabase> {
                     assertBoundDatabaseCurrent(binding);
                     const signal = composeDatabaseOperationSignal(binding.signal, options.signal);

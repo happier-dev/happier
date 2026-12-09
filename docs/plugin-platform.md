@@ -3692,6 +3692,16 @@ and closes it when the queue drains. The child enters the SQLite stdin
 protocol directly before CLI bootstrap. The database file and migration
 history survive that close.
 
+A plugin can use `storage.daemon.databaseExists(name)` to check for a retained
+file before admitting cleanup work. The probe checks the current plugin's exact
+database declaration and storage path without creating directories or opening
+SQLite. A positive result reports file presence. Opening the existing database
+still validates the file, the declared migration contract and current custody.
+On hosts that expose `acquireDatabase(name, options)`, short-lived work can
+close the acquired handle explicitly. Closing drains queued storage operations
+and releases the idle SQLite worker. Other callers can continue through the
+same database owner.
+
 A standalone read-only `query()` reads the committed SQLite snapshot without
 reserving a write lock. An explicit `transaction()` may read and write on its
 own connection. The native per-file growth limit applies throughout a write

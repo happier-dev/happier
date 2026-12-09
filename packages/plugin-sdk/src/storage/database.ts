@@ -88,6 +88,13 @@ export interface DaemonDatabase extends DaemonDatabaseTransaction {
  * declaration/callback correspondence and currentness before admitting work.
  */
 export interface DaemonDatabaseService {
+    /** Probes the exact declared database without creating or opening SQLite. */
+    databaseExists?(name: string, options?: { signal?: AbortSignal }): Promise<boolean>;
+    /** A handle whose close drains its admitted work and releases the idle SQLite connection. */
+    acquireDatabase?(name: string, options: Parameters<DaemonDatabaseService['database']>[1]): Promise<Readonly<{
+        database: DaemonDatabase;
+        close(): Promise<void>;
+    }>>;
     database(
         name: string,
         options: Readonly<{

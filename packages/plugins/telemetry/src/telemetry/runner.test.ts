@@ -8,6 +8,7 @@ import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/po
 import { PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1, selectUniqueCaptureDatabaseBindings } from '@happier-dev/database-protocol';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, type HostEventEnvelope, type HostEventId, type HostEventTarget } from '@happier-dev/plugin-sdk/events';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -59,6 +60,67 @@ it('projects worktree findings in one summary read across healthy traces with no
 });
 
 describe('registered production collector runner', () => {
+    it('does not open a missing store at boot or when an uncaptured worktree is removed', async () => {
+        const fixture = createCaptureSqliteFixture();
+        const lifetime = new AbortController();
+        const assignmentsRead = Promise.withResolvers<void>();
+        let refreshAssignments: (() => Promise<void>) | undefined;
+        const removal = Promise.withResolvers<
+            (event: HostEventEnvelope<typeof MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1>) => void | Promise<void>
+        >();
+        let opens = 0;
+        let initialized = false;
+        const daemon: DaemonDatabaseService & { databaseExists(name: string): Promise<boolean> } = {
+            async databaseExists() { return false; },
+            async database(_name, options) {
+                opens++;
+                if (!initialized) {
+                    for (const migration of options.migrations ?? []) await migration.up(fixture.db);
+                    initialized = true;
+                }
+                return fixture.db;
+            },
+        };
+        const local = createCaptureBackgroundOwner().run({ signal: lifetime.signal, services: {
+            storage: { daemon },
+            events: { host: { subscribe<Id extends HostEventId>(_target: HostEventTarget<Id>, listener: (event: HostEventEnvelope<Id>) => void | Promise<void>) {
+                removal.resolve(listener as (event: HostEventEnvelope<typeof MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1>) => void | Promise<void>);
+                return { dispose() {} };
+            } } },
+        } });
+        const collector = runTelemetryCollector({ signal: lifetime.signal, services: {
+            storage: { daemon },
+            deploymentTelemetry: {
+                async readAssignments() {
+                    assignmentsRead.resolve();
+                    return [];
+                },
+                subscribeAssignmentsChanged(refresh) {
+                    refreshAssignments = refresh;
+                    return () => { refreshAssignments = undefined; };
+                },
+                exposeEndpoint() { return () => {}; },
+            },
+        } }, createCaptureBackgroundOwner());
+        const settled = Promise.all([local, collector]);
+        try {
+            await Promise.race([assignmentsRead.promise, settled]);
+            await refreshAssignments!();
+            const bootOpens = opens;
+            const onRemoved = await removal.promise;
+            await onRemoved({
+                eventId: MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1,
+                scope: { kind: 'machine' },
+                payload: { physicalRoot: '/uncaptured' },
+            });
+            expect({ bootOpens, removalOpens: opens - bootOpens }).toEqual({ bootOpens: 0, removalOpens: 0 });
+        } finally {
+            lifetime.abort();
+            try { await settled; }
+            finally { fixture.close(); }
+        }
+    });
+
     it('parks both unconfigured capture roles until an assignment is pushed', async () => {
         const fixture = createCaptureSqliteFixture();
         const owner = createCaptureBackgroundOwner();
@@ -153,7 +215,7 @@ describe('registered production collector runner', () => {
             fixture.failWrites('daemon_database_quota_exceeded');
             await expect(runTelemetryCollector({ signal: new AbortController().signal, services }, createCaptureBackgroundOwner()))
                 .rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
-            expect(readAssignments).not.toHaveBeenCalled();
+            expect(readAssignments).toHaveBeenCalledTimes(1);
             expect(startupFailure).toBe('daemon_database_quota_exceeded');
 
             fixture.failWrites(null);

@@ -13,7 +13,7 @@ type SourceConfig = ReturnType<typeof productionFindingEventParts.configSchema.p
 type ArmedSource = { sourceInstanceId: string; pendingTraces: Set<string> };
 
 export function startProductionFindingObserver(
-    input: Readonly<{ context: BackgroundServiceContext; serverId: string; machineId: string; runtime: CaptureRuntime }>,
+    input: Readonly<{ context: BackgroundServiceContext; serverId: string; machineId: string; runtime: CaptureRuntime; mode?: 'once' }>,
 ) {
     const { context, serverId, machineId, runtime } = input;
     const armed = new Map<string, ArmedSource>();
@@ -76,7 +76,7 @@ export function startProductionFindingObserver(
             return { dispose() { wake = undefined; armed.clear(); } };
         },
     };
-    const running = runCheckpointedPluginEventObserverV1({ context, source });
+    const running = runCheckpointedPluginEventObserverV1({ context, source, ...(input.mode ? { mode: input.mode } : {}) });
     return {
         running,
         tracesCommitted(partition: string, traceIds: readonly string[]) {

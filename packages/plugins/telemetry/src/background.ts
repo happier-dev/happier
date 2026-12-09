@@ -50,7 +50,7 @@ export function createCaptureBackgroundOwner() {
   daemon: CaptureRuntimeContext['services']['storage']['daemon'];
   signal: AbortSignal;
   logger: CaptureRuntimeContext['services']['logger'];
-  database?: Promise<DaemonDatabase>;
+  database?: Promise<{ database: DaemonDatabase; close(): Promise<void> }>;
  };
  let shared: { opening: Promise<CaptureRuntime>; runtime?: CaptureRuntime; bindings: Set<Binding> } | null = null;
  const listeners = new Map<string, Map<PartitionListener, CaptureListenerSelection | undefined>>();
@@ -108,10 +108,14 @@ export function createCaptureBackgroundOwner() {
    };
    const activeDatabase = () => {
     const selected = active();
-    return selected.database ??= selected.daemon.database('capture', { ...databaseDefinition, signal: selected.signal }).catch(error => {
+    const options = { ...databaseDefinition, signal: selected.signal };
+    return (selected.database ??= (selected.daemon.acquireDatabase
+     ? selected.daemon.acquireDatabase('capture', options)
+     : selected.daemon.database('capture', options).then(database => ({ database, close: async () => {} }))
+    ).catch(error => {
      selected.database = undefined;
      throw error;
-    });
+    })).then(lease => lease.database);
    };
    // Handles are invocation-bound. Open the selected handle on use and retain
    // standby bindings so another live invocation can take over at release.
@@ -147,12 +151,19 @@ export function createCaptureBackgroundOwner() {
   }
   let runtime: CaptureRuntime;
   try { runtime = state.runtime = await state.opening; }
-  catch (error) { detach(); throw error; }
+  catch (error) {
+   detach();
+   await binding.database?.then(lease => lease.close());
+   throw error;
+  }
   let released: Promise<void> | undefined;
   return { runtime, release() {
    return released ??= (async () => {
-    if (state.bindings.size === 1) await runtime.ingest.settled();
-    detach();
+    try { if (state.bindings.size === 1) await runtime.ingest.settled(); }
+    finally {
+     detach();
+     await binding.database?.then(lease => lease.close());
+    }
    })();
   } };
  }
@@ -191,10 +202,17 @@ export function createCaptureBackgroundOwner() {
    await lease?.runtime.ingest.settled();
    await lease?.release();
   };
-  // A launch or a settled worktree removal opens the store on demand.
+  // The host event stays subscribed while capture resources are dormant.
   running = state;
   const removal = context.services.events.host.subscribe({ eventId: MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, scope: { kind: 'machine' } },
-   async ({ payload }) => (await state.openRuntime()).runtime.removeWorktree(payload.physicalRoot));
+   async ({ payload }) => {
+    if (opening) return (await opening).runtime.removeWorktree(payload.physicalRoot);
+    if (await context.services.storage.daemon.databaseExists?.('capture', { signal: context.signal }) === false) return;
+    if (opening) return (await opening).runtime.removeWorktree(payload.physicalRoot);
+    const lease = await acquireRuntime(context);
+    try { await lease.runtime.removeWorktree(payload.physicalRoot); }
+    finally { await lease.release(); }
+   });
   try {
    await new Promise<void>(resolve => {
     if (context.signal.aborted) resolve();

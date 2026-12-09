@@ -36,28 +36,80 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
     const serverId = context.services.deploymentTelemetry.serverId;
     const reportStartupFailure = context.services.deploymentTelemetry.reportReceiverStartupFailure;
     reportStartupFailure?.(null);
-    const acquisition = await owner.acquireRuntime(context).catch((error: unknown) => {
-        if (error instanceof Error && 'code' in error && error.code === 'daemon_database_quota_exceeded') {
-            reportStartupFailure?.(error.code);
-        }
-        throw error;
-    });
     let collector: TelemetryCollector | undefined;
     let withdrawEndpoint: (() => void) | undefined;
     let teams = new Map<string, string>();
     let findings: ReturnType<typeof startProductionFindingObserver> | undefined;
-    let findingsRunning: Promise<void> | undefined;
     let databaseFindings: ReturnType<typeof startDatabaseFindingProjection> | undefined;
-    const issues = startCollectorIssueProjection({ account: context.issues?.account, runtime: acquisition.runtime,
-        publicationBatch: context.issues?.publicationBatch ?? (() => async () => {}), teamOf: environmentId => teams.get(environmentId) });
+    let issues: ReturnType<typeof startCollectorIssueProjection> | undefined;
+
+    const reportFindingsFailure = (error: unknown, signal: AbortSignal) => {
+        if (!signal.aborted) context.findings?.context.services.logger.warn('Production finding observation is unavailable', {
+            code: isPluginError(error) ? error.code : readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed',
+        });
+    };
     try {
-        const databaseBindings = context.services.deploymentTelemetry.databaseBindings;
-        if (context.findings && databaseBindings) {
-            databaseFindings = startDatabaseFindingProjection({ ...context.findings, runtime: acquisition.runtime,
-                context: { ...context.findings.context, signal: context.signal }, source: databaseBindings });
-        }
         collector = await startTelemetryCollector({ port: deployedAppPort ?? 0, signal: context.signal,
-            host: deployedAppPort === undefined ? '127.0.0.1' : '0.0.0.0', runtime: acquisition.runtime,
+            host: deployedAppPort === undefined ? '127.0.0.1' : '0.0.0.0',
+            async acquireRuntime(assignments) {
+                const demand = assignments.length > 0;
+                if (!demand && await context.services.storage.daemon.databaseExists?.('capture', { signal: context.signal }) === false) return;
+                const acquisition = await owner.acquireRuntime(context).catch((error: unknown) => {
+                    if (error instanceof Error && 'code' in error && error.code === 'daemon_database_quota_exceeded') {
+                        reportStartupFailure?.(error.code);
+                    }
+                    throw error;
+                });
+                if (!demand) return acquisition;
+
+                const lifetime = new AbortController();
+                const signal = AbortSignal.any([lifetime.signal, context.signal]);
+                const runtime = acquisition.runtime;
+                let findingsRunning: Promise<void> | undefined;
+                async function release() {
+                    lifetime.abort();
+                    try { await Promise.all([findingsRunning, databaseFindings?.stop()]); }
+                    finally {
+                        findings = undefined;
+                        databaseFindings = undefined;
+                        issues?.stop();
+                        issues = undefined;
+                        await acquisition.release();
+                    }
+                }
+                try {
+                    const databaseBindings = context.services.deploymentTelemetry.databaseBindings;
+                    issues = startCollectorIssueProjection({ account: context.issues?.account, runtime,
+                        publicationBatch: context.issues?.publicationBatch ?? (() => async () => {}),
+                        teamOf: environmentId => teams.get(environmentId) });
+                    if (context.findings && databaseBindings) {
+                        databaseFindings = startDatabaseFindingProjection({ ...context.findings, runtime,
+                            context: { ...context.findings.context, signal }, source: databaseBindings });
+                    }
+                    const environmentIds = assignments.map(assignment => assignment.environmentId);
+                    databaseFindings?.assignmentsChanged(environmentIds);
+                    issues.reconcileEnvironments(environmentIds);
+
+                    if (context.findings) {
+                        const findingsContext = context.findings.context;
+                        findings = startProductionFindingObserver({ ...context.findings, runtime, context: { ...findingsContext, signal } });
+                        findingsRunning = findings.running.catch((error: unknown) => {
+                            findings = undefined;
+                            reportFindingsFailure(error, signal);
+                        });
+                    }
+                    return { runtime, release };
+                } catch (error) {
+                    await release();
+                    throw error;
+                }
+            },
+            async onRetainedStoreReconciled(runtime) {
+                if (!context.findings) return;
+                await startProductionFindingObserver({ ...context.findings, runtime, mode: 'once',
+                    context: { ...context.findings.context, signal: context.signal } }).running
+                    .catch(error => reportFindingsFailure(error, context.signal));
+            },
             analytics: owner.analyticsStore(context),
             readAssignments: () => context.services.deploymentTelemetry.readAssignments({ signal: context.signal }),
             subscribeAssignmentsChanged: refresh => context.services.deploymentTelemetry.subscribeAssignmentsChanged(refresh),
@@ -65,9 +117,9 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
                 teams = new Map(assignments.flatMap(assignment => assignment.teamId ? [[assignment.environmentId, assignment.teamId] as const] : []));
                 const environmentIds = assignments.map(assignment => assignment.environmentId);
                 databaseFindings?.assignmentsChanged(environmentIds);
-                issues.reconcileEnvironments(environmentIds);
+                issues?.reconcileEnvironments(environmentIds);
             },
-            onExceptionsCommitted: (environment, fingerprints) => issues.observe(environment, fingerprints),
+            onExceptionsCommitted: (environment, fingerprints) => issues?.observe(environment, fingerprints),
             onTraceBatchCommitted: (partition, traceIds) => {
                 findings?.tracesCommitted(partition, traceIds);
                 databaseFindings?.tracesCommitted(partition, traceIds);
@@ -79,18 +131,6 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
             },
         });
         if (serverId && owner === localCaptureBackground) activeCollector = { serverId, collector };
-        if (context.findings) {
-            const findingsContext = context.findings.context;
-            findings = startProductionFindingObserver({ ...context.findings, runtime: acquisition.runtime,
-                context: { ...findingsContext, signal: context.signal },
-            });
-            findingsRunning = findings.running.catch((error: unknown) => {
-                findings = undefined;
-                if (!context.signal.aborted) findingsContext.services.logger.warn('Production finding observation is unavailable', {
-                    code: isPluginError(error) ? error.code : readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed',
-                });
-            });
-        }
         const shutdown = new Promise<void>(resolve => {
             if (context.signal.aborted) resolve();
             else context.signal.addEventListener('abort', () => resolve(), { once: true });
@@ -102,11 +142,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
         if (activeCollector?.collector === collector) activeCollector = undefined;
         withdrawEndpoint?.();
         withdrawEndpoint = undefined;
-        try { await collector?.stop(); }
-        finally {
-            try { await Promise.all([findingsRunning, databaseFindings?.stop()]); }
-            finally { issues.stop(); await acquisition.release(); }
-        }
+        await collector?.stop();
     }
 }
 export const telemetryCollectorRunner: BackgroundServiceRunner = context => {

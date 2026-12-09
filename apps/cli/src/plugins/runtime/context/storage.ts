@@ -698,6 +698,8 @@ export function createStablePluginStorageService(params: CreatePluginStorageOwne
             return await storage.daemon.getMany<T>(selected);
         },
         database: daemonDatabase.database,
+        databaseExists: daemonDatabase.databaseExists,
+        acquireDatabase: daemonDatabase.acquireDatabase,
     });
     return Object.freeze({
         ephemeral: createStableStorageScope({ scope: storage.ephemeral, consistency: authoritative, signal: params.signal, assertUsable }),

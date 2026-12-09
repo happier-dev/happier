@@ -650,6 +650,43 @@ describe('plugin daemon database owner', () => {
         }
     }, 120_000);
 
+    it('probes declared storage without opening SQLite and promptly releases a closeable acquisition', async () => {
+        const paths = resolvePluginStorePaths({ happyHomeDir: await makeHappyHome() });
+        const controller = new AbortController();
+        const definition = { migrations: [{ version: 1, id: 'plain-v1', async up(tx: DaemonDatabaseMigrationTransaction) {
+            await tx.execute('CREATE TABLE entries (value TEXT NOT NULL)');
+        } }], incumbentQueryFixture: { id: 'plain-v1', run: async () => {} } };
+        const host = createStablePluginDaemonDatabaseHost({ paths, daemonDatabaseLimits: {
+            protocolMaximumDatabaseBytes: 16_777_216,
+            resolvePluginLimits: () => ({ maximumDatabaseBytes: 16_777_216, maximumInputBytes: 16_384,
+                maximumResultBytes: 16_384, maximumResultRows: 100, maximumAffectedRows: 100, maximumElapsedMs: 5_000 }),
+        } });
+        const input = { pluginId: 'example.cold', occurrenceId: 'current', signal: controller.signal,
+            isOccurrenceCurrent: () => true };
+        try {
+            await host.prepare({ ...input, declarations: [{ id: 'main', migrations: [{ version: 1, id: 'plain-v1' }], incumbentQueryFixtureId: 'plain-v1' }],
+                runtime: { main: definition }, deferStorageOpen: true });
+            const service = host.bind(input);
+            const before = observedWorkers.started;
+            const exists = (name: string) => service.databaseExists(name);
+            await expect(exists('main')).resolves.toBe(false);
+            await expect(exists('undeclared')).rejects.toMatchObject({ code: 'daemon_database_declaration_mismatch' });
+            expect(observedWorkers.started - before).toBe(0);
+
+            const lease = await service.acquireDatabase('main', definition);
+            await lease.database.execute("INSERT INTO entries VALUES ('retained')");
+            await expect(exists('main')).resolves.toBe(true);
+            expect(observedWorkers.live.size).toBe(1);
+            await lease.close();
+            expect(observedWorkers.live.size).toBe(0);
+            await expect(lease.database.query('SELECT value FROM entries')).rejects.toMatchObject({ code: 'daemon_database_closed' });
+            const reopened = await service.database('main', definition);
+            await expect(reopened.query('SELECT value FROM entries')).resolves.toEqual([{ value: 'retained' }]);
+        } finally {
+            await host.close();
+        }
+    });
+
     it('drains preparation workers, binds without a worker, and reopens durable data on demand', async () => {
         const happyHomeDir = await makeHappyHome();
         const paths = resolvePluginStorePaths({ happyHomeDir });
