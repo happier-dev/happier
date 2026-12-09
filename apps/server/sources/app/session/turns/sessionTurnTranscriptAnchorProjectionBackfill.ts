@@ -1,5 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { inTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 
 import {
     deriveSessionTurnTranscriptAnchorProjection,
@@ -7,7 +9,8 @@ import {
 
 export const SESSION_TURN_TRANSCRIPT_ANCHOR_PROJECTION_BACKFILL_PAGE_MAX = 500;
 
-type BackfillClient = Pick<Prisma.TransactionClient, "sessionTurn">;
+type BackfillClient = Pick<Prisma.TransactionClient, "sessionTurn">
+    & Partial<Pick<Prisma.TransactionClient, "$executeRaw">>;
 
 type SessionTurnTranscriptAnchorProjectionRow = Readonly<{
     id: string;
@@ -71,19 +74,61 @@ export async function backfillSessionTurnTranscriptAnchorProjectionPage(params: 
     });
     let updated = 0;
 
-    for (const row of rows) {
-        const projection = deriveSessionTurnTranscriptAnchorProjection(row.transcriptAnchorsJson);
-        const result = await params.db.sessionTurn.updateMany({
-            where: {
-                id: row.id,
-                transcriptAnchorsJson: row.transcriptAnchorsJson,
-                transcriptAnchorProjectionVersion: row.transcriptAnchorProjectionVersion,
-                transcriptAnchorMinSeq: row.transcriptAnchorMinSeq,
-                transcriptAnchorMaxSeq: row.transcriptAnchorMaxSeq,
-            },
-            data: projection,
-        });
-        updated += result.count;
+    if (rows.length > 1 && typeof params.db.$executeRaw === "function") {
+        const prepared = rows.map((row) => ({
+            row,
+            projection: deriveSessionTurnTranscriptAnchorProjection(row.transcriptAnchorsJson),
+        }));
+        const { sql, identifier } = storageSql();
+        const table = identifier("SessionTurn");
+        const idCol = identifier("id");
+        const sessionIdCol = identifier("sessionId");
+        const anchorsCol = identifier("transcriptAnchorsJson");
+        const versionCol = identifier("transcriptAnchorProjectionVersion");
+        const minSeqCol = identifier("transcriptAnchorMinSeq");
+        const maxSeqCol = identifier("transcriptAnchorMaxSeq");
+        const nullableEq = (col: Prisma.Sql, value: string | number | null) =>
+            value === null ? sql.sql`${col} IS NULL` : sql.sql`${col} = ${value}`;
+        const nullableIntValue = (value: number | null) =>
+            value === null ? sql.sql`NULL` : sql.sql`${value}`;
+
+        for (const chunk of portableQueryChunks({ values: prepared, bindingsPerValue: 10, fixedBindings: 3 })) {
+            const minCases = sql.join(
+                chunk.map(({ row, projection }) => sql.sql`WHEN ${row.id} THEN ${nullableIntValue(projection.transcriptAnchorMinSeq)}`),
+                " ",
+            );
+            const maxCases = sql.join(
+                chunk.map(({ row, projection }) => sql.sql`WHEN ${row.id} THEN ${nullableIntValue(projection.transcriptAnchorMaxSeq)}`),
+                " ",
+            );
+            const predicates = sql.join(
+                chunk.map(({ row }) => sql.sql`(${idCol} = ${row.id} AND ${versionCol} = ${row.transcriptAnchorProjectionVersion} AND ${nullableEq(anchorsCol, row.transcriptAnchorsJson)} AND ${nullableEq(minSeqCol, row.transcriptAnchorMinSeq)} AND ${nullableEq(maxSeqCol, row.transcriptAnchorMaxSeq)})`),
+                " OR ",
+            );
+            updated += await params.db.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${versionCol} = 1,
+                    ${minSeqCol} = CASE ${idCol} ${minCases} ELSE ${minSeqCol} END,
+                    ${maxSeqCol} = CASE ${idCol} ${maxCases} ELSE ${maxSeqCol} END
+                WHERE ${sessionIdCol} = ${params.sessionId}
+                    AND (${predicates})
+            `);
+        }
+    } else {
+        for (const row of rows) {
+            const projection = deriveSessionTurnTranscriptAnchorProjection(row.transcriptAnchorsJson);
+            const result = await params.db.sessionTurn.updateMany({
+                where: {
+                    id: row.id,
+                    transcriptAnchorsJson: row.transcriptAnchorsJson,
+                    transcriptAnchorProjectionVersion: row.transcriptAnchorProjectionVersion,
+                    transcriptAnchorMinSeq: row.transcriptAnchorMinSeq,
+                    transcriptAnchorMaxSeq: row.transcriptAnchorMaxSeq,
+                },
+                data: projection,
+            });
+            updated += result.count;
+        }
     }
 
     return {

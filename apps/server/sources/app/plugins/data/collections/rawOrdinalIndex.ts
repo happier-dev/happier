@@ -20,9 +20,13 @@ const PluginCollectionRawOrdinalIndexEntrySchema = z.strictObject({
     rowRevision: z.number().check(z.int()),
 });
 
+const PluginCollectionRawOrdinalIndexEntriesSchema = z.array(PluginCollectionRawOrdinalIndexEntrySchema);
+
 const PluginCollectionRawOrdinalIndexCountSchema = z.strictObject({
     rowCount: z.union([z.bigint(), z.number(), z.string()]),
 });
+
+const PluginCollectionRawOrdinalIndexCountRowsSchema = z.array(PluginCollectionRawOrdinalIndexCountSchema).check(z.length(1));
 
 function rawOrdinalIndexSql() {
     const prisma = getActivePrismaRuntime();
@@ -92,7 +96,7 @@ export async function readPluginCollectionIndexEntriesByRawOrdinalKey(input: Rea
         ORDER BY ${sql.encodedSortKey} ${direction}
         LIMIT ${input.take}
     `);
-    const parsed = z.array(PluginCollectionRawOrdinalIndexEntrySchema).safeParse(rows);
+    const parsed = PluginCollectionRawOrdinalIndexEntriesSchema.safeParse(rows);
     return parsed.success ? parsed.data : null;
 }
 
@@ -126,6 +130,7 @@ function rawOrdinalPrefixSetJoin(
 }
 
 const SharedOrdinalIndexEntrySchema = z.extend(PluginCollectionRawOrdinalIndexEntrySchema, { id: z.string() });
+const SharedOrdinalIndexEntriesSchema = z.array(SharedOrdinalIndexEntrySchema);
 
 /** Seek grant arms, then each resource's declared index entry. Only page positions leave SQL. */
 export async function readSharedPluginCollectionIndexEntriesByRawOrdinalKey(input: Readonly<{
@@ -181,7 +186,7 @@ export async function readSharedPluginCollectionIndexEntriesByRawOrdinalKey(inpu
         ORDER BY ${key} ${direction}, ${id} ${direction}
         LIMIT ${input.take}
     `);
-    const parsed = z.array(SharedOrdinalIndexEntrySchema).safeParse(rows);
+    const parsed = SharedOrdinalIndexEntriesSchema.safeParse(rows);
     return parsed.success ? parsed.data : null;
 }
 
@@ -200,7 +205,7 @@ export async function countPluginCollectionIndexEntriesByRawOrdinalKey(input: Re
         FROM ${sql.table}
         WHERE ${sql.prisma.join(conditions, " AND ")}
     `);
-    const parsed = z.array(PluginCollectionRawOrdinalIndexCountSchema).check(z.length(1)).safeParse(rows);
+    const parsed = PluginCollectionRawOrdinalIndexCountRowsSchema.safeParse(rows);
     if (!parsed.success) return null;
     const value = parsed.data[0].rowCount;
     if (typeof value === "bigint") return value >= BigInt(0) ? value : null;

@@ -15,9 +15,10 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
-import { findExactMaterializedPluginCollectionContractTx, findMaterializedPluginCollectionReadContractsTx, readMaterializedPluginCollectionContract } from "./contracts";
+import { findExactMaterializedPluginCollectionContractTx, readMaterializedPluginCollectionContract } from "./contracts";
 import { readCollectionRecipientKeysInTx } from "./sharingStorage";
 import type { PluginCollectionSharingListRequestV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { readPluginCollectionIndexEntriesByRawOrdinalKey, readSharedPluginCollectionIndexEntriesByRawOrdinalKey } from "./rawOrdinalIndex";
@@ -562,6 +563,7 @@ function projectionValue(input: Readonly<{
 }
 
 type CollectionContractAdmissionRow = Parameters<typeof parseCurrentAccount>[0] & Readonly<{
+    accountId: string;
     pluginId: string | null;
     desiredVersion: string | null;
     enabled: boolean | number | null;
@@ -571,13 +573,32 @@ type CollectionContractAdmissionRow = Parameters<typeof parseCurrentAccount>[0] 
     readerRetained: boolean | number | bigint;
 }>;
 
-/** Capture the Account, its selected intent, and the exact retained-reader witness. */
-async function readCollectionContractAdmission(
+const COLLECTION_READ_CONTRACT_SELECT = {
+    id: true,
+    pluginId: true,
+    collectionId: true,
+    schemaVersion: true,
+    contractDigest: true,
+    normalizedSchema: true,
+    indexes: true,
+    relations: true,
+    privacyProjection: true,
+} as const;
+
+type LoadedMaterializedContractRow = Prisma.PluginCollectionContractGetPayload<{
+    select: typeof COLLECTION_READ_CONTRACT_SELECT;
+}>;
+
+/** Capture Accounts, their selected intent, and the exact retained-reader witness in one batched read. */
+async function readCollectionContractAdmissions(
     database: CollectionQueryReadClient,
-    accountId: string,
+    accountIds: readonly string[],
     pluginId: string,
     reader: PluginCollectionContractRefV1,
-): Promise<CollectionContractAdmissionRow | undefined> {
+): Promise<Map<string, CollectionContractAdmissionRow>> {
+    const uniqueIds = [...new Set(accountIds)];
+    const byAccountId = new Map<string, CollectionContractAdmissionRow>();
+    if (uniqueIds.length === 0) return byAccountId;
     const prisma = getActivePrismaRuntime();
     const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
     const mysql = provider === "mysql";
@@ -596,36 +617,72 @@ async function readCollectionContractAdmission(
                     AND json_extract(retained_ref.value, '$.schemaVersion') = ${reader.schemaVersion}
                     AND json_extract(retained_ref.value, '$.contractDigest') = ${reader.contractDigest}
             )`;
-    const [row] = await database.$queryRaw<CollectionContractAdmissionRow[]>(prisma.sql`
-        SELECT a.${identifier("publicKey")}, a.${identifier("encryptionMode")},
-            a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")}, a.${identifier("seq")},
-            i.${identifier("pluginId")}, i.${identifier("desiredVersion")}, i.${identifier("enabled")},
-            i.${identifier("offlineUiHosting")}, i.${identifier("revision")},
-            CAST(i.${identifier("writableCollections")} AS ${prisma.raw(mysql ? "CHAR" : "TEXT")})
-                AS ${identifier("writableCollectionsText")},
-            CASE WHEN i.${identifier("desiredVersion")} IS NULL THEN TRUE ELSE EXISTS (
-                SELECT 1 FROM ${identifier("AccountPluginRelease")} r
-                WHERE r.${identifier("accountId")} = a.${identifier("id")}
-                    AND r.${identifier("pluginId")} = i.${identifier("pluginId")} AND ${membership}
-            ) END AS ${identifier("readerRetained")}
-        FROM ${identifier("Account")} a
-        LEFT JOIN ${identifier("AccountPluginIntent")} i
-            ON i.${identifier("accountId")} = a.${identifier("id")} AND i.${identifier("pluginId")} = ${pluginId}
-        WHERE a.${identifier("id")} = ${accountId}
-    `);
-    return row;
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 8 })) {
+        const accountFilter = chunk.length === 1
+            ? prisma.sql`a.${identifier("id")} = ${chunk[0]}`
+            : prisma.sql`a.${identifier("id")} IN (${prisma.join([...chunk])})`;
+        const rows = await database.$queryRaw<CollectionContractAdmissionRow[]>(prisma.sql`
+            SELECT a.${identifier("id")} AS ${identifier("accountId")},
+                a.${identifier("publicKey")}, a.${identifier("encryptionMode")},
+                a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")}, a.${identifier("seq")},
+                i.${identifier("pluginId")}, i.${identifier("desiredVersion")}, i.${identifier("enabled")},
+                i.${identifier("offlineUiHosting")}, i.${identifier("revision")},
+                CAST(i.${identifier("writableCollections")} AS ${prisma.raw(mysql ? "CHAR" : "TEXT")})
+                    AS ${identifier("writableCollectionsText")},
+                CASE WHEN i.${identifier("desiredVersion")} IS NULL THEN TRUE ELSE EXISTS (
+                    SELECT 1 FROM ${identifier("AccountPluginRelease")} r
+                    WHERE r.${identifier("accountId")} = a.${identifier("id")}
+                        AND r.${identifier("pluginId")} = i.${identifier("pluginId")} AND ${membership}
+                ) END AS ${identifier("readerRetained")}
+            FROM ${identifier("Account")} a
+            LEFT JOIN ${identifier("AccountPluginIntent")} i
+                ON i.${identifier("accountId")} = a.${identifier("id")} AND i.${identifier("pluginId")} = ${pluginId}
+            WHERE ${accountFilter}
+        `);
+        for (const row of rows) byAccountId.set(row.accountId, row);
+    }
+    return byAccountId;
 }
 
-export async function resolveCurrentContract(input: Readonly<{
-    accountId: string;
+function contractRefIdentityKey(ref: PluginCollectionContractRefV1): string {
+    return `${ref.pluginId}\u0000${ref.collectionId}\u0000${ref.schemaVersion}\u0000${ref.contractDigest}`;
+}
+
+function tryExtractWriterContractRef(
+    account: CollectionContractAdmissionRow | undefined,
+    collectionId: string,
+): PluginCollectionContractRefV1 | null {
+    if (!account || account.pluginId === null) return null;
+    let writableCollections: unknown;
+    try {
+        writableCollections = JSON.parse(account.writableCollectionsText ?? "null");
+    } catch {
+        return null;
+    }
+    const parsedIntent = PluginAccountPluginIntentV1Schema.safeParse({
+        pluginId: account.pluginId,
+        desiredVersion: account.desiredVersion,
+        enabled: account.enabled === true || account.enabled === 1,
+        offlineUiHosting: account.offlineUiHosting,
+        writableCollections,
+        revision: account.revision?.toString(),
+    });
+    if (!parsedIntent.success || !parsedIntent.data.enabled) return null;
+    return parsedIntent.data.writableCollections.find((candidate) => candidate.collectionId === collectionId) ?? null;
+}
+
+function resolveCurrentContractFromPreloaded(input: Readonly<{
+    account: CollectionContractAdmissionRow | undefined;
     request: Readonly<{
         pluginId: string;
         collectionId: string;
         readerContext: PluginCollectionContractRefV1;
     }>;
-}>, database: CollectionQueryReadClient = db): Promise<CurrentCollectionQuery> {
+    contractsByKey: ReadonlyMap<string, LoadedMaterializedContractRow>;
+    parsedContractsById: Map<string, NormalizedPluginAccountCollectionContractV1>;
+}>): CurrentCollectionQuery {
     const requestedRef = input.request.readerContext;
-    const account = await readCollectionContractAdmission(database, input.accountId, input.request.pluginId, requestedRef);
+    const { account } = input;
     if (!account) throw diagnosePluginCollectionReadRefusal(
         new PluginCollectionUiQueryOperationError("collection_unavailable"), "account_missing", input.request);
     let currentAccount: AccountQueryCurrentness;
@@ -668,15 +725,18 @@ export async function resolveCurrentContract(input: Readonly<{
         && requestedRef.collectionId === input.request.collectionId;
     const sameRef = refsMatch(writer, requestedRef);
     const readerRetained = account.readerRetained === true || account.readerRetained === 1 || account.readerRetained === 1n;
-    const contracts = await findMaterializedPluginCollectionReadContractsTx({
-        tx: database, writer,
-        ...(readerScopeMatches && readerRetained && !sameRef ? { reader: requestedRef } : {}),
-    });
-    const persisted = contracts.find(row => refsMatch(row, writer));
+    const persisted = input.contractsByKey.get(contractRefIdentityKey(writer));
     if (!persisted) throw diagnosePluginCollectionReadRefusal(
         new PluginCollectionUiQueryOperationError("collection_unavailable"), "writer_not_materialized", input.request, writer);
+    const readCachedContract = (row: LoadedMaterializedContractRow): NormalizedPluginAccountCollectionContractV1 => {
+        const existing = input.parsedContractsById.get(row.id);
+        if (existing) return existing;
+        const parsed = readMaterializedPluginCollectionContract(row);
+        input.parsedContractsById.set(row.id, parsed);
+        return parsed;
+    };
     try {
-        const currentWriter = readMaterializedPluginCollectionContract(persisted);
+        const currentWriter = readCachedContract(persisted);
         if (!readerScopeMatches) {
             throw diagnosePluginCollectionReadRefusal(new PluginCollectionReadOperationError("collection_unavailable"),
                 "reader_scope_mismatch", input.request, writer);
@@ -685,12 +745,12 @@ export async function resolveCurrentContract(input: Readonly<{
             throw diagnosePluginCollectionReadRefusal(new PluginCollectionReadOperationError("collection_unavailable"),
                 "reader_release_not_retained", input.request, writer);
         }
-        const requestedRow = sameRef ? persisted : contracts.find(row => refsMatch(row, requestedRef));
+        const requestedRow = sameRef ? persisted : input.contractsByKey.get(contractRefIdentityKey(requestedRef));
         if (!requestedRow) throw diagnosePluginCollectionReadRefusal(
             new PluginCollectionReadOperationError("collection_update_required"), "reader_not_materialized", input.request, writer);
         const requested = requestedRow === persisted
             ? currentWriter
-            : readMaterializedPluginCollectionContract(requestedRow);
+            : readCachedContract(requestedRow);
         const readPlan = resolvePluginCollectionContractReadPlanV1({ currentWriter, requested });
         if (!readPlan) throw diagnosePluginCollectionReadRefusal(
             new PluginCollectionReadOperationError("collection_update_required"), "reader_writer_incompatible", input.request, writer);
@@ -706,6 +766,90 @@ export async function resolveCurrentContract(input: Readonly<{
         throw diagnosePluginCollectionReadRefusal(new PluginCollectionUiQueryOperationError("collection_contract_inconsistent"),
             "materialized_contract_invalid", input.request, writer);
     }
+}
+
+/**
+ * Preload admission rows and materialized contracts for many row owners in fixed
+ * SQL statements, while preserving per-owner lazy refusal order for callers.
+ */
+export async function prepareCurrentContractsForAccountsInTx(input: Readonly<{
+    accountIds: readonly string[];
+    request: Readonly<{
+        pluginId: string;
+        collectionId: string;
+        readerContext: PluginCollectionContractRefV1;
+    }>;
+}>, database: CollectionQueryReadClient = db): Promise<(accountId: string, request?: Readonly<{
+    pluginId: string;
+    collectionId: string;
+    readerContext: PluginCollectionContractRefV1;
+}>) => CurrentCollectionQuery> {
+    const requestedRef = input.request.readerContext;
+    const admissionsByAccountId = await readCollectionContractAdmissions(
+        database,
+        input.accountIds,
+        input.request.pluginId,
+        requestedRef,
+    );
+    const readerScopeMatches = requestedRef.pluginId === input.request.pluginId
+        && requestedRef.collectionId === input.request.collectionId;
+    const neededRefsByKey = new Map<string, PluginCollectionContractRefV1>();
+    for (const account of admissionsByAccountId.values()) {
+        const writer = tryExtractWriterContractRef(account, input.request.collectionId);
+        if (!writer) continue;
+        neededRefsByKey.set(contractRefIdentityKey(writer), writer);
+        const readerRetained = account.readerRetained === true || account.readerRetained === 1 || account.readerRetained === 1n;
+        if (readerScopeMatches && readerRetained && !refsMatch(writer, requestedRef)) {
+            neededRefsByKey.set(contractRefIdentityKey(requestedRef), requestedRef);
+        }
+    }
+    const contractsByKey = new Map<string, LoadedMaterializedContractRow>();
+    const neededRefs = [...neededRefsByKey.values()];
+    if (neededRefs.length > 0) {
+        for (const chunk of portableQueryChunks({ values: neededRefs, bindingsPerValue: 4, fixedBindings: 2 })) {
+            const rows = await database.pluginCollectionContract.findMany({
+                where: {
+                    OR: chunk.map((ref) => ({
+                        pluginId: ref.pluginId,
+                        collectionId: ref.collectionId,
+                        schemaVersion: ref.schemaVersion,
+                        contractDigest: ref.contractDigest,
+                    })),
+                },
+                select: COLLECTION_READ_CONTRACT_SELECT,
+            });
+            for (const row of rows) contractsByKey.set(contractRefIdentityKey(row), row);
+        }
+    }
+    const parsedContractsById = new Map<string, NormalizedPluginAccountCollectionContractV1>();
+    const resolvedByAccountId = new Map<string, CurrentCollectionQuery>();
+    return (accountId, requestOverride) => {
+        const cached = resolvedByAccountId.get(accountId);
+        if (cached) return cached;
+        const resolved = resolveCurrentContractFromPreloaded({
+            account: admissionsByAccountId.get(accountId),
+            request: requestOverride ?? input.request,
+            contractsByKey,
+            parsedContractsById,
+        });
+        resolvedByAccountId.set(accountId, resolved);
+        return resolved;
+    };
+}
+
+export async function resolveCurrentContract(input: Readonly<{
+    accountId: string;
+    request: Readonly<{
+        pluginId: string;
+        collectionId: string;
+        readerContext: PluginCollectionContractRefV1;
+    }>;
+}>, database: CollectionQueryReadClient = db): Promise<CurrentCollectionQuery> {
+    const resolve = await prepareCurrentContractsForAccountsInTx({
+        accountIds: [input.accountId],
+        request: input.request,
+    }, database);
+    return resolve(input.accountId, input.request);
 }
 
 function refsMatch(

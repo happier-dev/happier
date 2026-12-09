@@ -6,9 +6,33 @@ import {
     type AccountDisplayProfileRow,
 } from "@/app/account/profile/accountDisplayProfile";
 
+/** Scalar invitation fields needed for manager projection and lifecycle checks, omitting `tokenHash` bytes. */
+export const TEAM_INVITATION_SCALAR_SELECT = {
+    id: true,
+    teamId: true,
+    recipientEmailNormalized: true,
+    role: true,
+    historyAccess: true,
+    createdByAccountId: true,
+    acceptedAt: true,
+    acceptedByAccountId: true,
+    revokedAt: true,
+    expiresAt: true,
+    lastEmailDeliveryStatus: true,
+    lastEmailDeliveryAttemptAt: true,
+    createdAt: true,
+} as const;
+
+export type TeamInvitationProjectedRecord = Omit<TeamInvitationRecord, "tokenHash">;
+
 /** Join the existing Account display projection in the invitation query, never one lookup per row. */
 export const TEAM_INVITATION_DISPLAY_INCLUDE = {
     acceptedByAccount: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
+} as const;
+
+export const TEAM_INVITATION_DISPLAY_SELECT = {
+    ...TEAM_INVITATION_SCALAR_SELECT,
+    ...TEAM_INVITATION_DISPLAY_INCLUDE,
 } as const;
 
 /**
@@ -20,7 +44,7 @@ export const TEAM_INVITATION_DISPLAY_INCLUDE = {
  * an expired row cannot be presented as active by a stale write.
  */
 export function projectTeamInvitationRowV1(
-    record: TeamInvitationRecord,
+    record: TeamInvitationProjectedRecord,
     now: Date,
     finishedByAccount: AccountDisplayProfileRow | null = null,
 ): TeamInvitationRowV1 {

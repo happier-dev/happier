@@ -13,7 +13,7 @@ import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
 import { collectionAccessFactsSelect, collectionGrantFacts } from './sharingStorage';
 import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
-import { materializeDirectCollectionRow, readSharedCollectionIndexPageInTx, resolveCurrentContract } from './uiQuery';
+import { materializeDirectCollectionRow, prepareCurrentContractsForAccountsInTx, readSharedCollectionIndexPageInTx, resolveCurrentContract } from './uiQuery';
 import { mutatePluginCollectionInTx } from './mutation';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { diagnosePluginCollectionReadRefusal } from './readRefusal';
@@ -173,19 +173,20 @@ export function listSharedCollectionResources(actorAccountId: string, request: P
         const changeCursor = includeBody && request.query?.index === PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
             ? caller?.seq ?? (await tx.account.findUnique({ where: callerWhere, select: { seq: true } }))?.seq
             : undefined;
-        const currentByOwner = new Map<string, Awaited<ReturnType<typeof resolveCurrentContract>>>();
+        const admittedRows = page.flatMap((row) => {
+            const access = resolveResourceGrantAccessFromFacts(collectionGrantFacts(row), actorAccountId);
+            return access ? [{ row, access }] : [];
+        });
+        const resolveOwnerContract = await prepareCurrentContractsForAccountsInTx({
+            accountIds: admittedRows.map(({ row }) => row.accountId),
+            request,
+        }, tx);
         const resources: PluginCollectionSharingResourceV1[] = [];
         const identities: PluginCollectionSharingIdentityV1[] = [];
-        for (const row of page) {
-            const access = resolveResourceGrantAccessFromFacts(collectionGrantFacts(row), actorAccountId);
-            if (!access) continue;
+        for (const { row, access } of admittedRows) {
             const address = { ownerAccountId: row.accountId, pluginId: row.pluginId, collectionId: row.collectionId, rowId: row.rowId };
             const readRequest = { ...address, readerContext: request.readerContext };
-            let current = currentByOwner.get(row.accountId);
-            if (!current) {
-                current = await resolveCurrentContract({ accountId: row.accountId, request: readRequest }, tx);
-                currentByOwner.set(row.accountId, current);
-            }
+            const current = resolveOwnerContract(row.accountId, readRequest);
             const sharedWithTeamScope = request.sharedWithTeamId === undefined ? undefined : resourceTeamShareScopeV1(access.level === 'owner'
                 ? {
                     team: row.grants.some(grant => grant.principalKind === 'team' && grant.teamId === request.sharedWithTeamId),

@@ -4,6 +4,8 @@ import type { SessionOrganizationLabel } from '@happier-dev/protocol/sessions/or
 import { SessionOrganizationAccountEncryptionMigrationInventorySchema } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 
 import { markSessionOrganizationDisplayMigrationChanged } from "./changes";
 import {
@@ -327,6 +329,73 @@ function inventoryContentIsValid(
     ].every((row) => storedDisplayIsValid(row.displayDbValue));
 }
 
+async function batchUpdateDisplayDbValuesInTx(
+    tx: Tx,
+    params: Readonly<{
+        tableName: "SessionOrganizationFolder" | "SessionOrganizationTag" | "SessionOrganizationLabel" | "SessionAppearance";
+        keyColumn: "id" | "sessionId";
+        accountId: string;
+        updates: readonly Readonly<{
+            key: string;
+            expectedDisplayDbValue: string;
+            nextDisplayDbValue: string;
+            updatedAt: Date;
+        }>[];
+    }>,
+): Promise<void> {
+    if (params.updates.length === 0) return;
+    if (params.updates.length === 1 || typeof (tx as Partial<Pick<Tx, "$executeRaw">>).$executeRaw !== "function") {
+        for (const item of params.updates) {
+            const where = {
+                accountId: params.accountId,
+                [params.keyColumn]: item.key,
+                displayDbValue: item.expectedDisplayDbValue,
+            };
+            const data = {
+                displayDbValue: item.nextDisplayDbValue,
+                updatedAt: item.updatedAt,
+            };
+            const updated = params.tableName === "SessionOrganizationFolder"
+                ? await tx.sessionOrganizationFolder.updateMany({ where, data })
+                : params.tableName === "SessionOrganizationTag"
+                    ? await tx.sessionOrganizationTag.updateMany({ where, data })
+                    : params.tableName === "SessionOrganizationLabel"
+                        ? await tx.sessionOrganizationLabel.updateMany({ where, data })
+                        : await tx.sessionAppearance.updateMany({ where, data });
+            if (updated.count !== 1) {
+                throw new SessionOrganizationAccountEncryptionMigrationConflictError();
+            }
+        }
+        return;
+    }
+    const { sql, identifier } = storageSql();
+    const table = identifier(params.tableName);
+    const accountIdCol = identifier("accountId");
+    const keyCol = identifier(params.keyColumn);
+    const displayCol = identifier("displayDbValue");
+    // Omitting updatedAt preserves each row's existing timestamp without mutating
+    // Prisma's @updatedAt, matching the prior updateMany({ data: { updatedAt: row.updatedAt } }).
+    for (const chunk of portableQueryChunks({ values: params.updates, bindingsPerValue: 4, fixedBindings: 2 })) {
+        const cases = sql.join(
+            chunk.map((item) => sql.sql`WHEN ${item.key} THEN ${item.nextDisplayDbValue}`),
+            " ",
+        );
+        const predicates = sql.join(
+            chunk.map((item) => sql.sql`(${keyCol} = ${item.key} AND ${displayCol} = ${item.expectedDisplayDbValue})`),
+            " OR ",
+        );
+        const updated = await tx.$executeRaw(sql.sql`
+            UPDATE ${table}
+            SET ${displayCol} = CASE ${keyCol} ${cases} ELSE ${displayCol} END
+            WHERE ${accountIdCol} = ${params.accountId}
+                AND (${predicates})
+        `);
+        if (updated !== chunk.length) {
+            throw new SessionOrganizationAccountEncryptionMigrationConflictError();
+        }
+    }
+}
+
 export async function migrateSessionOrganizationAccountEncryptionInTx(
     params: Readonly<{
         tx: Tx;
@@ -385,72 +454,64 @@ export async function migrateSessionOrganizationAccountEncryptionInTx(
             row,
         ]),
     );
-    for (const item of params.directive.folders) {
-        const row = folderById.get(item.folderId)!;
-        const updated = await params.tx.sessionOrganizationFolder.updateMany({
-            where: {
-                accountId: params.accountId,
-                id: item.folderId,
-                displayDbValue: row.displayDbValue,
-            },
-            data: {
-                displayDbValue:
-                    serializeDirectiveDisplay(item.display)!,
-                updatedAt: row.updatedAt,
-            },
-        });
-        if (updated.count !== 1) {
-            throw new SessionOrganizationAccountEncryptionMigrationConflictError();
-        }
-    }
-    for (const item of params.directive.tags) {
-        const row = tagById.get(item.tagId)!;
-        const updated = await params.tx.sessionOrganizationTag.updateMany({
-            where: {
-                accountId: params.accountId,
-                id: item.tagId,
-                displayDbValue: row.displayDbValue,
-            },
-            data: {
-                displayDbValue:
-                    serializeDirectiveDisplay(item.display)!,
-                updatedAt: row.updatedAt,
-            },
-        });
-        if (updated.count !== 1) {
-            throw new SessionOrganizationAccountEncryptionMigrationConflictError();
-        }
-    }
-    for (const item of params.directive.labels) {
-        const row = labelByIdentity.get(
-            labelIdentity(item.labelKind, item.scopeKey),
-        )!;
-        const updated = await params.tx.sessionOrganizationLabel.updateMany({
-            where: {
-                accountId: params.accountId,
-                id: row.id,
-                displayDbValue: row.displayDbValue,
-            },
-            data: {
-                displayDbValue:
-                    serializeDirectiveDisplay(item.display)!,
-                updatedAt: row.updatedAt,
-            },
-        });
-        if (updated.count !== 1) {
-            throw new SessionOrganizationAccountEncryptionMigrationConflictError();
-        }
-    }
-
     const appearanceBySessionId = new Map(inventory.sessionAppearances.map(row => [row.sessionId, row]));
-    for (const item of params.directive.sessionAppearances ?? []) {
-        const row = appearanceBySessionId.get(item.sessionId)!;
-        const updated = await params.tx.sessionAppearance.updateMany({
-            where: { accountId: params.accountId, sessionId: item.sessionId, displayDbValue: row.displayDbValue },
-            data: { displayDbValue: serializeDirectiveDisplay(item.display)!, updatedAt: row.updatedAt },
-        });
-        if (updated.count !== 1) throw new SessionOrganizationAccountEncryptionMigrationConflictError();
-    }
+
+    await batchUpdateDisplayDbValuesInTx(params.tx, {
+        tableName: "SessionOrganizationFolder",
+        keyColumn: "id",
+        accountId: params.accountId,
+        updates: params.directive.folders.map((item) => {
+            const row = folderById.get(item.folderId)!;
+            return {
+                key: item.folderId,
+                expectedDisplayDbValue: row.displayDbValue,
+                nextDisplayDbValue: serializeDirectiveDisplay(item.display)!,
+                updatedAt: row.updatedAt,
+            };
+        }),
+    });
+    await batchUpdateDisplayDbValuesInTx(params.tx, {
+        tableName: "SessionOrganizationTag",
+        keyColumn: "id",
+        accountId: params.accountId,
+        updates: params.directive.tags.map((item) => {
+            const row = tagById.get(item.tagId)!;
+            return {
+                key: item.tagId,
+                expectedDisplayDbValue: row.displayDbValue,
+                nextDisplayDbValue: serializeDirectiveDisplay(item.display)!,
+                updatedAt: row.updatedAt,
+            };
+        }),
+    });
+    await batchUpdateDisplayDbValuesInTx(params.tx, {
+        tableName: "SessionOrganizationLabel",
+        keyColumn: "id",
+        accountId: params.accountId,
+        updates: params.directive.labels.map((item) => {
+            const row = labelByIdentity.get(labelIdentity(item.labelKind, item.scopeKey))!;
+            return {
+                key: row.id,
+                expectedDisplayDbValue: row.displayDbValue,
+                nextDisplayDbValue: serializeDirectiveDisplay(item.display)!,
+                updatedAt: row.updatedAt,
+            };
+        }),
+    });
+    await batchUpdateDisplayDbValuesInTx(params.tx, {
+        tableName: "SessionAppearance",
+        keyColumn: "sessionId",
+        accountId: params.accountId,
+        updates: (params.directive.sessionAppearances ?? []).map((item) => {
+            const row = appearanceBySessionId.get(item.sessionId)!;
+            return {
+                key: item.sessionId,
+                expectedDisplayDbValue: row.displayDbValue,
+                nextDisplayDbValue: serializeDirectiveDisplay(item.display)!,
+                updatedAt: row.updatedAt,
+            };
+        }),
+    });
 
     await markSessionOrganizationDisplayMigrationChanged(params.tx, {
         accountId: params.accountId,

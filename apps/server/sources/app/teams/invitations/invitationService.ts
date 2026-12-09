@@ -24,7 +24,12 @@ import {
     revokeTeamInvitationInTx,
     type TeamInvitationRecord,
 } from "./invitationLifecycle";
-import { projectTeamInvitationRowV1, TEAM_INVITATION_DISPLAY_INCLUDE } from "./project";
+import {
+    projectTeamInvitationRowV1,
+    TEAM_INVITATION_DISPLAY_SELECT,
+    TEAM_INVITATION_SCALAR_SELECT,
+    type TeamInvitationProjectedRecord,
+} from "./project";
 import { digestTeamInvitationToken, mintTeamInvitationToken, tryDigestTeamInvitationToken } from "./token";
 import { isTeamMembershipAdmissionEnabled } from "../memberships/membershipService";
 import { assertTeamCanGrowInTx, type TeamGrowthRefusal } from "../memberships/teamGrowth";
@@ -157,7 +162,7 @@ async function replayRecordedInvitationInTx(
 ): Promise<
     | Readonly<{ status: "fresh" }>
     | Readonly<{ status: "conflict" }>
-    | Readonly<{ status: "replayed"; record: TeamInvitationRecord }>
+    | Readonly<{ status: "replayed"; record: TeamInvitationProjectedRecord }>
 > {
     const recorded = await fetchRepeatKey(tx, input.dedupeKey, input.now);
     if (recorded === null) return { status: "fresh" };
@@ -167,7 +172,10 @@ async function replayRecordedInvitationInTx(
     const recordedInvitationId = separator < 0 ? "" : recorded.slice(separator + 1);
     if (recordedDigest !== input.digest || !recordedInvitationId) return { status: "conflict" };
 
-    const record = await tx.teamInvitation.findUnique({ where: { id: recordedInvitationId } });
+    const record = await tx.teamInvitation.findUnique({
+        where: { id: recordedInvitationId },
+        select: TEAM_INVITATION_SCALAR_SELECT,
+    });
     if (!record) return { status: "conflict" };
     return { status: "replayed", record };
 }
@@ -353,7 +361,7 @@ export async function listTeamInvitationsForActorInTx(
         },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         take: input.limit + 1,
-        include: TEAM_INVITATION_DISPLAY_INCLUDE,
+        select: TEAM_INVITATION_DISPLAY_SELECT,
     });
 
     const page = records.slice(0, input.limit);
@@ -400,7 +408,10 @@ export async function revokeTeamInvitationForActorInTx(
 
     // Revoke is same-state safe: an already terminal invitation returns its current
     // projection rather than an error, so a duplicated click is not a failure.
-    const record = await tx.teamInvitation.findUnique({ where: { id: input.invitationId }, include: TEAM_INVITATION_DISPLAY_INCLUDE });
+    const record = await tx.teamInvitation.findUnique({
+        where: { id: input.invitationId },
+        select: TEAM_INVITATION_DISPLAY_SELECT,
+    });
     if (!record || record.teamId !== input.teamId) return denied("invitation_not_found");
     if (revoked === "revoked") await publishTeamChangedInTx(tx, { teamId: input.teamId, discussions: 'unchanged' });
     return { ok: true, value: projectTeamInvitationRowV1(record, now, record.acceptedByAccount) };
@@ -469,7 +480,10 @@ export async function reissueTeamInvitationForActorInTx(
     });
     if (!authorized.ok) return authorized;
 
-    const existing = await tx.teamInvitation.findUnique({ where: { id: input.invitationId } });
+    const existing = await tx.teamInvitation.findUnique({
+        where: { id: input.invitationId },
+        select: TEAM_INVITATION_SCALAR_SELECT,
+    });
     if (!existing || existing.teamId !== input.teamId) return denied("invitation_not_found");
 
     const now = await readTransactionDatabaseTime(tx);

@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 
-import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { markAccountChanged, markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import {
     automationRunCustodyTerminalWhere,
@@ -13,6 +13,7 @@ import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistr
 import { publishDeletedWorkflowRunsFollowWakesInTx } from '@/app/session/follow/changes';
 import { db } from '@/storage/db';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 const ACCOUNT_DEFAULT_AUTOMATION_RUN_RETENTION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -96,52 +97,149 @@ function isAutomationRunEligibleForDeletion(
         && run.finishedAt.getTime() < ageCutoff(now, retentionDays).getTime();
 }
 
-async function deleteAutomationRunHistory(
+const automationRunDeletionSelect = {
+    ...automationRunRetentionCandidateSelect,
+    accountFollows: { select: { accountId: true } },
+    sessionFollowEdges: {
+        where: { relation: 'follower' },
+        select: { destinationSession: { select: { accountId: true } } },
+    },
+} satisfies Prisma.AutomationRunSelect;
+
+type AutomationRunDeletionRow = Prisma.AutomationRunGetPayload<{
+    select: typeof automationRunDeletionSelect;
+}>;
+
+/**
+ * Re-reads, CAS-deletes, and publishes follow/change invalidations for an
+ * Account's eligible expired Runs in fixed-statement batches instead of per row.
+ */
+async function deleteAutomationRunHistoriesInTx(
     tx: Tx,
-    run: AutomationRunRetentionCandidate,
+    accountId: string,
+    candidates: readonly AutomationRunRetentionCandidate[],
     policy: RetentionPolicy,
     now: Date,
-): Promise<boolean> {
-    const current = await tx.automationRun.findFirst({
-        where: { id: run.id, accountId: run.accountId },
-        select: {
-            ...automationRunRetentionCandidateSelect,
-            accountFollows: { select: { accountId: true } },
-            sessionFollowEdges: {
-                where: { relation: 'follower' },
-                select: { destinationSession: { select: { accountId: true } } },
-            },
-        },
-    });
-    if (!current || !isAutomationRunEligibleForDeletion(current, policy, now)) {
-        return false;
+    shouldContinue?: () => boolean,
+): Promise<number> {
+    const candidateIds = [...new Set(candidates.map((candidate) => candidate.id))];
+    if (candidateIds.length === 0) return 0;
+
+    const currentRows: AutomationRunDeletionRow[] = [];
+    for (const idChunk of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        if (shouldContinue && !shouldContinue()) break;
+        const loaded = await tx.automationRun.findMany({
+            where: { id: { in: [...idChunk] }, accountId },
+            select: automationRunDeletionSelect,
+        });
+        for (const row of loaded) {
+            if (isAutomationRunEligibleForDeletion(row, policy, now)) {
+                currentRows.push(row);
+            }
+        }
     }
-    const deleted = await tx.automationRun.deleteMany({
-        where: {
-            id: current.id,
-            accountId: current.accountId,
-            revision: current.revision,
-            ...automationRunCustodyTerminalWhere(),
-        },
-    });
-    if (deleted.count !== 1) return false;
-    await publishDeletedWorkflowRunsFollowWakesInTx(tx, {
-        accountFollowAccountIds: current.accountFollows.map(follow => follow.accountId),
-        sessionFollowReceiverAccountIds: current.sessionFollowEdges.map(edge => edge.destinationSession.accountId),
-    });
-    const cursor = await markAccountChanged(tx, {
-        accountId: current.accountId,
-        kind: current.automationId === null ? 'account' : 'automation',
-        entityId: current.automationId ?? `workflow-run:${current.id}`,
-    });
-    if (current.automation !== null) {
+    if (currentRows.length === 0) return 0;
+
+    let removed = 0;
+    const deletedRows: AutomationRunDeletionRow[] = [];
+    const terminalWhere = automationRunCustodyTerminalWhere();
+    for (const chunk of portableQueryChunks({ values: currentRows, bindingsPerValue: 2, fixedBindings: 16 })) {
+        if (shouldContinue && !shouldContinue()) break;
+        const deleted = await tx.automationRun.deleteMany({
+            where: {
+                accountId,
+                ...terminalWhere,
+                OR: chunk.map((row) => ({ id: row.id, revision: row.revision })),
+            },
+        });
+        if (deleted.count === 0) continue;
+        removed += deleted.count;
+        if (deleted.count === chunk.length) {
+            deletedRows.push(...chunk);
+        } else {
+            // Concurrent writer raced a subset of this chunk; exclude surviving rows
+            // so wakes and upserts publish only for Runs no longer present.
+            const survivors = new Set((await tx.automationRun.findMany({
+                where: { accountId, id: { in: chunk.map((row) => row.id) } },
+                select: { id: true },
+            })).map((row) => row.id));
+            for (const row of chunk) {
+                if (!survivors.has(row.id)) deletedRows.push(row);
+            }
+        }
+    }
+    if (deletedRows.length === 0) return removed;
+
+    const accountFollowAccountIds = [...new Set(
+        deletedRows.flatMap((row) => row.accountFollows.map((follow) => follow.accountId)),
+    )];
+    const sessionFollowReceiverAccountIds = [...new Set(
+        deletedRows.flatMap((row) => row.sessionFollowEdges.map((edge) => edge.destinationSession.accountId)),
+    )];
+    if (accountFollowAccountIds.length > 0 || sessionFollowReceiverAccountIds.length > 0) {
+        await publishDeletedWorkflowRunsFollowWakesInTx(tx, {
+            accountFollowAccountIds,
+            sessionFollowReceiverAccountIds,
+        });
+    }
+
+    const automationsById = new Map<string, NonNullable<AutomationRunDeletionRow['automation']>>();
+    const standaloneEntityIds = new Set<string>();
+    for (const row of deletedRows) {
+        if (row.automationId === null) {
+            standaloneEntityIds.add(`workflow-run:${row.id}`);
+        } else if (row.automation !== null) {
+            automationsById.set(row.automationId, row.automation);
+        }
+    }
+
+    const sortedAutomationIds = [...automationsById.keys()].sort();
+    if (sortedAutomationIds.length === 1) {
+        const automationId = sortedAutomationIds[0]!;
+        const automation = automationsById.get(automationId)!;
+        const cursor = await markAccountChanged(tx, {
+            accountId,
+            kind: 'automation',
+            entityId: automationId,
+        });
         afterTx(tx, () => emitAutomationUpsert({
-            accountId: current.accountId,
-            automation: current.automation!,
+            accountId,
+            automation,
             cursor: cursor.resolveCursor(),
         }));
+    } else if (sortedAutomationIds.length > 1) {
+        const publications = await markAccountProjectionChanges(
+            tx,
+            'automation',
+            new Map(sortedAutomationIds.map((automationId) => [automationId, [accountId]])),
+        );
+        sortedAutomationIds.forEach((automationId, index) => {
+            const automation = automationsById.get(automationId)!;
+            const publication = publications[index]!;
+            afterTx(tx, () => emitAutomationUpsert({
+                accountId,
+                automation,
+                cursor: publication.resolveCursor(),
+            }));
+        });
     }
-    return true;
+
+    const sortedStandaloneIds = [...standaloneEntityIds].sort();
+    if (sortedStandaloneIds.length === 1) {
+        await markAccountChanged(tx, {
+            accountId,
+            kind: 'account',
+            entityId: sortedStandaloneIds[0]!,
+        });
+    } else if (sortedStandaloneIds.length > 1) {
+        await markAccountProjectionChanges(
+            tx,
+            'account',
+            new Map(sortedStandaloneIds.map((entityId) => [entityId, [accountId]])),
+        );
+    }
+
+    return removed;
 }
 
 async function finalizeDeletedAutomationDefinitions(limit: number): Promise<void> {
@@ -232,14 +330,22 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                     // Clear, exact Delete and retention share the immutable cause
                     // owner. Read live publishers once per Account batch, not per row.
                     const retainedRunIds = await readAutomationLiveCauseRunIdsTx(tx, accountId);
-                    let removed = 0;
+                    const eligibleCandidates: AutomationRunRetentionCandidate[] = [];
                     for (const candidate of accountCandidates) {
                         if (params.shouldContinue && !params.shouldContinue()) break;
                         if (retainedRunIds.has(candidate.id)
                             || !isAutomationRunEligibleForDeletion(candidate, params.policy, params.now)) continue;
-                        if (params.dryRun || await deleteAutomationRunHistory(tx, candidate, params.policy, params.now)) removed++;
+                        eligibleCandidates.push(candidate);
                     }
-                    return removed;
+                    if (params.dryRun) return eligibleCandidates.length;
+                    return await deleteAutomationRunHistoriesInTx(
+                        tx,
+                        accountId,
+                        eligibleCandidates,
+                        params.policy,
+                        params.now,
+                        params.shouldContinue,
+                    );
                 }, { readOnly: params.dryRun });
             }
 

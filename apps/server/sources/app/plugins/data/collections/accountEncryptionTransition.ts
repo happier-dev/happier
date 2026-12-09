@@ -1,3 +1,4 @@
+import * as privacyKit from 'privacy-kit';
 import type { Prisma } from "@prisma/client";
 import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionStageItem } from '@happier-dev/protocol/account/encryptionMigrate';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
@@ -5,12 +6,15 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { type PluginCollectionContentEnvelopeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PluginCollectionSharingCensusResponseV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { readCollectionResourceRecipientCensusInTx } from './sharingAccessService';
-import { collectionRecipientEnvelopeStorageAdapter, publishCollectionSharingChangedInTx } from './sharingStorage';
+import { publishCollectionSharingChangedInTx } from './sharingStorage';
 import { validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import type { Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime } from "@/storage/prisma";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 
 import { readMaterializedPluginCollectionContract } from "./contracts";
 import {
@@ -182,14 +186,6 @@ export function measurePluginCollectionAccountEncryptionTransitionContentBytes(
     content: PluginCollectionContentEnvelopeV1,
 ): bigint {
     return contentBytes(content);
-}
-
-function toPrismaJson(value: unknown): Prisma.InputJsonValue {
-    const serialized = JSON.stringify(value);
-    if (serialized === undefined) {
-        throw new PluginCollectionAccountEncryptionTransitionConflictError();
-    }
-    return JSON.parse(serialized) as Prisma.InputJsonValue;
 }
 
 function afterIdentity(cursor: CollectionIdentity): {
@@ -773,69 +769,182 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
     }
 
     const beforeUsage = buildPluginCollectionUsageSnapshot({ rows: loaded.rows.map(row => row.persisted) });
-    for (const row of loaded.rows) {
+    // Validate and prepare every participating row before writing so revision
+    // overflow or missing targets abort cleanly without partial statements.
+    const preparedRows = loaded.rows.map((row) => {
         const target = targetContentByRowId.get(row.persisted.id);
         if (!target) throw new PluginCollectionAccountEncryptionTransitionConflictError();
+        const serializedContent = JSON.stringify(target);
+        if (serializedContent === undefined) {
+            throw new PluginCollectionAccountEncryptionTransitionConflictError();
+        }
         // The transition advances each participating row exactly once through
         // the canonical Collection allocator. A row whose revision the
         // persisted column can no longer advance cannot be relocated, and the
         // whole activation transaction rolls back rather than overflowing.
         const nextRevision = advancePluginCollectionRevision(row.persisted.revision);
-        const updated = await params.tx.pluginCollectionRow.updateMany({
-            where: {
-                id: row.persisted.id,
-                accountId: params.accountId,
-                revision: row.persisted.revision,
-                deletedAt: null,
-            },
-            data: {
-                contentEnvelope: toPrismaJson(target),
-                revision: { increment: 1 },
-            },
-        });
-        if (updated.count !== 1) {
-            throw new PluginCollectionAccountEncryptionTransitionConflictError();
-        }
-        if (hasResourceKeysOrGrants(row.persisted)) {
-            await params.tx.pluginCollectionKeyEnvelope.deleteMany({ where: { rowDbId: row.persisted.id } });
-            const item = targetsByIdentity.get(identityKey(row.persisted));
-            for (const envelope of item?.recipientKeyEnvelopes ?? []) {
-                await collectionRecipientEnvelopeStorageAdapter.writeRecipientEnvelopeInTx(params.tx, row.persisted.id, envelope);
+        return {
+            row,
+            id: row.persisted.id,
+            rowId: row.persisted.rowId,
+            oldRevision: row.persisted.revision,
+            nextRevision,
+            serializedContent,
+            projectionCount: row.persisted.projections.length,
+            relationCount: (relationsByRowId.get(row.persisted.id) ?? []).length,
+            hasSharing: hasResourceKeysOrGrants(row.persisted),
+        };
+    });
+
+    if (preparedRows.length > 0) {
+        const { sql, identifier } = storageSql();
+        const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+        const jsonValueSql = (encoded: string) => dialect === "postgres"
+            ? sql.sql`CAST(${encoded} AS jsonb)`
+            : dialect === "mysql"
+                ? sql.sql`CAST(${encoded} AS JSON)`
+                : sql.sql`${encoded}`;
+        const updatedAt = new Date();
+
+        // 1. Batch PluginCollectionRow content + revision CAS updates.
+        const rowIdCol = identifier("id");
+        const contentCol = identifier("contentEnvelope");
+        const revisionCol = identifier("revision");
+        const updatedAtCol = identifier("updatedAt");
+        const accountIdCol = identifier("accountId");
+        const deletedAtCol = identifier("deletedAt");
+        for (const chunk of portableQueryChunks({ values: preparedRows, bindingsPerValue: 4, fixedBindings: 3 })) {
+            const contentCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.id} THEN ${jsonValueSql(item.serializedContent)}`),
+                " ",
+            );
+            const rowPredicates = sql.join(
+                chunk.map((item) => sql.sql`(${rowIdCol} = ${item.id} AND ${revisionCol} = ${item.oldRevision})`),
+                " OR ",
+            );
+            const updated = await params.tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("PluginCollectionRow")}
+                SET ${contentCol} = CASE ${rowIdCol} ${contentCases} ELSE ${contentCol} END,
+                    ${revisionCol} = ${revisionCol} + 1,
+                    ${updatedAtCol} = ${updatedAt}
+                WHERE ${accountIdCol} = ${params.accountId}
+                    AND ${deletedAtCol} IS NULL
+                    AND (${rowPredicates})
+            `);
+            if (updated !== chunk.length) {
+                throw new PluginCollectionAccountEncryptionTransitionConflictError();
             }
         }
-        const projections = await params.tx.pluginCollectionProjection.updateMany({
-            where: {
-                rowDbId: row.persisted.id,
-                rowRevision: row.persisted.revision,
-            },
-            data: { rowRevision: nextRevision },
-        });
-        if (projections.count !== row.persisted.projections.length) {
-            throw new PluginCollectionAccountEncryptionTransitionConflictError();
-        }
-        const relations = await params.tx.pluginCollectionRelation.updateMany({
-            where: {
-                sourceRowDbId: row.persisted.id,
-                sourceRevision: row.persisted.revision,
-                deletedAt: null,
-            },
-            data: { sourceRevision: nextRevision },
-        });
-        if (relations.count !== (relationsByRowId.get(row.persisted.id) ?? []).length) {
-            throw new PluginCollectionAccountEncryptionTransitionConflictError();
-        }
-        const owningGroup = firstGroupByRowDbId.get(row.persisted.id);
-        if (owningGroup) {
-            for (const state of statesByGroup.get(owningGroup.key) ?? []) {
-                const entries = await params.tx.pluginCollectionIndexEntry.updateMany({
-                    where: {
-                        indexStateId: state.id,
-                        rowId: row.persisted.rowId,
-                        rowRevision: row.persisted.revision,
-                    },
-                    data: { rowRevision: nextRevision },
+
+        // 2. Batch PluginCollectionKeyEnvelope replacement for shared rows.
+        const sharedRows = preparedRows.filter((item) => item.hasSharing);
+        if (sharedRows.length > 0) {
+            const sharedRowIds = sharedRows.map((item) => item.id);
+            for (const idChunk of portableQueryChunks({ values: sharedRowIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                await params.tx.pluginCollectionKeyEnvelope.deleteMany({
+                    where: { rowDbId: { in: [...idChunk] } },
                 });
-                if (entries.count !== 1) {
+            }
+            const dedupedEnvelopes = new Map<string, {
+                rowDbId: string;
+                recipientAccountId: string;
+                encryptedDataKey: Uint8Array<ArrayBuffer>;
+                recipientContentPublicKeyFingerprint: string;
+            }>();
+            for (const item of sharedRows) {
+                const targetItem = targetsByIdentity.get(identityKey(item.row.persisted));
+                for (const envelope of targetItem?.recipientKeyEnvelopes ?? []) {
+                    dedupedEnvelopes.set(`${item.id}\u0000${envelope.recipientAccountId}`, {
+                        rowDbId: item.id,
+                        recipientAccountId: envelope.recipientAccountId,
+                        encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+                        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+                    });
+                }
+            }
+            const envelopeRows = [...dedupedEnvelopes.values()];
+            for (const envChunk of portableQueryChunks({ values: envelopeRows, bindingsPerValue: 4, fixedBindings: 1 })) {
+                await params.tx.pluginCollectionKeyEnvelope.createMany({
+                    data: [...envChunk],
+                });
+            }
+        }
+
+        // 3. Batch PluginCollectionProjection rowRevision CAS updates.
+        const projectionRows = preparedRows.filter((item) => item.projectionCount > 0);
+        if (projectionRows.length > 0) {
+            const rowDbIdCol = identifier("rowDbId");
+            const rowRevisionCol = identifier("rowRevision");
+            for (const chunk of portableQueryChunks({ values: projectionRows, bindingsPerValue: 2, fixedBindings: 2 })) {
+                const expectedCount = chunk.reduce((sum, item) => sum + item.projectionCount, 0);
+                const predicates = sql.join(
+                    chunk.map((item) => sql.sql`(${rowDbIdCol} = ${item.id} AND ${rowRevisionCol} = ${item.oldRevision})`),
+                    " OR ",
+                );
+                const updated = await params.tx.$executeRaw(sql.sql`
+                    UPDATE ${identifier("PluginCollectionProjection")}
+                    SET ${rowRevisionCol} = ${rowRevisionCol} + 1,
+                        ${updatedAtCol} = ${updatedAt}
+                    WHERE ${predicates}
+                `);
+                if (updated !== expectedCount) {
+                    throw new PluginCollectionAccountEncryptionTransitionConflictError();
+                }
+            }
+        }
+
+        // 4. Batch PluginCollectionRelation sourceRevision CAS updates.
+        const relationRows = preparedRows.filter((item) => item.relationCount > 0);
+        if (relationRows.length > 0) {
+            const sourceRowDbIdCol = identifier("sourceRowDbId");
+            const sourceRevisionCol = identifier("sourceRevision");
+            for (const chunk of portableQueryChunks({ values: relationRows, bindingsPerValue: 2, fixedBindings: 2 })) {
+                const expectedCount = chunk.reduce((sum, item) => sum + item.relationCount, 0);
+                const predicates = sql.join(
+                    chunk.map((item) => sql.sql`(${sourceRowDbIdCol} = ${item.id} AND ${sourceRevisionCol} = ${item.oldRevision})`),
+                    " OR ",
+                );
+                const updated = await params.tx.$executeRaw(sql.sql`
+                    UPDATE ${identifier("PluginCollectionRelation")}
+                    SET ${sourceRevisionCol} = ${sourceRevisionCol} + 1,
+                        ${updatedAtCol} = ${updatedAt}
+                    WHERE ${deletedAtCol} IS NULL
+                        AND (${predicates})
+                `);
+                if (updated !== expectedCount) {
+                    throw new PluginCollectionAccountEncryptionTransitionConflictError();
+                }
+            }
+        }
+
+        // 5. Batch PluginCollectionIndexEntry rowRevision CAS updates across all index states.
+        const indexEntryUpdates: Array<Readonly<{ indexStateId: string; rowId: string; oldRevision: number }>> = [];
+        for (const item of preparedRows) {
+            const owningGroup = firstGroupByRowDbId.get(item.id);
+            if (!owningGroup) continue;
+            for (const state of statesByGroup.get(owningGroup.key) ?? []) {
+                indexEntryUpdates.push({
+                    indexStateId: state.id,
+                    rowId: item.rowId,
+                    oldRevision: item.oldRevision,
+                });
+            }
+        }
+        if (indexEntryUpdates.length > 0) {
+            const indexStateIdCol = identifier("indexStateId");
+            const entryRowIdCol = identifier("rowId");
+            const rowRevisionCol = identifier("rowRevision");
+            for (const chunk of portableQueryChunks({ values: indexEntryUpdates, bindingsPerValue: 3, fixedBindings: 1 })) {
+                const predicates = sql.join(
+                    chunk.map((entry) => sql.sql`(${indexStateIdCol} = ${entry.indexStateId} AND ${entryRowIdCol} = ${entry.rowId} AND ${rowRevisionCol} = ${entry.oldRevision})`),
+                    " OR ",
+                );
+                const updated = await params.tx.$executeRaw(sql.sql`
+                    UPDATE ${identifier("PluginCollectionIndexEntry")}
+                    SET ${rowRevisionCol} = ${rowRevisionCol} + 1
+                    WHERE ${predicates}
+                `);
+                if (updated !== chunk.length) {
                     throw new PluginCollectionAccountEncryptionTransitionConflictError();
                 }
             }
