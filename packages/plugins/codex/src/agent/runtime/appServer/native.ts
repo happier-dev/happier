@@ -76,6 +76,7 @@ import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, listCodex
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
 import { createCodexCloudTurn } from './cloudExec.js';
+import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE } from '../../../connectedAccounts/workspaceAccessToken.js';
 
 type CodexSharedAppServer = NonNullable<Awaited<ReturnType<typeof createCodexSharedAppServer>>>;
 
@@ -1029,8 +1030,9 @@ export async function openCodexNativeAppServerSession(
     }), 'client_start');
   }
   const processEnv = readLaunchEnvironment(request, context.services.exec);
+  const selectedWorkspaceToken = request.connectedAccounts?.some(selection => selection.purpose === CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE);
   if (request.kind === 'resume' && cloud) {
-    if (request.providerBinding || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
+    if (request.providerBinding || selectedWorkspaceToken || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
       throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
         message: 'Codex Cloud resume requires the native Cloud login.' });
     }
@@ -1041,7 +1043,7 @@ export async function openCodexNativeAppServerSession(
       ? (request as unknown as Readonly<Record<string, unknown>>).providerBinding
       : null,
   ) ?? readCodexNativeUpstreamConfig(processEnv);
-  if (appServerTransport === 'daemonProxy' && processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
+  if (appServerTransport === 'daemonProxy' && (selectedWorkspaceToken || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV])) {
     throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
       message: 'The already-running Codex server cannot apply the selected Connected Account. Open a new Session for this model source.' });
   }

@@ -28,6 +28,7 @@ export {
 export { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connectedAccounts.js';
 export type { AuthCallbackCreateInput } from '../connectedAccounts.js';
 export { requestDeviceGrantStep, type DeviceGrantStepInput } from './deviceGrantStep.js';
+export { createManualTokenConnectedAccount } from './manualTokenAccount.js';
 export {
     buildOAuthAuthorizationCodeForm,
     buildOAuthAuthorizationCodeUrl,

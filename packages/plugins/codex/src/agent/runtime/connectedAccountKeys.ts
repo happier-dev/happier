@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_PROVIDER_SECRET_ENV_KEY, CODEX_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding/adapter.js';
 import { buildCodexNativeUpstreamProvider, codexNativeUpstreamConfigOverrides, CODEX_NATIVE_UPSTREAM_CONFIG_ENV, type CodexProviderBindingEngineConfigV1 } from '../providerBinding/runtimeConfig.js';
+import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE, CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE } from '../../connectedAccounts/workspaceAccessToken.js';
 
 export const CODEX_KEY_ACCOUNTS = [
   { purpose: 'kimi-code-api-key', service: KIMI_CONNECTED_ACCOUNT_SERVICE, key: KIMI_CODE_API_KEY_ENV, base: KIMI_CODE_API_BASE_ENV },
@@ -25,6 +26,12 @@ export const CODEX_MODEL_SOURCE_ACCOUNTS = [{
   required: false,
   materializationKinds: ['files' as const],
   credentialKinds: ['oauth' as const],
+}, {
+  purpose: CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE,
+  service: CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE,
+  required: false,
+  materializationKinds: ['files' as const],
+  credentialKinds: ['token' as const],
 }, ...CODEX_KEY_DECLARATIONS];
 export const CODEX_KEY_ENVIRONMENT_USES = CODEX_KEY_ACCOUNTS.flatMap(row => [row.key, ...(row.base ? [row.base] : [])]
   .map(environmentKey => ({ purpose: row.purpose, environmentKey })));
@@ -32,11 +39,25 @@ export const CODEX_KEY_ENVIRONMENT_USES = CODEX_KEY_ACCOUNTS.flatMap(row => [row
 const MODEL_SOURCE_PURPOSES = CODEX_MODEL_SOURCE_ACCOUNTS.map(row => row.purpose);
 function selectedKey(purposes: readonly string[], hasProvider = false) {
   const rows = CODEX_KEY_ACCOUNTS.filter(row => purposes.includes(row.purpose));
-  if (rows.length) assertAgentLaunchModelSourceSelection({
+  if (rows.length || purposes.includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)) assertAgentLaunchModelSourceSelection({
     modelAccountCount: MODEL_SOURCE_PURPOSES.filter(purpose => purposes.includes(purpose)).length, hasOtherModelSource: hasProvider,
     conflict: { code: 'codex_connected_account_provider_conflict', message: 'Select one model source for Codex.' },
   });
   return rows[0];
+}
+
+function prepareWorkspaceTokenHome(environment: AgentLaunchEnvironment): AgentLaunchEnvironment {
+  if (!environment.values.CODEX_HOME) throw new PluginError({
+    code: 'codex_connected_account_material_unavailable',
+    message: 'Selected Codex account home is unavailable.',
+  });
+  // The host produced auth.json for the selected Account. Native environment
+  // logins take precedence over that file, so discard competing credentials.
+  const owned = new Set<string>([...CODEX_PROVIDER_OWNED_ENV_KEYS, CODEX_NATIVE_UPSTREAM_CONFIG_ENV]);
+  return {
+    values: Object.fromEntries(Object.entries(environment.values).filter(([name]) => !owned.has(name.toUpperCase()))),
+    unset: [...new Set([...environment.unset, ...owned])],
+  };
 }
 
 function prepareEnvironment(environment: AgentLaunchEnvironment, row: typeof CODEX_KEY_ACCOUNTS[number]): Readonly<{ launchEnvironment: AgentLaunchEnvironment; config: CodexProviderBindingEngineConfigV1 }> {
@@ -57,7 +78,11 @@ function prepareEnvironment(environment: AgentLaunchEnvironment, row: typeof COD
 const MODEL_REQUIRED = 'Choose a model for the selected Codex Connected Account.';
 
 export function prepareCodexConnectedAccountKeyRequest<T extends Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'connectedAccounts' | 'configuration' | 'providerBinding'>>(request: T): T {
-  const row = selectedKey(request.connectedAccounts?.map(selection => selection.purpose) ?? [], Boolean(request.providerBinding));
+  const purposes = request.connectedAccounts?.map(selection => selection.purpose) ?? [];
+  const row = selectedKey(purposes, Boolean(request.providerBinding));
+  if (purposes.includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)) {
+    return { ...request, launchEnvironment: prepareWorkspaceTokenHome(request.launchEnvironment ?? { values: {}, unset: [] }) };
+  }
   if (!row) return request;
   requireAgentLaunchModelId(request.configuration?.model.value, MODEL_REQUIRED);
   return { ...request, launchEnvironment: prepareEnvironment(request.launchEnvironment ?? { values: {}, unset: [] }, row).launchEnvironment };
@@ -72,9 +97,11 @@ export const prepareCodexConnectedAccountLaunchEnvironment: NonNullable<AgentCon
     return { purposes, launchEnvironment, materialization: { v: 1, kind: 'engineConfig', engineConfig: config } };
   }
   if (purposes.length) {
-    const rootPath = input.launchEnvironment.values.CODEX_HOME;
+    const launchEnvironment = purposes.includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)
+      ? prepareWorkspaceTokenHome(input.launchEnvironment) : input.launchEnvironment;
+    const rootPath = launchEnvironment.values.CODEX_HOME;
     if (!rootPath) throw new PluginError({ code: 'codex_connected_account_material_unavailable', message: 'Selected Codex account home is unavailable.' });
-    return { purposes, launchEnvironment: input.launchEnvironment,
+    return { purposes, launchEnvironment,
       materialization: { v: 1, kind: 'configFile', rootPath, relativePaths: ['auth.json'] } };
   }
   return { purposes, launchEnvironment: input.launchEnvironment };
@@ -83,7 +110,12 @@ export const prepareCodexConnectedAccountLaunchEnvironment: NonNullable<AgentCon
 export const prepareCodexConnectedAccountKeyPreflight: NonNullable<AgentPreflightSessionControlsContributionV1['prepareLaunchEnvironment']> = async ({ environment, modelId, connectedAccounts, signal }) => {
   const bindings = await Promise.all(MODEL_SOURCE_PURPOSES.map(async purpose =>
     await connectedAccounts.getBinding(purpose, { signal }) ? purpose : null));
-  const row = selectedKey(bindings.filter((purpose): purpose is string => purpose !== null));
+  const purposes = bindings.filter((purpose): purpose is string => purpose !== null);
+  const row = selectedKey(purposes);
+  if (purposes.includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)) {
+    const prepared = prepareWorkspaceTokenHome({ values: environment, unset: [] });
+    return { environment: prepared.values, unset: prepared.unset, dispose() {} };
+  }
   if (row) {
     const { launchEnvironment: prepared } = prepareEnvironment({ values: environment, unset: [] }, row);
     return { environment: prepared.values, unset: prepared.unset, catalogConfidence: 'account_unverified',

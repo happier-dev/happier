@@ -542,7 +542,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Which account does it use?',
-                a: 'Whichever one `codex` is already signed in with on that computer — a ChatGPT subscription or an API key. Happier does not proxy the model call and never stores those credentials on a server.',
+                a: 'Use the ChatGPT subscription or API key already signed in on your computer. In 0.3 development, you can also select a connected Codex workspace access token from an eligible ChatGPT Enterprise workspace when starting a local Session.',
             },
             {
                 q: 'Can I run Codex and another agent at the same time?',

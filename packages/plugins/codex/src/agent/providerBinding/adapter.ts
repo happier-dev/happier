@@ -18,6 +18,7 @@ export const CODEX_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
   CODEX_PROVIDER_SECRET_ENV_KEY,
   'OPENAI_API_KEY',
   'CODEX_API_KEY',
+  'CODEX_ACCESS_TOKEN',
 ] as const);
 
 export const CODEX_PROVIDER_BINDING_ENGINE_CONFIG_FIELDS_V1 = Object.freeze([

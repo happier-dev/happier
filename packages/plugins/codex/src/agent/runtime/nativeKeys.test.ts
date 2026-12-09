@@ -10,6 +10,7 @@ import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/ru
 import { withCodexNativeAttachFixture } from './appServer/runtime.nativeAttach.test-support.js';
 import { projectAgentConnectedAccountLaunchCatalogEntry } from '../../../../../../apps/cli/src/plugins/projection/registry/agentCatalogEntryHooks.js';
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
+import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE, CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE } from '../../connectedAccounts/workspaceAccessToken.js';
 
 it('prepares selected Kimi Responses configuration through the registered Codex launch', async () => {
   const credentials: Record<string, string> = { accessToken: 'fake-kimi-key', credentialKind: 'token', apiKind: 'code' };
@@ -128,5 +129,31 @@ it('prepares the registered runner account route through the host catalog withou
     const native = await prepare({ purposes: [], launchEnvironment: { values: { CODEX_HOME: '/machine-home' }, unset: [] } });
     expect(native.purposes).toEqual([]);
     expect(native.materialization).toBeUndefined();
+  } finally { await activation.dispose(); }
+});
+
+it('uses the selected workspace-token home through the registered runner and drops ambient logins', async () => {
+  const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+  try {
+    const agent = activation.registration('agents', 'codex')!;
+    const catalog = projectAgentConnectedAccountLaunchCatalogEntry({ pluginId: PLUGIN_MANIFEST.id, agentId: 'codex',
+      connectedAccountLaunch: agent.connectedAccountLaunch!, hostAccess: PLUGIN_MANIFEST.hostAccess, isCurrent: () => true });
+    const prepare = catalog.prepareConnectedAccountLaunchEnvironment;
+    if (!prepare) throw new Error('Registered runner launch preparation is unavailable');
+    const purpose = CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE;
+    const environment = { CODEX_HOME: '/isolated-account-fixture', CODEX_ACCESS_TOKEN: 'ambient-access-token',
+      codex_api_key: 'another-account', OPENAI_API_KEY: 'ambient-api-key', KEEP_ME: 'same-value' };
+    const prepared = prepare({ purposes: [purpose], launchEnvironment: { values: environment, unset: [] } });
+    expect(prepared.materialization).toEqual({ v: 1, kind: 'configFile', rootPath: environment.CODEX_HOME, relativePaths: ['auth.json'] });
+    expect(prepared.launchEnvironment.values).toEqual({ CODEX_HOME: environment.CODEX_HOME, KEEP_ME: 'same-value' });
+    expect(prepared.launchEnvironment.unset).toEqual(expect.arrayContaining(['CODEX_ACCESS_TOKEN', 'CODEX_API_KEY', 'OPENAI_API_KEY']));
+
+    const account = { service: CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE, accountId: 'workspace-account' };
+    const request = { launchEnvironment: { values: environment, unset: [] }, connectedAccounts: [{ purpose, account }] };
+    expect(prepareCodexConnectedAccountKeyRequest(request).launchEnvironment).toEqual(prepared.launchEnvironment);
+    expect(() => prepareCodexConnectedAccountKeyRequest({ ...request, launchEnvironment: { values: {}, unset: [] } }))
+      .toThrow(expect.objectContaining({ code: 'codex_connected_account_material_unavailable' }));
+    expect(() => prepareCodexConnectedAccountKeyRequest({ ...request, connectedAccounts: [...request.connectedAccounts, { purpose: 'primary', account }] }))
+      .toThrow(expect.objectContaining({ code: 'codex_connected_account_provider_conflict' }));
   } finally { await activation.dispose(); }
 });

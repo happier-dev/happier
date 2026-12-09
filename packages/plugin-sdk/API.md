@@ -1846,6 +1846,7 @@
 | `./connected-accounts` | `classifyProviderLimitEvidence` | value | any |
 | `./connected-accounts` | `computeConnectedAccountAccessTokenFingerprint` | value | any |
 | `./connected-accounts` | `connectedAccountActionFormSelectionV1JsonSchema` | value | any |
+| `./connected-accounts` | `createManualTokenConnectedAccount` | value | any |
 | `./connected-accounts` | `defineAuthMaterialization` | value | daemon |
 | `./connected-accounts` | `isConnectedServiceQuotaCreditMeter` | value | any |
 | `./connected-accounts` | `normalizeConnectedAccountAccessTokenFingerprint` | value | any |

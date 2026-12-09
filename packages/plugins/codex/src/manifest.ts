@@ -50,6 +50,10 @@ import {
 import { CODEX_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { CODEX_VOICE_PROVIDER_CONTRIBUTION_ID } from './constants.js';
 import { openAiCodexConnectedAccountRuntime } from './connectedAccounts/openAiCodexNativeRuntime.js';
+import {
+  CODEX_WORKSPACE_ACCESS_TOKEN_ORIGIN, CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE,
+  CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE, codexWorkspaceAccessTokenAccount,
+} from './connectedAccounts/workspaceAccessToken.js';
 
 
 const CODEX_REALTIME_VOICE_PRIVACY_DISCLOSURE = Object.freeze({
@@ -105,6 +109,14 @@ export const CODEX_PLUGIN = definePlugin({
           { kind: 'connectedAccountOrigin', service: 'openai-codex' },
         ],
         methods: ['POST'],
+      },
+    }, {
+      id: 'openai-codex-access-token',
+      capability: 'network',
+      reason: 'Verify the exact Codex workspace access token with OpenAI.',
+      scope: {
+        targets: [{ kind: 'fixedOrigin', origin: CODEX_WORKSPACE_ACCESS_TOKEN_ORIGIN }],
+        methods: ['GET'],
       },
     }, {
       id: 'openai-codex-quota',
@@ -173,6 +185,25 @@ export const CODEX_PLUGIN = definePlugin({
         },
       },
       runtime: openAiCodexConnectedAccountRuntime,
+    },
+    [CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE.localId]: {
+      declaration: {
+        title: 'Codex workspace access token',
+        authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
+          defaultModeId: 'token',
+          modes: [{
+            id: 'token', kind: 'manual', title: 'Codex workspace access token',
+            outcomeReconciliation: 'none',
+            setup: {
+              url: 'https://learn.chatgpt.com/docs/enterprise/access-tokens',
+              checklist: ['Create a Codex access token in your ChatGPT Enterprise workspace.'],
+            },
+            fields: [{ id: 'token', title: 'Workspace access token', secret: true, schema: { type: 'string', minLength: 1 } }],
+          }],
+        },
+      },
+      runtime: codexWorkspaceAccessTokenAccount.runtime,
     },
   },
   agents: {
@@ -332,7 +363,7 @@ export const CODEX_PLUGIN = definePlugin({
           },
           authIsolation: {
             suppressConnectedServiceIds: CODEX_MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
-            ownedEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY'],
+            ownedEnvKeys: [...CODEX_PROVIDER_OWNED_ENV_KEYS],
           },
           materialization: 'engineConfig',
           applyPolicy: 'restart_session',
