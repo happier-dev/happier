@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildManagedConfigurationReceipt, describeManagedConfigurationSummary, describeManagedPresetOffer, formatManagedSizeBytes, describeLocalHeadroom, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, describeManagedConfigurationSummary, describeManagedPresetOffer, formatManagedSizeBytes, describeLocalHeadroom, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
+import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { ValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { t } from '@/text';
@@ -88,6 +89,20 @@ describe('a saved size beside the other saved choices (SWEEP-S0VD-164)', () => {
 });
 
 const launch = { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Original guest', choices: { cpu: 2 } };
+
+describe('selected credential presentation', () => {
+    it.each(['Cloud', 'My cloud'])('retains the offered account naming facts when selected (%s)', displayName => {
+        const account = { service: { pluginId: 'custom.accounts', localId: 'cloud-account' }, accountId: 'account' };
+        const purpose = { consumer: launch.provider, purpose: 'provision' };
+        const selected = ValidatedLaunchSnapshotV1Schema.parse({ ...launch, credentials: [{ purpose, account }] });
+        const input = { target: { kind: 'account' as const, account }, accounts: [{ ref: account, displayName }], groups: [], labelsByKey: {} };
+        const offered = presentQualifiedConnectedAccountTarget({ ...input, serviceTitle: 'Cloud' });
+        const retained = presentQualifiedConnectedAccountTarget(input);
+        const result = managedCredentialPresentations({ credentialPurposes: [{ purpose, options: [{ value: account, label: displayName }] }],
+            credentials: selected.credentials, personal: { [`credential-choice:${actionInputOptionValueKey(account)}`]: offered, 'credential:0': retained } });
+        expect(result['credential:0']).toEqual(offered);
+    });
+});
 const reviewedFacts = { launch: { ...launch, name: 'Unrelated later name' }, controller: { machineId: 'original-host', installationId: 'installation' },
     optionStatus: 'current' as const, prerequisites: [], billing: { location: 'cloud' as const, stoppedBilling: 'billed' as const },
     retentionCapabilities: { supportedIntents: ['delete' as const] }, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false,

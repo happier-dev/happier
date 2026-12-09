@@ -47,9 +47,8 @@ export function managedCredentialPresentations(input: Readonly<{
         };
     }
     for (const [index, credential] of (input.credentials ?? []).entries()) {
-        if ('account' in credential) continue;
         const name = names[`credential-choice:${actionInputOptionValueKey(readManagedCredentialSelectionValueV1(credential))}`];
-        if (name) names[`credential:${index}`] = { ...name, primaryLabel: name.accessibilityLabel };
+        if (name) names[`credential:${index}`] = 'account' in credential ? name : { ...name, primaryLabel: name.accessibilityLabel };
     }
     return names;
 }
