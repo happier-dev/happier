@@ -1644,6 +1644,7 @@ export const pt: TranslationStructure = {
         moveToPlan: ({ plan }: { plan: string }) => `Voltar para ${plan}`,
         setUpTeam: "Criar uma equipe",
         compareAll: "Comparar todos os recursos",
+        compareCurrentAndNext: "O seu plano e o seguinte",
         custodyLine: "A voz hospedada e as conexões Always-On processam o áudio ou os segredos delegados que você autoriza; todo o resto continua criptografado de ponta a ponta.",
         billedMonthlyCancel: "Cobrança mensal. Cancele quando quiser.",
         addOnsTitle: "Complementos",

@@ -457,12 +457,11 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         </AppPaneProvider>,
       );
       try {
-        // The sentence: a kind the Home does not measure makes the total a minimum, and Artifacts hold most of it.
+        // The sentence explains which kind dominates; the total and its measurement qualifier live on the Account row.
         await vi.waitFor(() =>
-          expect(textOf(screen.findHostByTestId('storage:say'))).toContain(
-            `artifacts.browser.storageView.say.storedAtLeast(size=${storage(265_000_000)})`,
-          ),
+          expect(screen.findHostByTestId('storage:say')).not.toBeNull(),
         );
+        expect(textOf(screen.findHostByTestId('storage:say'))).not.toContain(storage(265_000_000));
         expect(textOf(screen.findHostByTestId('storage:say'))).toContain(
           'artifacts.browser.storageView.say.mostly',
         );

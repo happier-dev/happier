@@ -371,26 +371,14 @@ function AccountStorageSay(
       />
     );
   }
-  const size = formatBytes(say.totalBytes);
-  const kind =
-    say.largest === null
-      ? null
-      : t(`artifacts.browser.storageView.kinds.names.${say.largest}`);
+  if (say.largest === null) return null;
+  const kind = t(`artifacts.browser.storageView.kinds.names.${say.largest}`);
   return (
     <StorageSaySection
       testID="storage:say"
-      lead={
-        say.atLeast
-          ? t('artifacts.browser.storageView.say.storedAtLeast', { size })
-          : t('artifacts.browser.storageView.say.stored', { size })
-      }
-      text={
-        kind === null
-          ? ''
-          : say.mostly
-            ? t('artifacts.browser.storageView.say.mostly', { kind })
-            : t('artifacts.browser.storageView.say.largest', { kind })
-      }
+      text={say.mostly
+        ? t('artifacts.browser.storageView.say.mostly', { kind })
+        : t('artifacts.browser.storageView.say.largest', { kind })}
     />
   );
 }

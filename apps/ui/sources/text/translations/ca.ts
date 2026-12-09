@@ -1576,6 +1576,7 @@ export const ca: TranslationStructure = {
         moveToPlan: ({ plan }: { plan: string }) => `Canvia a ${plan}`,
         setUpTeam: "Crea un equip",
         compareAll: "Compara totes les funcions",
+        compareCurrentAndNext: "El teu pla i el següent",
         custodyLine: "La veu allotjada i les connexions Always-On processen l’àudio o els secrets delegats que acceptes; la resta continua xifrada d’extrem a extrem.",
         billedMonthlyCancel: "Facturació mensual. Cancel·la quan vulguis.",
         addOnsTitle: "Complements",

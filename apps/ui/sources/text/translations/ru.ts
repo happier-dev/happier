@@ -1623,6 +1623,7 @@ export const ru: TranslationStructure = {
         moveToPlan: ({ plan }: { plan: string }) => `Сменить на ${plan}`,
         setUpTeam: "Создать команду",
         compareAll: "Сравнить все возможности",
+        compareCurrentAndNext: "Ваш тариф и следующий",
         custodyLine: "Облачный голос и подключения Always-On обрабатывают звук или делегированные секреты, на которые вы согласились; всё остальное остаётся со сквозным шифрованием.",
         billedMonthlyCancel: "Ежемесячная оплата. Отмена в любой момент.",
         addOnsTitle: "Дополнения",

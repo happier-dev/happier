@@ -114,6 +114,25 @@ describe('PlanLadder', () => {
     expect(move).toHaveBeenCalledTimes(1);
   });
 
+  it('explains why the phone comparison shows the current plan and one upgrade', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const screen = await renderScreen(
+      <PlanLadder
+        columns={ladder(null)}
+        team={null}
+        compact
+        purchasable
+        busyPlanId={null}
+        onChoosePlan={() => {}}
+        onMovePlan={null}
+        onSetUpTeam={null}
+      />,
+    );
+    await screen.pressByTestIdAsync('plan-ladder-compare-toggle');
+    expect(screen.findHostByTestId('plan-ladder-compare-heading')?.props.accessibilityRole).toBe('header');
+    expect(screen.getTextContent()).toContain('Your plan and the next');
+  });
+
   it('bills every member of a paid Team and keeps Team Free as its own fact', async () => {
     const { PlanLadder } = await import('./PlanLadder');
     const render = (seatPrice: { interval: 'month'; amountMinor: number; currency: string } | null) => renderScreen(

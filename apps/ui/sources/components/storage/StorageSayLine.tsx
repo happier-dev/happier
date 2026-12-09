@@ -2,6 +2,7 @@ import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -43,7 +44,7 @@ export function StorageSaySection(
 ) {
   return (
     <ItemGroup surface="none" header="none">
-      <StorageSayLine {...props} />
+      <BareSectionContent><StorageSayLine {...props} /></BareSectionContent>
     </ItemGroup>
   );
 }

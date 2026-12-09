@@ -1593,6 +1593,7 @@ export const ja: TranslationStructure = {
         moveToPlan: ({ plan }: { plan: string }) => `${plan}に変更`,
         setUpTeam: "チームを作成",
         compareAll: "すべての機能を比較",
+        compareCurrentAndNext: "現在のプランと次のプラン",
         custodyLine: "ホスト型の音声と Always-On 接続は、あなたが許可した音声や委任シークレットを処理します。それ以外はすべてエンドツーエンドで暗号化されたままです。",
         billedMonthlyCancel: "毎月請求。いつでも解約できます。",
         addOnsTitle: "アドオン",

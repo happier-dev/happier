@@ -168,6 +168,7 @@ export const PlanLadder = React.memo(function PlanLadder(
             <HappierMetadata
               presentation="leaders"
               theme={pluginTheme}
+              singleLineValues={!props.compact}
               title={column.name}
               entries={facts.map((fact) => ({
                 label: fact.key,
@@ -245,7 +246,7 @@ export const PlanLadder = React.memo(function PlanLadder(
       </Pressable>
       {compareOpen ? (
         <CompareTable
-          // A phone has room for the person's plan and the next one up.
+          heading={props.compact && props.columns.length > 2 && current && upgrade ? t('planSurface.compareCurrentAndNext') : undefined}
           columns={
             props.compact
               ? props.columns.filter(
@@ -291,7 +292,7 @@ function Price(props: Readonly<{ price: PlanPriceV1 | null; unit: string }>) {
 
 /** Every limit the server sends, as plain text: a row name, then each plan's value, in the one plan-limit matrix. */
 function CompareTable(
-  props: Readonly<{ columns: readonly PlanLadderColumn[] }>,
+  props: Readonly<{ columns: readonly PlanLadderColumn[]; heading?: string }>,
 ) {
   const rows = planCompareRows(props.columns);
   const columns = props.columns.map((column) => ({
@@ -301,6 +302,7 @@ function CompareTable(
   const limits = new Map(props.columns.map((column) => [column.id, column.limits]));
   return (
     <View style={styles.table} testID="plan-ladder-compare">
+      {props.heading ? <Text accessibilityRole="header" testID="plan-ladder-compare-heading" style={styles.compareHeading}>{props.heading}</Text> : null}
       <PlanLimitMatrixHead columns={columns} />
       {rows.map((row) => (
         <PlanLimitMatrixRow
@@ -411,6 +413,11 @@ const styles = StyleSheet.create((theme) => ({
   disclosureText: {
     ...Typography.variant('reading'),
     color: theme.colors.text.primary,
+  },
+  compareHeading: {
+    ...Typography.variant('reading'),
+    color: theme.colors.text.primary,
+    marginBottom: theme.space.s8,
   },
   table: {
     marginHorizontal: theme.space.s16,

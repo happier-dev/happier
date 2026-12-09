@@ -1558,6 +1558,7 @@ export const fr: TranslationStructure = {
         moveToPlan: ({ plan }: { plan: string }) => `Revenir à ${plan}`,
         setUpTeam: "Créer une équipe",
         compareAll: "Comparer toutes les fonctionnalités",
+        compareCurrentAndNext: "Votre forfait et le suivant",
         custodyLine: "La voix hébergée et les connexions Always-On traitent l’audio ou les secrets délégués que vous autorisez ; tout le reste reste chiffré de bout en bout.",
         billedMonthlyCancel: "Facturé chaque mois. Résiliable à tout moment.",
         addOnsTitle: "Options",

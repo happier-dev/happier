@@ -223,26 +223,28 @@ export function OfferSheet(props: OfferSheetProps) {
             phonePresentation: 'sheet',
             dimensions: { width: 760, maxHeightRatio: 0.9, size: 'dialog' },
             footer: (
-                <ModalCardFooterActions
-                    {...(phoneSheet ? {} : { lead: purchaseNote(billingNote) })}
-                >
-                    {step === 'pending' ? (
-                        <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => setStep('choose')} />
-                    ) : null}
-                    {step === 'pending' ? (
-                        <RoundButton title={t('planSurface.checkAgain')} size="small" loading={busy} action={checkAgain} testID="supporter-check-again" />
-                    ) : hosted ? (
-                        <RoundButton
-                            testID="supporter-checkout-cta"
-                            size="small"
-                            title={payTitle}
-                            disabled={disabledReason !== null || busy}
-                            accessibilityHint={disabledReason ?? undefined}
-                            loading={busy}
-                            onPress={() => void pay()}
-                        />
-                    ) : null}
-                </ModalCardFooterActions>
+                <View style={phoneSheet && (hosted || step === 'pending') ? styles.phoneFooter : undefined}>
+                    <ModalCardFooterActions
+                        {...(phoneSheet ? {} : { lead: purchaseNote(billingNote) })}
+                    >
+                        {step === 'pending' ? (
+                            <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => setStep('choose')} />
+                        ) : null}
+                        {step === 'pending' ? (
+                            <RoundButton title={t('planSurface.checkAgain')} size="small" loading={busy} action={checkAgain} testID="supporter-check-again" />
+                        ) : hosted ? (
+                            <RoundButton
+                                testID="supporter-checkout-cta"
+                                size="small"
+                                title={payTitle}
+                                disabled={disabledReason !== null || busy}
+                                accessibilityHint={disabledReason ?? undefined}
+                                loading={busy}
+                                onPress={() => void pay()}
+                            />
+                        ) : null}
+                    </ModalCardFooterActions>
+                </View>
             ),
         });
     }, [billingNote, busy, checkAgain, disabledReason, hosted, pay, payTitle, phoneSheet, setChrome, step]);
@@ -332,6 +334,9 @@ export function OfferSheet(props: OfferSheetProps) {
                             {props.allowCodePaste ? (
                                 <TextLinkButton size="meta" tone="strong" label={t('planSurface.pasteCodeShort')} onPress={() => setCodeOpen(true)} testID="supporter-code-open" />
                             ) : null}
+                            {props.allowCodePaste && hosted ? (
+                                <Text variant="meta" style={styles.secondary} accessible={false} aria-hidden>·</Text>
+                            ) : null}
                             {hosted ? (
                                 <TextLinkButton size="meta" tone="strong" label={t('planSurface.claimGitHubShort')} disabled={githubPending} onPress={() => void claimGitHub()} testID="supporter-github-claim" />
                             ) : null}
@@ -356,6 +361,11 @@ function purchaseNote(billingNote: string | null) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+    phoneFooter: {
+        borderTopColor: theme.colors.border.default,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        paddingTop: theme.space.s8,
+    },
     body: {
         paddingHorizontal: theme.space.s24,
         gap: theme.space.s20,

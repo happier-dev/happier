@@ -1388,6 +1388,7 @@ export const de: TranslationStructure = {
         moveToPlan: ({ plan }: { plan: string }) => `Zu ${plan} wechseln`,
         setUpTeam: "Team einrichten",
         compareAll: "Alle Funktionen vergleichen",
+        compareCurrentAndNext: "Dein Tarif und der nächsthöhere",
         custodyLine: "Gehostete Sprache und Always-On-Verbindungen verarbeiten das Audio oder die delegierten Geheimnisse, die du freigibst; alles andere bleibt Ende-zu-Ende-verschlüsselt.",
         billedMonthlyCancel: "Monatliche Abrechnung. Jederzeit kündbar.",
         addOnsTitle: "Extras",

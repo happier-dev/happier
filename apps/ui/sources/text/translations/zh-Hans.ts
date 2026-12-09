@@ -1609,6 +1609,7 @@ export const zhHans: TranslationStructure = {
         moveToPlan: ({ plan }: { plan: string }) => `改为 ${plan}`,
         setUpTeam: "创建团队",
         compareAll: "比较全部功能",
+        compareCurrentAndNext: "当前套餐和更高一档的套餐",
         custodyLine: "托管语音和 Always-On 连接会处理你选择开启的音频或委托密钥；其他一切保持端到端加密。",
         billedMonthlyCancel: "按月计费，可随时取消。",
         addOnsTitle: "附加项",

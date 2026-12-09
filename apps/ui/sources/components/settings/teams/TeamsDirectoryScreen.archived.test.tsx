@@ -157,6 +157,29 @@ describe('TeamsDirectoryScreen archived Teams', () => {
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(`teams-row:${home}:old`));
     });
 
+    it('offers the archive on demand and removes the toggle after the Home confirms it is empty', async () => {
+        const home = await harness.addHome({
+            name: 'Home A',
+            serverUrl: 'https://home-a.example',
+            accountId: 'member-a',
+            teamsEnabled: true,
+        });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: false, createTeamForChosenAccount: false } });
+        harness.answer(home, TEAMS_LIST_PATH, { body: { items: [], nextCursor: null } });
+
+        const screen = await renderDirectory();
+        await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON()))
+            .toContain('teams-directory-toggle-archived'));
+        expect(harness.requestsFor(TEAMS_LIST_PATH).filter(request => archivedRead(request.input))).toHaveLength(0);
+        await screen.pressByTestIdAsync('teams-directory-toggle-archived');
+        await vi.waitFor(() => {
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            expect(ids).toContain('teams-directory-archived-empty');
+            expect(ids).not.toContain('teams-directory-toggle-archived');
+        });
+    });
+
     it('names a Home that could not answer the archived read rather than reporting an empty archive', async () => {
         const home = await harness.addHome({
             name: 'Home A',

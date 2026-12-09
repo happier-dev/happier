@@ -143,7 +143,9 @@ export function useTeamsCollection(options: Readonly<{
     });
     // The archive is offered once the directory has answered: not over a list still being read (the
     // routed Team alone is not the set), and not under a directory that could not be read at all.
-    const offerArchived = sourceHint === null && active.scopes.length > 0 && active.answered;
+    const archiveEmpty = archived.answered && !archived.hasMore
+        && archived.unavailableHomes.length === 0 && archivedRows.length === 0;
+    const offerArchived = sourceHint === null && active.scopes.length > 0 && active.answered && !archiveEmpty;
 
     // Only a current answer from a Home that offers Teams can explain creation.
     const createGuidance = React.useMemo(() => resolveTeamsCreateGuidance({

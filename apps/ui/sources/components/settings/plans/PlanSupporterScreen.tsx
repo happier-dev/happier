@@ -377,7 +377,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     // Support Happier for anyone without a pass of their own. Beside a contributor's own pass it leaves
     // the style picker to that pass.
     const supportBlock = supporterOffer && !cloudPlans && !isMember && !isSupporter ? (
-        <ItemGroup title={t('planSurface.supportTitle')}>
+        <ItemGroup header="none">
             <SupporterOfferBlock
                 compact={compact}
                 stylePicker={!contributorIdentity}

@@ -25865,6 +25865,7 @@ const enPlanSurface = {
         moveToPlan: ({ plan }: { plan: string }) => `Move to ${plan}`,
         setUpTeam: "Set up a Team",
         compareAll: "Compare all features",
+        compareCurrentAndNext: "Your plan and the next",
         custodyLine: "When you opt into Hosted Voice or Always-On webhooks and channels, the server processes those inbound payloads, audio, or delegated secrets in transit; your session transcripts and ordinary relay data stay end-to-end encrypted.",
         billedMonthlyCancel: "Billed monthly. Cancel any time.",
         addOnsTitle: "Add-ons",
