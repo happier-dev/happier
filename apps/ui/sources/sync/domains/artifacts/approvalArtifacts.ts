@@ -132,25 +132,43 @@ export function readOpenWorkflowPublicationApprovalId(
         ? artifact.id : null;
 }
 
-function referenceMatchesTarget(
-    fact: SessionReferenceFact,
+function createTargetReferenceMatcher(
     target: SessionAddress | string,
     knownSessionAddresses: readonly SessionAddress[],
-): boolean {
-    const reference = fact.reference;
-    if (reference.kind === 'exact') {
-        return typeof target === 'string'
-            ? (fact.addressKey ??= sessionAddressKey(reference.address)) === target.trim()
-            : reference.address.sessionId === target.sessionId
-                && areServerProfileIdentifiersEquivalent(reference.address.serverId, target.serverId);
+): (fact: SessionReferenceFact) => boolean {
+    if (typeof target === 'string') {
+        const trimmedTarget = target.trim();
+        return (fact) => {
+            const reference = fact.reference;
+            if (reference.kind !== 'exact') return false;
+            return (fact.addressKey ??= sessionAddressKey(reference.address)) === trimmedTarget;
+        };
     }
-    if (typeof target === 'string' || reference.sessionId !== target.sessionId) return false;
-    const candidates = new Map(
-        knownSessionAddresses
-            .filter((address) => address.sessionId === reference.sessionId)
-            .map((address) => [resolveServerProfileScopeIdForIdentifier(address.serverId), address] as const),
-    );
-    return candidates.size === 1 && candidates.has(resolveServerProfileScopeIdForIdentifier(target.serverId));
+    let legacyMatchesTarget: boolean | undefined;
+    const matchesLegacyTarget = (): boolean => {
+        if (legacyMatchesTarget !== undefined) return legacyMatchesTarget;
+        let singleScope: string | null = null;
+        for (const address of knownSessionAddresses) {
+            if (address.sessionId !== target.sessionId) continue;
+            const scopeId = resolveServerProfileScopeIdForIdentifier(address.serverId);
+            if (singleScope === null) singleScope = scopeId;
+            else if (singleScope !== scopeId) {
+                legacyMatchesTarget = false;
+                return false;
+            }
+        }
+        legacyMatchesTarget = singleScope !== null
+            && singleScope === resolveServerProfileScopeIdForIdentifier(target.serverId);
+        return legacyMatchesTarget;
+    };
+    return (fact) => {
+        const reference = fact.reference;
+        if (reference.kind === 'exact') {
+            return reference.address.sessionId === target.sessionId
+                && areServerProfileIdentifiersEquivalent(reference.address.serverId, target.serverId);
+        }
+        return reference.sessionId === target.sessionId && matchesLegacyTarget();
+    };
 }
 
 /** Read demand only; admission still requires the strict body/header reader. */
@@ -161,11 +179,18 @@ export function listApprovalArtifactIdsNeedingHydrationForSession(
     actionIds?: readonly string[],
     includeHydrated = false,
 ): string[] {
-    return artifacts.filter(artifact => artifact.draft !== true && artifact.isDecrypted
-        && (!actionIds || typeof artifact.header?.actionId === 'string' && actionIds.includes(artifact.header.actionId))
-        && artifact.header?.kind === 'approval_request.v1' && (includeHydrated || artifact.body === undefined)
-        && readApprovalArtifactProjection(artifact)?.headerReferences.some(reference => referenceMatchesTarget(reference, target, knownSessionAddresses)))
-        .map(artifact => artifact.id);
+    const allowedActionIds = actionIds ? new Set(actionIds) : null;
+    const matchesTarget = createTargetReferenceMatcher(target, knownSessionAddresses);
+    const ids: string[] = [];
+    for (const artifact of artifacts) {
+        if (artifact.draft === true || !artifact.isDecrypted) continue;
+        if (allowedActionIds && (typeof artifact.header?.actionId !== 'string' || !allowedActionIds.has(artifact.header.actionId))) continue;
+        if (artifact.header?.kind !== 'approval_request.v1' || (!includeHydrated && artifact.body !== undefined)) continue;
+        if (readApprovalArtifactProjection(artifact)?.headerReferences.some(matchesTarget)) {
+            ids.push(artifact.id);
+        }
+    }
+    return ids;
 }
 
 /**
@@ -221,6 +246,7 @@ function listSessionApprovalArtifacts(
     keepsSettled: ApprovalSettledPresentation | null,
 ): OpenApprovalAttentionArtifactForSession[] {
     if (typeof target === 'string' && !target.trim()) return [];
+    const matchesTarget = createTargetReferenceMatcher(target, knownSessionAddresses);
 
     return artifacts.flatMap((artifact) => {
         if (artifact.header?.kind !== APPROVAL_ARTIFACT_KINDS_V1.builtIn
@@ -230,9 +256,7 @@ function listSessionApprovalArtifacts(
         // index. Unrelated headers cannot admit a body for this Session; avoid
         // reparsing every Account approval when its inventory changes.
         const snapshot = readApprovalArtifactProjection(artifact);
-        if (!snapshot?.headerReferences.some(reference => (
-            referenceMatchesTarget(reference, target, knownSessionAddresses)
-        ))) return [];
+        if (!snapshot?.headerReferences.some(matchesTarget)) return [];
         const open = readOpenApprovalInboxArtifact(artifact);
         if (!open && !keepsSettled) return [];
         const admitted = readApprovalArtifactSnapshot(artifact);
@@ -287,16 +311,27 @@ export function resolveOpenApprovalSessionKeys(
     const keys = new Set<string>();
     const addressesBySessionId = new Map<string, Map<string, SessionAddress>>();
     for (const address of knownSessionAddresses) {
-        const candidates = addressesBySessionId.get(address.sessionId) ?? new Map<string, SessionAddress>();
+        const sessionId = address.sessionId;
+        let candidates = addressesBySessionId.get(sessionId);
+        if (!candidates) {
+            candidates = new Map<string, SessionAddress>();
+            addressesBySessionId.set(sessionId, candidates);
+        }
         candidates.set(sessionAddressKey(address), address);
-        addressesBySessionId.set(address.sessionId, candidates);
     }
     for (const reference of references) {
         if (reference.kind === 'exact') {
-            const matching = knownSessionAddresses.filter(address => address.sessionId === reference.address.sessionId
-                && areServerProfileIdentifiersEquivalent(address.serverId, reference.address.serverId));
-            if (matching.length > 0) for (const address of matching) keys.add(sessionAddressKey(address));
-            else keys.add(sessionAddressKey(reference.address));
+            const candidates = addressesBySessionId.get(reference.address.sessionId);
+            let matchedAny = false;
+            if (candidates) {
+                for (const [candidateKey, address] of candidates) {
+                    if (areServerProfileIdentifiersEquivalent(address.serverId, reference.address.serverId)) {
+                        keys.add(candidateKey);
+                        matchedAny = true;
+                    }
+                }
+            }
+            if (!matchedAny) keys.add(sessionAddressKey(reference.address));
             continue;
         }
         const candidates = addressesBySessionId.get(reference.sessionId);

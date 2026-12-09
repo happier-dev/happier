@@ -16,19 +16,31 @@ export async function readPluginSkills(
   options?: Readonly<{ availableOnly: boolean }>,
 ): Promise<readonly PluginLibrarySkill[]> {
   if (skillIds && !skillIds.some(isPluginSkillIdV1)) return [];
+  const requestedIds = skillIds ? new Set(skillIds) : null;
+  const canonicalRoots = new Map<string, Promise<string>>();
+  const resolveCanonicalRoot = (pluginRootPath: string): Promise<string> => {
+    let pending = canonicalRoots.get(pluginRootPath);
+    if (!pending) {
+      pending = realpath(pluginRootPath);
+      pending.catch(() => {});
+      canonicalRoots.set(pluginRootPath, pending);
+    }
+    return pending;
+  };
   const skills: PluginLibrarySkill[] = [];
   for (const declaration of registry.skills ?? []) {
-    if (skillIds && !skillIds.includes(pluginSkillIdV1(declaration.identity))) continue;
+    const skillId = pluginSkillIdV1(declaration.identity);
+    if (requestedIds && !requestedIds.has(skillId)) continue;
     signal?.throwIfAborted();
     try {
       const occurrenceId = registry.occurrenceIdsByPluginId?.[declaration.pluginId];
       if (!occurrenceId) throw new Error('Plugin skill occurrence unavailable');
-      const root = await realpath(declaration.pluginRootPath);
+      const root = await resolveCanonicalRoot(declaration.pluginRootPath);
       const directory = await realpath(resolve(root, declaration.definition.directory));
       if (!isCanonicalAbsolutePathInsideRoot(root, directory)) {
         throw Object.assign(new Error('Plugin skill directory escapes its package'), { code: 'skill_content_unavailable' });
       }
-      const skill: PluginLibrarySkill = { skillId: pluginSkillIdV1(declaration.identity),
+      const skill: PluginLibrarySkill = { skillId,
         provenance: { kind: 'plugin', pluginId: declaration.pluginId, occurrenceId },
         files: projectPromptBundleActionEntriesV1(collectPromptBundleDirectoryEntries(directory)) };
       const validation = validatePromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: 'skills.skill_md_v1',

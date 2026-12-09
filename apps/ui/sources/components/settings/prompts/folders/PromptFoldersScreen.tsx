@@ -13,7 +13,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { useArtifacts } from '@/sync/domains/state/storage';
+import { getStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 /**
@@ -25,15 +25,20 @@ export const PromptFoldersScreen = React.memo(function PromptFoldersScreen() {
   const styles = stylesheet;
   const { theme } = useUnistyles();
   const router = useRouter();
-  const artifacts = useArtifacts('promptLibrary');
   const folders = useArtifactFolderCommands();
   const folderTree = React.useRef<ArtifactFolderTreeHandle>(null);
   const [query, setQuery] = React.useState('');
   const filter = React.useMemo((): ArtifactBrowserFilter => ({ query, kind: 'prompt', sort: 'title_asc' }), [query]);
   const openArtifact = React.useCallback((artifactId: string) => {
-    const artifact = artifacts.find((candidate) => candidate.id === artifactId);
-    if (artifact) router.push(resolveArtifactOpenRoute(artifact) as never);
-  }, [artifacts, router]);
+    const artifact = getStorage().getState().artifactPromptLibraryArtifacts[artifactId];
+    if (artifact && !artifact.draft) router.push(resolveArtifactOpenRoute(artifact) as never);
+  }, [router]);
+  const handleCreateFolder = React.useCallback(() => {
+    folderTree.current?.createFolder(null);
+  }, []);
+  const handleShowAllKinds = React.useCallback(() => {
+    router.replace('/artifacts' as never);
+  }, [router]);
 
   return (
     <CoreCollectionScope>
@@ -54,7 +59,7 @@ export const PromptFoldersScreen = React.memo(function PromptFoldersScreen() {
               label={t('artifacts.browser.folders.newFolder')}
               icon={<Icon name="folder-plus" size={15} color={theme.colors.text.secondary} />}
               disabled={!folders.canWrite}
-              onPress={() => folderTree.current?.createFolder(null)}
+              onPress={handleCreateFolder}
             />
           </View>
           <ArtifactFolderTree
@@ -71,7 +76,7 @@ export const PromptFoldersScreen = React.memo(function PromptFoldersScreen() {
             testID="promptFolders.allKinds"
             icon={<Icon name="files" />}
             title={t('artifacts.browser.folders.showAllKinds')}
-            onPress={() => router.replace('/artifacts' as never)}
+            onPress={handleShowAllKinds}
           />
         </ItemGroup>
       </ItemList>

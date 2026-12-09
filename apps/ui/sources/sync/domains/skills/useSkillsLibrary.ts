@@ -198,18 +198,19 @@ export function projectDisplayedSkillLibraryItems(
   let changed = false;
   const next = placedItems.map((item) => {
     const current = rulesBySkillId ? (rulesBySkillId.get(item.skillId) ?? EMPTY_SKILL_RULES) : item.rules;
-    const { lastUsedAt: previousUse, ...withoutUse } = item;
+    const previousUse = item.lastUsedAt;
     const lastUsedAt = usage && Object.hasOwn(usage.lastUsedAt, item.skillId)
       ? usage.lastUsedAt[item.skillId] : undefined;
     const migratedFromContext = current.some(rule => isMigratedReachRuleIdV1(rule.id));
     if (
-      (item.rules === current || sameStrictJsonValue(item.rules, current))
+      (item.rules === current || (item.rules.length === current.length && sameStrictJsonValue(item.rules, current)))
       && previousUse === lastUsedAt
       && item.migratedFromContext === migratedFromContext
     ) {
       return item;
     }
     changed = true;
+    const { lastUsedAt: _previousUse, ...withoutUse } = item;
     return {
       ...withoutUse,
       rules: current === EMPTY_SKILL_RULES ? [] : [...current],
@@ -251,8 +252,14 @@ export function useSkillsLibrary(
     return list.length <= 1 ? list : [...list].sort();
   }, [artifactSkillRevisions, readsActiveScope, selectedIds]);
   const sourceKey = React.useMemo(() => JSON.stringify(sourceRevisions), [sourceRevisions]);
-  const inventoryUnreadyCount = useStorage(state => selectedIds
-    ? selectedIds.filter(id => state.artifacts[id]?.isDecrypted === false).length : state.artifactInventoryUnreadyCount);
+  const inventoryUnreadyCount = useStorage(state => {
+    if (!selectedIds) return state.artifactInventoryUnreadyCount;
+    let count = 0;
+    for (let index = 0; index < selectedIds.length; index += 1) {
+      if (state.artifacts[selectedIds[index]!]?.isDecrypted === false) count += 1;
+    }
+    return count;
+  });
   const inventoryReady = useStorage(state => selectedIds === undefined && state.isDataReady && isArtifactInventoryLoaded(state, SKILL_ARTIFACT_KINDS)
     && state.artifactInventoryUnreadyCount === 0);
   const inventoryComplete = inventoryReady && areServerAccountScopesEqual(scope, activeScope);
@@ -423,17 +430,18 @@ export function useSkillsLibrary(
   const placedItems = React.useMemo(() => {
     if (!snapshot) return emptyItems;
     if (!folders) return snapshot.items;
-    return reconcileSkillLibraryItems(
-      snapshot.items,
-      snapshot.items.map((item) => {
-        // The Action already resolved placement for the current Account. Reuse
-        // that safe fallback while applying current private overrides/deletions.
-        const folderId = isReadOnlySkillProvenanceV1(item.provenance) ? null
-          : resolveArtifactOrganizationHeaderV1({ artifactId: item.skillId,
-            organization: folders, header: { folderId: item.folderId }, owned: true }).folderId ?? null;
-        return item.folderId === folderId ? item : { ...item, folderId };
-      }),
-    );
+    let changed = false;
+    const next = snapshot.items.map((item) => {
+      // The Action already resolved placement for the current Account. Reuse
+      // that safe fallback while applying current private overrides/deletions.
+      const folderId = isReadOnlySkillProvenanceV1(item.provenance) ? null
+        : resolveArtifactOrganizationHeaderV1({ artifactId: item.skillId,
+          organization: folders, header: { folderId: item.folderId }, owned: true }).folderId ?? null;
+      if (item.folderId === folderId) return item;
+      changed = true;
+      return { ...item, folderId };
+    });
+    return changed ? next : snapshot.items;
   }, [snapshot, folders]);
   React.useEffect(() => {
     if (!scopeKey || !snapshot || placedItems === snapshot.items) return;

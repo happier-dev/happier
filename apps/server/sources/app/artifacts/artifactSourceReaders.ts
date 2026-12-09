@@ -130,8 +130,23 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
     const lineageByLink = new Map<string, ReadonlySet<string>>();
     const neededDirectIds = new Set<string>();
     for (const link of targetLinks) {
-        const lineage = collectLineage(link.id);
-        lineageByLink.set(link.id, lineage);
+        let lineage = lineageByLink.get(link.id);
+        if (!lineage) {
+            lineage = collectLineage(link.id);
+            lineageByLink.set(link.id, lineage);
+            // In a non-branching chain/cycle within one environment, every node in the lineage
+            // reaches the exact same ancestor+descendant set, so compute and share it once in O(L).
+            let isLinearChain = true;
+            for (const memberId of lineage) {
+                if ((successorsOf.get(memberId)?.length ?? 0) > 1) {
+                    isLinearChain = false;
+                    break;
+                }
+            }
+            if (isLinearChain) {
+                for (const memberId of lineage) lineageByLink.set(memberId, lineage);
+            }
+        }
         for (const id of lineage) neededDirectIds.add(id);
     }
 
@@ -250,13 +265,20 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
         direct.set(row.id, { environmentId: row.environmentId, audience });
     }
 
+    const audienceByLineage = new Map<ReadonlySet<string>, ReadonlySet<string>>();
     for (const link of targetLinks) {
-        const audience = new Set<string>();
-        for (const id of lineageByLink.get(link.id) ?? []) {
-            const grant = direct.get(id);
-            if (grant?.environmentId === link.environmentId) {
-                for (const accountId of grant.audience) audience.add(accountId);
+        const lineage = lineageByLink.get(link.id);
+        let audience = lineage ? audienceByLineage.get(lineage) : undefined;
+        if (!audience) {
+            const collected = new Set<string>();
+            for (const id of lineage ?? []) {
+                const grant = direct.get(id);
+                if (grant?.environmentId === link.environmentId) {
+                    for (const accountId of grant.audience) collected.add(accountId);
+                }
             }
+            audience = collected;
+            if (lineage) audienceByLineage.set(lineage, audience);
         }
         byLink.set(link.id, audience);
         let envMap = byEnvironment.get(link.environmentId);

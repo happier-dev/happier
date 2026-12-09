@@ -30,11 +30,12 @@ function failureStatus(error: string) {
 /** Fresh acceptance publishes the incumbent Artifact update only after the service transaction commits. */
 function publishAcceptedArtifact(result: Extract<ArtifactEditProposalDecisionResult, { ok: true }>, artifactId: string | undefined) {
     const updated = result.artifactUpdate;
-    if (!updated?.body || !updated.legacySocketPublication || !artifactId) return;
+    if (!updated?.body || !updated.legacySocketPublication || !artifactId || updated.recipientUpdates.length === 0) return;
+    const encodedBody = { value: privacyKit.encodeBase64(new Uint8Array(updated.body.bytes)), version: updated.body.version };
     for (const recipient of updated.recipientUpdates) {
         eventRouter.emitUpdate({ userId: recipient.accountId,
             payload: buildUpdateArtifactUpdate(artifactId, recipient.cursor.resolveCursor(), randomKeyNaked(12), undefined,
-                { value: privacyKit.encodeBase64(new Uint8Array(updated.body.bytes)), version: updated.body.version }, recipient),
+                encodedBody, recipient),
             recipientFilter: { type: 'user-scoped-only' } });
     }
 }

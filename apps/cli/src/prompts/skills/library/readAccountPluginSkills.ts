@@ -54,19 +54,38 @@ export async function readAccountPluginSkills(input: AccountPluginSkillRead): Pr
   const inventory = parsedInventory.data;
   await assertCurrent();
   if (inventory.inventoryComplete !== true) return unavailable();
+  const releasesByKey = new Map<string, NonNullable<typeof inventory.releases>[number]>();
+  for (const facts of inventory.releases ?? []) {
+    const key = `${facts.ref.pluginId}\u0000${facts.ref.version}`;
+    if (!releasesByKey.has(key)) releasesByKey.set(key, facts);
+  }
+  const requestedSkillIdsByPlugin = input.skillIds ? new Map<string, string[]>() : null;
+  if (requestedSkillIdsByPlugin && input.skillIds) {
+    for (const id of input.skillIds) {
+      if (!isPluginSkillIdV1(id)) continue;
+      const slash = id.indexOf('/', 'plugin:'.length);
+      if (slash <= 'plugin:'.length) continue;
+      const pluginId = id.slice('plugin:'.length, slash);
+      const bucket = requestedSkillIdsByPlugin.get(pluginId);
+      if (bucket) bucket.push(id);
+      else requestedSkillIdsByPlugin.set(pluginId, [id]);
+    }
+  }
   const expected = new Map<string, Readonly<{ materialization: PluginMachineMaterializationV1; skillIds: readonly string[] | null }>[]>();
-  for (const materialization of inventory.snapshots.flatMap(snapshot => snapshot.materializations)) {
-    if (!materialization.enabled) continue;
-    const release = inventory.releases?.find(facts => facts.ref.pluginId === materialization.pluginId && facts.ref.version === materialization.version);
-    const manifest = materialization.declaredManifest ?? release?.normalizedManifest;
-    // Machine reports deliberately carry installation facts, not package
-    // manifests. Current declarations and bytes come from the same source RPC.
-    const skillIds = input.skillIds
-      ? input.skillIds.filter(id => isPluginSkillIdV1(id) && id.startsWith(`plugin:${materialization.pluginId}/`))
-      : manifest ? manifest.contributes.skills.map(declaration => pluginSkillIdV1({ pluginId: materialization.pluginId, localId: declaration.id })) : null;
-    if (skillIds?.length === 0) continue;
-    const sources = expected.get(materialization.machineId) ?? [];
-    sources.push({ materialization, skillIds }); expected.set(materialization.machineId, sources);
+  for (const snapshot of inventory.snapshots) {
+    for (const materialization of snapshot.materializations) {
+      if (!materialization.enabled) continue;
+      const release = releasesByKey.get(`${materialization.pluginId}\u0000${materialization.version}`);
+      const manifest = materialization.declaredManifest ?? release?.normalizedManifest;
+      // Machine reports deliberately carry installation facts, not package
+      // manifests. Current declarations and bytes come from the same source RPC.
+      const skillIds = requestedSkillIdsByPlugin
+        ? (requestedSkillIdsByPlugin.get(materialization.pluginId) ?? [])
+        : manifest ? manifest.contributes.skills.map(declaration => pluginSkillIdV1({ pluginId: materialization.pluginId, localId: declaration.id })) : null;
+      if (skillIds?.length === 0) continue;
+      const sources = expected.get(materialization.machineId) ?? [];
+      sources.push({ materialization, skillIds }); expected.set(materialization.machineId, sources);
+    }
   }
   type Supply = Readonly<{ skill: ReadOnlySkillV1 | null; machineId: string; origin: PluginMachineExecutionOriginV1 | null;
     version: string; contentKey: string; available: boolean }>;
@@ -78,8 +97,9 @@ export async function readAccountPluginSkills(input: AccountPluginSkillRead): Pr
       serverHttpBaseUrl, projection: 'hostFacts', machineIds: [...expected.keys()],
       ...(input.signal ? { signal: input.signal } : {}) }).catch(() => { input.signal?.throwIfAborted(); return unavailable(); });
     await assertCurrent();
+    const machineById = new Map(machines.map(machine => [machine.id, machine] as const));
     await Promise.all([...expected].map(async ([machineId, sources]) => {
-      const machine = machines.find(candidate => candidate.id === machineId);
+      const machine = machineById.get(machineId);
       const reachable = machine?.kind === 'persistent' && machine.revokedAt === null && machine.replacedByMachineId === null
         && (!machine.access || machine.access.accessState === 'ready') && isMachineReachableV1({ machine, nowMs: Date.now() });
       const requestedIds = sources.some(source => source.skillIds === null) ? undefined : sources.flatMap(source => source.skillIds ?? []);
@@ -96,21 +116,34 @@ export async function readAccountPluginSkills(input: AccountPluginSkillRead): Pr
       }
       await assertCurrent();
       const family = sourceResponse?.projection.familiesById.skills;
-      const entries = family?.family === 'skills' ? Object.values(family.entriesById).map(value => PluginProjectedSkillEntryV1Schema.parse(value)) : [];
+      const entryBySkillId = new Map<string, ReturnType<typeof PluginProjectedSkillEntryV1Schema.parse>>();
+      const skillIdsByPluginId = new Map<string, string[]>();
+      if (family?.family === 'skills') {
+        for (const rawValue of Object.values(family.entriesById)) {
+          const entry = PluginProjectedSkillEntryV1Schema.parse(rawValue);
+          const id = pluginSkillIdV1({ pluginId: entry.pluginId, localId: entry.definition.id });
+          if (!entryBySkillId.has(id)) entryBySkillId.set(id, entry);
+          const pluginIds = skillIdsByPluginId.get(entry.pluginId);
+          if (pluginIds) pluginIds.push(id);
+          else skillIdsByPluginId.set(entry.pluginId, [id]);
+        }
+      }
+      const pluginSkillById = new Map<string, NonNullable<NonNullable<typeof sourceResponse>['pluginSkills']>[number]>();
+      for (const skill of sourceResponse?.pluginSkills ?? []) {
+        if (!pluginSkillById.has(skill.skillId)) pluginSkillById.set(skill.skillId, skill);
+      }
       for (const { materialization, skillIds } of sources) {
         if (skillIds === null && !sourceResponse?.pluginSkills) {
           if (availableOnly) continue;
           return unavailable();
         }
-        const sourceIds = skillIds ?? entries.filter(entry => entry.pluginId === materialization.pluginId)
-          .map(entry => pluginSkillIdV1({ pluginId: entry.pluginId, localId: entry.definition.id }));
+        const sourceIds = skillIds ?? (skillIdsByPluginId.get(materialization.pluginId) ?? []);
         for (const skillId of sourceIds) {
-          const entry = entries.find(value =>
-            pluginSkillIdV1({ pluginId: value.pluginId, localId: value.definition.id }) === skillId);
+          const entry = entryBySkillId.get(skillId);
           // A successful current source can prove retirement; an unavailable
           // transport or old host cannot turn retained source knowledge into absence.
           if (sourceResponse?.pluginSkills && !entry) continue;
-          const skill = sourceResponse?.pluginSkills?.find(value => value.skillId === skillId);
+          const skill = pluginSkillById.get(skillId);
           const origin = entry?.executionOrigin ?? { serverIdentityId: materialization.serverIdentityId,
             materializationRef: { machineId, pluginId: materialization.pluginId, materializationId: materialization.materializationId } };
           const originRef = getPluginMachineExecutionOriginRef(origin);

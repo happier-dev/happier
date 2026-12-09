@@ -354,9 +354,11 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput, evidence
     const stops: WalkthroughStop[] = (value?.stops ?? []).map((stop, index) => {
         const number = index + 1;
         const byPath = new Map<string, LocatedOccurrence[]>();
+        const stopEntries = new Set<LocatedOccurrence>();
         for (const ref of stop.changeRefs) {
             const entry = located.get(ref);
             if (!entry) continue;
+            stopEntries.add(entry);
             const group = byPath.get(entry.file.path);
             if (group) group.push(entry);
             else byPath.set(entry.file.path, [entry]);
@@ -364,8 +366,9 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput, evidence
         }
         const files = [...byPath.values()].map((entries): WalkthroughStopFile => {
             const file = entries[0]!.file;
-            const numbers = stopNumbersByPath.get(file.path) ?? [];
-            if (!numbers.includes(number)) stopNumbersByPath.set(file.path, [...numbers, number]);
+            const numbers = stopNumbersByPath.get(file.path);
+            if (!numbers) stopNumbersByPath.set(file.path, [number]);
+            else if (numbers[numbers.length - 1] !== number) numbers.push(number);
             const { unifiedDiff, unavailableReason, added, removed, reservedRows } = selectHunks(file, entries);
             return {
                 path: file.path,
@@ -382,7 +385,7 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput, evidence
         });
         const captions = (stop.captions ?? []).flatMap(caption => {
             const entry = located.get(caption.changeRef);
-            return entry && entry.hunkIndex !== null && byPath.get(entry.file.path)?.includes(entry)
+            return entry && entry.hunkIndex !== null && stopEntries.has(entry)
                 ? [{ ...caption, path: entry.file.path, hunkIndex: entry.hunkIndex }] : [];
         });
         return {
@@ -470,26 +473,57 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput, evidence
         lines: evidenceByPath.get(file.path)!.silhouette,
         stopIds: stopIdsByPath.get(file.path) ?? [],
     }));
-    const codeMap = perFile.length <= CODE_MAP_FOLDER_THRESHOLD ? perFile : [...perFile.reduce((groups, file) => {
-        const folder = folderOf(file.path);
-        const group = groups.get(folder);
-        if (!group) {
-            groups.set(folder, { ...file, path: folder, label: fileName(folder) || folder, stopIds: [...file.stopIds] });
-        } else {
-            groups.set(folder, {
-                ...group,
-                generated: group.generated && file.generated,
-                lines: group.lines.length >= CODE_MAP_ROWS ? group.lines : [...group.lines, ...file.lines].slice(0, CODE_MAP_ROWS),
-                stopIds: [...new Set([...group.stopIds, ...file.stopIds])],
-            });
+    let codeMap: WalkthroughCodeMapFile[];
+    if (perFile.length <= CODE_MAP_FOLDER_THRESHOLD) {
+        codeMap = perFile;
+    } else {
+        const groups = new Map<string, {
+            path: string;
+            label: string;
+            generated: boolean;
+            lines: { kind: 'added' | 'removed' | 'context'; widthPct: number }[];
+            stopIdSet: Set<string>;
+        }>();
+        for (const file of perFile) {
+            const folder = folderOf(file.path);
+            const group = groups.get(folder);
+            if (!group) {
+                groups.set(folder, {
+                    path: folder,
+                    label: fileName(folder) || folder,
+                    generated: file.generated,
+                    lines: file.lines.slice(0, CODE_MAP_ROWS),
+                    stopIdSet: new Set(file.stopIds),
+                });
+            } else {
+                group.generated = group.generated && file.generated;
+                if (group.lines.length < CODE_MAP_ROWS) {
+                    const remaining = CODE_MAP_ROWS - group.lines.length;
+                    for (let i = 0; i < file.lines.length && i < remaining; i += 1) {
+                        group.lines.push(file.lines[i]!);
+                    }
+                }
+                for (const id of file.stopIds) group.stopIdSet.add(id);
+            }
         }
-        return groups;
-    }, new Map<string, WalkthroughCodeMapFile>()).values()];
+        codeMap = [...groups.values()].map(({ stopIdSet, ...group }) => ({
+            ...group,
+            stopIds: [...stopIdSet],
+        }));
+    }
     // The map follows the walk: files the first stop explains lead, and the rest keep a natural path order
     // (group-2 before group-10), so the outline a stop draws reads left to right with the stream.
     const stopOrder = new Map(stops.map((stop, index) => [stop.id, index]));
-    const firstStop = (file: WalkthroughCodeMapFile) => Math.min(...file.stopIds.map((id) => stopOrder.get(id) ?? Infinity), Infinity);
-    codeMap.sort((left, right) => (firstStop(left) - firstStop(right))
+    const firstStopByItem = new Map<WalkthroughCodeMapFile, number>();
+    for (const item of codeMap) {
+        let earliest = Infinity;
+        for (const id of item.stopIds) {
+            const order = stopOrder.get(id);
+            if (order !== undefined && order < earliest) earliest = order;
+        }
+        firstStopByItem.set(item, earliest);
+    }
+    codeMap.sort((left, right) => (firstStopByItem.get(left)! - firstStopByItem.get(right)!)
         || compareScmPaths(left.path, right.path));
 
     return {
@@ -573,11 +607,36 @@ export type WalkthroughStopContext = Readonly<{ number: number; fileName: string
 export function readWalkthroughStopContext(saved: ScmDiffSummaryResult, stopId: string): WalkthroughStopContext | null {
     const output = saved.output.success ? saved.output : null;
     const walkthrough = output?.outputs?.walkthrough;
-    const index = walkthrough?.value?.stops.findIndex((stop) => stop.id === stopId) ?? -1;
-    if (!output || !walkthrough || index < 0) return null;
-    const file = output.comparison
-        ? buildWalkthroughReading({ comparison: output.comparison, walkthrough, analysis: null, reviewed: null })
-            .stops.find((stop) => stop.id === stopId)?.files[0] ?? null
-        : null;
-    return { number: index + 1, fileName: file ? fileName(file.path) : null, rangeLabel: file?.rangeLabel ?? null };
+    const stops = walkthrough?.value?.stops;
+    const index = stops?.findIndex((stop) => stop.id === stopId) ?? -1;
+    if (!output || !walkthrough || !stops || index < 0) return null;
+    const stop = stops[index]!;
+    const comparison = output.comparison;
+    if (!comparison || stop.changeRefs.length === 0) {
+        return { number: index + 1, fileName: null, rangeLabel: null };
+    }
+    const wantedRefs = new Set(stop.changeRefs);
+    const matched = new Map<string, Readonly<{ file: ScmComparisonFile; occurrence: ScmChangeOccurrence }>>();
+    for (const file of comparison.inventory.files) {
+        for (const occurrence of file.occurrences) {
+            if (wantedRefs.has(occurrence.id)) {
+                matched.set(occurrence.id, { file, occurrence });
+                if (matched.size === wantedRefs.size) break;
+            }
+        }
+        if (matched.size === wantedRefs.size) break;
+    }
+    let firstFile: ScmComparisonFile | null = null;
+    const firstFileOccurrences: ScmChangeOccurrence[] = [];
+    for (const ref of stop.changeRefs) {
+        const entry = matched.get(ref);
+        if (!entry) continue;
+        if (firstFile === null) firstFile = entry.file;
+        if (entry.file.path === firstFile.path) firstFileOccurrences.push(entry.occurrence);
+    }
+    return {
+        number: index + 1,
+        fileName: firstFile ? fileName(firstFile.path) : null,
+        rangeLabel: firstFile ? rangeLabel(firstFileOccurrences) : null,
+    };
 }

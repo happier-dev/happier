@@ -11,6 +11,9 @@ import { SkillSourceFolderNameV1Schema } from '@happier-dev/protocol/prompts/lib
 import { AgentSessionSkillDeliveryV1Schema } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { linkDirectoryChildren } from '@happier-dev/plugin-sdk/fs';
 import { logger } from '@/ui/logger';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+
+const SKILL_STORE_FS_CONCURRENCY = 16;
 
 const segment = z.string().check(z.minLength(1), z.refine(value => value !== '.' && value !== '..' && !/[\\/\0]/u.test(value)));
 const digestSchema = z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/u));
@@ -59,14 +62,18 @@ async function removeOwnedTree(path: string): Promise<void> {
     catch (error) { if (errorCode(error) === 'ENOENT') return; throw error; }
     if (!info.isSymbolicLink()) {
         await chmod(path, info.isDirectory() ? 0o700 : 0o600);
-        if (info.isDirectory()) for (const name of await readdir(path)) await removeOwnedTree(join(path, name));
+        if (info.isDirectory()) {
+            const entries = await readdir(path);
+            await Promise.all(entries.map(name => removeOwnedTree(join(path, name))));
+        }
     }
     await rm(path, { recursive: true, force: true });
 }
 async function makeReadOnly(path: string): Promise<void> {
     const info = await lstat(path);
     if (info.isDirectory()) {
-        for (const name of await readdir(path)) await makeReadOnly(join(path, name));
+        const entries = await readdir(path);
+        await Promise.all(entries.map(name => makeReadOnly(join(path, name))));
         await chmod(path, 0o555);
     } else if (!info.isSymbolicLink()) await chmod(path, info.mode & 0o111 ? 0o555 : 0o444);
 }
@@ -139,11 +146,20 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
         await mkdir(cache, { recursive: true, mode: 0o700 });
         const staging = await mkdtemp(join(cache, '.staging-'));
         try {
+            const uniqueDirs = new Set<string>();
             for (const entry of item.files) {
-                const path = join(staging, entry.path);
-                await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-                await writeFile(path, Buffer.from(entry.contentBase64, 'base64'), { flag: 'wx', mode: entry.unixMode && entry.unixMode & 0o111 ? 0o755 : 0o644 });
+                const parentDir = dirname(join(staging, entry.path));
+                if (parentDir !== staging) uniqueDirs.add(parentDir);
             }
+            if (uniqueDirs.size > 0) {
+                await mapWithConcurrency([...uniqueDirs], SKILL_STORE_FS_CONCURRENCY, async dir => {
+                    await mkdir(dir, { recursive: true, mode: 0o700 });
+                });
+            }
+            await mapWithConcurrency(item.files, SKILL_STORE_FS_CONCURRENCY, async entry => {
+                const path = join(staging, entry.path);
+                await writeFile(path, Buffer.from(entry.contentBase64, 'base64'), { flag: 'wx', mode: entry.unixMode && entry.unixMode & 0o111 ? 0o755 : 0o644 });
+            });
             await makeReadOnly(staging);
             await rename(staging, target);
             return target;
@@ -163,12 +179,27 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
                     items: items.map(({ skillId, name, digest, sourceFolderName }) => ({ skillId, name, digest,
                         directory: join(skillsRoot, sourceFolderName ?? name) })) });
                 const materialized = new Map<string, string>();
-                for (const item of admitted.items) {
+                const pendingMaterializeByDigest = new Map<string, Promise<string>>();
+                const materializedOutcomes = await mapWithConcurrency(admitted.items, SKILL_STORE_FS_CONCURRENCY, async item => {
                     try {
-                        materialized.set(item.name, await materialize(item));
-                        items.push({ skillId: item.skillId, name: item.name, digest: item.digest,
-                            ...(item.sourceFolderName ? { sourceFolderName: item.sourceFolderName } : {}) });
-                    } catch (error) { failed.push({ skillId: item.skillId, reason: 'materialize_failed', detail: errorCode(error) }); }
+                        let pending = pendingMaterializeByDigest.get(item.digest);
+                        if (!pending) {
+                            pending = materialize(item);
+                            pending.catch(() => {});
+                            pendingMaterializeByDigest.set(item.digest, pending);
+                        }
+                        return { ok: true as const, item, path: await pending };
+                    }
+                    catch (error) { return { ok: false as const, item, detail: errorCode(error) }; }
+                });
+                for (const outcome of materializedOutcomes) {
+                    if (outcome.ok) {
+                        materialized.set(outcome.item.name, outcome.path);
+                        items.push({ skillId: outcome.item.skillId, name: outcome.item.name, digest: outcome.item.digest,
+                            ...(outcome.item.sourceFolderName ? { sourceFolderName: outcome.item.sourceFolderName } : {}) });
+                    } else {
+                        failed.push({ skillId: outcome.item.skillId, reason: 'materialize_failed', detail: outcome.detail });
+                    }
                 }
                 const manifestPath = join(pluginRoot, 'session.json');
                 const previous = await readManifest(manifestPath);
@@ -176,40 +207,40 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
                 const copy = platform === 'win32' || admitted.materialization === 'copy';
                 const previousByFolder = new Map(previous?.map(item => [item.sourceFolderName ?? item.name, item]));
                 const reusable = new Set<string>();
-                for (const item of admitted.items) {
-                    if (!materialized.has(item.name)) continue;
+                const reusableChecks = await mapWithConcurrency(admitted.items, SKILL_STORE_FS_CONCURRENCY, async item => {
+                    if (!materialized.has(item.name)) return null;
                     const folder = item.sourceFolderName ?? item.name;
                     const prior = previousByFolder.get(folder);
-                    if (!prior || prior.skillId !== item.skillId || prior.name !== item.name || prior.digest !== item.digest) continue;
-                    const directory = join(skillsRoot, item.sourceFolderName ?? item.name);
+                    if (!prior || prior.skillId !== item.skillId || prior.name !== item.name || prior.digest !== item.digest) return null;
+                    const directory = join(skillsRoot, folder);
                     let entrypoint: Stats;
                     try { entrypoint = await lstat(join(directory, 'SKILL.md')); }
-                    catch (error) { if (errorCode(error) === 'ENOENT') continue; throw error; }
-                    if (!entrypoint.isFile()) continue;
-                    let entriesPresent = true;
-                    for (const entry of item.files) {
-                        if (entry.path === 'SKILL.md') continue;
+                    catch (error) { if (errorCode(error) === 'ENOENT') return null; throw error; }
+                    if (!entrypoint.isFile()) return null;
+                    const otherEntries = item.files.filter(entry => entry.path !== 'SKILL.md');
+                    const entryChecks = await mapWithConcurrency(otherEntries, SKILL_STORE_FS_CONCURRENCY, async entry => {
                         let info: Stats;
                         try { info = await lstat(join(directory, entry.path)); }
                         catch (error) {
                             if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR') throw error;
-                            entriesPresent = false; break;
+                            return false;
                         }
-                        if (!info.isFile() && (copy || !info.isSymbolicLink())) { entriesPresent = false; break; }
-                    }
-                    if (!entriesPresent) continue;
+                        return info.isFile() || (!copy && info.isSymbolicLink());
+                    });
+                    if (!entryChecks.every(Boolean)) return null;
                     if (copy && !(await Promise.all((await readdir(directory)).map(async name =>
-                        !(await lstat(join(directory, name))).isSymbolicLink()))).every(Boolean)) continue;
-                    reusable.add(folder);
-                }
+                        !(await lstat(join(directory, name))).isSymbolicLink()))).every(Boolean)) return null;
+                    return folder;
+                });
+                for (const folder of reusableChecks) if (folder !== null) reusable.add(folder);
                 const marketplaceManifest = join(pluginRoot, '.augment-plugin', 'marketplace.json');
                 if (unchanged && reusable.size === items.length && await exists(skillsRoot)
                     && (await readdir(skillsRoot)).length === items.length && await exists(marketplaceManifest)) return result();
                 await mkdir(pluginRoot, { recursive: true, mode: 0o700 });
                 await mkdir(skillsRoot, { recursive: true, mode: 0o700 });
                 await chmod(skillsRoot, 0o700);
-                for (const item of [...items]) {
-                    if (reusable.has(item.sourceFolderName ?? item.name)) continue;
+                const linkOutcomes = await mapWithConcurrency(items, SKILL_STORE_FS_CONCURRENCY, async item => {
+                    if (reusable.has(item.sourceFolderName ?? item.name)) return { ok: true as const, item };
                     const destination = join(skillsRoot, item.sourceFolderName ?? item.name);
                     const temporary = join(skillsRoot, `.staging-${randomUUID()}`);
                     try {
@@ -224,14 +255,20 @@ export function createSkillStore(input: Readonly<{ happyHomeDir: string; platfor
                         await makeReadOnly(temporary);
                         await removeOwnedTree(destination);
                         await rename(temporary, destination);
+                        return { ok: true as const, item };
                     } catch (error) {
                         await removeOwnedTree(temporary);
-                        items.splice(items.indexOf(item), 1);
-                        failed.push({ skillId: item.skillId, reason: 'materialize_failed', detail: errorCode(error) });
+                        return { ok: false as const, item, detail: errorCode(error) };
                     }
+                });
+                items.length = 0;
+                for (const outcome of linkOutcomes) {
+                    if (outcome.ok) items.push(outcome.item);
+                    else failed.push({ skillId: outcome.item.skillId, reason: 'materialize_failed', detail: outcome.detail });
                 }
                 const kept = new Set(items.map(item => item.sourceFolderName ?? item.name));
-                for (const name of await readdir(skillsRoot)) if (!kept.has(name)) await removeOwnedTree(join(skillsRoot, name));
+                const staleNames = (await readdir(skillsRoot)).filter(name => !kept.has(name));
+                await mapWithConcurrency(staleNames, SKILL_STORE_FS_CONCURRENCY, name => removeOwnedTree(join(skillsRoot, name)));
                 await chmod(skillsRoot, 0o555);
                 const pluginManifest = join(pluginRoot, '.claude-plugin', 'plugin.json');
                 if (!await exists(pluginManifest)) {

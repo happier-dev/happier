@@ -1,6 +1,7 @@
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
 import { getDbProviderFromEnv } from "@/storage/prisma";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { poolTeamLimitsBySeats, readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
@@ -96,18 +97,32 @@ export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readon
     const { sql, identifier, mysql } = dialect;
     const ordinary = sql.raw(artifactOrdinarySqlPredicate(mysql));
     const billed = artifactKindBillsSql(dialect, sql.sql`a.${identifier("kind")}`);
-    const accounts = accountIds ? sql.sql`a.${identifier("accountId")} IN (${sql.join(accountIds)}) AND ` : sql.empty;
-    const scope = sql.sql`${accounts}${ordinary} AND ${billed}`;
-    const rows = await tx.$queryRaw<Array<{ accountId: string; usedBytes: ByteCount }>>(sql.sql`
-        SELECT ${identifier("accountId")}, COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
-        FROM (
-            SELECT ${identifier("accountId")}, ${identifier("contentBytes")} FROM (${artifactByteRows(scope)}) artifact
-            UNION ALL
-            ${communityVersionByteRows(accountIds
-                ? sql.sql`a.${identifier("publisherAccountId")} IN (${sql.join(accountIds)})`
-                : sql.sql`a.${identifier("publisherAccountId")} IS NOT NULL`)}
-        ) content GROUP BY ${identifier("accountId")}`);
-    return new Map(rows.map(row => [row.accountId, storageSize(row.usedBytes)]));
+    const queryScope = async (chunk?: readonly string[]) => {
+        const accounts = chunk ? sql.sql`a.${identifier("accountId")} IN (${sql.join(chunk)}) AND ` : sql.empty;
+        const scope = sql.sql`${accounts}${ordinary} AND ${billed}`;
+        return tx.$queryRaw<Array<{ accountId: string; usedBytes: ByteCount }>>(sql.sql`
+            SELECT ${identifier("accountId")}, COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
+            FROM (
+                SELECT ${identifier("accountId")}, ${identifier("contentBytes")} FROM (${artifactByteRows(scope)}) artifact
+                UNION ALL
+                ${communityVersionByteRows(chunk
+                    ? sql.sql`a.${identifier("publisherAccountId")} IN (${sql.join(chunk)})`
+                    : sql.sql`a.${identifier("publisherAccountId")} IS NOT NULL`)}
+            ) content GROUP BY ${identifier("accountId")}`);
+    };
+    if (!accountIds) {
+        const rows = await queryScope();
+        return new Map(rows.map(row => [row.accountId, storageSize(row.usedBytes)]));
+    }
+    const uniqueAccountIds = [...new Set(accountIds)];
+    const fixedBindings = 3 * billed.values.length;
+    const bytesByAccount = new Map<string, number>();
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 4, fixedBindings })) {
+        for (const row of await queryScope(chunk)) {
+            bytesByAccount.set(row.accountId, storageSize(row.usedBytes));
+        }
+    }
+    return bytesByAccount;
 }
 
 function tableHasArtifactAccountLimit(table: ReturnType<typeof resolveLimitTable>): boolean {
@@ -419,11 +434,16 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
 export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
     if (admittedIds.length === 0) return new Map();
     const { sql, identifier: name } = storageSql();
-    const rows = await tx.$queryRaw<Array<{ artifactId: string; storedSizeBytes: ByteCount }>>(sql.sql`
-        SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS ${name("storedSizeBytes")}
-        FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (${sql.join([...admittedIds])})`)}) content
-        GROUP BY ${name("artifactId")}`);
-    return new Map(rows.map(row => [row.artifactId, storageSize(row.storedSizeBytes)]));
+    const uniqueIds = [...new Set(admittedIds)];
+    const sizes = new Map<string, number>();
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 3, fixedBindings: 0 })) {
+        const rows = await tx.$queryRaw<Array<{ artifactId: string; storedSizeBytes: ByteCount }>>(sql.sql`
+            SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS ${name("storedSizeBytes")}
+            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (${sql.join([...chunk])})`)}) content
+            GROUP BY ${name("artifactId")}`);
+        for (const row of rows) sizes.set(row.artifactId, storageSize(row.storedSizeBytes));
+    }
+    return sizes;
 }
 
 type ArtifactNextWriteBytes = Readonly<{
@@ -477,23 +497,37 @@ export async function checkArtifactStorageBudgetInTx(tx: Tx, input: Readonly<{
         SELECT ${identifier("bodyVersion")}, ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${identifier("sizeBytes")},
             ${identifier("blobId")} FROM ${identifier("ArtifactRevision")}
         WHERE ${identifier("artifactId")} = ${input.artifactId} ORDER BY ${identifier("bodyVersion")} DESC`);
-    const currentRevisionBytes = storageSize(rows.reduce((sum, row) => sum + storageSize(row.sizeBytes), 0));
     const pinned = new Set(input.pinnedBodyVersions);
-    const retainedRows = input.retainCurrentBody
-        ? rows.filter((row, index) => index < revisionRetentionCount - 1 || pinned.has(Number(row.bodyVersion)))
-        : rows;
+    let currentRevisionBytesRaw = 0;
+    let retainedRevisionBytes = 0;
+    const retainedIds = new Set<string>();
+    for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index]!;
+        const size = storageSize(row.sizeBytes);
+        currentRevisionBytesRaw += size;
+        if (!input.retainCurrentBody || index < revisionRetentionCount - 1 || pinned.has(Number(row.bodyVersion))) {
+            retainedRevisionBytes += size;
+            if (row.blobId) retainedIds.add(row.blobId);
+        }
+    }
+    const currentRevisionBytes = storageSize(currentRevisionBytesRaw);
     const retainHead = input.retainCurrentBody
         && (revisionRetentionCount > 0 || (input.currentBodyVersion !== undefined && pinned.has(input.currentBodyVersion)));
-    const retainedRevisionBytes = retainedRows.reduce((sum, row) => sum + storageSize(row.sizeBytes), 0);
     const revisionBytesDelta = retainedRevisionBytes - currentRevisionBytes
         + (retainHead ? (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0) : 0) + (input.revisionBytesDelta ?? 0);
     const blobs = await tx.artifactBlob.findMany({ where: { artifactId: input.artifactId }, select: { id: true, storedSizeBytes: true } });
-    const currentBlobBytes = storageSize(blobs.reduce((sum, blob) => sum + storageSize(blob.storedSizeBytes), 0));
-    const retainedIds = new Set(retainedRows.flatMap(row => row.blobId ? [row.blobId] : []));
     if (retainHead && input.currentBlobId) retainedIds.add(input.currentBlobId);
     const nextBlobId = input.nextBlobId === undefined ? input.currentBlobId : input.nextBlobId;
     if (nextBlobId) retainedIds.add(nextBlobId);
-    const projectedBlobBytes = storageSize(blobs.filter(blob => retainedIds.has(blob.id)).reduce((sum, blob) => sum + storageSize(blob.storedSizeBytes), 0)
+    let currentBlobBytesRaw = 0;
+    let retainedBlobBytes = 0;
+    for (const blob of blobs) {
+        const size = storageSize(blob.storedSizeBytes);
+        currentBlobBytesRaw += size;
+        if (retainedIds.has(blob.id)) retainedBlobBytes += size;
+    }
+    const currentBlobBytes = storageSize(currentBlobBytesRaw);
+    const projectedBlobBytes = storageSize(retainedBlobBytes
         + (input.candidateBlobBytes ?? 0) + (input.blobBytesDelta ?? 0));
     const documentBytes = storageSize(headBytes + currentRevisionBytes + revisionBytesDelta + projectedBlobBytes);
     const currentBytes = (input.currentHeaderBytes ?? 0) + (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0)
