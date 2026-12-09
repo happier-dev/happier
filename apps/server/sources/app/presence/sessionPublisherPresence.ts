@@ -79,7 +79,7 @@ export interface SessionPublisherBinding {
     readonly sessionId: string;
 }
 
-type InstalledMachineTerminalCustody = Readonly<{ installationId: string }>;
+type InstalledMachineTerminalCustody = Readonly<{ installationId: string; required?: boolean }>;
 
 /** Process-terminal facts follow committed placement, not the requester's current grant. */
 /**
@@ -481,12 +481,12 @@ async function closeSessionPublisherBindingInTx(
             runtimeActivityScheduledWake: true,
         }),
     }).then(decodeSessionStoredContent);
-    if (!session) return { status: "rejected", reason: "not_found" };
+    if (!session) return { status: "rejected", reason: params.installedMachineCustody?.required ? "unauthorized" : "not_found" };
     const hasInstalledCustody = params.installedMachineCustody !== undefined
         && await hasInstalledMachineTerminalCustodyInTx(tx, {
             binding: params.binding, installedMachineCustody: params.installedMachineCustody, session,
         });
-    if (!hasInstalledCustody && session.accountId !== params.binding.accountId) {
+    if (!hasInstalledCustody && (params.installedMachineCustody?.required || session.accountId !== params.binding.accountId)) {
         return { status: "rejected", reason: "unauthorized" };
     }
     // Registration or stop capture already admitted this exact publisher.
@@ -1055,12 +1055,13 @@ export function createSessionPublisherPresence(options: Readonly<{
                 runtimeMachineTarget: true,
             },
         });
-        if (!session) return { status: "rejected", reason: "not_found" };
+        if (!session) return { status: "rejected", reason: params.installedMachineCustody?.required ? "machine_control_unavailable" : "not_found" };
         const hasInstalledCustody = params.installedMachineCustody !== undefined
             && await hasInstalledMachineTerminalCustodyInTx(tx, {
                 binding: params.binding, installedMachineCustody: params.installedMachineCustody, session,
             });
-        if (!hasInstalledCustody && !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding })) {
+        if (!hasInstalledCustody && (params.installedMachineCustody?.required
+            || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding }))) {
             return { status: "rejected", reason: "machine_control_unavailable" };
         }
         if (

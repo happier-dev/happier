@@ -2,11 +2,14 @@ import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/proto
 import { resolveEphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 
 import type { SocketClientType } from "../socketRooms";
-import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
+import type { VerifiedApiTokenPrincipal, VerifiedAuthToken } from "@/app/auth/auth";
+
+import { resolveEnrolledRestrictedMachineScope } from "../utils/apiTokenRouteAdmission";
 
 export type RestrictedSocketAdmission =
     | Readonly<{ kind: "session-runtime"; principal: VerifiedEphemeralSessionRunnerPrincipal }>
     | Readonly<{ kind: "machine-runtime"; principal: VerifiedEphemeralSessionRunnerPrincipal }>
+    | Readonly<{ kind: "restricted-machine"; scope: NonNullable<VerifiedAuthToken["restrictedMachine"]> }>
     | Readonly<{ kind: "api-token-session-viewer"; principal: VerifiedApiTokenPrincipal; sessionId: string }>;
 
 export function canEphemeralRunnerMachineRegisterRpcMethod(params: Readonly<{
@@ -20,20 +23,24 @@ export function canEphemeralRunnerMachineRegisterRpcMethod(params: Readonly<{
     return resolveEphemeralRunnerMachineRpcAuthority(method) !== null;
 }
 
-/**
- * Runner credentials are valid for exactly two existing socket compositions:
- * their materialized Session publisher and their exact ephemeral Machine RPC
- * receiver. Requiring the Machine on the Session socket keeps both transports
- * bound to the materializer's one AccessKey tuple.
- */
+/** Project each verified restricted credential into its allowed socket scope. */
 export function resolveRestrictedSocketAdmission(params: Readonly<{
     principal: VerifiedEphemeralSessionRunnerPrincipal | null | undefined;
     apiTokenPrincipal?: VerifiedApiTokenPrincipal | null;
+    restrictedMachine?: VerifiedAuthToken["restrictedMachine"];
+    registeredMachineId?: string | null;
     clientType: SocketClientType;
     sessionId?: string;
     machineId?: string;
 }>): RestrictedSocketAdmission | null {
     const principal = params.principal;
+    if (params.restrictedMachine) {
+        const scope = resolveEnrolledRestrictedMachineScope(params.restrictedMachine, params.registeredMachineId);
+        return scope && !principal && !params.apiTokenPrincipal && params.clientType === "machine-scoped"
+            && params.machineId === scope.machineId && params.sessionId === undefined
+            ? { kind: "restricted-machine", scope }
+            : null;
+    }
     if (params.apiTokenPrincipal) {
         return !principal && params.clientType === "session-scoped" && params.sessionId
             && params.machineId === undefined

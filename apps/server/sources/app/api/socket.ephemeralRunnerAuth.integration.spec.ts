@@ -14,8 +14,14 @@ import {
 } from "@happier-dev/protocol";
 import { RPC_ERROR_CODES, RPC_METHODS } from "@happier-dev/protocol/rpc";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
+import { callSocketRpc } from "@happier-dev/sync-client";
+import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/machines/machineStoredContent";
+import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1 } from "@happier-dev/protocol/sessions/control/machineSessionTerminalV1";
 
 import { auth } from "@/app/auth/auth";
+import { eventRouter } from "@/app/events/eventRouter";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { mintProviderBrokerRelayAuthorizationV2 } from "@/app/machines/peer/mediation/tunnel/authorization";
 import { db } from "@/storage/db";
@@ -695,6 +701,130 @@ describe("ephemeral Runner socket admission", () => {
             await expect(revokedRejection).resolves.toMatchObject({
                 frame: { kind: "abort", reasonCode: "route_unavailable" },
             });
+        } finally {
+            for (const socket of sockets) socket.close();
+            await app.close();
+        }
+    }, 30_000);
+
+    it("admits a Restricted installation only on its own Machine socket", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "terminal" } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const keys = tweetnacl.sign.keyPair();
+        await db.machine.create({ data: {
+            id: machineId, accountId: account.id, signInId: signIn.id, installationId,
+            installationPublicKey: keys.publicKey, accessClass: "restricted",
+            metadata: encodePlainMachineStoredContent({ host: "restricted", platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const other = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
+        const homeId = await getOrCreateServerIdentityId();
+        const token = await auth.createToken(account.id, {
+            restrictedMachine: { v: 1, homeId, machineId, installationId },
+        }, { kind: "restricted_machine", authority: "account_automation", signIn: { existing: signIn.id } });
+        const accountToken = await auth.createToken(account.id, undefined,
+            { kind: "account", authority: "present_user", signIn: { none: "readiness" } });
+        const app = Fastify({ logger: false }) as unknown as AppFastify;
+        startSocket(app);
+        await app.listen({ port: 0, host: "127.0.0.1" });
+        const address = app.server.address();
+        if (!address || typeof address === "string") throw new Error("socket server unavailable");
+        const sockets: ReturnType<typeof ioClient>[] = [];
+        const connect = (authPayload: Readonly<Record<string, unknown>>) => {
+            const socket = ioClient(`http://127.0.0.1:${address.port}`, {
+                path: "/v1/updates", transports: ["websocket"], reconnection: false, autoConnect: false,
+                auth: { token, accountStoredContentCompatibility: { v: 1, protocolVersion: 4 }, ...authPayload },
+            });
+            sockets.push(socket);
+            return socket;
+        };
+        const installation = {
+            installationId,
+            installationPublicKey: Buffer.from(keys.publicKey).toString("base64url"),
+            installationProof: signMachineInstallationProof({
+                payload: { version: 1, installationId, machineId, accountId: account.id },
+                privateKey: Buffer.from(keys.secretKey).toString("base64url"),
+            }),
+        };
+        try {
+            for (const attempt of [
+                { clientType: "user-scoped" },
+                { clientType: "session-scoped", sessionId: randomUUID(), machineId, ...installation },
+                { clientType: "machine-scoped", machineId: other.id, ...installation },
+                { clientType: "machine-scoped", machineId, installationId },
+            ]) {
+                await expect(waitForConnection(connect(attempt))).resolves.toBe("rejected");
+            }
+
+            const daemon = connect({ clientType: "machine-scoped", machineId, ...installation });
+            await expect(waitForConnection(daemon)).resolves.toBe("connected");
+            const owner = connect({ clientType: "user-scoped", token: accountToken });
+            await expect(waitForConnection(owner)).resolves.toBe("connected");
+
+            const method = `${machineId}:${RPC_METHODS.MACHINES_VITALS_GET}`;
+            daemon.on(SOCKET_RPC_EVENTS.REQUEST, (_request, respond) => respond({ state: "reporting" }));
+            await registerRpcMethod(daemon, method);
+            await expect(callSocketRpc({ socket: owner, target: { kind: "machine", id: machineId },
+                method: RPC_METHODS.MACHINES_VITALS_GET, params: {}, content: { mode: "plain" }, timeoutMs: 5_000 }))
+                .resolves.toEqual({ state: "reporting" });
+            await expect(registerRpcMethod(daemon, RPC_METHODS.MACHINES_VITALS_GET)).rejects.toThrow("Forbidden");
+            await expect(registerRpcMethod(daemon, `${other.id}:${RPC_METHODS.MACHINES_VITALS_GET}`)).rejects.toThrow("Forbidden");
+            await expect(daemon.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, { method, params: {} }))
+                .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+
+            const state = { expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                daemonState: encodePlainMachineStoredContent({ status: "running" }) };
+            await expect(daemon.timeout(5_000).emitWithAck("machine-update-state", { ...state, machineId: other.id }))
+                .resolves.toMatchObject({ result: "error" });
+            await expect(daemon.timeout(5_000).emitWithAck("machine-update-state", { ...state, machineId }))
+                .resolves.toMatchObject({ result: "success", version: 1 });
+            expect((await db.machine.findUniqueOrThrow({ where: { id: other.id } })).daemonStateVersion).toBe(0);
+
+            const requester = await db.account.create({ data: { encryptionMode: "plain" } });
+            const hostSessionId = randomUUID();
+            const lastActiveAt = new Date();
+            const hosted = await db.session.create({ data: {
+                id: hostSessionId, accountId: requester.id, tag: randomUUID(), active: true, metadata: "{}",
+                lastActiveAt, runtimeMachineTarget: {
+                    homeId, accountId: requester.id, sessionId: hostSessionId, machineId, installationId,
+                },
+            } });
+            const sibling = await db.session.create({ data: {
+                accountId: account.id, tag: randomUUID(), active: true, metadata: "{}", lastActiveAt,
+            } });
+            const capture = (sessionId: string) => daemon.timeout(5_000)
+                .emitWithAck(MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, { v: 1, sessionId });
+            const finalize = (sessionId: string) => daemon.timeout(5_000)
+                .emitWithAck(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, { v: 1, sessionId,
+                    authority: { kind: "legacy-heartbeat", committedFenceMs: lastActiveAt.getTime() } });
+            await expect(capture(hosted.id)).resolves.toMatchObject({ status: "captured" });
+            await expect(capture(sibling.id)).resolves.toMatchObject({ status: "rejected" });
+            await expect(finalize(sibling.id)).resolves.toMatchObject({ status: "rejected", reason: "unauthorized" });
+            await expect(finalize(hosted.id)).resolves.toMatchObject({ status: "closed" });
+            expect((await db.session.findUniqueOrThrow({ where: { id: sibling.id } })).active).toBe(true);
+            expect((await db.session.findUniqueOrThrow({ where: { id: hosted.id } })).active).toBe(false);
+
+            const observed: string[] = [];
+            const ownUpdate = new Promise<void>(resolve => daemon.on("ephemeral", payload => {
+                if (payload?.type !== "machine-activity") return;
+                observed.push(payload.id);
+                if (payload.id === machineId) resolve();
+            }));
+            for (const recipientFilter of [
+                { type: "all-user-authenticated-connections" } as const,
+                { type: "user-machine-scoped-only" } as const,
+                { type: "machine-only", machineId: other.id } as const,
+                { type: "machine-only", machineId } as const,
+            ]) {
+                const id = recipientFilter.type === "machine-only" ? recipientFilter.machineId : "account-wide";
+                await eventRouter.emitEphemeral({ userId: account.id, recipientFilter,
+                    payload: { type: "machine-activity", id, active: true, activeAt: Date.now() } });
+            }
+            await ownUpdate;
+            expect(observed).toEqual([machineId]);
         } finally {
             for (const socket of sockets) socket.close();
             await app.close();

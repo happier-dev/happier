@@ -673,16 +673,25 @@ function createEphemeralRunnerMachineRpcTargetGuard(params: Readonly<{
     const matchesTarget = (target: SocketDataCarrier): boolean => {
         if (params.protectedSessionTarget && readSocketClientType(target) === 'session-scoped') return true;
         if (readMachineScopedSocketMachineId(target) !== params.machineId) return false;
-        if (readSocketData(target).ephemeralRunnerAdmission === undefined) return true;
+        const data = readSocketData(target);
+        const admission = data.ephemeralRunnerAdmission as RestrictedSocketAdmission | undefined;
+        if (!admission) return true;
+        if (admission.kind === "restricted-machine") {
+            return admission.scope.machineId === params.machineId
+                && admission.scope.installationId === readVerifiedMachineSocketInstallationIdFromSocketData(data);
+        }
         const principal = readMachineRuntimeRunnerPrincipal(target);
         return principal !== null && principal.accountId === params.targetAccountId && principal.machineId === params.machineId;
     };
     const authorizeTarget = async (target: SocketDataCarrier): Promise<boolean> => {
         if (!matchesTarget(target)) return false;
         if (params.protectedSessionTarget && readSocketClientType(target) === 'session-scoped') return true;
-        if (readSocketData(target).ephemeralRunnerAdmission === undefined) {
+        const admission = readSocketData(target).ephemeralRunnerAdmission as RestrictedSocketAdmission | undefined;
+        if (!admission || admission.kind === "restricted-machine") {
             const machine = await db.machine.findFirst({
-                where: { accountId: params.targetAccountId, id: params.machineId },
+                where: { accountId: params.targetAccountId, id: params.machineId,
+                    ...(admission ? { installationId: admission.scope.installationId, accessClass: "restricted",
+                        revokedAt: null, replacedByMachineId: null } : {}) },
                 select: { kind: true },
             });
             return machine !== null && machine.kind !== "ephemeral_session_runner";
@@ -1047,7 +1056,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const machineScopedSocketMachineId = readMachineScopedSocketMachineId(params.socket);
             if (readSocketClientType(params.socket) === "machine-scoped") {
                 const machineId = machineScopedSocketMachineId ?? "";
-                if (!machineId || !canRegisterMachineScopedRpcMethod({
+                if (!machineId
+                    || (params.ephemeralRunnerAdmission?.kind === "restricted-machine" && readMachineIdPrefix(method) !== machineId)
+                    || !canRegisterMachineScopedRpcMethod({
                     socketMachineId: machineId,
                     method,
                 })) {

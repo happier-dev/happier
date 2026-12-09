@@ -574,10 +574,13 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 observeHandshakeStage('error');
                 return rejectHandshake({ statusCode: 401, error: 'invalid-token' });
             }
-            ephemeralRunnerAdmission = verified.authTokenKind === "ephemeral_session_runner" || verified.authTokenKind === "api_token"
+            ephemeralRunnerAdmission = verified.authTokenKind === "ephemeral_session_runner"
+                || verified.authTokenKind === "api_token" || verified.authTokenKind === "restricted_machine"
                 ? resolveRestrictedSocketAdmission({
                     principal: verified.ephemeralSessionRunnerPrincipal,
                     apiTokenPrincipal: verified.apiTokenPrincipal,
+                    restrictedMachine: verified.restrictedMachine,
+                    registeredMachineId: verified.signIn?.machineId ?? null,
                     clientType,
                     ...(sessionId ? { sessionId } : {}),
                     ...(machineId ? { machineId } : {}),
@@ -657,6 +660,11 @@ export function startSocket(app: Fastify): () => Promise<void> {
                     log({ module: 'websocket', event: 'machine_socket_rejected', machineId: admittedMachineId,
                         reason: admission.reason }, 'Machine socket admission refused');
                     return rejectHandshake(admission);
+                }
+                if (ephemeralRunnerAdmission?.kind === "restricted-machine"
+                    && admission.installationId !== ephemeralRunnerAdmission.scope.installationId) {
+                    observeHandshakeStage("error");
+                    return rejectHandshake({ statusCode: 403, error: "invalid-machine" });
                 }
                 verifiedMachineInstallationId = admission.installationId;
                 observeHandshakeStage("ok");
@@ -897,13 +905,15 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 ? { includeUserRoomForSessionScoped: false }
                 : {}),
             ...(handshakeEphemeralRunnerAdmission?.kind === "machine-runtime"
+                || handshakeEphemeralRunnerAdmission?.kind === "restricted-machine"
                 ? { includeUserMachinesRoom: false }
                 : {}),
             includeAccountStoredContentV3Room:
                 !handshakeEphemeralRunnerAdmission
                 && readAccountStoredContentCompatibilityForSocket(socket).supportsPluginDataProtocol,
         });
-        if (clientType === 'machine-scoped' && machineId && typeof socket.data.verifiedMachineInstallationId === 'string') {
+        if (clientType === 'machine-scoped' && machineId && typeof socket.data.verifiedMachineInstallationId === 'string'
+            && handshakeEphemeralRunnerAdmission?.kind !== "restricted-machine") {
             protectedRooms.push(getMachineInstallationSocketRoom(userId, machineId, socket.data.verifiedMachineInstallationId));
         }
         // Pushed change rows are authorized for this socket's credential through the feed owner. Only an
@@ -995,7 +1005,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
             } else if (!socket.connected || !await auth.isSignedCredentialCurrent(db, socket.data.signedCredential)) {
                 await rejectPostConnectAdmission(); return;
             }
-            if (admission && admission.kind !== 'api-token-session-viewer'
+            if ((admission?.kind === 'session-runtime' || admission?.kind === 'machine-runtime')
                 && !await verifyCurrentMaterializedRunnerPrincipal(admission.principal)) {
                 await rejectPostConnectAdmission(); return;
             }
@@ -1194,7 +1204,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
 
 
         // Handlers
-        if (ephemeralRunnerAdmission?.kind !== "machine-runtime" && ephemeralRunnerAdmission?.kind !== "api-token-session-viewer") {
+        if (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === "session-runtime") {
             usageHandler(
                 userId,
                 socket,
@@ -1240,14 +1250,17 @@ export function startSocket(app: Fastify): () => Promise<void> {
             );
         }
         pingHandler(socket);
-        if (!ephemeralRunnerAdmission) {
+        if (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === "restricted-machine") {
             machineUpdateHandler(userId, socket, {
+                restrictedInstallationOnly: ephemeralRunnerAdmission?.kind === "restricted-machine",
                 operationSocketBatchLimits: externalSessionOperationSocketBatchLimits,
                 isMachineSocketCurrent,
                 sessionPublisherPresence,
                 resolveCurrentSessionMachine,
                 sessionServerStartIngress: sessionServerStartAutomationIngress,
             });
+        }
+        if (!ephemeralRunnerAdmission) {
             externalSessionStatusDemandHandler(userId, socket, { io });
             if (connection.connectionType === "machine-scoped") {
                 machineTransferHandler(userId, socket, {

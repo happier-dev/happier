@@ -4475,6 +4475,12 @@ current arming, assignment and attempt. The installed transport admits only
 the Account recipient envelope for that snapshot. Other operations receive
 `present_user_required`.
 
+An enrolled bearer can open a Machine-scoped daemon socket after proving the
+exact registered installation. It receives RPCs and realtime events addressed
+to its own Machine, can publish only that Machine's state, and can report
+terminal state for Sessions placed on that installation. Account-wide updates
+and RPCs are refused.
+
 ### Account signing enrollment storage (unreleased 0.3)
 
 The PostgreSQL, MySQL and SQLite schemas reserve five nullable Account fields

@@ -173,6 +173,7 @@ export function machineUpdateHandler(
     socket: Socket,
     options: Readonly<{
         operationSocketBatchLimits: ExternalSessionOperationSocketBatchLimitResolutionV1;
+        restrictedInstallationOnly?: boolean;
         isMachineSocketCurrent?: () => Promise<boolean>;
         sessionPublisherPresence?: Pick<
             ReturnType<typeof createSessionPublisherPresence>,
@@ -192,8 +193,15 @@ export function machineUpdateHandler(
     if (clientType === "user-scoped" || clientType === "machine-scoped" || clientType === undefined) {
         registerMachineMetadataHandler(userId, socket);
     }
-    socket.on(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, retireBrokerOperation);
+    if (!options.restrictedInstallationOnly) {
+        socket.on(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, retireBrokerOperation);
+    }
     if (!readAuthenticatedMachineId(socket)) return;
+    registerMachineDaemonStateHandler(userId, socket);
+    socket.on('machine-alive', handleMachineAlive);
+    socket.on(MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, captureMachineSessionTerminal);
+    socket.on(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, finalizeMachineSessionTerminal);
+    if (options.restrictedInstallationOnly) return;
 
     socket.on(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, async (
         request: unknown, callback?: (response: SessionPendingRequesterBootstrapResponseV1) => void,
@@ -480,10 +488,10 @@ export function machineUpdateHandler(
         });
     }
 
-    socket.on(MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, async (
+    async function captureMachineSessionTerminal(
         request: unknown,
         callback?: (response: MachineSessionTerminalCaptureResponseV1) => void,
-    ) => {
+    ) {
         const parsed = MachineSessionTerminalCaptureRequestV1Schema.safeParse(request);
         const machineId = readAuthenticatedMachineId(socket);
         const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
@@ -492,7 +500,7 @@ export function machineUpdateHandler(
             return;
         }
         try {
-            if (installationId && !socket.connected) {
+            if ((options.restrictedInstallationOnly && !installationId) || (installationId && !socket.connected)) {
                 callback?.({ v: 1, status: "rejected", sessionId: parsed.data.sessionId, reason: "unauthorized" });
                 return;
             }
@@ -520,7 +528,9 @@ export function machineUpdateHandler(
                     machineId,
                     sessionId: parsed.data.sessionId,
                 },
-                ...(installationId ? { installedMachineCustody: { installationId } } : {}),
+                ...(installationId ? { installedMachineCustody: {
+                    installationId, required: options.restrictedInstallationOnly === true,
+                } } : {}),
             });
             callback?.(result.status === "captured"
                 ? {
@@ -567,7 +577,7 @@ export function machineUpdateHandler(
                 reason: "internal_error",
             });
         }
-    });
+    }
 
     socket.on(SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, async (
         request: unknown, callback?: (response: PendingResetStartReleaseResponseV1) => void,
@@ -601,10 +611,10 @@ export function machineUpdateHandler(
         } catch { callback?.({ v: 1, ok: false, reason: 'internal_error' }); }
     });
 
-    socket.on(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, async (
+    async function finalizeMachineSessionTerminal(
         request: unknown,
         callback?: (response: MachineSessionTerminalFinalizeResponseV1) => void,
-    ) => {
+    ) {
         const parsed = MachineSessionTerminalFinalizeRequestV1Schema.safeParse(request);
         const machineId = readAuthenticatedMachineId(socket);
         const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
@@ -631,12 +641,14 @@ export function machineUpdateHandler(
             return;
         }
         try {
-            if (installationId && !socket.connected) {
+            if ((options.restrictedInstallationOnly && !installationId) || (installationId && !socket.connected)) {
                 callback?.({ v: 1, status: "rejected", sessionId: parsed.data.sessionId, reason: "unauthorized" });
                 return;
             }
             const result = await options.sessionPublisherPresence.finalizeMachineSessionTerminal({
-                ...(installationId ? { installedMachineCustody: { installationId } } : {}),
+                ...(installationId ? { installedMachineCustody: {
+                    installationId, required: options.restrictedInstallationOnly === true,
+                } } : {}),
                 target: {
                     binding: {
                         accountId: userId,
@@ -689,7 +701,7 @@ export function machineUpdateHandler(
                 reason: "internal_error",
             });
         }
-    });
+    }
 
     const handleActionOperationSnapshotPush = async (raw: unknown, acknowledge?: (admitted: boolean) => void) => {
         let admitted = false;
@@ -774,13 +786,13 @@ export function machineUpdateHandler(
         }
     });
 
-    socket.on('machine-alive', async (data: {
+    async function handleMachineAlive(data: {
         machineId?: string;
         time: number;
         workSummaryChanged?: true;
         managedActivityChanged?: true;
         managedActivity?: unknown;
-    }) => {
+    }) {
         try {
             // Track metrics
             websocketEventsCounter.inc({ event_type: 'machine-alive' });
@@ -804,7 +816,7 @@ export function machineUpdateHandler(
                 'Machine alive handling failed.',
             );
         }
-    });
+    }
 
     // The handshake admitted this socket only for its custodian Account's own, unrevoked Machine and
     // verified installation; revoke, replacement and installation change disconnect it by push. A
@@ -956,7 +968,6 @@ export function machineUpdateHandler(
     });
 
     registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: options.isMachineSocketCurrent });
-    registerMachineDaemonStateHandler(userId, socket);
 }
 
 function registerMachineMetadataHandler(userId: string, socket: Socket): void {

@@ -467,6 +467,11 @@ class EventRouter {
         connection: ClientConnection,
         filter: RecipientFilter
     ): boolean {
+        if (connection.socket.data?.ephemeralRunnerAdmission?.kind === "restricted-machine") {
+            return connection.connectionType === "machine-scoped"
+                && (filter.type === "machine-only" || filter.type === "machine-scoped-only")
+                && filter.machineId === connection.machineId;
+        }
         switch (filter.type) {
             case 'all-interested-in-session':
                 // Send to session-scoped with matching session + all user-scoped
