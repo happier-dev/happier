@@ -271,7 +271,7 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
 }
 
 /** Reconcile an unresolved acquisition after its Run ends without acquiring again. */
-async function reconcileMayExistHostedPresetOrphan(
+export async function reconcileMayExistHostedPresetOrphan(
     row: StoredManagedMachine,
     io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; now?: () => Date }>,
 ): Promise<boolean> {
@@ -280,60 +280,64 @@ async function reconcileMayExistHostedPresetOrphan(
     if (!ref.success || ref.data.resourceRevision === undefined || !isManagedOpaquePresetMachineV1(machine)) return false;
     const snapshot = await openHostedPresetSnapshotForTeardown(row);
     if (!snapshot) return false;
-    try {
-        const { parsed, recipients, opened, copyDataKey } = snapshot;
-        const launch = opened.launch;
-        if (!launch || !isJsonObject(launch.choices)) return false;
-        const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
-            managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
-            pluginId: launch.provider.pluginId, localId: launch.provider.localId,
-            resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
-        });
-        const { provisioner, invoke } = openManagedMachineProviderEffectHost({
-            plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-            signal: io.signal, fetch: io.fetch, ...policy,
-            bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
-        });
-        if (!provisioner.reconciliation?.action) return false;
-        const lookup = opened.nativeResult?.kind === 'pending'
-            ? { nativeOperation: opened.nativeResult.nativeOperationRef.value }
-            : { correlation: { managedId: row.id, requestId: row.admittedActionRequestId, launch: launch.choices } };
-        const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
-        if (result.kind === 'unknown') return false;
-        const normalizedOpened = { ...opened, launch: { ...launch, provider: {
-            pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-        } } };
-        const reportContent = parsed.t === 'plain'
-            ? ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalizedOpened })
-            : parsed;
-        const prepared = prepareManagedOpaquePresetReportV1({
-            machine, content: reportContent, recipients, opened: normalizedOpened,
-            accountId: row.custodianAccountId, ...(copyDataKey ? { dataKey: copyDataKey } : {}),
-            randomBytes, nativeResult: result,
-        });
-        if (!prepared) throw new ManagedMachineError('invalid_request');
-        const reported = await reportManagedAcquire({
-            homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
-            expectedIntentRevision: row.intentRevision, presetContent: prepared.content,
-            result: projectManagedOpaquePresetAcquireResultV1(result),
-        }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed) });
-        if (result.kind === 'pending') return false;
-        if (result.kind === 'rejected') {
-            await cancelManagedCreation({
-                actorAccountId: row.custodianAccountId,
-                input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: reported.machine.intentRevision },
-            }, { admittedCreationRecovery: true });
-            await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                managedMachineId: row.id, endedAt: (io.now ?? (() => new Date()))(), activeStatus: 'settled',
-            }));
-            return true;
-        }
-        const bound = await db.managedMachine.findUnique({ where: { id: row.id } });
-        if (!bound || bound.archivedAt !== null || bound.enrolledMachineId !== null) return true;
-        return await destroyHostedPresetMachine(bound, io);
-    } finally {
-        snapshot.dispose();
+    const { parsed, recipients, opened } = snapshot;
+    const launch = opened.launch;
+    if (!launch || !isJsonObject(launch.choices)) return false;
+    const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
+        managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
+        pluginId: launch.provider.pluginId, localId: launch.provider.localId,
+        resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
+        ...(row.creationState === 'canceled' ? { orphanCleanup: true } : {}),
+    });
+    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
+        plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+        signal: io.signal, fetch: io.fetch, ...policy,
+        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
+    });
+    if (!provisioner.reconciliation?.action) return false;
+    const lookup = opened.nativeResult?.kind === 'pending'
+        ? { nativeOperation: opened.nativeResult.nativeOperationRef.value }
+        : { correlation: { managedId: row.id, requestId: row.admittedActionRequestId, launch: launch.choices } };
+    const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
+    if (result.kind === 'unknown') return false;
+    // For encrypted `may-exist` orphans, keep `allocation: 'may-exist'` until destroy is terminal so
+    // a transient destroy failure can re-reconcile from `launch.choices` without rewriting ciphertext.
+    if (parsed.t === 'encrypted' && result.kind === 'bound') {
+        return await destroyHostedPresetMachine(row, { ...io, reconciledNativeResult: result });
     }
+    // For encrypted rows, preserve the existing stored ciphertext unchanged (copyDataKey is strictly read-only).
+    const presetContent = parsed.t === 'encrypted'
+        ? parsed
+        : (() => {
+            const normalizedOpened = { ...opened, launch: { ...launch, provider: {
+                pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+            } } };
+            const reportContent = ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalizedOpened });
+            return prepareManagedOpaquePresetReportV1({
+                machine, content: reportContent, recipients, opened: normalizedOpened,
+                accountId: row.custodianAccountId, randomBytes, nativeResult: result,
+            })?.content;
+        })();
+    if (!presetContent) throw new ManagedMachineError('invalid_request');
+    const reported = await reportManagedAcquire({
+        homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
+        expectedIntentRevision: row.intentRevision, presetContent,
+        result: projectManagedOpaquePresetAcquireResultV1(result),
+    }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed) });
+    if (result.kind === 'pending') return false;
+    if (result.kind === 'rejected') {
+        await cancelManagedCreation({
+            actorAccountId: row.custodianAccountId,
+            input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: reported.machine.intentRevision },
+        }, { admittedCreationRecovery: true });
+        await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+            managedMachineId: row.id, endedAt: (io.now ?? (() => new Date()))(), activeStatus: 'settled',
+        }));
+        return true;
+    }
+    const bound = await db.managedMachine.findUnique({ where: { id: row.id } });
+    if (!bound || bound.archivedAt !== null || bound.enrolledMachineId !== null) return true;
+    return await destroyHostedPresetMachine(bound, io);
 }
 
 /** Reap a bound or unresolved allocation whose admission has ended without enrolling a guest. */

@@ -258,7 +258,7 @@ export async function mintManagedMachineSecretUseInTx(
             custodianAccountId: input.requesterAccountId,
             archivedAt: null,
             ...(input.hostedPreset ? { ...(input.hostedPreset === 'orphan-cleanup'
-                ? { creationState: 'canceled', desired: 'delete', desiredWhen: 'now', enrolledMachineId: null, allocation: 'bound' }
+                ? { creationState: 'canceled', desired: 'delete', desiredWhen: 'now', enrolledMachineId: null, allocation: { in: ['bound', 'may-exist'] } }
                 : { creationState: 'active' }), controllerMachineId: null,
                 controllerInstallationId: null, admittedActionRequestId: input.jobId } : {}),
         },

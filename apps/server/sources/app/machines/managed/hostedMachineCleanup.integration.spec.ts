@@ -6,7 +6,6 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import {
-    openManagedMachinePresetRecipientProjectionWithDataKeyV1,
     replaceManagedMachinePresetLaunchNameV1,
     sealManagedMachinePresetContentV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -28,6 +27,7 @@ import {
     sealHostedTeardownCopyDataKey,
 } from './hostedMachineCleanup';
 import { readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
+import { reconcileMayExistHostedPresetOrphan } from '@/app/workers/hostedPresetWorker';
 
 const homeId = 'srv_hosted_cleanup_test_home_001';
 const initialEnv = snapshotEnv();
@@ -107,6 +107,7 @@ it('allows self-host erasure without a Home ID only when the retired Account has
 
 async function createEncryptedHostedCleanupFixture(input: Readonly<{
     sandboxId: string;
+    allocation?: 'bound' | 'may-exist';
     accountStatus?: 'active' | 'disabled';
     hostedLifecycle?: Readonly<{
         state: 'running' | 'stopped' | 'archived';
@@ -180,23 +181,25 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
             launch,
         },
     });
-    const boundContent = replaceManagedMachinePresetLaunchNameV1({
-        presetId,
-        mode: 'e2ee',
-        content: authored.content,
-        dataKey: copyDataKey,
-        launchName: launch.name,
-        randomBytes: n => new Uint8Array(randomBytes(n)),
-        nativeResult: {
-            kind: 'bound',
-            resource: {
-                origin: 'created',
-                contributionRef: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
-                schemaVersion: 1,
-                value: { sandboxId: input.sandboxId, managedId, timeoutSeconds: 300 },
+    const boundContent = input.allocation === 'may-exist'
+        ? authored.content
+        : replaceManagedMachinePresetLaunchNameV1({
+            presetId,
+            mode: 'e2ee',
+            content: authored.content,
+            dataKey: copyDataKey,
+            launchName: launch.name,
+            randomBytes: n => new Uint8Array(randomBytes(n)),
+            nativeResult: {
+                kind: 'bound',
+                resource: {
+                    origin: 'created',
+                    contributionRef: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
+                    schemaVersion: 1,
+                    value: { sandboxId: input.sandboxId, managedId, timeoutSeconds: 300 },
+                },
             },
-        },
-    });
+        });
     if (!boundContent) throw new Error('Expected bound encrypted preset content');
     const sealed = { content: boundContent, recipients: authored.recipients };
     const admittedActionRequestId = randomUUID();
@@ -227,7 +230,7 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
             presetRevision: 1,
             presetConfigurationRevision: 1,
             presetSetupRevision: 1,
-            allocation: 'bound',
+            allocation: input.allocation ?? 'bound',
             bootstrapCredentialRef: { kind: 'shared_resource', resourceId: secretResourceId, resourceRevision: 1 },
         },
     });
@@ -344,6 +347,7 @@ it('Proof 1: opt-out revokes start authority immediately while delete-only copyD
         .toEqual({ status: 'automation_rearm_required' });
 
     // Teardown still completes using the held delete-only copyDataKey even after start authority is revoked.
+    const originalLaunchContent = readStoredOpaquePresetLaunch(row.launch).content;
     const deletedIds: string[] = [];
     const fakeFetch = createFakeE2bDeleteFetch({
         deletedIds,
@@ -362,14 +366,8 @@ it('Proof 1: opt-out revokes start authority immediately while delete-only copyD
     expect(JSON.stringify(after)).not.toContain(sandboxId);
     expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
 
-    // Re-sealed encrypted snapshot opens with the same copyDataKey and records the terminal delete result.
-    const storedLaunch = readStoredOpaquePresetLaunch(after.launch);
-    const opened = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
-        presetId,
-        projection: { content: storedLaunch.content, recipientEnvelope: storedLaunch.recipients[0]!.envelope },
-        openDataKey: async () => copyDataKey.slice(),
-    });
-    expect(opened?.nativeControlResult).toEqual({ kind: 'delete', result: { kind: 'confirmed' } });
+    // F2: copyDataKey is strictly read-only — launch.content ciphertext MUST NOT be rewritten during teardown.
+    expect(readStoredOpaquePresetLaunch(after.launch).content).toEqual(originalLaunchContent);
 
     // Also verify eraseHostedMachinesForAccount completes teardown for a disabled Account with encrypted snapshot.
     const erasedSandboxId = 'sbx-scoped-copy-proof-1-erasure';
@@ -459,4 +457,123 @@ it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and 
     expect(afterB.archivedAt).not.toBeNull();
     expect(afterB.cleanup).toEqual({ disposition: 'unavailable', reason: 'manual_responsibility' });
     expect(readManagedAdmissionState(afterB.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+});
+
+it('F3: fallback +30d unreachable cleanup deadline is anchored on immutable createdAt, not updatedAt', async () => {
+    const sandboxId = 'sbx-scoped-copy-f3-created-at';
+    const fixture = await createEncryptedHostedCleanupFixture({ sandboxId });
+    const createdAtMs = Date.parse('2026-10-01T00:00:00Z');
+    const recentUpdatedAtMs = createdAtMs + HOSTED_SANDBOX_DELETE_AFTER_MS - 60_000;
+    const row = await db.managedMachine.update({
+        where: { id: fixture.row.id },
+        data: {
+            desired: 'delete',
+            desiredWhen: 'now',
+            createdAt: new Date(createdAtMs),
+            updatedAt: new Date(recentUpdatedAtMs),
+        },
+    });
+    const unreachableFetch = createFakeE2bDeleteFetch({
+        refuseDelete: () => true,
+        deletedIds: [],
+        managedIdBySandboxId: new Map([[sandboxId, row.id]]),
+    });
+
+    // Even though updatedAt was 1 minute before +30d, now = createdAt + 30d + 1s MUST trigger terminal retirement.
+    expect(await destroyHostedPresetMachine(row, {
+        signal: new AbortController().signal,
+        fetch: unreachableFetch,
+        now: () => new Date(createdAtMs + HOSTED_SANDBOX_DELETE_AFTER_MS + 1_000),
+    })).toBe(true);
+    const after = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+    expect(after.archivedAt).not.toBeNull();
+    expect(after.cleanup).toEqual({ disposition: 'unavailable', reason: 'manual_responsibility' });
+    expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+});
+
+it('F4: undecryptable hostedTeardownCopyDataKeySealed still retires and erases at +30d deadline', async () => {
+    const sandboxId = 'sbx-scoped-copy-f4-corrupt-key';
+    const stoppedAt = Date.parse('2026-10-01T00:00:00Z');
+    const deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
+    const fixture = await createEncryptedHostedCleanupFixture({
+        sandboxId,
+        hostedLifecycle: { state: 'stopped', stoppedAt, archiveAt: null, deleteAt },
+    });
+    const corrupted = await db.managedMachine.update({
+        where: { id: fixture.row.id },
+        data: {
+            admittedInput: {
+                ...readManagedAdmissionState(fixture.row.admittedInput),
+                hostedTeardownCopyDataKeySealed: 'bm90LWEtdmFsaWQtc2VhbGVkLWtleQ==',
+            },
+        },
+    });
+    const fetchSpy = vi.fn(createFakeE2bDeleteFetch({
+        deletedIds: [],
+        managedIdBySandboxId: new Map([[sandboxId, corrupted.id]]),
+    }));
+
+    // Before +30d: undecryptable key fails closed without retiring.
+    expect(await destroyHostedPresetMachine(corrupted, {
+        signal: new AbortController().signal,
+        fetch: fetchSpy,
+        now: () => new Date(deleteAt - 60_000),
+    })).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const mid = await db.managedMachine.findUniqueOrThrow({ where: { id: corrupted.id } });
+    expect(mid.archivedAt).toBeNull();
+    expect(readManagedAdmissionState(mid.admittedInput).hostedTeardownCopyDataKeySealed).toBe('bm90LWEtdmFsaWQtc2VhbGVkLWtleQ==');
+
+    // At +30d: undecryptable key retires row via MANAGED_RETIRE_ACTION_ID_V1 and erases key in DB.
+    expect(await destroyHostedPresetMachine(mid, {
+        signal: new AbortController().signal,
+        fetch: fetchSpy,
+        now: () => new Date(deleteAt + 1_000),
+    })).toBe(true);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const after = await db.managedMachine.findUniqueOrThrow({ where: { id: corrupted.id } });
+    expect(after.archivedAt).not.toBeNull();
+    expect(after.cleanup).toEqual({ disposition: 'unavailable', reason: 'manual_responsibility' });
+    expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+});
+
+it('F2 may-exist: keeps encrypted orphan in may-exist on transient destroy failure, then re-reconciles and erases key atomically', async () => {
+    const sandboxId = 'sbx-scoped-copy-may-exist-retry';
+    const fixture = await createEncryptedHostedCleanupFixture({ sandboxId, allocation: 'may-exist' });
+    const originalLaunchContent = readStoredOpaquePresetLaunch(fixture.row.launch).content;
+    let refuseDeleteOnly = true;
+    const deletedIds: string[] = [];
+    const fetchWithTransientDeleteFailure = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (method === 'DELETE' && refuseDeleteOnly) {
+            return new Response(JSON.stringify({ message: 'transient delete failure' }), { status: 503 });
+        }
+        return await createFakeE2bDeleteFetch({
+            deletedIds,
+            managedIdBySandboxId: new Map([[sandboxId, fixture.row.id]]),
+        })(input, init);
+    }) as typeof fetch;
+
+    // First sweep: reconciles sandbox via launch.choices correlation, destroy fails transiently -> stays may-exist with key intact.
+    expect(await reconcileMayExistHostedPresetOrphan(fixture.row, {
+        signal: new AbortController().signal,
+        fetch: fetchWithTransientDeleteFailure,
+    })).toBe(false);
+    const mid = await db.managedMachine.findUniqueOrThrow({ where: { id: fixture.row.id } });
+    expect(mid.allocation).toBe('may-exist');
+    expect(mid.creationState).toBe('canceled');
+    expect(readStoredOpaquePresetLaunch(mid.launch).content).toEqual(originalLaunchContent);
+    expect(readManagedAdmissionState(mid.admittedInput).hostedTeardownCopyDataKeySealed).toEqual(expect.any(String));
+
+    // Second sweep: re-reconciles from unchanged encrypted launch.choices, succeeds destroy, transitions to confirmed-absent & erases key.
+    refuseDeleteOnly = false;
+    expect(await reconcileMayExistHostedPresetOrphan(mid, {
+        signal: new AbortController().signal,
+        fetch: fetchWithTransientDeleteFailure,
+    })).toBe(true);
+    expect(deletedIds).toEqual([sandboxId]);
+    const after = await db.managedMachine.findUniqueOrThrow({ where: { id: fixture.row.id } });
+    expect(after.allocation).toBe('confirmed-absent');
+    expect(readStoredOpaquePresetLaunch(after.launch).content).toEqual(originalLaunchContent);
+    expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
 });
