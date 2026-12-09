@@ -1,3 +1,4 @@
+import { CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND, CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND } from '@happier-dev/protocol/sessions/external/legacyDirectSessionWireSchemasV1';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { createCodexNativeAppServerClient } from '../../../runtime/appServer/client.js';
 import { resolveCodexRuntimeStore } from '../../../auth/services/state/sharing/files.js';
@@ -81,7 +82,7 @@ function buildMergedSortedExcludedRanges(ranges: readonly OffsetRange[]): readon
 
 type CodexBackwardCursor = Readonly<{
   v: 5;
-  kind: 'codexBackwardStreamVector';
+  kind: typeof CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND;
   sourceGeneration: readonly string[];
   streams: readonly Readonly<{
     fileRelPath: string;
@@ -809,7 +810,7 @@ export function decodeCodexExternalBackwardCursor(raw: string | undefined): Code
     const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
-    if (record.v === 5 && record.kind === 'codexBackwardStreamVector') {
+    if (record.v === 5 && record.kind === CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND) {
       const sourceGeneration = Array.isArray(record.sourceGeneration)
         ? record.sourceGeneration.filter(
           (entry): entry is string => typeof entry === 'string' && entry.length > 0,
@@ -876,7 +877,7 @@ export function decodeCodexExternalBackwardCursor(raw: string | undefined): Code
       }
       return {
         v: 5,
-        kind: 'codexBackwardStreamVector',
+        kind: CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND,
         sourceGeneration,
         streams,
       };
@@ -1064,7 +1065,7 @@ async function buildStreamVectorCursorFromEntries(
   if (anchoredEntries.some((entry) => entry === null)) return null;
   return encodeCodexExternalForwardCursor({
     v: 7,
-    kind: 'codexForwardStreamVector',
+    kind: CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND,
     sourceGeneration: identity.sourceGeneration,
     streams: anchoredEntries
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
@@ -1112,7 +1113,7 @@ async function buildBackwardCursorFromEntries(
   if (anchoredEntries.some((entry) => entry === null)) return null;
   return encodeBackwardCursor({
     v: 5,
-    kind: 'codexBackwardStreamVector',
+    kind: CODEX_BACKWARD_STREAM_VECTOR_CURSOR_KIND,
     sourceGeneration: identity.sourceGeneration,
     streams: anchoredEntries
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null)

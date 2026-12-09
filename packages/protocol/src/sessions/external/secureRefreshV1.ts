@@ -24,7 +24,9 @@ const ExternalSessionRefreshMachineIdV1Schema = lazyZodSchema(() => z.string().c
 const ExternalSessionRefreshGenerationV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 /** Agent-minted: presence decided by the opaque-identifier owner, bytes kept. */
 const ExternalSessionRefreshRemoteSessionIdV1Schema = lazyZodSchema(() => NonBlankOpaqueIdentifierSchema.check(z.maxLength(2_000)));
-export const ExternalSessionRefreshCursorV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096), z.regex(/^happier_external_cursor_v1:[A-Za-z0-9_-]+$/, 'External-session refresh cursors must use the canonical host-qualified cursor carrier.')));
+export const EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1 = 'happier_external_cursor_v1:' as const;
+const externalSessionHostCursorPatternV1 = new RegExp(`^${EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1}[A-Za-z0-9_-]+$`);
+export const ExternalSessionRefreshCursorV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096), z.regex(externalSessionHostCursorPatternV1, 'External-session refresh cursors must use the canonical host-qualified cursor carrier.')));
 export type ExternalSessionRefreshCursorV1 = z.infer<
   typeof ExternalSessionRefreshCursorV1Schema
 >;

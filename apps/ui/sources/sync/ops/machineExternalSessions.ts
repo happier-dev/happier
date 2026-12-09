@@ -16,7 +16,7 @@ import {
     ExternalSessionOperationStatusResponseV1Schema,
     type ExternalSessionOperationStatusResponseV1,
 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { acceptsReleasedExternalSessionTranscriptCursor, normalizeBundledAgentRoutingId } from '@happier-dev/agents';
 import { isActionExecuteFailure, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ExternalSessionsRpcErrorCodeSchema } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
@@ -195,7 +195,7 @@ function mapCanonicalAgentIdentityToReleasedProviderIdentity<
     Input extends Readonly<{ agentId: string }>,
 >(input: Input): Omit<Input, 'agentId'> & Readonly<{ providerId: string }> {
     const { agentId, ...rest } = input;
-    return { ...rest, providerId: agentId };
+    return { ...rest, providerId: normalizeBundledAgentRoutingId(agentId) };
 }
 
 function mapRuntimeDescriptorToReleasedShape(value: unknown): unknown {
@@ -208,7 +208,7 @@ function mapRuntimeDescriptorToReleasedShape(value: unknown): unknown {
     const { agentExtra, ...agentRest } = agent as Record<string, unknown>;
     return {
         ...descriptorRest,
-        providerId: agentId,
+        providerId: normalizeBundledAgentRoutingId(agentId),
         provider: {
             ...agentRest,
             ...(agentExtra === undefined ? {} : { providerExtra: agentExtra }),
@@ -226,7 +226,6 @@ function mapLinkEnsureToReleasedShape(input: ExternalSessionLinkEnsureRequest): 
     };
 }
 
-const EXTERNAL_SESSION_CURSOR_PREFIX = 'happier_external_cursor_v1:';
 const CURRENT_ONLY_CANDIDATE_CURSOR_PREFIXES = [
     'plugin_external_sessions_v1_',
     'happier_external_candidate_index_v1:',
@@ -257,56 +256,10 @@ function assertReleasedDaemonAcceptsCandidateCursor(
     }
 }
 
-function isCurrentRawCodexTranscriptCursor(cursor: string): boolean {
-    try {
-        const decoded = JSON.parse(new TextDecoder().decode(decodeBase64(cursor, 'base64url'))) as unknown;
-        if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return false;
-        const record = decoded as Record<string, unknown>;
-        return (
-            (
-                (record.v === 4 || record.v === 6 || record.v === 7)
-                && (
-                    record.kind === 'codexForwardStreamVector'
-                    || record.kind === 'codexBackwardStreamVector'
-                )
-            )
-            || (
-                record.v === 5
-                && (
-                    record.kind === 'codexForwardStreamVector'
-                    || record.kind === 'codexBackwardStreamVector'
-                )
-            )
-            || (
-                record.v === 3
-                && record.kind === 'codexBackwardStreamVector'
-            )
-        );
-    } catch {
-        return false;
-    }
-}
-
 function assertReleasedDaemonAcceptsTranscriptCursor(
     input: Readonly<{ agentId: string; cursor?: string | null }>,
 ): void {
-    if (!input.cursor) return;
-
-    // Current daemons wrap newly written leaf cursors in a host-owned envelope.
-    // cli-v0.2.1 and the matching preview cannot decode that envelope; paging
-    // silently restarts from newest, while read-after returns only its legacy
-    // truncated shape rather than the current typed outcome. Raw Codex v4/v6
-    // and anchored v5/v7 leaf cursors cover persisted cursors written before
-    // host qualification. The inspected remote-dev predecessor's Codex
-    // backward v3 also cannot be sent to a released daemon because method
-    // fallback cannot identify the daemon revision.
-    if (
-        input.cursor.startsWith(EXTERNAL_SESSION_CURSOR_PREFIX)
-        || (
-            input.agentId === 'codex'
-            && isCurrentRawCodexTranscriptCursor(input.cursor)
-        )
-    ) {
+    if (!acceptsReleasedExternalSessionTranscriptCursor(input)) {
         throw new ExternalSessionCursorResetRequiredError();
     }
 }

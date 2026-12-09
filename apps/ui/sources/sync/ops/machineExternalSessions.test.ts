@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { storage } from '@/sync/domains/state/storage';
@@ -1192,7 +1193,8 @@ describe('machine direct sessions ops server-scoped routing', () => {
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
     });
 
-    it('rejects predecessor raw Codex forward v5 and backward v3 while preserving released cursor fallbacks', async () => {
+    it('rejects predecessor raw Codex cursors for qualified Agent ids while preserving released cursor fallbacks', async () => {
+        const codexRoutingId = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.codex', localId: 'codex' });
         const predecessorForwardV5 = encodeRawCodexCursor({
             v: 5,
             kind: 'codexForwardStreamVector',
@@ -1237,7 +1239,7 @@ describe('machine direct sessions ops server-scoped routing', () => {
 
         await expect(machineExternalSessionTranscriptReadAfter({
             machineId: 'machine-1',
-            agentId: 'codex',
+            agentId: codexRoutingId,
             remoteSessionId: 'vendor-session-1',
             source: directSource,
             cursor: predecessorForwardV5,
@@ -1258,14 +1260,14 @@ describe('machine direct sessions ops server-scoped routing', () => {
 
         await expect(machineExternalSessionTranscriptReadAfter({
             machineId: 'machine-1',
-            agentId: 'codex',
+            agentId: codexRoutingId,
             remoteSessionId: 'vendor-session-1',
             source: directSource,
             cursor: releasedForwardV3,
         })).resolves.toMatchObject({ ok: true });
         expect(machineRpcWithServerScopeMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
             method: 'daemon.directSessions.transcript.readAfter',
-            payload: expect.objectContaining({ cursor: releasedForwardV3 }),
+            payload: expect.objectContaining({ providerId: 'codex', cursor: releasedForwardV3 }),
         }));
 
         machineRpcWithServerScopeMock.mockReset();
@@ -1282,7 +1284,7 @@ describe('machine direct sessions ops server-scoped routing', () => {
 
         await expect(machineExternalSessionTranscriptPage({
             machineId: 'machine-1',
-            agentId: 'codex',
+            agentId: codexRoutingId,
             remoteSessionId: 'vendor-session-1',
             source: directSource,
             direction: 'older',

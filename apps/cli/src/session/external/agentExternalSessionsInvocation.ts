@@ -6,7 +6,7 @@ import { EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS } from '@happier-dev/protoco
 
 import { AgentExternalSessionTranscriptRawRecordSchema, ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
 import { ExternalSessionCandidateThreadV1Schema, ExternalSessionCandidateMatchV1Schema, ExternalSessionsCandidatesSearchTermSchema, ExternalSessionsContentCoverageSchema, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { ExternalSessionProducerReadAfterBoundarySchema, ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
+import { EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1, ExternalSessionProducerReadAfterBoundarySchema, ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTranscriptMediaReadRootsSchema, ExternalSessionTerminalSourceObservationV1Schema, ExternalSessionTranscriptSourceTimestampV1Schema } from '@happier-dev/protocol/sessions/external/sourceTranscriptItemV1';
 import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ExternalSessionRefSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
@@ -676,7 +676,7 @@ function encodeQualifiedCursor(
         r: scope.remoteSessionId ?? null,
         c: nativeCursor,
     });
-    const encoded = `happier_external_cursor_v1:${Buffer.from(JSON.stringify(envelope), 'utf8').toString('base64url')}`;
+    const encoded = `${EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1}${Buffer.from(JSON.stringify(envelope), 'utf8').toString('base64url')}`;
     if (encoded.length > bounds.qualified) throw new ExternalSessionsResultAdmissionError('result_byte_budget');
     return encoded;
 }
@@ -689,7 +689,7 @@ function decodeInputCursor(
     const bounds = cursorCodeUnitBounds(scope);
     const cursor = parseBoundedString(value, bounds.qualified);
     if (cursor === null) return null;
-    const prefix = 'happier_external_cursor_v1:';
+    const prefix = EXTERNAL_SESSION_HOST_CURSOR_PREFIX_V1;
     if (!cursor.startsWith(prefix)) {
         return cursor.length <= bounds.native ? cursor : null;
     }

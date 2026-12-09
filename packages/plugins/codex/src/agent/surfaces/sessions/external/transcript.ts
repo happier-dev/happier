@@ -1,3 +1,4 @@
+import { CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND } from '@happier-dev/protocol/sessions/external/legacyDirectSessionWireSchemasV1';
 import { z } from 'zod/mini';
 
 
@@ -27,7 +28,7 @@ export type CodexTranscriptSemanticCursor = z.infer<typeof CodexTranscriptSemant
 
 type CodexAnchoredGenerationStreamVectorForwardCursorV7 = Readonly<{
   v: 7;
-  kind: 'codexForwardStreamVector';
+  kind: typeof CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND;
   sourceGeneration: readonly string[];
   streams: readonly Readonly<{
     fileRelPath: string;
@@ -65,7 +66,7 @@ export function decodeCodexExternalForwardCursor(raw: string): CodexExternalForw
       if (!Number.isFinite(updatedAtMs) || updatedAtMs < 0) return null;
       return { v: 2, kind: 'codexForwardAppServer', updatedAtMs, previewText };
     }
-    if (record.v === 7 && record.kind === 'codexForwardStreamVector') {
+    if (record.v === 7 && record.kind === CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND) {
       const sourceGeneration = Array.isArray(record.sourceGeneration)
         ? record.sourceGeneration.filter(
           (entry): entry is string => typeof entry === 'string' && entry.length > 0,
@@ -156,7 +157,7 @@ export function decodeCodexExternalForwardCursor(raw: string): CodexExternalForw
       }
       return {
         v: 7,
-        kind: 'codexForwardStreamVector',
+        kind: CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND,
         sourceGeneration,
         streams,
       };
