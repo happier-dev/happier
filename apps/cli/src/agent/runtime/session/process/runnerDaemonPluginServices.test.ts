@@ -304,6 +304,40 @@ function managedProviderBootstrap(
 }
 
 describe('runner daemon PluginServices proxy', () => {
+    it('publishes the runner shared-access custody predicate before daemon dispatch', async () => {
+        const unavailable = createUnavailablePluginServices();
+        const dispatch = vi.fn(async (operation: RunnerDaemonPluginServiceOperationV1): Promise<unknown> => {
+            if (operation.kind === 'plugin_services.prepare_v1') {
+                return { ...preparedSnapshot(), managedProvider: managedProviderBootstrap('non-shared-custody') };
+            }
+            if (operation.kind === 'plugin_services.managed_provider.start_v1') return null;
+            throw new Error(`Unexpected operation ${operation.kind}`);
+        });
+        let refusal: unknown;
+        await prepareRunnerDaemonPluginServices({
+            invocationId: 'invocation-managed-provider-non-shared-custody',
+            signal: new AbortController().signal,
+            dispatch,
+            bindManagedServices: () => unavailable.managedServices,
+            onManagedProviderStarted: async ({ readSharedGatewayAccess }) => {
+                refusal = await readSharedGatewayAccess().then(() => null, (error: unknown) => error);
+            },
+            local: unavailable,
+        });
+
+        expect(refusal).toMatchObject({
+            code: 'plugin_services_managed_provider_authority_unavailable',
+            data: { failureCause: {
+                phase: 'plugin_services.managed_provider.runner_shared_gateway_access.daemon_shared_custody',
+                errorCode: 'plugin_services_managed_provider_authority_unavailable',
+            } },
+        });
+        expect(dispatch.mock.calls.map(([operation]) => operation.kind)).toEqual([
+            'plugin_services.prepare_v1',
+            'plugin_services.managed_provider.start_v1',
+        ]);
+    });
+
     it.skipIf(!process.getuid)('carries the Session MCP context through a native managed-service launch', async () => {
         const controller = new AbortController();
         const transport = await prepareSessionMcpLocalTransport({ agentUid: process.getuid!() });

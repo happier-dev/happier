@@ -72,6 +72,7 @@ import type {
 } from './managedProcessSupervisor';
 import { createManagedServiceProcessSupervisorHost } from './managedProcessSupervisor';
 import type {
+    ManagedProviderEndpointAccessProjection,
     ManagedProviderRuntimeInvocationBinding,
     ManagedProviderRequestAuthCapabilityPathBinding,
     ManagedServiceCredentialFileOwner,
@@ -2181,6 +2182,63 @@ describe('managed-services SVC09 owner', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
+    it.each([
+        'projection',
+        'materializer',
+        'currentness',
+        'materialization',
+    ] as const)('publishes the first shared Session access refusal at %s without cleanup replacing it', async predicate => {
+        const cleanupWarning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+        const cleanup = vi.fn(async () => {
+            if (predicate === 'currentness') throw new Error('private cleanup failure');
+        });
+        const projection = Object.freeze({
+            access: Object.freeze({
+                endpointUrl: () => 'http://127.0.0.1:43123/v1',
+                request: async () => { throw new Error('request is not reached'); },
+            }),
+            isCurrent: () => true,
+            cleanup,
+        }) satisfies ManagedProviderEndpointAccessProjection;
+        // This helper never inspects the service; the materializer boundary owns it.
+        const service = Object.freeze({}) as ManagedServiceHandle;
+        const captured = Object.freeze({ service, projection });
+        const revalidate = vi.fn(async () => predicate !== 'currentness');
+        const materialize = vi.fn(async () => null);
+        const read = createSharedManagedProviderSessionAccess({
+            start: vi.fn(async () => undefined),
+            readProjection: () => predicate === 'projection' ? null : captured,
+            ...(predicate === 'materializer' ? {} : { materialize }),
+            endpointTemplateId: 'responses',
+            revalidate,
+        });
+
+        try {
+            await expect(read()).rejects.toMatchObject({
+                code: 'plugin_services_managed_provider_authority_unavailable',
+                data: { failureCause: {
+                    phase: `plugin_services.managed_provider.session_shared_gateway_access.${predicate}`,
+                    errorCode: 'plugin_services_managed_provider_authority_unavailable',
+                } },
+            });
+            expect(revalidate).toHaveBeenCalledTimes(
+                predicate === 'projection' || predicate === 'materializer' ? 0 : 1,
+            );
+            expect(materialize).toHaveBeenCalledTimes(predicate === 'materialization' ? 1 : 0);
+            expect(cleanup).toHaveBeenCalledTimes(predicate === 'projection' ? 0 : 1);
+            expect(cleanupWarning).toHaveBeenCalledTimes(predicate === 'currentness' ? 1 : 0);
+            if (predicate === 'currentness') {
+                expect(cleanupWarning).toHaveBeenCalledWith(JSON.stringify({
+                    kind: 'runner_plugin_services_cleanup_failed',
+                    stage: 'managed_provider',
+                    resource: 'session_projection',
+                }));
+            }
+        } finally {
+            cleanupWarning.mockRestore();
+        }
+    });
+
     it.each(['process-death', 'failed-start', 'authority-refusal'] as const)('G1 re-enters local Session custody after %s', async failure => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-local-gateway-recovery-'));
         const firstProcess = createLifecycleProcess(4_591);

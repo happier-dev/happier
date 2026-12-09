@@ -16,6 +16,10 @@ const refusalMessages = {
     runtime_authority_changed: "Managed Provider runtime authority changed while preparing the Runner invocation",
     peer_projection: "Remote managed Gateway authority is unavailable",
     peer_bootstrap: "Remote managed Gateway source attestation is unavailable",
+    runner_consumer_access: "Runner managed Provider consumer access is unavailable",
+    consumer_application: "Managed Provider consumer application is unavailable",
+    runner_shared_gateway_access: "Runner shared Provider access is unavailable",
+    session_shared_gateway_access: "Managed Provider Session shared access is unavailable",
     public_runtime_declaration: "Managed Provider public runtime declaration is unavailable",
     host_initial_currentness: "Runner managed Provider PluginServices authority is unavailable",
     host_invocation_currentness: "Runner managed Provider PluginServices authority is unavailable",
@@ -47,6 +51,10 @@ type RefusalPredicates = {
     peer_bootstrap:
         | 'session_id' | 'initial_abort' | 'session_currentness' | 'session_binding_schema' | 'session_binding_deployment'
         | 'managed_runtime' | 'runtime_currentness' | 'final_abort' | 'final_session_currentness' | 'final_runtime_currentness';
+    runner_consumer_access: 'credential_transport';
+    consumer_application: 'credential_transport';
+    runner_shared_gateway_access: 'daemon_shared_custody';
+    session_shared_gateway_access: 'projection' | 'materializer' | 'currentness' | 'materialization';
 };
 
 export type ManagedProviderRefusalPredicate<Site extends keyof RefusalPredicates> = RefusalPredicates[Site];

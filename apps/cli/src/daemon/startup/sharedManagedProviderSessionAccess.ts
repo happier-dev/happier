@@ -1,6 +1,6 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
-
+import { createManagedProviderAuthorityError, type ManagedProviderRefusalPredicate } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import type { ResolvedManagedProviderRuntimeInvocationServices } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { logger } from '@/ui/logger';
 
 type MaterializeSharedBinding = NonNullable<ResolvedManagedProviderRuntimeInvocationServices['materializeManagedProviderAgentBinding']>;
 type SharedProjection = Pick<Parameters<MaterializeSharedBinding>[0], 'service' | 'projection'>;
@@ -31,19 +31,29 @@ export function createSharedManagedProviderSessionAccess(input: Readonly<{
     endpointTemplateId: string;
     revalidate(): Promise<boolean>;
 }>) {
+    const refuse = async (
+        predicate: ManagedProviderRefusalPredicate<'session_shared_gateway_access'>,
+        captured: SharedProjection | null,
+    ): Promise<never> => {
+        try {
+            await captured?.projection.cleanup();
+        } catch {
+            try {
+                logger.warnLocalFile(JSON.stringify({ kind: 'runner_plugin_services_cleanup_failed',
+                    stage: 'managed_provider', resource: 'session_projection' }));
+            } catch { /* Diagnostics must preserve the deciding refusal. */ }
+        }
+        throw createManagedProviderAuthorityError('session_shared_gateway_access', predicate);
+    };
     return async (requestSignal?: AbortSignal) => {
         requestSignal?.throwIfAborted();
         await input.start();
         const captured = input.readProjection();
-        if (!captured || !input.materialize || !await input.revalidate()) {
-            // Withdraw this access claim, not its containing Session invocation.
-            // A later request must freshly reauthorize before reacquiring it.
-            await captured?.projection.cleanup();
-            throw new PluginError({
-                code: 'plugin_services_managed_provider_authority_unavailable',
-                message: 'Managed gateway consumer access is unavailable',
-            });
-        }
+        // Withdraw this access claim, not its containing Session invocation.
+        // A later request must freshly reauthorize before reacquiring it.
+        if (!captured) return await refuse('projection', null);
+        if (!input.materialize) return await refuse('materializer', captured);
+        if (!await input.revalidate()) return await refuse('currentness', captured);
         requestSignal?.throwIfAborted();
         const result = await input.materialize({
             ...captured,
@@ -60,13 +70,7 @@ export function createSharedManagedProviderSessionAccess(input: Readonly<{
                 };
             },
         });
-        if (!result) {
-            await captured.projection.cleanup();
-            throw new PluginError({
-                code: 'plugin_services_managed_provider_authority_unavailable',
-                message: 'Managed gateway consumer access changed',
-            });
-        }
+        if (!result) return await refuse('materialization', captured);
         requestSignal?.throwIfAborted();
         return result.httpBinding;
     };

@@ -12,6 +12,37 @@ import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgent
 
 describe('runner shared Provider consumer access', () => {
     it.each([
+        {
+            owner: 'runner access',
+            phase: 'plugin_services.managed_provider.runner_consumer_access.credential_transport',
+            start: () => createRunnerManagedProviderConsumerAccess({
+                signal: new AbortController().signal,
+                credentialTransport: null,
+                readAccess: vi.fn(async () => ({ endpointUrl: 'http://127.0.0.1:1/v1', headers: {} })),
+                materialize: vi.fn(async () => null),
+            }),
+        },
+        {
+            owner: 'consumer application',
+            phase: 'plugin_services.managed_provider.consumer_application.credential_transport',
+            start: () => startManagedProviderConsumerApplication({
+                signal: new AbortController().signal,
+                endpointUrl: 'http://127.0.0.1:1/v1',
+                credentialTransport: null,
+                request: vi.fn(async () => ({ ok: false as const, reasonCode: 'broker_unavailable' as const })),
+            }),
+        },
+    ])('publishes the exact $owner transport refusal before effects', async ({ start, phase }) => {
+        await expect(start()).rejects.toMatchObject({
+            code: 'plugin_services_managed_provider_authority_unavailable',
+            data: { failureCause: {
+                phase,
+                errorCode: 'plugin_services_managed_provider_authority_unavailable',
+            } },
+        });
+    });
+
+    it.each([
         { reasonCode: 'request_too_large', status: 413 },
         { reasonCode: 'team_credential_usage_limit', status: 403,
             usageLimit: { metric: 'total_tokens', remaining: '0', resetsAtUtc: '2026-09-15T00:00:00.000Z' } },

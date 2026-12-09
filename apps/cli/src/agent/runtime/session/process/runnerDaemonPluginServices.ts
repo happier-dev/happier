@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { createRunnerDaemonScmCheckpointPhaseRunner, createRunnerDaemonScmCommandRunner } from './runnerDaemonScmCommand';
 import type { RepositoryCheckpointPhaseRunner } from '@/scm/checkpoints/repositoryCheckpointPhaseWire';
@@ -2981,7 +2982,10 @@ export async function prepareRunnerDaemonPluginServices(
                 readSharedGatewayAccess: async (options) => {
                     const currentBootstrap = prepared.managedProvider;
                     if (currentBootstrap?.custody !== 'daemonShared') {
-                        throw new PluginError({ code: 'plugin_services_managed_provider_authority_unavailable', message: 'Shared Provider access is unavailable' });
+                        throw createManagedProviderAuthorityError(
+                            'runner_shared_gateway_access',
+                            'daemon_shared_custody',
+                        );
                     }
                     return RunnerDaemonSharedGatewayHttpBindingV1Schema.parse(await dispatch({
                         kind: 'plugin_services.managed_provider.read_shared_gateway_access_v1',

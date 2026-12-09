@@ -25,6 +25,7 @@ import type { RunnerManagedProviderRunServices } from './agentRuntimeDaemonServi
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { ProviderBrokerApplicationFailureError, readTrustedProviderBrokerApplicationFailure } from '@/providers/broker/providerBrokerApplicationFailure';
+import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 
 const terminalManagedProviderRefusals = [
     'managed_provider_authorization_changed',
@@ -183,7 +184,7 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
 }>) {
     const transport = input.credentialTransport;
     if (transport?.destination.kind !== 'httpHeader') {
-        throw new PluginError({ code: 'plugin_services_managed_provider_authority_unavailable', message: 'Shared Provider access requires an admitted Agent credential transport' });
+        throw createManagedProviderAuthorityError('runner_consumer_access', 'credential_transport');
     }
     input.signal.throwIfAborted();
     const initial = RunnerDaemonSharedGatewayHttpBindingV1Schema.parse(await input.readAccess({ signal: input.signal }));

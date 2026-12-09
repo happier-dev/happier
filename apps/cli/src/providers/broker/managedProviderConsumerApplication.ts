@@ -1,8 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
-import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ProviderCredentialTransportV1 } from '@happier-dev/protocol';
 
+import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import { renderProviderProbeCredential } from '@/providers/spawn/runtimeCredential';
 import type { ProviderBrokerRequestHandler } from './providerBrokerRequestHandler';
 import { sanitizeProviderBrokerRequestV1 } from './requestPolicyV1';
@@ -25,7 +25,7 @@ export async function startManagedProviderConsumerApplication(input: Readonly<{
 }>) {
     const transport = input.credentialTransport;
     if (transport?.destination.kind !== 'httpHeader') {
-        throw new PluginError({ code: 'plugin_services_managed_provider_authority_unavailable', message: 'Shared Provider access requires an admitted Agent credential transport' });
+        throw createManagedProviderAuthorityError('consumer_application', 'credential_transport');
     }
     input.signal.throwIfAborted();
     const credential = randomBytes(32).toString('base64url');
