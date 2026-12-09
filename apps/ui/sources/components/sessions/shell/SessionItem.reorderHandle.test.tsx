@@ -61,10 +61,6 @@ vi.mock('@/hooks/session/useNavigateToSession', () => ({
     useNavigateToSession: () => navigateToSessionSpy,
 }));
 
-vi.mock('@/utils/platform/responsive', () => ({
-    useIsTablet: () => false,
-}));
-
 vi.mock('@/hooks/ui/useHappyAction', () => ({
     useHappyAction: (_fn: unknown) => [false, vi.fn()],
 }));
