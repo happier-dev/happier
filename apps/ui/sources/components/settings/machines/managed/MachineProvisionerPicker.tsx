@@ -24,7 +24,8 @@ import { t } from '@/text';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useManagedProvisioners } from './useManagedProvisioners';
 import { readManagedProvisionerAvailabilities } from './managedProvisionerAvailability';
-import { describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
+import { describeManagedProvisionerAccountConnection, describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
+import { useQualifiedConnectedAccountTargetPresentations, type QualifiedConnectedAccountPresentationTarget } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { describeManagedProvisionerFailure, useManagedProvisionerPresentation, useManagedProvisionerRuntimeHost } from './useManagedProvisionerPresentation';
 import { MachineProvisionerFlowTiles, MachineProvisionerSections, MachineProvisionerSectionsSkeleton } from './MachineProvisionerSections';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -91,6 +92,7 @@ export type MachineProvisionerPickerProps = Readonly<{
 }>;
 type ProvisionerCardDemand = 'all' | Readonly<{ id: string; title: string }> | null;
 const NO_PROVISIONERS: MachineProvisionersListResultV1['provisioners'] = [];
+const NO_ACCOUNT_TARGETS: readonly QualifiedConnectedAccountPresentationTarget[] = [];
 
 // Discovery presents the declared offer. The configurator qualifies the actual launch choices.
 function isControllerLocalOffer({ descriptor }: MachineProvisionersListResultV1['provisioners'][number]): boolean {
@@ -126,6 +128,9 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     const controllerOffline = controller !== undefined && scope.controllerOffline;
     const catalog = useManagedProvisioners(props.serverId, onApprovalPending, controller);
     const readsCards = cardDemand !== null;
+    const accountInventory = useQualifiedConnectedAccountTargetPresentations({
+        binding: readsCards && !props.presetOnly ? catalog.binding : null, targets: NO_ACCOUNT_TARGETS, readAccounts: true,
+    });
     const allCards = cardDemand === 'all';
     const selectedCard = cardDemand && cardDemand !== 'all' ? catalog.provisionersByKey.get(cardDemand.id) : undefined;
     const provisioners = React.useMemo(() => {
@@ -273,8 +278,13 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         const offline = local && controllerOffline;
         const hostPending = needsRuntimeHost(provisioner, controller) && (accountHost === null || accountHost === 'unavailable');
         const needsApp = !hostPending && !placement.available && !placement.requiresController;
+        const accountSelection = catalog.accountReader?.readCurrentAccountExecution(provisioner.contribution.pluginId);
+        const accountConnection = accountSelection?.kind === 'available' ? describeManagedProvisionerAccountConnection({
+            manifest: accountSelection.manifest, descriptor: provisioner.descriptor,
+            accounts: accountInventory.resolved ? accountInventory.accounts : undefined, now: Date.now(),
+        }) : undefined;
         const readiness = describeManagedProvisionerReadiness({ check: outcome?.kind === 'succeeded' ? outcome.value : undefined,
-            failure: outcome?.kind === 'failed' ? outcome.code : null });
+            failure: outcome?.kind === 'failed' ? outcome.code : null, accountConnection });
         const repairAction = readiness.repair?.action;
         // Conditionally credentialed providers enter their selector form before offering account setup.
         const connectPurpose = readiness.kind === 'needsAccount' ? provisioner.credentialPurposes?.find(({ purpose }) =>
@@ -282,7 +292,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         // A failed read keeps the offer with a reason and an explicit retry, never an empty disabled card.
         if (readiness.homeUnreachable) homeUnreachable = true;
         // The floor says the state in a word (lab m-add); the provider's own words, or why a check failed, are the hint.
-        const statusLabel = placement.requiresController ? '' : offline ? t('status.offline') : needsApp ? t('managedMachines.add.status.needsApp')
+        const statusLabel = placement.requiresController ? t('managedMachines.add.status.needsSetup') : offline ? t('status.offline') : needsApp ? t('managedMachines.add.status.needsApp')
             : readiness.homeUnreachable ? t('managedMachines.add.status.needsSetup')
             : readiness.kind === 'needsAccount' ? t('managedMachines.add.status.noAccount')
             : readiness.kind === 'ready' ? t('managedMachines.add.status.ready')

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -10,7 +11,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { fetchAndApplyProfile } from '@/sync/engine/account/syncAccount';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { presentQualifiedConnectedAccountTargets, type QualifiedConnectedAccountTargetPresentation, type QualifiedConnectedAccountPresentationAccount } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { presentQualifiedConnectedAccountTargets, type QualifiedConnectedAccountTargetPresentation } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from './useConnectedMetadataCatalog';
 
 export type QualifiedConnectedAccountPresentationTarget = Readonly<{
@@ -32,10 +33,12 @@ type ReadState = Readonly<{
 export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<{
     binding: ServerCredentialAccountScopeBinding | null;
     targets: readonly QualifiedConnectedAccountPresentationTarget[];
+    /** Demand scoped connection facts without resolving target names or metadata labels. */
+    readAccounts?: boolean;
 }>): Readonly<{
     presentationsByKey: Readonly<Record<string, QualifiedConnectedAccountTargetPresentation>>;
     /** Exact captured Account facts for consumers presenting several historical targets together. */
-    accounts: readonly QualifiedConnectedAccountPresentationAccount[];
+    accounts: readonly QualifiedConnectedAccountProfileV4[];
     labelsByKey: Readonly<Record<string, string | undefined>>;
     presentIdentity: ConnectedAccountIdentityPresenter;
     loading: boolean;
@@ -47,9 +50,10 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     const { present } = useConnectedAccountIdentityPrivacy();
     const scopeKey = `${binding?.serverId ?? ''}\u0000${binding?.accountId ?? ''}\u0000${binding?.revision ?? ''}`;
     const hasTargets = targets.length > 0;
+    const readsSource = hasTargets || input.readAccounts === true;
     // Sync and update-account already publish these display facts. Reading a
     // matching Profile must not wait on a second Account request per route.
-    const syncedSource = useStorage(useShallow(state => binding && hasTargets
+    const syncedSource = useStorage(useShallow(state => binding && readsSource
         && state.profileScope?.accountId === binding.accountId
         && areServerProfileIdentifiersEquivalent(state.profileScope.serverId, binding.serverId)
         && state.profile.id === binding.accountId
@@ -61,13 +65,13 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     stateRef.current = state;
     const [revision, refresh] = React.useReducer(value => value + 1, 0);
     React.useEffect(() => {
-        if (!binding || !hasTargets || syncedSource) return;
+        if (!binding || !readsSource || syncedSource) return;
         return subscribeHomeAccountChange(event => {
             if (event.connectedAccountProfileAffects && binding.isCurrent()) refresh();
         }, { serverIds: [binding.serverId], reconnect: { readNotCurrent: () => stateRef.current.source === null || stateRef.current.error !== null } });
-    }, [binding, hasTargets, syncedSource]);
+    }, [binding, readsSource, syncedSource]);
     React.useEffect(() => {
-        if (!binding?.isCurrent() || !hasTargets) return;
+        if (!binding?.isCurrent() || !readsSource) return;
         const abort = new AbortController();
         const current = () => !abort.signal.aborted && binding.isCurrent();
         const retirement = binding.onRetire(() => {
@@ -96,10 +100,10 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
             if (current()) setState({ scopeKey, source: null, loading: false, error: 'qualified_account_profile_unavailable' });
         });
         return () => { abort.abort(); retirement.dispose(); };
-    }, [binding, scopeKey, hasTargets, revision, syncedSource]);
-    const visible = binding?.isCurrent() && hasTargets && state.scopeKey === scopeKey ? state : null;
-    const loading = Boolean(binding?.isCurrent() && hasTargets && !syncedSource && (!visible || visible.loading));
-    const source = binding?.isCurrent() && hasTargets ? syncedSource ?? visible?.source : null;
+    }, [binding, scopeKey, readsSource, revision, syncedSource]);
+    const visible = binding?.isCurrent() && readsSource && state.scopeKey === scopeKey ? state : null;
+    const loading = Boolean(binding?.isCurrent() && readsSource && !syncedSource && (!visible || visible.loading));
+    const source = binding?.isCurrent() && readsSource ? syncedSource ?? visible?.source : null;
     const presentationsByKey = React.useMemo(() => presentQualifiedConnectedAccountTargets({
         targets,
         accounts: source?.connectedAccountsV4 ?? [],

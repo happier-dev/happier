@@ -29,6 +29,37 @@ const profile = (id: string, displayName: string) => ({ ...profileDefaults, id, 
     credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] });
 
 describe('captured Home qualified Account presentation', () => {
+    it('reads only the scoped synced account inventory when no target names are demanded', async () => {
+        const browserStorage = installLocalStorageMock();
+        const browserLocks = installWebLockManagerMock();
+        const initial = storage.getState();
+        let hook: Readonly<{ unmount(): Promise<void> }> | undefined;
+        try {
+            const home = await upsertAndActivateServer({ serverUrl: 'https://inventory-only.test', scope: 'tab' });
+            const owner = 'inventory-owner';
+            await setServerProfileIdentityForUrl(home.serverUrl, 'srv_inventory_only');
+            await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id },
+                { token: createAccountTokenForTests(owner, { currentAccount: true }) });
+            const scope = { serverId: home.id, accountId: owner };
+            storage.getState().activateProfileScope(scope);
+            storage.getState().applyProfileForScope(scope, profile(owner, 'Connected account'));
+            const requests: string[] = [];
+            setRuntimeFetch(async input => { requests.push(new URL(String(input)).pathname); return Response.json({}); });
+            const rendered = await renderHook(() => {
+                const { binding } = useServerCredentialAccountScopeBinding(home.id);
+                return useQualifiedConnectedAccountTargetPresentations({ binding, targets: [], readAccounts: true });
+            }, { flushOptions: { cycles: 30 } });
+            hook = rendered;
+            expect(rendered.getCurrent()).toMatchObject({ resolved: true, accounts: [{ ref }], presentationsByKey: {} });
+            await act(async () => storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: owner }));
+            expect(rendered.getCurrent().accounts).toEqual([]);
+            expect(requests.filter(path => path === '/v1/account/profile' || path.includes('connected-metadata') || path.includes('/machines/'))).toEqual([]);
+        } finally {
+            await hook?.unmount();
+            storage.setState({ profile: initial.profile, profileScope: initial.profileScope });
+            browserLocks.restore(); browserStorage.restore();
+        }
+    });
     it('reads synced names without profile or Machine requests across route mounts and follows profile changes', async () => {
         const browserStorage = installLocalStorageMock();
         const browserLocks = installWebLockManagerMock();

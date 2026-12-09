@@ -309,7 +309,7 @@ function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvis
         }
         return index;
     }, [visible.provisioners]);
-    return { binding, resolution, homeId, client, provisioners: visible.provisioners, provisionersByKey, isCurrentFor,
+    return { binding, resolution, homeId, client, accountReader, provisioners: visible.provisioners, provisionersByKey, isCurrentFor,
         checks: enabled && sameAccount ? state.checks : EMPTY_CHECKS, setChecks,
         error: enabled && binding && !homeId ? 'unsupported_action' : visible.error,
         // Read demand and initial presentation are separate: an equal revalidation

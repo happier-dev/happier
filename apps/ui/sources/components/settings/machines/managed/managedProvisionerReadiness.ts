@@ -1,5 +1,30 @@
-import type { MachineProvisionerCheckResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { isMachineProvisionerCredentialPurposeRequiredV1, type MachineProvisionerCheckResultV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
+import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { isQualifiedConnectedAccountProfileActiveV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
+
+type ManagedProvisionerAccountConnection = 'connected' | 'missing' | 'unknown';
+
+/** Display-only inventory: selecting and admitting a credential stays in configuration. */
+export function describeManagedProvisionerAccountConnection(input: Readonly<{
+    manifest: PluginPortableReleaseManifestV1;
+    descriptor: MachineProvisionerContributionV1;
+    accounts: readonly QualifiedConnectedAccountProfileV4[] | undefined;
+    now: number;
+}>): ManagedProvisionerAccountConnection | undefined {
+    const requests = resolvePluginActionConnectedAccountUseRequestsV2(input.manifest, input.descriptor.actions.acquire);
+    const purposes = projectConnectedAccountHostAccessScopes(input.manifest.id, requests ?? [])
+        .filter(purpose => isMachineProvisionerCredentialPurposeRequiredV1(input.descriptor, purpose.purpose, undefined));
+    if (!purposes.length) return undefined;
+    const accounts = input.accounts;
+    if (!accounts) return 'unknown';
+    return purposes.every(purpose => accounts.some(account => isQualifiedConnectedAccountProfileActiveV4(account, input.now)
+        && purpose.serviceRefs.some(service => buildQualifiedPluginContributionKey(service) === buildQualifiedPluginContributionKey(account.ref.service))))
+        ? 'connected' : 'missing';
+}
 
 export type ManagedProvisionerReadiness = Readonly<{
     kind: 'unverified' | 'ready' | 'needsAccount' | 'needsInstall' | 'needsSetup' | 'unavailable';
@@ -24,6 +49,7 @@ export function describeManagedProvisionerReadiness(input: Readonly<{
     /** Selected options replace Check prerequisites, including an explicit empty snapshot. */
     prerequisites?: ManagedProvisionerReadiness['prerequisites'];
     optionStatus?: ManagedConfigurationFactsV1['optionStatus'];
+    accountConnection?: ManagedProvisionerAccountConnection;
 }>): ManagedProvisionerReadiness {
     const { check, failure } = input;
     const prerequisites = input.prerequisites ?? check?.prerequisites ?? [];
@@ -32,7 +58,8 @@ export function describeManagedProvisionerReadiness(input: Readonly<{
     const noAccount = check?.code === 'credential_unavailable' || failure === 'credential_unavailable';
     const homeUnreachable = check?.available === true && check.code === 'home_not_guest_reachable';
     const unreadable = Boolean(failure) && !noAccount;
-    const kind: ManagedProvisionerReadiness['kind'] = noAccount ? 'needsAccount'
+    const kind: ManagedProvisionerReadiness['kind'] = noAccount ? input.accountConnection === 'connected' ? 'needsSetup'
+        : input.accountConnection === 'unknown' ? 'unverified' : 'needsAccount'
         : unreadable ? 'unavailable'
         : !check || unknown ? 'unverified'
         : missing ? 'needsInstall'

@@ -737,6 +737,11 @@ describe('provisioner picker demand', () => {
     runtimeHost.current = 'browser';
     onTestFinished(() => { runtimeHost.current = null; });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    const profileScope = { serverId, accountId: 'owner' };
+    storage.getState().activateProfileScope(profileScope);
+    storage.getState().applyProfileForScope(profileScope, { ...profileDefaults, id: 'owner' });
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
     const selected = vi.fn();
     const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} onSelectProvisioner={selected} />);
@@ -751,6 +756,19 @@ describe('provisioner picker demand', () => {
         expect(card).toMatchObject({ action: { kind: 'choose' } });
         expect(card.action.disabled).not.toBe(true);
       });
+      const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-vercel/src/account');
+      const requestsBeforeConnection = harness.requestsFor('/v1/account/profile').length;
+      await act(async () => storage.getState().applyProfileForScope(profileScope, { ...profileDefaults, id: 'owner', connectedAccountsV4: [{
+        ref: { service: { pluginId: contribution.pluginId, localId: ACCOUNT_ID }, accountId: 'connected-vercel' },
+        displayName: 'Vercel', status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [],
+      }] }));
+      await waitForHomeGovernance(() => {
+        const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards;
+        expect(cards?.find((card: { id: string }) => card.id === buildQualifiedPluginContributionKey(contribution)))
+          .toMatchObject({ readiness: 'needsSetup', status: { label: 'Needs setup' }, action: { kind: 'choose' } });
+      });
+      expect(harness.requestsFor('/v1/account/profile')).toHaveLength(requestsBeforeConnection);
       const key = buildQualifiedPluginContributionKey(contribution);
       const action = screen.tree.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(`.${key}.action`))[0];
       expect(action).toBeDefined();

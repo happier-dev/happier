@@ -1,9 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { MachineProvisionerCheckResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { DOCKER_ENGINE_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
-import { describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
+import { describeManagedProvisionerAccountConnection, describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PLUGIN } from '../../../../../../../packages/plugins/machine-vercel/src/manifest';
+import { ACCOUNT_ID } from '../../../../../../../packages/plugins/machine-vercel/src/account';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 describe('provisioner prerequisite repair', () => {
+    it('keeps an unselected credential separate from the scoped service connection', () => {
+        expect(describeManagedProvisionerReadiness({ failure: 'credential_unavailable', accountConnection: 'connected' }))
+            .toMatchObject({ kind: 'needsSetup', canConfigure: true });
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+        const descriptor = manifest.contributes.machineProvisioners[0]!;
+        const connected = { ref: { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'vercel-owner' },
+            displayName: 'Vercel', status: 'connected' as const, authenticationModeId: 'manual', revisionSemantics: 'revisioned' as const,
+            credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] };
+        const connection = (accounts: readonly QualifiedConnectedAccountProfileV4[] | undefined) => describeManagedProvisionerAccountConnection({
+            manifest, descriptor, accounts, now: 100 });
+        expect(connection([connected])).toBe('connected');
+        expect(connection([{ ...connected, ref: { ...connected.ref, service: { ...connected.ref.service, pluginId: 'other.plugin' } } }])).toBe('missing');
+        expect(connection([{ ...connected, status: 'needs_reauth' }])).toBe('missing');
+        expect(connection([])).toBe('missing');
+        expect(connection(undefined)).toBe('unknown');
+        expect(describeManagedProvisionerReadiness({ failure: 'credential_unavailable', accountConnection: connection([connected]) }))
+            .toMatchObject({ kind: 'needsSetup', canConfigure: true });
+        expect(describeManagedProvisionerReadiness({ failure: 'credential_unavailable', accountConnection: connection([]) }).kind).toBe('needsAccount');
+        expect(describeManagedProvisionerReadiness({ failure: 'credential_unavailable', accountConnection: connection(undefined) }).kind).toBe('unverified');
+        expect(describeManagedProvisionerReadiness({ failure: 'account_signed_out', accountConnection: 'connected' }).kind).toBe('unavailable');
+    });
     it('offers the missing prerequisite setup sources with their own repair Action, skipping installed requirements', () => {
         const sources = [{ kind: 'direct' as const, setup: { items: [{ kind: 'softwareRecipe' as const,
             selection: { ref: DOCKER_ENGINE_RECIPE_REF_V1, inputs: {} } }] } }];
