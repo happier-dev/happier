@@ -105,8 +105,8 @@ vi.mock('axios', async (importOriginal) => {
 
 // The daemon control client is an authenticated HTTP boundary. Keep its
 // request schema and surrounding client logic real; observe only dispatch.
-vi.mock('@/daemon/controlClient', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+vi.mock('@/daemon/externalActions/signedRootActionClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/daemon/externalActions/signedRootActionClient')>(),
   requestDaemonSignedRootActionExecution: signedRootAction,
 }));
 
@@ -485,7 +485,7 @@ describe('createCliActionDeps workflow boundary', () => {
       machineId: 'machine-1', accountId: 'account-1', controlToken: 'workflow-starter-control',
       startedAt: Date.now(), startedWithCliVersion: 'test' }));
     // Real private HTTP client and daemon admission, with a fixture OS publication.
-    const control = await vi.importActual<typeof import('@/daemon/controlClient')>('@/daemon/controlClient');
+    const control = await vi.importActual<typeof import('@/daemon/externalActions/signedRootActionClient')>('@/daemon/externalActions/signedRootActionClient');
     signedRootAction.mockImplementation(control.requestDaemonSignedRootActionExecution);
     const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
       installationId: identity.installationId, installationPublicKey: Buffer.from(identity.publicKeyBase64, 'base64url').toString('base64'),

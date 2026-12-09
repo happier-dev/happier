@@ -15,8 +15,7 @@ import {
   readProcessInstanceFingerprintSync,
 } from '@happier-dev/cli-common/processInstance';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
-import { ActionExecuteResultSchema, ActionApprovalRequestCreatedResultSchema, projectActionExecuteFailure,
-  type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import {
@@ -124,8 +123,7 @@ import { DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, Executi
 import { sanitizeConnectedServiceDiagnosticString } from './connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 export type { DaemonControlRequestOptions } from './controlHttp';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
-import { pluginControlOptions } from '@/plugins/daemon/controlClient';
-import type { SignedRootActionExecuteRequest } from './externalActions/signedRootActionControl';
+export { requestDaemonSignedRootActionExecution } from './externalActions/signedRootActionClient';
 export {
   controlDaemonPluginDevelopment,
   decideDaemonPluginChange,
@@ -371,57 +369,6 @@ export async function continueDaemonPrivateActionInputs(
   const code = options.signal?.aborted ? 'cancelled' : responseCode === 'daemon_unavailable' ? 'target_unavailable'
     : 'approval_execution_outcome_unknown';
   return { ok: false, errorCode: code, error: code };
-}
-
-export async function requestDaemonSignedRootActionExecution(
-  request: SignedRootActionExecuteRequest,
-  options: DaemonControlRequestOptions & Readonly<{ authorityCeiling?: 'account_automation';
-    onApprovalRequested?: (approval: ActionApprovalRequestCreatedResult) => void }> = {},
-): Promise<ActionExecuteResult> {
-  if (options.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-  const { SIGNED_ROOT_ACTION_EXECUTE_PATH } = await import('./externalActions/signedRootActionControl');
-  const { getActionSpec, resolveActionExecutionPlacementForInput } = await import('@happier-dev/protocol/actions/actionSpecs');
-  const spec = getActionSpec(request.actionId);
-  const { sideEffectClass } = spec;
-  const executionPlacement = resolveActionExecutionPlacementForInput(spec, request.input, undefined, request.surface ?? 'cli');
-  // These roots compose the same daemon-owned change and development controls.
-  const usesPluginControl = request.actionId === 'plugins.install'
-    || request.actionId === 'plugins.uninstall'
-    || request.actionId === 'plugins.dev.submit'
-    || request.actionId === 'plugins.dev.unregister'
-    || request.actionId === 'plugins.reload'
-    || request.actionId === 'plugins.change.status'
-    || request.actionId === 'plugins.list';
-  const result = await daemonPost(SIGNED_ROOT_ACTION_EXECUTE_PATH, request, {
-    ...options,
-    ...(options.onApprovalRequested ? { onJsonLine(value: unknown) {
-      const execution = ActionExecuteResultSchema.parse(value);
-      const approval = execution.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(execution.result) : null;
-      if (approval?.success) options.onApprovalRequested!(approval.data);
-    } } : {}),
-    // Creation, Stop/refresh completion and wait observation have domain-owned lifetimes;
-    // client and contributed Actions may also wait for approval and completion.
-    timeoutMs: options.timeoutMs !== undefined ? options.timeoutMs
-      : usesPluginControl ? pluginControlOptions(options).timeoutMs
-      : request.actionId === 'session.spawn_new' || request.actionId === 'session.wait.idle' || request.actionId === 'session.stop'
-        || request.actionId === 'workflow.run.wait' || request.actionId === 'execution.run.wait' || request.actionId === 'wait'
-        || (request.actionId === 'action.operations.get' && request.input && typeof request.input === 'object'
-          && 'waitForTerminal' in request.input && request.input.waitForTerminal === true)
-        || request.actionId === 'session.runtime.refresh' || request.actionId === 'action.invoke' || executionPlacement === 'client'
-        || request.actionId === 'daemon.filesystem.upload' || request.actionId === 'daemon.filesystem.download'
-        || (request.actionId === 'daemon.filesystem.copy' && request.input && typeof request.input === 'object'
-          && 'kind' in request.input && request.input.kind === 'prepared_transfer') ? null : 300_000,
-    mutation: sideEffectClass !== 'none' && sideEffectClass !== 'read',
-  });
-  if (result && typeof result === 'object' && typeof result.error === 'string') {
-    return projectActionExecuteFailure({
-      ...result,
-      ok: false,
-      errorCode: result.errorCode ?? 'daemon_unavailable',
-      error: result.error,
-    });
-  }
-  return result as ActionExecuteResult;
 }
 
 export async function requestDaemonSessionConnectedServiceAuthSwitch(

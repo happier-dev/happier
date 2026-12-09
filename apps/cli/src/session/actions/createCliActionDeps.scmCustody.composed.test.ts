@@ -8,7 +8,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
-import * as control from '@/daemon/controlClient';
+import * as control from '@/daemon/externalActions/signedRootActionClient';
 import * as publication from '@/daemon/multiDaemon';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { withTempDir } from '@/testkit/fs/tempDir';

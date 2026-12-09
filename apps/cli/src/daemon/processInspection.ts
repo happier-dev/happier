@@ -4,7 +4,7 @@ import { compareProcessPrincipals } from '@/processes/ownership/principal';
 import { isJavaScriptRuntimeExecutable } from '@/daemon/service/runtimeTarget';
 
 import { PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
-import { resolveFirstPartyComponentPublicReleaseVariant } from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveFirstPartyComponentPublicReleaseVariant } from '@happier-dev/cli-common/firstPartyRuntime/componentCatalog';
 
 const HAPPY_CLI_PROCESS_NAMES = new Set(PUBLIC_RELEASE_RING_IDS.flatMap((channel) =>
   resolveFirstPartyComponentPublicReleaseVariant({ componentId: 'happier-cli', channel }).installShims

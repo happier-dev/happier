@@ -216,14 +216,18 @@ describe('Action command loading', () => {
         startedAt: Date.now(), startedWithCliVersion: 'test-cli' };
       await writeFile(join(serverDir, 'daemon.state.json'), JSON.stringify(state));
       let serviceCommandLoads = 0;
+      let daemonControlClientLoads = 0;
+      let firstPartyRuntimeBarrelLoads = 0;
       const hooks = registerHooks({ load(url, context, next) {
         if (url.endsWith('/cli/src/daemon/service/cli.ts')) serviceCommandLoads++;
+        if (url.endsWith('/cli/src/daemon/controlClient.ts')) daemonControlClientLoads++;
+        if (url.endsWith('/cli-common/src/firstPartyRuntime/index.ts')) firstPartyRuntimeBarrelLoads++;
         return next(url, context);
       } });
       try {
         const { resolveLiveDaemonControlTargetForServer } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
         const target = await resolveLiveDaemonControlTargetForServer('fixture-home');
-        console.log(JSON.stringify({ target, serviceCommandLoads }));
+        console.log(JSON.stringify({ target, serviceCommandLoads, daemonControlClientLoads, firstPartyRuntimeBarrelLoads }));
       } finally {
         hooks.deregister();
         server.closeAllConnections();
@@ -238,6 +242,8 @@ describe('Action command loading', () => {
     expect(JSON.parse(stdout.trim())).toEqual({
       target: { pid: expect.any(Number), httpPort: expect.any(Number), controlToken: 'target-load-control' },
       serviceCommandLoads: 0,
+      daemonControlClientLoads: 0,
+      firstPartyRuntimeBarrelLoads: 0,
     });
   }, 120_000);
 

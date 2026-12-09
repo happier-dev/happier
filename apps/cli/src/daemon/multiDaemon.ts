@@ -16,11 +16,10 @@ import { logger } from '@/ui/logger';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER } from '@/daemon/controlHttp';
-import { DaemonStopIncompleteError, observePublishedDaemonOwner, type PublishedDaemonOwnerObservation } from '@/daemon/controlClient';
+import type { DaemonStopIncompleteError, PublishedDaemonOwnerObservation } from '@/daemon/controlClient';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import { isLoopbackHttpServerUrl } from '@/server/serverUrlClassification';
 import { sanitizeServerIdForFilesystem } from '@/server/serverId';
-import { selectServingDaemonService } from '@happier-dev/cli-common/systemTasks';
 import type { DaemonStartupSource } from '@/daemon/ownership/daemonOwnershipMetadata';
 type NormalizedDaemonState = Readonly<{
   pid: number;
@@ -298,7 +297,10 @@ type ServerServiceInstallation = Readonly<{ installed: boolean; platform?: strin
 async function resolveServiceInstallationForServer(
   params: Readonly<{ serverId: string; serverUrl: string; persistedActiveServerId: string }>,
 ): Promise<ServerServiceInstallation> {
-  const { resolveDaemonServiceInstallationSnapshotFromEnv } = await import('@/daemon/service/cli');
+  const [{ resolveDaemonServiceInstallationSnapshotFromEnv }, { selectServingDaemonService }] = await Promise.all([
+    import('@/daemon/service/cli'),
+    import('@happier-dev/cli-common/systemTasks'),
+  ]);
   const readSnapshot = (targetMode: 'pinned' | 'default-following'): ServerServiceInstallation => {
     const snapshot = resolveDaemonServiceInstallationSnapshotFromEnv({
       processEnv: {
@@ -445,6 +447,7 @@ async function stopDaemonViaHttpBestEffort(state: NormalizedDaemonState, opts: S
 }
 
 async function assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths: ReadonlySet<string>): Promise<void> {
+  const { DaemonStopIncompleteError, observePublishedDaemonOwner } = await import('@/daemon/controlClient');
   let statePaths: readonly string[];
   try {
     // Re-enumerate through the same durable state owner after every originally
@@ -488,6 +491,7 @@ export type DaemonsStopResult = Readonly<
  * daemon-owned. Exact-owner checks preserve successor publications.
  */
 export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Promise<DaemonsStopResult> {
+  const { DaemonStopIncompleteError, observePublishedDaemonOwner } = await import('@/daemon/controlClient');
   let statePaths: readonly string[];
   try {
     statePaths = await listPublishedDaemonStatePaths({ includeStartupLocks: true });

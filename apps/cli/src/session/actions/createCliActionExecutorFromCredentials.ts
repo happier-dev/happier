@@ -2737,7 +2737,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             }
           }
           if (fixedServerId && !daemonControlTarget) return actionFailure('daemon_unavailable');
-          const { requestDaemonSignedRootActionExecution } = await import('@/daemon/controlClient');
+          const { requestDaemonSignedRootActionExecution } = await import('@/daemon/externalActions/signedRootActionClient');
           if (signal?.aborted) return actionFailure('cancelled');
           const requestId = context.actionRequestId ?? randomUUID();
           const run = (requestSignal?: AbortSignal,

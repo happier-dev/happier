@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, type ActionExecuteResult } from '@happier-dev/protocol';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { projectActionDefinitionForExternalDiscovery } from '@happier-dev/protocol/actions/actionCatalog';
-import * as control from '@/daemon/controlClient';
+import * as pluginControl from '@/daemon/controlClient';
+import * as control from '@/daemon/externalActions/signedRootActionClient';
 import * as publication from '@/daemon/multiDaemon';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
@@ -28,7 +29,7 @@ describe('original terminal Settings transport', () => {
     const requests: unknown[] = [];
     const result = { actionId: definition.id, fieldPath: 'repository', optionsSourceId: null,
       options: [{ value: 'repo-one', label: 'One' }] };
-    vi.spyOn(control, 'requestDaemonPluginActionExecution').mockImplementation(async request => {
+    vi.spyOn(pluginControl, 'requestDaemonPluginActionExecution').mockImplementation(async request => {
       requests.push({ actionId: request.actionId, input: request.input, surface: request.surface });
       if (request.actionId === 'action.spec.get') return { matched: true,
         result: { ok: true, result: { actionSpec: projectNativeJsonValueForTransport(projectActionDefinitionForExternalDiscovery(definition)) } } };
