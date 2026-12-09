@@ -130,7 +130,7 @@ export function createTriageNativeFailureOwner() {
       }
       if (input.kind !== 'launch') throw new Error('Unsupported native failure operation');
       const subject = input.context;
-      if (subject.kind === 'entries' || subject.kind === 'repository')
+      if (subject.kind === 'entries' || subject.kind === 'repository' || subject.kind === 'databaseFinding')
         return { kind: 'presentation', outcome: unavailable('invalid_input') };
       const retained = resume(subject, input.placement, context);
       if (retained) return { kind: 'presentation', outcome: present(await retained) } as const;

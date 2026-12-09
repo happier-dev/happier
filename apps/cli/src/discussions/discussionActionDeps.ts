@@ -290,7 +290,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       let key: ResourceDataKey | null = null;
       let crypto: SessionStoredContentCryptoContext | null = null;
       try {
-        key = openedKey === undefined ? await openKey({ ...row, titleContent, taskKey }) : openedKey;
+        key = openedKey === undefined ? await openKey({ ...row, taskKey }) : openedKey;
         crypto = key === null ? null : cryptoContext(key);
       } catch { /* Locked resources remain visible without disclosure. */ }
       const first = firstMessage === undefined ? {} : { firstMessage: firstMessage === null || key === null

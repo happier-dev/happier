@@ -3,9 +3,25 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginClientActionContext } from '@happier-dev/plugin-sdk/actions';
 import { TriageSessionHandoffResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { createTriageNativeFailureOwner, presentTriageNativeFailureResult } from './nativeFailure.js';
-import { TriageNativeFailureInputV1Schema } from './nativeFailureProtocol.js';
+import { TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1, TriageNativeFailureInputV1Schema } from './nativeFailureProtocol.js';
 const scope = { serverId: 'server-a' };
 describe('native failure presentation at its Triage owner', () => {
+  it('refuses database finding context without its required investigation evidence', async () => {
+    const unexpectedUi = (): never => { throw new Error('Unsupported native subjects require no host UI operation'); };
+    const context = {
+      plugin: { id: 'happier.triage', version: '1.0.0' },
+      contribution: { id: TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1,
+        qualifiedId: `happier.triage/actions/${TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1}` },
+      invocationSurface: 'agent', signal: new AbortController().signal, ephemeralSharedScope: null,
+      ui: { version: unexpectedUi, context: unexpectedUi, selectActionInput: unexpectedUi,
+        executeAction: unexpectedUi, openSurface: unexpectedUi, openNewSession: unexpectedUi,
+        openAutomationEvent: unexpectedUi, readSession: unexpectedUi, revealSessionInput: unexpectedUi,
+        readComposer: unexpectedUi, applyComposer: unexpectedUi },
+    } satisfies PluginClientActionContext;
+    const input = TriageNativeFailureInputV1Schema.parse({ kind: 'launch', context: { kind: 'databaseFinding' } });
+    expect(await createTriageNativeFailureOwner().invoke(input, context))
+      .toEqual({ kind: 'presentation', outcome: { kind: 'unavailable', code: 'invalid_input' } });
+  });
   it('retains the exact Session handoff for outcome links without calling it a finding', () => {
     const handoff = { kind: 'composed', destination: { kind: 'existing', session: { serverId: scope.serverId, sessionId: 'diagnosis' } } } as const;
     expect(presentTriageNativeFailureResult({ ok: true, result: { v: 1, handoff } }))

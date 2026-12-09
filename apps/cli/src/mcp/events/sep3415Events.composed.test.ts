@@ -1413,7 +1413,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('MCP-C1/R4: wires SEP-3415 catalog discovery, lazy zero-idle observer lifecycle, and Beta events/subscribe into assembleAutomationRuntime', async () => {
+  it.each([true, false])('MCP-C1/R4: wires SEP-3415 discovery and checkpoint settlement with a configured admission callback: %s', async (withAdmission) => {
     const subscribeRequests: unknown[] = [];
     const server = new Server(
       { name: 'prod-wire-events-server', version: '1.0.0' },
@@ -1448,6 +1448,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
     const transport = createMcpClientSep3415Transport(client);
     const admitted: Sep3415AdmittedOccurrenceInput[] = [];
+    let checkpoint: string | null = null;
     const abort = new AbortController();
 
     const assembly = assembleAutomationRuntime({
@@ -1462,10 +1463,14 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       revalidateCallerOccurrence: async () => true,
       mcpEvents: {
         resolveTransport: (serverId) => (serverId === 'linear-srv' ? transport : null),
-        admitOccurrence: async (occurrence) => {
-          admitted.push(occurrence);
-          return { kind: 'admitted' };
+        checkpointStore: {
+          loadCursor: async () => checkpoint,
+          saveCursor: async (_subscriptionId, cursor) => { checkpoint = cursor; },
         },
+        ...(withAdmission ? { admitOccurrence: async (occurrence: Sep3415AdmittedOccurrenceInput) => {
+          admitted.push(occurrence);
+          return { kind: 'checkpointSafe' as const };
+        } } : {}),
       },
     });
 
@@ -1494,10 +1499,13 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         },
       ]);
       await vi.waitFor(() => {
-        expect(admitted).toHaveLength(1);
+        expect(checkpoint).toBe('cur-prod-1');
       });
-      expect(admitted[0]!.eventId).toBe('prod-evt-1');
-      expect(admitted[0]!.payload.trust).toBe('untrustedExternalEvent');
+      expect(admitted).toHaveLength(withAdmission ? 1 : 0);
+      if (withAdmission) {
+        expect(admitted[0]!.eventId).toBe('prod-evt-1');
+        expect(admitted[0]!.payload.trust).toBe('untrustedExternalEvent');
+      }
 
       // Disabling drops open connections back to 0.
       await assembly.reconcileMcpEventSubscriptions([]);

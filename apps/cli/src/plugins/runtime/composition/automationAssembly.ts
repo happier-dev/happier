@@ -120,7 +120,7 @@ export function assembleAutomationRuntime(input: Readonly<{
         mcpEventObserver = createSep3415EventObserverManager({
             resolveTransport: mcpConfig.resolveTransport,
             checkpointStore,
-            admitOccurrence: mcpConfig.admitOccurrence ?? (async () => ({ kind: 'admitted' })),
+            admitOccurrence: mcpConfig.admitOccurrence ?? (async () => undefined),
             onStatus: mcpConfig.onStatus,
             onCatalogRefreshed: (serverId, entries) => {
                 if (entries.length === 0) {

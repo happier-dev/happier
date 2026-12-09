@@ -56,8 +56,8 @@ export async function readCurrentGithubPreviewSourceForHost(input: Readonly<{
         revalidateCaller: async candidate => {
           const current = readMaterialization?.(candidate.pluginId);
           return !!current && arePluginMachineMaterializationRefsEqual(current, candidate.materialization)
-            && typeof candidate.occurrenceId === 'string'
-            && lease.registry.isPluginOccurrenceCurrent(candidate.pluginId, candidate.occurrenceId)
+            && candidate.occurrenceId === occurrenceId
+            && lease.registry.isPluginOccurrenceCurrent(candidate.pluginId, occurrenceId)
             && (!requester || await requester.isCurrent());
         },
       });

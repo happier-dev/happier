@@ -80,8 +80,12 @@ describe('resolveProviderCheckpointForFork', () => {
       turns: [turn('turn-1', 2, 5, { kind: 'grok_prompt_index', promptIndex: 0 })],
     })).toBeNull();
     expect(resolveProviderCheckpointForFork({
-      targetSeqInclusive: 4,
+      targetSeqInclusive: 5,
       turns: [turn('turn-1', 2, 5)],
+    })).toBeNull();
+    expect(resolveProviderCheckpointForFork({
+      targetSeqInclusive: 5,
+      turns: [turn('turn-1', 2, 5, null)],
     })).toBeNull();
   });
 

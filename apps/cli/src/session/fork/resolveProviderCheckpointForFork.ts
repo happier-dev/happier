@@ -35,7 +35,7 @@ export function resolveProviderCheckpointForFork(params: Readonly<{
     || typeof endSeqInclusive !== 'number'
     || (endSeqInclusive !== params.targetSeqInclusive
       && anchors?.finalAssistantMessageSeq !== params.targetSeqInclusive)
-    || anchors?.providerCheckpoint === undefined
+    || anchors?.providerCheckpoint == null
   ) return null;
 
   return Object.freeze({
