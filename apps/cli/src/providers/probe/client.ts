@@ -67,6 +67,29 @@ export type ProviderProbeHttpCredentialLease = Readonly<{
   close(): void;
 }>;
 
+type ProbeCredentialScope = {
+  resolve: (() => Promise<ProviderProbeHttpCredentialLease>) | undefined;
+  lease: ProviderProbeHttpCredentialLease | undefined;
+};
+
+function closeProbeCredential(scope: ProbeCredentialScope): void {
+  const { lease } = scope;
+  scope.lease = undefined;
+  lease?.close();
+}
+
+async function withProbeCredential<T>(
+  resolve: ProbeCredentialScope['resolve'],
+  run: (scope: ProbeCredentialScope) => Promise<T>,
+): Promise<T> {
+  const scope: ProbeCredentialScope = { resolve, lease: undefined };
+  try {
+    return await run(scope);
+  } finally {
+    closeProbeCredential(scope);
+  }
+}
+
 /**
  * Host-private transport for a managed Provider endpoint the daemon supervises.
  * It is the exact `ManagedServiceHandle.request` for that service, so the probe
@@ -384,17 +407,14 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
     currentUrl: string;
     tlsCertificateSha256?: string;
     publicHeaders: Readonly<Record<string, string>>;
-    resolveCredential?: () => Promise<ProviderProbeHttpCredentialLease>;
+    credentialScope: ProbeCredentialScope;
     method: 'GET' | 'POST';
     body?: Uint8Array;
     wallDeadlineAtMs?: number;
     signal?: AbortSignal;
     authorizeDestination(destination: AssessedProviderEndpoint): Promise<void>;
     managedRequest?: ProviderProbeManagedServiceRequest;
-  }>): Promise<Readonly<{
-    response: ProviderProbeTransportResponse;
-    credentialLease: ProviderProbeHttpCredentialLease | undefined;
-  }>> {
+  }>): Promise<ProviderProbeTransportResponse> {
     if (input.managedRequest && input.tlsCertificateSha256 !== undefined) {
       throw new ProviderProbeClientError('provider_credential_transport_unavailable');
     }
@@ -448,313 +468,311 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
       throw error;
     }
     throwIfCancelled(input.signal);
-    let credentialLease: ProviderProbeHttpCredentialLease | undefined;
-    try {
-      if (input.resolveCredential) {
-        const pendingCredentialLease = input.resolveCredential();
-        try {
-          credentialLease = await awaitWithinProviderOperation(
-            pendingCredentialLease,
-            operationLifetime,
-            now,
-          );
-        } catch (error) {
-          // Acquisition can be backed by an unabortable external credential
-          // owner. If it settles after this operation retires, close the late
-          // lease immediately instead of leaking secret/redaction custody.
-          void pendingCredentialLease.then((lateLease) => lateLease.close(), () => {});
-          if (error instanceof ProviderOperationAbandonedError && error.reason === 'cancelled') {
-            throw new ProviderProbeCancelledError();
-          }
-          if (error instanceof ProviderOperationAbandonedError) {
-            throw new ProviderProbeClientError('provider_endpoint_unreachable');
-          }
-          throw error;
-        }
-      }
-      throwIfCancelled(input.signal);
-      const credential = credentialLease?.credential;
-      const remainingWallTimeMs = hopDeadlineAtMs - now();
-      if (remainingWallTimeMs <= 0) throw new ProviderProbeClientError('provider_endpoint_unreachable');
-      const headers: Record<string, string> = { ...input.publicHeaders };
-      let requestUrl = assessed.normalizedUrl;
-      const headerNames = new Set(Object.keys(headers).map(name => name.toLowerCase()));
-      for (const material of credential ? [credential, ...(credential.additionalCredentials ?? [])] : []) {
-        if (material.kind === 'httpHeader') {
-          const name = normalizeProviderCredentialHeaderName(material.name);
-          if (headerNames.has(name)) throw new ProviderProbeClientError('provider_credential_transport_unavailable');
-          headerNames.add(name);
-          headers[name] = material.value;
-        } else {
-          const url = new URL(requestUrl);
-          url.searchParams.set(normalizeProviderQueryParameterName(material.name), material.value);
-          requestUrl = url.toString();
-        }
-      }
+    const scope = input.credentialScope;
+    if (scope.resolve && !scope.lease) {
+      const pendingCredentialLease = scope.resolve();
       try {
-        const requestBody = input.body === undefined
-          ? undefined
-          : new Uint8Array(input.body);
-        const response = await awaitAbortableWithinProviderOperation(signal => input.managedRequest
-          ? readManagedServiceResponseWithProviderProbeDeadlines({
-              managedRequest: input.managedRequest,
-              requestUrl,
-              method: input.method,
-              headers,
-              ...(requestBody === undefined ? {} : { body: requestBody }),
-              signal,
-              ...(Number.isFinite(remainingWallTimeMs) ? { wallTimeMs: remainingWallTimeMs } : {}),
-            })
-          : transport({
-              url: requestUrl,
-              hostname: assessed.hostname,
-              servername: assessed.hostname,
-              validatedAddresses: assessed.resolvedAddresses,
-              ...(input.tlsCertificateSha256 === undefined ? {} : { tlsCertificateSha256: input.tlsCertificateSha256 }),
-              headers,
-              method: input.method,
-              ...(input.body ? { body: input.body } : {}),
-              signal,
-              ...(Number.isFinite(remainingWallTimeMs) ? { wallTimeMs: remainingWallTimeMs } : {}),
-            }), operationLifetime, now);
-        return { response, credentialLease };
+        scope.lease = await awaitWithinProviderOperation(
+          pendingCredentialLease,
+          operationLifetime,
+          now,
+        );
       } catch (error) {
-        if (input.signal?.aborted || error instanceof ProviderProbeCancelledError) {
+        // Acquisition can be backed by an unabortable external credential
+        // owner. If it settles after this operation retires, close the late
+        // lease immediately instead of leaking secret/redaction custody.
+        void pendingCredentialLease.then((lateLease) => lateLease.close(), () => {});
+        if (error instanceof ProviderOperationAbandonedError && error.reason === 'cancelled') {
           throw new ProviderProbeCancelledError();
         }
-        throw new ProviderProbeClientError('provider_endpoint_unreachable', {
-          failureCause: projectActionFailureCauseV1(error, 'providers.probe.transport'),
-        });
+        if (error instanceof ProviderOperationAbandonedError) {
+          throw new ProviderProbeClientError('provider_endpoint_unreachable');
+        }
+        throw error;
       }
+    }
+    throwIfCancelled(input.signal);
+    const credential = scope.lease?.credential;
+    const remainingWallTimeMs = hopDeadlineAtMs - now();
+    if (remainingWallTimeMs <= 0) throw new ProviderProbeClientError('provider_endpoint_unreachable');
+    const headers: Record<string, string> = { ...input.publicHeaders };
+    let requestUrl = assessed.normalizedUrl;
+    const headerNames = new Set(Object.keys(headers).map(name => name.toLowerCase()));
+    for (const material of credential ? [credential, ...(credential.additionalCredentials ?? [])] : []) {
+      if (material.kind === 'httpHeader') {
+        const name = normalizeProviderCredentialHeaderName(material.name);
+        if (headerNames.has(name)) throw new ProviderProbeClientError('provider_credential_transport_unavailable');
+        headerNames.add(name);
+        headers[name] = material.value;
+      } else {
+        const url = new URL(requestUrl);
+        url.searchParams.set(normalizeProviderQueryParameterName(material.name), material.value);
+        requestUrl = url.toString();
+      }
+    }
+    try {
+      const requestBody = input.body === undefined
+        ? undefined
+        : new Uint8Array(input.body);
+      return await awaitAbortableWithinProviderOperation(signal => input.managedRequest
+        ? readManagedServiceResponseWithProviderProbeDeadlines({
+            managedRequest: input.managedRequest,
+            requestUrl,
+            method: input.method,
+            headers,
+            ...(requestBody === undefined ? {} : { body: requestBody }),
+            signal,
+            ...(Number.isFinite(remainingWallTimeMs) ? { wallTimeMs: remainingWallTimeMs } : {}),
+          })
+        : transport({
+            url: requestUrl,
+            hostname: assessed.hostname,
+            servername: assessed.hostname,
+            validatedAddresses: assessed.resolvedAddresses,
+            ...(input.tlsCertificateSha256 === undefined ? {} : { tlsCertificateSha256: input.tlsCertificateSha256 }),
+            headers,
+            method: input.method,
+            ...(input.body ? { body: input.body } : {}),
+            signal,
+            ...(Number.isFinite(remainingWallTimeMs) ? { wallTimeMs: remainingWallTimeMs } : {}),
+          }), operationLifetime, now);
     } catch (error) {
-      credentialLease?.close();
-      throw error;
+      if (input.signal?.aborted || error instanceof ProviderProbeCancelledError) {
+        throw new ProviderProbeCancelledError();
+      }
+      throw new ProviderProbeClientError('provider_endpoint_unreachable', {
+        failureCause: projectActionFailureCauseV1(error, 'providers.probe.transport'),
+      });
     }
   }
 
-  async function getProjectedJson<T>(input: ProviderJsonGetRequest & Readonly<{ followRedirects?: false }>, project: (body: unknown) => T,
+  async function getProjectedJson<T>(
+    input: ProviderJsonGetRequest & Readonly<{ followRedirects?: false }>,
+    credentialScope: ProbeCredentialScope,
+    project: (body: unknown) => T,
     containsSensitiveValue: (value: T, lease: ProviderProbeHttpCredentialLease | undefined,
       publicHeaderValues: readonly string[]) => boolean,
   ): Promise<Readonly<{ value: T; finalUrl: string; compatibilityDiagnostic: boolean }>> {
-      throwIfCancelled(input.signal);
-      const publicHeaders = normalizeProviderPublicHeaders(input.publicHeaders);
-      const initialUrl = new URL(ProviderOriginRelativePathSchema.parse(input.path), input.endpointUrl).toString();
-      let currentUrl = initialUrl;
-      let resolveCredential = input.resolveCredential;
-      let redirectPublicHeaders: Readonly<Record<string, string>> = publicHeaders;
-      // Any caller deadline covers the entire read, including redirect hops.
-      const wallDeadlineAtMs = input.wallDeadlineAtMs ?? Infinity;
-      while (true) {
-        const remainingWallTimeMs = wallDeadlineAtMs - now();
-        if (remainingWallTimeMs <= 0) {
-          throw new ProviderProbeClientError('provider_endpoint_unreachable');
-        }
-        const headers: Record<string, string> = { ...redirectPublicHeaders, accept: 'application/json' };
-        const dispatched = await dispatchSafeRequest({
-          currentUrl,
-          ...(input.tlsCertificateSha256 === undefined ? {} : { tlsCertificateSha256: input.tlsCertificateSha256 }),
-          publicHeaders: headers,
-          ...(resolveCredential ? { resolveCredential } : {}),
-          method: 'GET',
-          wallDeadlineAtMs,
-          ...(input.signal ? { signal: input.signal } : {}),
-          authorizeDestination: input.authorizeDestination,
-          ...(input.managedRequest
-            ? { managedRequest: input.managedRequest }
-            : {}),
-        });
-        const { response, credentialLease } = dispatched;
-        const credential = credentialLease?.credential;
-        try {
-          throwIfCancelled(input.signal);
-          if ([301, 302, 303, 307, 308].includes(response.status)) {
-            if (input.followRedirects === false || input.tlsCertificateSha256 !== undefined) {
-              throw new ProviderProbeClientError('provider_probe_response_invalid');
-            }
-            const location = headerValue(response.headers, 'location');
-            if (!location) {
-              throw new ProviderProbeClientError('provider_probe_response_invalid');
-            }
-            let redirected: URL;
-            try {
-              redirected = new URL(location, currentUrl);
-            } catch {
-              throw new ProviderProbeClientError('provider_probe_response_invalid');
-            }
-            const redirectTarget = redirected.toString();
-            if (
-              (credentialLease?.containsSensitiveValue(redirectTarget) ?? false)
-              || containsProviderRegisteredSensitiveValue(
-                redirectTarget,
-                Object.values(publicHeaders),
-              )
-            ) {
-              throw new ProviderProbeClientError('provider_probe_response_invalid');
-            }
-            if (redirected.origin !== new URL(currentUrl).origin) {
-              resolveCredential = undefined;
-              redirectPublicHeaders = {};
-            }
-            currentUrl = redirectTarget;
-            continue;
-          }
-          if (response.status === 401 || response.status === 403) {
-            // A custom models route can return either status for the wrong path.
-            if (input.customEndpoint || input.credentialPolicy === 'none') {
-              throw new ProviderProbeClientError('provider_probe_response_invalid');
-            }
-            throw new ProviderProbeClientError(
-              credential ? 'provider_endpoint_unauthorized' : 'provider_endpoint_auth_required',
-              { httpStatus: response.status },
-            );
-          }
-          if (response.status === 429) {
-            throw new ProviderProbeClientError('provider_endpoint_rate_limited', {
-              retryAfterMs: retryAfterMs(headerValue(response.headers, 'retry-after'), now()),
-            });
-          }
-          if (response.status >= 500 && response.status <= 599) {
-            throw new ProviderProbeClientError('provider_endpoint_unavailable');
-          }
-          if (response.status < 200 || response.status >= 300) {
-            throw new ProviderProbeClientError('provider_probe_response_invalid');
-          }
-          let metadata;
-          try {
-            metadata = validateProviderProbeResponseMetadata({
-              contentType: headerValue(response.headers, 'content-type'),
-              contentEncoding: headerValue(response.headers, 'content-encoding'),
-            });
-          } catch {
-            throw new ProviderProbeClientError('provider_probe_response_invalid');
-          }
-          const decoded = decodeResponseBody(
-            response.body,
-            metadata.encoding,
-          );
-          let json: unknown;
-          try {
-            json = JSON.parse(decoded.toString('utf8')) as unknown;
-          } catch {
-            throw new ProviderProbeClientError('provider_probe_response_invalid');
-          }
-          let value: T;
-          try {
-            value = project(json);
-          } catch (error) {
-            // A declared format with no reachable implementation is a plugin
-            // availability fact, not a malformed response from the endpoint.
-            if (error instanceof ProviderCatalogFormatUnavailableError) {
-              throw new ProviderProbeClientError('provider_contribution_unavailable');
-            }
-            if (error instanceof ProviderProbeClientError && error.code === 'provider_contribution_unavailable') throw error;
-            throw new ProviderProbeClientError('provider_probe_response_invalid', {
-              failureCause: projectActionFailureCauseV1(error, 'providers.probe.parse'),
-            });
-          }
-          if (containsSensitiveValue(
-            value,
-            credentialLease,
-            Object.values(publicHeaders),
-          )) {
-            throw new ProviderProbeClientError('provider_probe_response_invalid');
-          }
-          return {
-            finalUrl: currentUrl,
-            compatibilityDiagnostic: metadata.compatibilityDiagnostic,
-            value,
-          };
-        } finally {
-          credentialLease?.close();
-        }
+    throwIfCancelled(input.signal);
+    const publicHeaders = normalizeProviderPublicHeaders(input.publicHeaders);
+    const initialUrl = new URL(ProviderOriginRelativePathSchema.parse(input.path), input.endpointUrl).toString();
+    let currentUrl = initialUrl;
+    let redirectPublicHeaders: Readonly<Record<string, string>> = publicHeaders;
+    // Any caller deadline covers the entire read, including redirect hops.
+    const wallDeadlineAtMs = input.wallDeadlineAtMs ?? Infinity;
+    while (true) {
+      const remainingWallTimeMs = wallDeadlineAtMs - now();
+      if (remainingWallTimeMs <= 0) {
+        throw new ProviderProbeClientError('provider_endpoint_unreachable');
       }
+      const headers: Record<string, string> = { ...redirectPublicHeaders, accept: 'application/json' };
+      const response = await dispatchSafeRequest({
+        currentUrl,
+        ...(input.tlsCertificateSha256 === undefined ? {} : { tlsCertificateSha256: input.tlsCertificateSha256 }),
+        publicHeaders: headers,
+        credentialScope,
+        method: 'GET',
+        wallDeadlineAtMs,
+        ...(input.signal ? { signal: input.signal } : {}),
+        authorizeDestination: input.authorizeDestination,
+        ...(input.managedRequest
+          ? { managedRequest: input.managedRequest }
+          : {}),
+      });
+      const credentialLease = credentialScope.lease;
+      const credential = credentialLease?.credential;
+      throwIfCancelled(input.signal);
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        if (input.followRedirects === false || input.tlsCertificateSha256 !== undefined) {
+          throw new ProviderProbeClientError('provider_probe_response_invalid');
+        }
+        const location = headerValue(response.headers, 'location');
+        if (!location) {
+          throw new ProviderProbeClientError('provider_probe_response_invalid');
+        }
+        let redirected: URL;
+        try {
+          redirected = new URL(location, currentUrl);
+        } catch {
+          throw new ProviderProbeClientError('provider_probe_response_invalid');
+        }
+        const redirectTarget = redirected.toString();
+        if (
+          (credentialLease?.containsSensitiveValue(redirectTarget) ?? false)
+          || containsProviderRegisteredSensitiveValue(
+            redirectTarget,
+            Object.values(publicHeaders),
+          )
+        ) {
+          throw new ProviderProbeClientError('provider_probe_response_invalid');
+        }
+        if (redirected.origin !== new URL(currentUrl).origin) {
+          credentialScope.resolve = undefined;
+          closeProbeCredential(credentialScope);
+          redirectPublicHeaders = {};
+        }
+        currentUrl = redirectTarget;
+        continue;
+      }
+      if (response.status === 401 || response.status === 403) {
+        // A custom models route can return either status for the wrong path.
+        if (input.customEndpoint || input.credentialPolicy === 'none') {
+          throw new ProviderProbeClientError('provider_probe_response_invalid');
+        }
+        throw new ProviderProbeClientError(
+          credential ? 'provider_endpoint_unauthorized' : 'provider_endpoint_auth_required',
+          { httpStatus: response.status },
+        );
+      }
+      if (response.status === 429) {
+        throw new ProviderProbeClientError('provider_endpoint_rate_limited', {
+          retryAfterMs: retryAfterMs(headerValue(response.headers, 'retry-after'), now()),
+        });
+      }
+      if (response.status >= 500 && response.status <= 599) {
+        throw new ProviderProbeClientError('provider_endpoint_unavailable');
+      }
+      if (response.status < 200 || response.status >= 300) {
+        throw new ProviderProbeClientError('provider_probe_response_invalid');
+      }
+      let metadata;
+      try {
+        metadata = validateProviderProbeResponseMetadata({
+          contentType: headerValue(response.headers, 'content-type'),
+          contentEncoding: headerValue(response.headers, 'content-encoding'),
+        });
+      } catch {
+        throw new ProviderProbeClientError('provider_probe_response_invalid');
+      }
+      const decoded = decodeResponseBody(
+        response.body,
+        metadata.encoding,
+      );
+      let json: unknown;
+      try {
+        json = JSON.parse(decoded.toString('utf8')) as unknown;
+      } catch {
+        throw new ProviderProbeClientError('provider_probe_response_invalid');
+      }
+      let value: T;
+      try {
+        value = project(json);
+      } catch (error) {
+        // A declared format with no reachable implementation is a plugin
+        // availability fact, not a malformed response from the endpoint.
+        if (error instanceof ProviderCatalogFormatUnavailableError) {
+          throw new ProviderProbeClientError('provider_contribution_unavailable');
+        }
+        if (error instanceof ProviderProbeClientError && error.code === 'provider_contribution_unavailable') throw error;
+        throw new ProviderProbeClientError('provider_probe_response_invalid', {
+          failureCause: projectActionFailureCauseV1(error, 'providers.probe.parse'),
+        });
+      }
+      if (containsSensitiveValue(
+        value,
+        credentialLease,
+        Object.values(publicHeaders),
+      )) {
+        throw new ProviderProbeClientError('provider_probe_response_invalid');
+      }
+      return {
+        finalUrl: currentUrl,
+        compatibilityDiagnostic: metadata.compatibilityDiagnostic,
+        value,
+      };
+    }
   }
 
   return {
-    async getCatalog(input: ProviderCatalogGetRequest): Promise<ProviderCatalogGetResult> {
-      const requestFingerprint = createProviderProbeRequestFingerprintV1({
-        method: 'GET', endpointUrl: input.endpointUrl, path: input.path, parser: input.parser,
-        publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
-      });
-      const result = await getProjectedJson(input,
-        body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
-        catalogContainsSensitiveRequestValue);
-      const { pagination } = result.value;
-      if (pagination) {
-        const url = new URL(input.path, input.endpointUrl);
-        const { requestParameter } = pagination;
-        if (result.finalUrl !== url.href || (url.searchParams.get(requestParameter) ?? '1') !== String(pagination.page)) {
-          throw new ProviderProbeClientError('provider_probe_response_invalid');
-        }
-        const models = new Map(result.value.models.map(model => [model.id, model]));
-        const loadStates = [...result.value.loadStates];
-        let compatibilityDiagnostic = result.compatibilityDiagnostic;
-        let pageInfo = pagination;
-        let itemsRead = pagination.itemsOnPage;
-        while (itemsRead < pageInfo.totalItems) {
-          if (pageInfo.itemsOnPage === 0) throw new ProviderProbeClientError('provider_probe_response_invalid');
-          const nextPage = pageInfo.page + 1;
-          url.searchParams.set(requestParameter, String(nextPage));
-          const { value, compatibilityDiagnostic: pageDiagnostic } = await getProjectedJson({
-            ...input, path: `${url.pathname}${url.search}`, followRedirects: false,
-          }, body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
+    getCatalog(input: ProviderCatalogGetRequest): Promise<ProviderCatalogGetResult> {
+      return withProbeCredential(input.resolveCredential, async (credentialScope) => {
+        const requestFingerprint = createProviderProbeRequestFingerprintV1({
+          method: 'GET', endpointUrl: input.endpointUrl, path: input.path, parser: input.parser,
+          publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
+        });
+        const result = await getProjectedJson(input, credentialScope,
+          body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
           catalogContainsSensitiveRequestValue);
-          if (value.pagination?.requestParameter !== requestParameter || value.pagination.page !== nextPage) {
+        const { pagination } = result.value;
+        if (pagination) {
+          const url = new URL(input.path, input.endpointUrl);
+          const { requestParameter, totalItems } = pagination;
+          if (result.finalUrl !== url.href || (url.searchParams.get(requestParameter) ?? '1') !== String(pagination.page)) {
             throw new ProviderProbeClientError('provider_probe_response_invalid');
           }
-          pageInfo = value.pagination;
-          itemsRead += pageInfo.itemsOnPage;
-          compatibilityDiagnostic ||= pageDiagnostic;
-          for (const model of value.models) {
-            if (models.has(model.id)) throw new ProviderProbeClientError('provider_probe_response_invalid');
-            models.set(model.id, model);
+          const models = new Map(result.value.models.map(model => [model.id, model]));
+          const loadStates = [...result.value.loadStates];
+          let compatibilityDiagnostic = result.compatibilityDiagnostic;
+          let pageInfo = pagination;
+          let itemsRead = pagination.itemsOnPage;
+          while (itemsRead < totalItems) {
+            if (pageInfo.itemsOnPage === 0) throw new ProviderProbeClientError('provider_probe_response_invalid');
+            const nextPage = pageInfo.page + 1;
+            url.searchParams.set(requestParameter, String(nextPage));
+            const { value, compatibilityDiagnostic: pageDiagnostic } = await getProjectedJson({
+              ...input, path: `${url.pathname}${url.search}`, followRedirects: false,
+            }, credentialScope, body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
+            catalogContainsSensitiveRequestValue);
+            if (value.pagination?.requestParameter !== requestParameter || value.pagination.page !== nextPage
+              || value.pagination.totalItems !== totalItems) {
+              throw new ProviderProbeClientError('provider_probe_response_invalid');
+            }
+            pageInfo = value.pagination;
+            itemsRead += pageInfo.itemsOnPage;
+            compatibilityDiagnostic ||= pageDiagnostic;
+            for (const model of value.models) {
+              if (models.has(model.id)) throw new ProviderProbeClientError('provider_probe_response_invalid');
+              models.set(model.id, model);
+            }
+            loadStates.push(...value.loadStates);
           }
-          loadStates.push(...value.loadStates);
+          if (itemsRead !== totalItems) throw new ProviderProbeClientError('provider_probe_response_invalid');
+          return { requestFingerprint, finalUrl: result.finalUrl, compatibilityDiagnostic,
+            catalog: { models: [...models.values()], loadStates } };
         }
-        return { requestFingerprint, finalUrl: result.finalUrl, compatibilityDiagnostic,
-          catalog: { models: [...models.values()], loadStates } };
-      }
-      return { requestFingerprint, finalUrl: result.finalUrl,
-        compatibilityDiagnostic: result.compatibilityDiagnostic, catalog: result.value };
-    },
-    async getUsage(input: ProviderUsageGetRequest): Promise<ProviderUsageParseResultV1> {
-      const result = await getProjectedJson(input,
-        body => ProviderUsageParseResultV1Schema.parse(input.parse(body)),
-        (value, lease, headerValues) => {
-          const serialized = JSON.stringify(value);
-          return (lease?.containsSensitiveValue(serialized) ?? false)
-            || containsProviderRegisteredSensitiveValue(serialized, headerValues.filter(Boolean));
-        });
-      return result.value;
-    },
-    async postModelLoad(input: ProviderModelLoadPostRequest): Promise<ProviderModelLoadPostResult> {
-      throwIfCancelled(input.signal);
-      const publicHeaders = normalizeProviderPublicHeaders(input.publicHeaders);
-      const path = ProviderOriginRelativePathSchema.parse(input.path);
-      const modelId = ProviderModelIdSchema.parse(input.modelId);
-      const currentUrl = new URL(path, input.endpointUrl).toString();
-      const body = Buffer.from(JSON.stringify({ model: modelId }), 'utf8');
-      const headers: Record<string, string> = {
-        ...publicHeaders,
-        accept: 'application/json',
-        'content-type': 'application/json',
-        'content-length': String(body.byteLength),
-      };
-      const dispatched = await dispatchSafeRequest({
-        currentUrl,
-        publicHeaders: headers,
-        ...(input.resolveCredential ? { resolveCredential: input.resolveCredential } : {}),
-        method: 'POST',
-        body,
-        ...(input.wallDeadlineAtMs !== undefined
-          ? { wallDeadlineAtMs: input.wallDeadlineAtMs }
-          : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-        authorizeDestination: input.authorizeDestination,
+        return { requestFingerprint, finalUrl: result.finalUrl,
+          compatibilityDiagnostic: result.compatibilityDiagnostic, catalog: result.value };
       });
-      const { response, credentialLease } = dispatched;
-      const credential = credentialLease?.credential;
-      try {
+    },
+    getUsage(input: ProviderUsageGetRequest): Promise<ProviderUsageParseResultV1> {
+      return withProbeCredential(input.resolveCredential, async (credentialScope) => {
+        const result = await getProjectedJson(input, credentialScope,
+          body => ProviderUsageParseResultV1Schema.parse(input.parse(body)),
+          (value, lease, headerValues) => {
+            const serialized = JSON.stringify(value);
+            return (lease?.containsSensitiveValue(serialized) ?? false)
+              || containsProviderRegisteredSensitiveValue(serialized, headerValues.filter(Boolean));
+          });
+        return result.value;
+      });
+    },
+    postModelLoad(input: ProviderModelLoadPostRequest): Promise<ProviderModelLoadPostResult> {
+      return withProbeCredential(input.resolveCredential, async (credentialScope) => {
+        throwIfCancelled(input.signal);
+        const publicHeaders = normalizeProviderPublicHeaders(input.publicHeaders);
+        const path = ProviderOriginRelativePathSchema.parse(input.path);
+        const modelId = ProviderModelIdSchema.parse(input.modelId);
+        const currentUrl = new URL(path, input.endpointUrl).toString();
+        const body = Buffer.from(JSON.stringify({ model: modelId }), 'utf8');
+        const headers: Record<string, string> = {
+          ...publicHeaders,
+          accept: 'application/json',
+          'content-type': 'application/json',
+          'content-length': String(body.byteLength),
+        };
+        const response = await dispatchSafeRequest({
+          currentUrl,
+          publicHeaders: headers,
+          credentialScope,
+          method: 'POST',
+          body,
+          ...(input.wallDeadlineAtMs !== undefined
+            ? { wallDeadlineAtMs: input.wallDeadlineAtMs }
+            : {}),
+          ...(input.signal ? { signal: input.signal } : {}),
+          authorizeDestination: input.authorizeDestination,
+        });
+        const credential = credentialScope.lease?.credential;
         throwIfCancelled(input.signal);
         if ([301, 302, 303, 307, 308].includes(response.status)) {
           throw new ProviderProbeClientError('provider_probe_response_invalid');
@@ -778,9 +796,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
         const encoding = headerValue(response.headers, 'content-encoding')?.trim().toLowerCase() || 'identity';
         decodeResponseBody(response.body, encoding);
         return { statusCode: response.status };
-      } finally {
-        credentialLease?.close();
-      }
+      });
     },
   };
 }

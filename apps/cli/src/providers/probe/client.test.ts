@@ -54,12 +54,15 @@ type MutableProbeModelFixture = {
 describe('provider probe HTTP client', () => {
   it('reads every declared catalog page through the same endpoint', async () => {
     const calls: string[] = [];
+    const custody: string[] = [];
+    const authorizeDestination = vi.fn(async () => {});
     const client = createProviderProbeHttpClient({
       resolveAddresses: async () => ['93.184.216.34'],
       transport: async (request) => {
         const url = new URL(request.url);
         calls.push(url.href);
         const page = Number(url.searchParams.get('page'));
+        custody.push(`page ${page} with ${request.headers.authorization}`);
         return response({ body: Buffer.from(JSON.stringify({ page, id: `page-${page}` })) });
       },
     });
@@ -74,33 +77,58 @@ describe('provider probe HTTP client', () => {
         },
       },
       publicHeaders: {},
-      ...authorizedDestination,
+      authorizeDestination,
+      resolveCredential: async () => {
+        custody.push('open');
+        return {
+          credential: { kind: 'httpHeader', name: 'authorization', value: 'Bearer fixture' },
+          containsSensitiveValue: (value) => value.includes('Bearer fixture'),
+          close: () => { custody.push('close'); },
+        };
+      },
     });
     expect(catalog.models).toEqual([{ id: 'page-1' }, { id: 'page-2' }]);
     expect(calls).toEqual([
       'https://models.example/account/catalog?per_page=1&page=1',
       'https://models.example/account/catalog?per_page=1&page=2',
     ]);
+    expect(custody).toEqual(['open', 'page 1 with Bearer fixture', 'page 2 with Bearer fixture', 'close']);
+    expect(authorizeDestination).toHaveBeenCalledTimes(2);
   });
 
-  it('refuses an incomplete catalog when the vendor repeats an earlier page', async () => {
+  it.each([
+    ['repeats an earlier page', { page: 1, totalItems: 3 }],
+    ['shrinks the total', { page: 2, totalItems: 2 }],
+    ['grows the total', { page: 2, totalItems: 4 }],
+  ] as const)('refuses an incomplete catalog when the vendor %s', async (_scenario, continuation) => {
+    const close = vi.fn();
     const client = createProviderProbeHttpClient({
       resolveAddresses: async () => ['93.184.216.34'],
-      transport: async () => response(),
+      transport: async (request) => {
+        const page = new URL(request.url).searchParams.get('page');
+        const pageInfo = page === '1' ? { page: 1, totalItems: 3 } : continuation;
+        return response({ body: Buffer.from(JSON.stringify({ id: `page-${page}`, ...pageInfo })) });
+      },
     });
     await expect(client.getCatalog({
       endpointUrl: 'https://models.example/account',
       path: '/account/catalog?page=1',
       parser: 'paged-fixture',
       contributedCatalogParsers: {
-        'paged-fixture': () => ({
-          models: [{ id: 'page-1' }],
-          pagination: { requestParameter: 'page', page: 1, itemsOnPage: 1, totalItems: 2 },
-        }),
+        'paged-fixture': (body) => {
+          const { id, page, totalItems } = body as { id: string; page: number; totalItems: number };
+          return { models: [{ id }], pagination: { requestParameter: 'page', page, itemsOnPage: 1, totalItems } };
+        },
       },
       publicHeaders: {},
       ...authorizedDestination,
+      resolveCredential: async () => ({
+        credential: { kind: 'httpHeader', name: 'authorization', value: 'Bearer fixture' },
+        containsSensitiveValue: () => false,
+        close,
+      }),
     })).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('preserves the declared upstream identity from an OpenAI-compatible catalog', async () => {
