@@ -64,7 +64,7 @@ export type WorkBoardArtifactTransportV1 = Readonly<{
             bodyVersion?: number; ownerAccountId?: string; access?: ArtifactCallerAccessV1 }>[];
         nextCursor?: string;
     }>>;
-    create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; signal?: AbortSignal }>): Promise<WorkBoardArtifactV1 | string | void>;
+    create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; signal?: AbortSignal }>): Promise<WorkBoardArtifactV1 | Readonly<{ artifactId: string }> | string | void>;
     update(input: Readonly<{ artifactId: string; expectedRevision: WorkBoardArtifactRevisionV1;
         header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; signal?: AbortSignal }>): Promise<
         Readonly<{ ok: true; revision: WorkBoardArtifactRevisionV1 }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
@@ -224,8 +224,8 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
                     check(signal);
                     // Document-returning transports already carry the acknowledged CAS winner, including
                     // idempotent creates. Id-only transports still obtain that winner through their read.
-                    const acknowledged = created && typeof created === 'object' ? readWorkBoardArtifactV1(created) : await readBoard(id, signal);
-                    if (created && typeof created === 'object') options.onBoard?.(id, acknowledged, created.revision, boardAccess(created));
+                    const acknowledged = created && typeof created === 'object' && 'header' in created ? readWorkBoardArtifactV1(created) : await readBoard(id, signal);
+                    if (created && typeof created === 'object' && 'header' in created) options.onBoard?.(id, acknowledged, created.revision, boardAccess(created));
                     if (!acknowledged) throw new WorkBoardMutationErrorV1('invalid_board_record');
                     return { v: 1, boards: [acknowledged] };
                 }
