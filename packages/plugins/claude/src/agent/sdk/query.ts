@@ -830,6 +830,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private async requestControl(request: OutboundControlRequest, startedHandle?: ClaudeSdkExecClientHandle, signal?: AbortSignal): Promise<unknown> {
         signal?.throwIfAborted();
         const handle = startedHandle ?? await this.handlePromise;
+        signal?.throwIfAborted();
         this.controlRequestSequence += 1;
         const requestId = `claude-sdk-control-${this.controlRequestSequence}`;
         const response = new Promise<unknown>((resolve, reject) => {
@@ -838,7 +839,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         const abort = () => this.pendingControlResponses.get(requestId)?.reject(signal?.reason);
         signal?.addEventListener('abort', abort, { once: true });
         try {
-            await this.writeRecordOrThrow(handle.client, {
+            const written = this.writeRecordOrThrow(handle.client, {
                 type: 'control_request',
                 request_id: requestId,
                 request,
@@ -848,7 +849,6 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         } finally {
             signal?.removeEventListener('abort', abort);
             this.pendingControlResponses.delete(requestId);
-            throw error;
         }
     }
 
