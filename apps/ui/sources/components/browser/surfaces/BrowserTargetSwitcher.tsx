@@ -65,8 +65,8 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                     style={[
                         styles.trigger,
                         {
-                            backgroundColor: theme.colors.surface,
-                            borderColor: theme.colors.divider,
+                            backgroundColor: theme.colors.surface.inset,
+                            borderColor: theme.colors.border.default,
                         },
                     ]}
                     testID={`${rootTestId}-trigger`}
@@ -111,8 +111,8 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                             style={[
                                 styles.controlButton,
                                 {
-                                    backgroundColor: theme.colors.surfaceHigh,
-                                    borderColor: theme.colors.divider,
+                                    backgroundColor: theme.colors.surface.inset,
+                                    borderColor: theme.colors.border.default,
                                 },
                             ]}
                             testID="browser-target-take-control"
@@ -128,8 +128,8 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                             style={[
                                 styles.controlButton,
                                 {
-                                    backgroundColor: theme.colors.surfaceHigh,
-                                    borderColor: theme.colors.divider,
+                                    backgroundColor: theme.colors.surface.inset,
+                                    borderColor: theme.colors.border.default,
                                 },
                             ]}
                             testID="browser-target-hand-back"
@@ -147,8 +147,8 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                     style={[
                         styles.menu,
                         {
-                            backgroundColor: theme.colors.surface,
-                            borderColor: theme.colors.divider,
+                            backgroundColor: theme.colors.surface.elevated,
+                            borderColor: theme.colors.border.default,
                         },
                     ]}
                     testID={`${rootTestId}-menu`}
@@ -168,7 +168,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                 onPress={() => handleSelect(choice)}
                                 style={[
                                     styles.option,
-                                    isSelected && { backgroundColor: theme.colors.surfaceHigh },
+                                    isSelected && { backgroundColor: theme.colors.surface.selected },
                                 ]}
                                 testID={`browser-target-option-${choice}`}
                             >
@@ -192,7 +192,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                             }}
                             style={[
                                 styles.option,
-                                { borderTopWidth: 1, borderTopColor: theme.colors.divider },
+                                { borderTopWidth: 1, borderTopColor: theme.colors.border.divider },
                             ]}
                             testID="browser-target-install-host"
                         >
@@ -206,7 +206,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                     ) : null}
 
                     <View
-                        style={[styles.footer, { borderTopColor: theme.colors.divider }]}
+                        style={[styles.footer, { borderTopColor: theme.colors.border.divider }]}
                         testID={`${rootTestId}-privacy-footer`}
                     >
                         <Text style={[styles.footerText, { color: theme.colors.text.tertiary }]}>
