@@ -967,6 +967,14 @@ function writePublicComposerAgent(dir: string): string {
               } });
               const countPath = process.env.PUBLIC_ACP_PROMPT_COUNT_PATH;
               if (countPath) writeFileSync(countPath, String((existsSync(countPath) ? Number(readFileSync(countPath, 'utf8')) : 0) + 1));
+            } else if (scenario === 'sidechain-kilo') {
+              // Kilo v7.8.40 ACP encodes task as think and exposes the child ID on completion.
+              const rawInput = { prompt: 'Check the README', description: 'Check the README', subagent_type: 'explore' };
+              updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call_kilo123', title: 'Check the README', kind: 'think', status: 'pending', rawInput });
+              updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_kilo123', title: 'Check the README', kind: 'think', status: 'in_progress', rawInput });
+              updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_kilo123', status: 'completed', rawOutput: { output: 'child fallback output', metadata: { sessionId: 'provider-child' } } });
+              update(sessionId, 'parent output');
+              ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario.startsWith('sidechain-')) {
               updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'child-launch', title: scenario.slice('sidechain-'.length), kind: 'other', status: 'in_progress', rawInput: { prompt: 'child work' } });
               updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'child-launch', status: 'completed', rawOutput: { output: 'child fallback output', metadata: { sessionId: 'provider-child' } } });
@@ -6464,6 +6472,58 @@ describe('createPublicAcpSession', () => {
         subscription.dispose();
         await session.dispose();
       }
+    });
+  });
+
+  it('imports completed Kilo native task replay into its own child transcript', async () => {
+    await withTempDir('happier-public-kilo-child-', async dir => {
+      const fixture = createFixture(dir, 'sidechain-kilo');
+      const pluginId = KILO_PLUGIN_MANIFEST.id;
+      const { signal } = fixture.dependencies;
+      const sessionId = 'host-kilo-parent';
+      const imported: unknown[] = [];
+      const dependencies = {
+        ...fixture.dependencies, agentId: 'kilo', pluginId,
+        sidechainSession: {
+          enqueueAgentMessageCommitted: async (_provider: string, body: unknown) => {
+            imported.push(body);
+            return { persisted: true, delivered: false };
+          },
+        },
+      };
+      const agent = PluginAgentContributionV2Schema.parse(KILO_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kilo'));
+      const runtime = await createKiloAgentRuntime({
+        plugin: { id: pluginId, version: KILO_PLUGIN_MANIFEST.version }, agent: { id: agent.id }, signal,
+      });
+      const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        protocols: { acp: {
+          open: (request, options) => createPublicAcpSession(request, { ...options, transport: fixture.options.transport }, dependencies),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+        } },
+      });
+      try {
+        const session = await runtime.sessions!.open({ kind: 'create', sessionId, cwd: dir,
+          configuration: {
+            mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+            permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {},
+          },
+        }, context.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+        try {
+          const turnId = 'parent-turn';
+          await expect(session.send({ inputIds: ['parent-input'], delivery: { kind: 'newTurn', turnId }, input: { text: 'Use Explore to check the README' } })).resolves.toEqual({ status: 'admitted' });
+          await collectUntil(events, 'turn-complete');
+          const { callLocalId } = createAcpToolIdentity({ sessionId, turnId, sidechainId: null, toolCallId: 'call_kilo123' });
+          expect(events.find(event => event.kind === 'tool-call' && event.toolCallId === 'call_kilo123')).toMatchObject({
+            input: expect.objectContaining({ sidechainId: callLocalId }),
+          });
+          await waitForCondition(() => imported.length > 0, { timeoutMs: 5_000, intervalMs: 10, label: 'Kilo child replay import' });
+          expect(imported).toEqual([{ type: 'message', message: 'child replay output', sidechainId: callLocalId }]);
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'parent output' }));
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId, text: 'child replay output' }));
+        } finally { subscription.dispose(); await session.dispose(); }
+      } finally { await context.dispose(); }
     });
   });
 
