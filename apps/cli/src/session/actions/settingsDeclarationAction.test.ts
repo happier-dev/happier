@@ -56,6 +56,20 @@ describe('headless settings conditional writes', () => {
         expect(await executor.execute('settings.set', { anchor, value: 'invented-mode' }, context))
             .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
         expect(content).toEqual({ t: 'plain', v: { favoriteMachines: ['neighbor'], transcriptMessageTimestampDisplayMode: value } });
+
+        for (const voiceSetting of [
+            { anchor: 'voiceConversations.canApproveRequests', value: true },
+            { anchor: 'voicePrivacy.shareRecentMessages', value: true },
+        ]) {
+            const before = version;
+            const cli = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+            await expect(executor.execute('settings.set', voiceSetting, cli))
+                .resolves.toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+            expect(version).toBe(before);
+            await expect(executor.execute('settings.set', voiceSetting, {
+                ...cli, presentUserConfirmation: { actionId: 'settings.set' },
+            })).resolves.toMatchObject({ ok: true, result: voiceSetting });
+        }
     });
 
     it('finds Account preferences and exposes the operands accepted by their writers', async () => {
