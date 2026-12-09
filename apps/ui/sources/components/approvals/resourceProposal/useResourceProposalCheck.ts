@@ -108,11 +108,13 @@ async function checkStorage(
     signal: clients.signal,
   });
   if (!result.ok) return null;
+  const itemsByKey = new Map<string, ResourceProposalModel['items'][number]>();
+  for (const candidate of model.items) {
+    if (!itemsByKey.has(candidate.key)) itemsByKey.set(candidate.key, candidate);
+  }
   const facts = new Map<string, ResourceProposalItemFacts>();
   for (const item of result.value.items) {
-    const claim = model.items.find(
-      (candidate) => candidate.key === item.ref.itemId,
-    );
+    const claim = itemsByKey.get(item.ref.itemId);
     if (!claim) continue;
     facts.set(claim.key, {
       key: claim.key,
@@ -132,9 +134,7 @@ async function checkStorage(
     });
   }
   for (const staying of result.value.staying) {
-    const claim = model.items.find(
-      (candidate) => candidate.key === staying.item.itemId,
-    );
+    const claim = itemsByKey.get(staying.item.itemId);
     if (!claim || facts.has(claim.key)) continue;
     facts.set(claim.key, {
       key: claim.key,
@@ -198,17 +198,24 @@ async function checkProcesses(
       expectedAccountId: account.accountId, signal: clients.signal,
     });
     if (!guard.ok) return null;
+    const checksByRef = new Map<string, (typeof parsed.data.checks)[number]>();
+    for (const candidate of parsed.data.checks) {
+      if (!checksByRef.has(candidate.ref)) checksByRef.set(candidate.ref, candidate);
+    }
+    const excludedByProcessRef = new Map<string, (typeof guard.value.ladder.excluded)[number]>();
+    for (const entry of guard.value.ladder.excluded) {
+      if (entry.kind === 'session' && entry.processRef && !excludedByProcessRef.has(entry.processRef)) {
+        excludedByProcessRef.set(entry.processRef, entry);
+      }
+    }
     const facts = new Map<string, ResourceProposalItemFacts>();
     for (const claim of model.items) {
-      const check = parsed.data.checks.find(
-        (candidate) => candidate.ref === claim.key,
-      );
+      const check = checksByRef.get(claim.key);
       const claimedLevel = model.actionId === 'machines.processes.leftBehind.cleanUp' ? 'left_behind' : (
         claim.operand.expect as { level?: unknown } | undefined
       )?.level;
       const present = Boolean(check?.present && check.identityEqual);
-      const keptByGuard = guard.value.ladder.excluded.find(entry =>
-        entry.kind === 'session' && entry.processRef === claim.key);
+      const keptByGuard = excludedByProcessRef.get(claim.key);
       facts.set(claim.key, {
         key: claim.key,
         status: present ? 'present' : 'gone',

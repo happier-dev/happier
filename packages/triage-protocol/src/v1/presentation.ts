@@ -93,6 +93,71 @@ export type TriageDetailFieldV1 =
  * means by "updated 4 minutes ago". `nowMs` is passed in rather than read here so
  * the value is a render input and not a hidden clock read.
  */
+const MAX_TRIAGE_FORMATTERS = 64;
+
+let cachedDateTimeFormatCtor: typeof Intl.DateTimeFormat | null = null;
+const absoluteDateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
+let cachedRelativeTimeFormatCtor: typeof Intl.RelativeTimeFormat | null = null;
+const relativeTimeFormatters = new Map<string, Intl.RelativeTimeFormat>();
+
+let cachedNumberFormatCtor: typeof Intl.NumberFormat | null = null;
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+
+function setBoundedFormatter<T>(cache: Map<string, T>, key: string, formatter: T): T {
+    if (cache.size >= MAX_TRIAGE_FORMATTERS) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, formatter);
+    return formatter;
+}
+
+function getAbsoluteDateTimeFormatter(locale: string): Intl.DateTimeFormat | null {
+    const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+    if (typeof Ctor !== 'function') return null;
+    if (cachedDateTimeFormatCtor !== Ctor) {
+        absoluteDateTimeFormatters.clear();
+        cachedDateTimeFormatCtor = Ctor;
+    }
+    const existing = absoluteDateTimeFormatters.get(locale);
+    if (existing) return existing;
+    return setBoundedFormatter(
+        absoluteDateTimeFormatters,
+        locale,
+        new Ctor(locale, { dateStyle: 'medium', timeStyle: 'short' }),
+    );
+}
+
+function getRelativeTimeFormatter(locale: string): Intl.RelativeTimeFormat | null {
+    const Ctor = typeof Intl !== 'undefined' ? Intl.RelativeTimeFormat : undefined;
+    if (typeof Ctor !== 'function') return null;
+    if (cachedRelativeTimeFormatCtor !== Ctor) {
+        relativeTimeFormatters.clear();
+        cachedRelativeTimeFormatCtor = Ctor;
+    }
+    const existing = relativeTimeFormatters.get(locale);
+    if (existing) return existing;
+    return setBoundedFormatter(relativeTimeFormatters, locale, new Ctor(locale, { numeric: 'auto' }));
+}
+
+function getTriageNumberFormatter(
+    locale: string,
+    variantKey: string,
+    options: Intl.NumberFormatOptions,
+): Intl.NumberFormat | null {
+    const Ctor = typeof Intl !== 'undefined' ? Intl.NumberFormat : undefined;
+    if (typeof Ctor !== 'function') return null;
+    if (cachedNumberFormatCtor !== Ctor) {
+        numberFormatters.clear();
+        cachedNumberFormatCtor = Ctor;
+    }
+    const key = `${locale}\0${variantKey}`;
+    const existing = numberFormatters.get(key);
+    if (existing) return existing;
+    return setBoundedFormatter(numberFormatters, key, new Ctor(locale, options));
+}
+
 export function formatTriageTimestampV1(
     locale: string,
     atMs: number,
@@ -100,12 +165,12 @@ export function formatTriageTimestampV1(
     nowMs: number,
 ): string {
     // Runtimes without relative-time formatting still show the known instant in the reader's locale.
-    if (format === 'absolute' || typeof Intl.RelativeTimeFormat !== 'function') {
-        return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
-            .format(new Date(atMs));
+    const relative = format === 'absolute' ? null : getRelativeTimeFormatter(locale);
+    if (relative === null) {
+        const absolute = getAbsoluteDateTimeFormatter(locale);
+        return absolute ? absolute.format(new Date(atMs)) : new Date(atMs).toISOString();
     }
     const deltaMs = atMs - nowMs;
-    const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
     for (const [unit, unitMs] of RELATIVE_UNITS) {
         if (Math.abs(deltaMs) >= unitMs) return relative.format(Math.round(deltaMs / unitMs), unit);
     }
@@ -117,7 +182,7 @@ export function formatTriageTimestampV1(
  * description keeps the full relative phrase; this is only what fits.
  */
 export function formatTriageCompactAgeV1(locale: string, atMs: number, nowMs: number): string {
-  if (typeof Intl.RelativeTimeFormat !== 'function') {
+  if (typeof Intl === 'undefined' || typeof Intl.RelativeTimeFormat !== 'function') {
     return formatTriageTimestampV1(locale, atMs, 'absolute', nowMs);
   }
   const seconds = Math.max(0, Math.round((nowMs - atMs) / 1000));
@@ -131,7 +196,8 @@ export function formatTriageCompactAgeV1(locale: string, atMs: number, nowMs: nu
         : seconds < 365 * 86_400
           ? [Math.round(seconds / (7 * 86_400)), 'week' as const]
           : [Math.round(seconds / (365 * 86_400)), 'year' as const];
-  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'narrow' }).format(value);
+  const formatter = getTriageNumberFormatter(locale, `unit:${unit}`, { style: 'unit', unit, unitDisplay: 'narrow' });
+  return formatter ? formatter.format(value) : `${value}${unit[0]}`;
 }
 
 /**
@@ -144,10 +210,12 @@ export function formatTriageCountV1(
     value: number,
     format: TriageRowFactNumberFormatV1,
 ): string {
-    return new Intl.NumberFormat(
+    const formatter = getTriageNumberFormatter(
         locale,
+        format === 'compact' ? 'count:compact' : 'count:default',
         format === 'compact' ? { notation: 'compact', maximumFractionDigits: 1 } : {},
-    ).format(value);
+    );
+    return formatter ? formatter.format(value) : String(value);
 }
 
 /**

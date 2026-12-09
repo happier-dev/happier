@@ -65,11 +65,20 @@ export function subscribeBoardTaskItems(input: Parameters<typeof readBoardTaskIt
         })().finally(() => { state.pending = null; });
         return state.pending;
     };
+    const itemIdsByPluginId = new Map<string, string[]>();
+    for (const ref of input.refs) {
+        if (ref.kind !== 'task' || !areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, input.serverId)) continue;
+        let idsForPlugin = itemIdsByPluginId.get(ref.pluginId);
+        if (!idsForPlugin) {
+            idsForPlugin = [];
+            itemIdsByPluginId.set(ref.pluginId, idsForPlugin);
+        }
+        idsForPlugin.push(ref.qualifiedId.id);
+    }
     const stops: (() => void)[] = [];
     for (const source of input.sources) {
         const registration = resolvePluginUiClientWorkItemsRegistration({ source, platform: input.platform, reader: input.reader });
-        const itemIds = input.refs.filter(ref => ref.kind === 'task' && ref.pluginId === source.pluginId
-            && areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, input.serverId)).map(ref => ref.qualifiedId.id);
+        const itemIds = itemIdsByPluginId.get(source.pluginId) ?? [];
         if (itemIds.length === 0 && input.sessions.length === 0) continue;
         states.set(source, { pending: null, again: false, result: null });
         try {
@@ -123,11 +132,25 @@ export async function readBoardTaskItems(input: Readonly<{
     const refs = new Map(input.refs.filter(ref => ref.kind === 'task').map(ref => [buildWorkBoardItemKeyV1(ref), ref]));
     const items = new Map<string, PluginWorkItemV1 | null>([...refs.keys()].map(key => [key, null]));
     const linkedRefs = new Map<string, BoardItemRefV1>();
-    const sessionIds = [...new Set(input.sessions.filter(session => areServerProfileIdentifiersEquivalent(session.serverId, input.serverId))
-        .map(session => session.sessionId))];
+    const sessionIdSet = new Set<string>();
+    for (const session of input.sessions) {
+        if (areServerProfileIdentifiersEquivalent(session.serverId, input.serverId)) {
+            sessionIdSet.add(session.sessionId);
+        }
+    }
+    const sessionIds = [...sessionIdSet];
+    const selectedByPluginId = new Map<string, Extract<BoardItemRefV1, { kind: 'task' }>[]>();
+    for (const ref of refs.values()) {
+        if (ref.kind !== 'task' || !areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, input.serverId)) continue;
+        let list = selectedByPluginId.get(ref.pluginId);
+        if (!list) {
+            list = [];
+            selectedByPluginId.set(ref.pluginId, list);
+        }
+        list.push(ref);
+    }
     const results = await Promise.all(input.sources.map(async source => {
-        const selected = [...refs.values()].filter(ref => ref.kind === 'task' && ref.pluginId === source.pluginId
-            && areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, input.serverId));
+        const selected = selectedByPluginId.get(source.pluginId) ?? [];
         const result: { entries: [string, PluginWorkItemV1 | null][]; linked: Extract<BoardItemRefV1, { kind: 'task' }>[]; complete: boolean } = {
             entries: [], linked: [], complete: true,
         };
@@ -137,20 +160,34 @@ export async function readBoardTaskItems(input: Readonly<{
         let owner: ReturnType<typeof createBoardTaskActionContext> | undefined;
         try {
             owner = createBoardTaskActionContext({ ...input, source, registration: registration.registration });
+            const selectedById = new Map<string, Extract<BoardItemRefV1, { kind: 'task' }>[]>();
+            const selectedItemIds: string[] = [];
+            for (const ref of selected) {
+                selectedItemIds.push(ref.qualifiedId.id);
+                let bucket = selectedById.get(ref.qualifiedId.id);
+                if (!bucket) {
+                    bucket = [];
+                    selectedById.set(ref.qualifiedId.id, bucket);
+                }
+                bucket.push(ref);
+            }
             const { discovery, resolved } = await registration.read({ serverId: input.serverId, sessionIds,
-                itemIds: selected.map(ref => ref.qualifiedId.id) }, owner.context);
+                itemIds: selectedItemIds }, owner.context);
             result.complete = discovery.complete;
             const linked = discovery.itemIds;
-            const ids = [...new Set([...selected.map(ref => ref.qualifiedId.id), ...linked])];
+            const linkedSet = new Set(linked);
+            const ids = [...new Set([...selectedItemIds, ...linked])];
             input.signal.throwIfAborted();
             for (const id of ids) {
                 const item = resolved[id] ?? null;
-                const explicit = selected.filter(ref => ref.qualifiedId.id === id);
-                for (const ref of explicit) result.entries.push([buildWorkBoardItemKeyV1(ref), item]);
+                const explicit = selectedById.get(id);
+                if (explicit) {
+                    for (const ref of explicit) result.entries.push([buildWorkBoardItemKeyV1(ref), item]);
+                }
                 // A source lookup discovers candidates; the same returned live link facts prove filter membership.
-                if (!item || !linked.includes(id) || !item.linkedSessions.some(session =>
-                    areServerProfileIdentifiersEquivalent(session.serverId, input.serverId) && sessionIds.includes(session.sessionId))) continue;
-                const ref: Extract<BoardItemRefV1, { kind: 'task' }> = explicit[0] ?? { kind: 'task', pluginId: source.pluginId, qualifiedId: { serverId: input.serverId, id } };
+                if (!item || !linkedSet.has(id) || !item.linkedSessions.some(session =>
+                    areServerProfileIdentifiersEquivalent(session.serverId, input.serverId) && sessionIdSet.has(session.sessionId))) continue;
+                const ref: Extract<BoardItemRefV1, { kind: 'task' }> = explicit?.[0] ?? { kind: 'task', pluginId: source.pluginId, qualifiedId: { serverId: input.serverId, id } };
                 const key = buildWorkBoardItemKeyV1(ref);
                 result.linked.push(ref);
                 result.entries.push([key, item]);

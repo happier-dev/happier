@@ -4,14 +4,43 @@ import type { ForgeCiStepV1 } from '@happier-dev/triage-protocol/ci/v1';
  * A CI duration to the second ("48s", "7m 31s", "1h 04m"): CI readers compare jobs by seconds, so this keeps the
  * precision a usage summary drops. Narrow Intl units keep the locale's own unit letters.
  */
+const MAX_DURATION_UNIT_FORMATTERS = 64;
+let cachedDurationNumberFormatCtor: typeof Intl.NumberFormat | null = null;
+const durationUnitFormatters = new Map<string, Intl.NumberFormat>();
+
+function getDurationUnitFormatter(
+  locale: string | undefined,
+  unit: 'hour' | 'minute' | 'second',
+): Intl.NumberFormat | null {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (cachedDurationNumberFormatCtor !== Ctor) {
+    durationUnitFormatters.clear();
+    cachedDurationNumberFormatCtor = Ctor;
+  }
+  const key = `${locale ?? ''}\0${unit}`;
+  let formatter = durationUnitFormatters.get(key);
+  if (!formatter) {
+    if (durationUnitFormatters.size >= MAX_DURATION_UNIT_FORMATTERS) {
+      const oldest = durationUnitFormatters.keys().next().value;
+      if (oldest !== undefined) durationUnitFormatters.delete(oldest);
+    }
+    formatter = new Ctor(locale, {
+      style: 'unit',
+      unit,
+      unitDisplay: 'narrow',
+    });
+    durationUnitFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 export function formatForgeCiDurationV1(ms: number, locale?: string): string {
   const total = Math.max(0, Math.round(ms / 1000));
-  const unit = (value: number, name: 'hour' | 'minute' | 'second') =>
-    new Intl.NumberFormat(locale, {
-      style: 'unit',
-      unit: name,
-      unitDisplay: 'narrow',
-    }).format(value);
+  const unit = (value: number, name: 'hour' | 'minute' | 'second') => {
+    const formatter = getDurationUnitFormatter(locale, name);
+    return formatter ? formatter.format(value) : `${value}${name[0]}`;
+  };
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;

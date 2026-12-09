@@ -112,6 +112,7 @@ type LogRow =
       line: ForgeCiLogLineV1;
       depth: number;
       segment: LogSegment;
+      position: number;
     }>;
 
 /**
@@ -198,18 +199,49 @@ function segmentLog(
   while (cursor < segments.length) ordered.push(segments[cursor++]!);
   // Output GitHub's step times cannot pin to one step sits right under the step a reader opens it for: the failed
   // candidate, else the first. Its header keeps the uncertainty ("Output between …"); it never joins that step.
-  const placed = ordered.filter((segment) => segment.kind !== 'ambiguous');
+  const baseSegments: LogSegment[] = [];
+  const baseStepIds = new Set<string>();
+  const ambiguousSegments: LogSegment[] = [];
   for (const segment of ordered) {
-    if (segment.kind !== 'ambiguous') continue;
+    if (segment.kind === 'ambiguous') {
+      ambiguousSegments.push(segment);
+      continue;
+    }
+    baseSegments.push(segment);
+    if (segment.kind === 'step' && segment.step) baseStepIds.add(segment.step.id);
+  }
+  if (ambiguousSegments.length === 0) return baseSegments;
+  const anchoredByStepId = new Map<string, LogSegment[]>();
+  const unanchored: LogSegment[] = [];
+  for (const segment of ambiguousSegments) {
     const anchor =
       segment.candidates.find((step) => presentForgeCiStatusV1(step.state).kind === 'failed') ??
       segment.candidates[0];
-    const at = anchor
-      ? placed.findIndex((other) => other.kind === 'step' && other.step?.id === anchor.id)
-      : -1;
-    if (at < 0) placed.push(segment);
-    else placed.splice(at + 1, 0, segment);
+    if (anchor && baseStepIds.has(anchor.id)) {
+      let bucket = anchoredByStepId.get(anchor.id);
+      if (!bucket) {
+        bucket = [];
+        anchoredByStepId.set(anchor.id, bucket);
+      }
+      bucket.push(segment);
+    } else {
+      unanchored.push(segment);
+    }
   }
+  const placed: LogSegment[] = [];
+  const emittedStepAnchors = new Set<string>();
+  for (const segment of baseSegments) {
+    placed.push(segment);
+    const stepId = segment.kind === 'step' ? segment.step?.id : undefined;
+    if (stepId && !emittedStepAnchors.has(stepId)) {
+      emittedStepAnchors.add(stepId);
+      const bucket = anchoredByStepId.get(stepId);
+      if (bucket) {
+        for (let i = bucket.length - 1; i >= 0; i -= 1) placed.push(bucket[i]!);
+      }
+    }
+  }
+  for (const segment of unanchored) placed.push(segment);
   return placed;
 }
 
@@ -240,8 +272,19 @@ function flatten(
     const open = openSegments.has(segment.key);
     rows.push({ kind: 'segment', key: `s:${segment.key}`, segment, open });
     if (!open) continue;
-    const announced = new Set<string>();
+    const groupCounts = new Map<string, number>();
     for (const line of segment.lines) {
+      const lineGroupIds = line.groupIds;
+      for (let gi = 0; gi < lineGroupIds.length; gi += 1) {
+        const groupId = lineGroupIds[gi]!;
+        if (gi === 0 || lineGroupIds.indexOf(groupId) === gi) {
+          groupCounts.set(groupId, (groupCounts.get(groupId) ?? 0) + 1);
+        }
+      }
+    }
+    const announced = new Set<string>();
+    for (let lineIndex = 0; lineIndex < segment.lines.length; lineIndex += 1) {
+      const line = segment.lines[lineIndex]!;
       // The innermost closed group hides its lines behind one row naming the group and its size.
       let hidden = false;
       let depth = 0;
@@ -250,15 +293,12 @@ function flatten(
         if (!group) continue;
         if (!announced.has(groupId)) {
           announced.add(groupId);
-          const count = segment.lines.filter((other) =>
-            other.groupIds.includes(groupId),
-          ).length;
           rows.push({
             kind: 'group',
             key: `g:${groupId}`,
             group,
             depth,
-            count,
+            count: groupCounts.get(groupId) ?? 0,
             open: groupExpanded[groupId] === true,
           });
         }
@@ -269,7 +309,14 @@ function flatten(
         depth++;
       }
       if (!hidden)
-        rows.push({ kind: 'line', key: `l:${line.id}`, line, depth, segment });
+        rows.push({
+          kind: 'line',
+          key: `l:${line.id}`,
+          line,
+          depth,
+          segment,
+          position: lineIndex + 1,
+        });
     }
   }
   return rows;
@@ -286,8 +333,7 @@ function lineLink(
     row.segment.step.number === undefined
   )
     return null;
-  const position = row.segment.lines.indexOf(row.line) + 1;
-  return `${job.webUrl}#step:${row.segment.step.number}:${position}`;
+  return `${job.webUrl}#step:${row.segment.step.number}:${row.position}`;
 }
 
 /** The job's mark and name: grows on a wide header, keeps a readable width before its controls wrap. */

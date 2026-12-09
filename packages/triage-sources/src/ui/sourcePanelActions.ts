@@ -91,15 +91,19 @@ export function useTriageReviewPublicationDraftV1<Verdict extends string>(option
     setVerdict(choice.value);
     return { status: 'applied' };
   }, [setVerdict, verdictOptions]);
-  const findingCommands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => selection?.findings.map((finding) => {
-    const included = selection.selectedIds.includes(finding.id);
-    return {
-      title: included
-        ? text('plugins.triage.publication.leaveOutFinding', 'Leave out \u201c{title}\u201d', { title: finding.title })
-        : text('plugins.triage.publication.postFinding', 'Post \u201c{title}\u201d', { title: finding.title }),
-      operation: { kind: 'setPublicationFindingIncluded', proposalId: finding.id, included: !included },
-    };
-  }) ?? [], [selection, text]);
+  const findingCommands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => {
+    if (!selection) return [];
+    const selectedIdSet = new Set(selection.selectedIds);
+    return selection.findings.map((finding) => {
+      const included = selectedIdSet.has(finding.id);
+      return {
+        title: included
+          ? text('plugins.triage.publication.leaveOutFinding', 'Leave out \u201c{title}\u201d', { title: finding.title })
+          : text('plugins.triage.publication.postFinding', 'Post \u201c{title}\u201d', { title: finding.title }),
+        operation: { kind: 'setPublicationFindingIncluded', proposalId: finding.id, included: !included },
+      };
+    });
+  }, [selection, text]);
   const walkthroughCommands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => walkthrough == null ? [] : [{
     title: walkthrough.included
       ? text('plugins.triage.publication.leaveOutWalkthrough', 'Leave out the walkthrough')
@@ -132,12 +136,32 @@ export function useTriageReviewPublicationDraftV1<Verdict extends string>(option
   const setSelectedFromSheet = React.useCallback((ids: readonly string[]) => {
     if (selection === undefined) return;
     const { findings, selectedIds, setSelectedIds } = selection;
-    let next = selectedIds;
+    const requestedIds = new Set(ids);
+    const nextSet = new Set(selectedIds);
+    const movedOrRemoved = new Set<string>();
+    const appended = new Set<string>();
+    let changed = false;
     for (const finding of findings) {
-      const included = ids.includes(finding.id);
-      if (included !== next.includes(finding.id)) next = withFinding(next, finding.id, included);
+      const included = requestedIds.has(finding.id);
+      if (included === nextSet.has(finding.id)) continue;
+      changed = true;
+      movedOrRemoved.add(finding.id);
+      if (included) {
+        nextSet.add(finding.id);
+        appended.delete(finding.id);
+        appended.add(finding.id);
+      } else {
+        nextSet.delete(finding.id);
+        appended.delete(finding.id);
+      }
     }
-    if (next !== selectedIds) setSelectedIds(next);
+    if (!changed) return;
+    const next: string[] = [];
+    for (const id of selectedIds) {
+      if (!movedOrRemoved.has(id)) next.push(id);
+    }
+    for (const id of appended) next.push(id);
+    setSelectedIds(next);
   }, [selection]);
   const setWalkthroughFromSheet = React.useCallback((included: boolean) => { setWalkthrough(included); }, [setWalkthrough]);
   return { loadMore: continuation?.loadMore === undefined ? undefined : loadMore, setSelectedIds: setSelectedFromSheet, setWalkthroughIncluded: setWalkthroughFromSheet, setVerdict: changeVerdict };
