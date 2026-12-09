@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "取消連結所選對話",
   "plugins.channels.selection.unlinkConfirm": "取消連結 {count} 個對話？對應的工作階段會保留，機器人也會保持連線。",
   "plugins.channels.selection.unlinkTitle": "取消連結對話",
-  "plugins.channels.selection.working": "正在更新對話…"
+  "plugins.channels.selection.working": "正在更新對話…",
+  "plugins.channels.page.connectBotUnavailable": "目前無法使用。"
 }

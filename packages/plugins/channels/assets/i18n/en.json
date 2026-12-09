@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "Unlink selected",
   "plugins.channels.selection.unlinkConfirm": "Unlink {count} conversations? Their sessions are kept and bots stay connected.",
   "plugins.channels.selection.unlinkTitle": "Unlink conversations",
-  "plugins.channels.selection.working": "Updating conversations…"
+  "plugins.channels.selection.working": "Updating conversations…",
+  "plugins.channels.page.connectBotUnavailable": "This isn’t available right now."
 }

@@ -9941,7 +9941,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
             testID="channels-provider-setup-unavailable"
             kind="unavailable"
             title={t('plugins.channels.page.connectBot', 'Connect a bot')}
-            description={t('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.')}
+            description={t('plugins.channels.page.connectBotUnavailable', 'This isn’t available right now.')}
             resourceError={props.resourceError}
           />
         </Stack>

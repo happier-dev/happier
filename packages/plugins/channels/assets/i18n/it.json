@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "Scollega la selezione",
   "plugins.channels.selection.unlinkConfirm": "Scollegare {count} conversazioni? Le sessioni vengono conservate e i bot restano connessi.",
   "plugins.channels.selection.unlinkTitle": "Scollega conversazioni",
-  "plugins.channels.selection.working": "Aggiornamento delle conversazioni…"
+  "plugins.channels.selection.working": "Aggiornamento delle conversazioni…",
+  "plugins.channels.page.connectBotUnavailable": "Al momento non è disponibile."
 }

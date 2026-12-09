@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "Odłącz zaznaczone",
   "plugins.channels.selection.unlinkConfirm": "Odłączyć zaznaczone rozmowy ({count})? Sesje zostaną zachowane, a boty pozostaną połączone.",
   "plugins.channels.selection.unlinkTitle": "Odłącz rozmowy",
-  "plugins.channels.selection.working": "Aktualizowanie rozmów…"
+  "plugins.channels.selection.working": "Aktualizowanie rozmów…",
+  "plugins.channels.page.connectBotUnavailable": "To jest teraz niedostępne."
 }

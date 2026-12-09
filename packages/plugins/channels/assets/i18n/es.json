@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "Desvincular selección",
   "plugins.channels.selection.unlinkConfirm": "¿Desvincular {count} conversaciones? Las sesiones se conservan y los bots siguen conectados.",
   "plugins.channels.selection.unlinkTitle": "Desvincular conversaciones",
-  "plugins.channels.selection.working": "Actualizando conversaciones…"
+  "plugins.channels.selection.working": "Actualizando conversaciones…",
+  "plugins.channels.page.connectBotUnavailable": "Esto no está disponible ahora mismo."
 }

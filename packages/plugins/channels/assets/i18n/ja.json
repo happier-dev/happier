@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "選択した会話のリンクを解除",
   "plugins.channels.selection.unlinkConfirm": "{count} 件の会話のリンクを解除しますか？セッションは保持され、ボットの接続も維持されます。",
   "plugins.channels.selection.unlinkTitle": "会話のリンクを解除",
-  "plugins.channels.selection.working": "会話を更新中…"
+  "plugins.channels.selection.working": "会話を更新中…",
+  "plugins.channels.page.connectBotUnavailable": "現在は利用できません。"
 }

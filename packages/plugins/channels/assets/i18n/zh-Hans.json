@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "取消关联所选对话",
   "plugins.channels.selection.unlinkConfirm": "取消关联 {count} 个对话？对应的会话会保留，机器人仍保持连接。",
   "plugins.channels.selection.unlinkTitle": "取消关联对话",
-  "plugins.channels.selection.working": "正在更新对话…"
+  "plugins.channels.selection.working": "正在更新对话…",
+  "plugins.channels.page.connectBotUnavailable": "目前无法使用。"
 }

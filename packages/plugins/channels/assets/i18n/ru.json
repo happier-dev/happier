@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "Отвязать выбранные",
   "plugins.channels.selection.unlinkConfirm": "Отвязать выбранные беседы ({count})? Сеансы сохранятся, а боты останутся подключёнными.",
   "plugins.channels.selection.unlinkTitle": "Отвязать беседы",
-  "plugins.channels.selection.working": "Обновление бесед…"
+  "plugins.channels.selection.working": "Обновление бесед…",
+  "plugins.channels.page.connectBotUnavailable": "Сейчас это недоступно."
 }

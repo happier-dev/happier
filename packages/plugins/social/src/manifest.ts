@@ -153,6 +153,9 @@ export const actions = {
     },
 };
 
+const translationLocales = ['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const;
+const translations = translationLocales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
+
 export const plugin = definePlugin({
     id: SOCIAL_PLUGIN_ID, version: '0.0.0', displayName: 'Social',
     description: 'Publish and schedule social posts. Read and answer replies where the connected account supports it.',
@@ -178,9 +181,15 @@ export const plugin = definePlugin({
     connectedAccountDescriptors: connectedAccounts,
     accountCollections: { 'scheduled-posts': scheduledPosts },
     actions,
+    resources: Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
+        kind: 'asset' as const,
+        path: `src/i18n/${locale}.json`,
+        contentType: 'application/json',
+    }])),
     workflows: { [PUBLISH_SCHEDULED]: publishScheduled, ...creatorWorkflows },
     skills: { 'social-posting': { directory: 'skills/social-posting' } },
     ui: {
+        translations,
         views: [{ id: SOCIAL_POSTS_PAGE, container: 'appPage', target: { kind: 'app' },
             title: { key: 'plugins.social.posts.title', fallback: 'Posts' }, renderer: 'social-posts' }],
         renderers: [

@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "Délier la sélection",
   "plugins.channels.selection.unlinkConfirm": "Délier {count} conversations ? Leurs sessions sont conservées et les bots restent connectés.",
   "plugins.channels.selection.unlinkTitle": "Délier les conversations",
-  "plugins.channels.selection.working": "Mise à jour des conversations…"
+  "plugins.channels.selection.working": "Mise à jour des conversations…",
+  "plugins.channels.page.connectBotUnavailable": "Ce n’est pas disponible pour le moment."
 }

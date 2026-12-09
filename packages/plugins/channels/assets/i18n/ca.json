@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "Desvincula la selecció",
   "plugins.channels.selection.unlinkConfirm": "Vols desvincular {count} converses? Les sessions es conserven i els bots continuen connectats.",
   "plugins.channels.selection.unlinkTitle": "Desvincula converses",
-  "plugins.channels.selection.working": "S’estan actualitzant les converses…"
+  "plugins.channels.selection.working": "S’estan actualitzant les converses…",
+  "plugins.channels.page.connectBotUnavailable": "Això no està disponible ara mateix."
 }

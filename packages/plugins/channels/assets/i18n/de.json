@@ -898,5 +898,6 @@
   "plugins.channels.selection.unlink": "Auswahl trennen",
   "plugins.channels.selection.unlinkConfirm": "{count} Unterhaltungen trennen? Die Sitzungen bleiben erhalten und die Bots bleiben verbunden.",
   "plugins.channels.selection.unlinkTitle": "Unterhaltungen trennen",
-  "plugins.channels.selection.working": "Unterhaltungen werden aktualisiert…"
+  "plugins.channels.selection.working": "Unterhaltungen werden aktualisiert…",
+  "plugins.channels.page.connectBotUnavailable": "Das ist gerade nicht verfügbar."
 }

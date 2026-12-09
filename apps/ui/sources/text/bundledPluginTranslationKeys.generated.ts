@@ -759,6 +759,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.page.bot'
     | 'plugins.channels.page.botAttentionDescription'
     | 'plugins.channels.page.connectBot'
+    | 'plugins.channels.page.connectBotUnavailable'
     | 'plugins.channels.page.conversation'
     | 'plugins.channels.page.deletingDescription'
     | 'plugins.channels.page.description'
@@ -1645,8 +1646,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.agentsOff'
     | 'plugins.database.access.agentsRead'
     | 'plugins.database.access.agentsWrite'
+    | 'plugins.database.access.byEnvironment'
     | 'plugins.database.access.canEditLine'
     | 'plugins.database.access.changeFailed'
+    | 'plugins.database.access.editing'
     | 'plugins.database.access.editingOff'
     | 'plugins.database.access.level.ask'
     | 'plugins.database.access.level.none'
@@ -1656,6 +1659,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.pending'
     | 'plugins.database.access.readOnlyLine'
     | 'plugins.database.access.save'
+    | 'plugins.database.access.section'
+    | 'plugins.database.access.sectionDescription'
     | 'plugins.database.activity.cancel'
     | 'plugins.database.activity.cancelEnded'
     | 'plugins.database.activity.cancelFailed'
@@ -1690,26 +1695,57 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.turnOff'
     | 'plugins.database.capture.turnOn'
     | 'plugins.database.capture.unavailable'
+    | 'plugins.database.catalogue.connections'
+    | 'plugins.database.catalogue.description'
+    | 'plugins.database.catalogue.empty'
+    | 'plugins.database.catalogue.emptyDetail'
+    | 'plugins.database.catalogue.migrate'
+    | 'plugins.database.catalogue.next'
+    | 'plugins.database.catalogue.noQueries'
+    | 'plugins.database.catalogue.noTeamQueries'
+    | 'plugins.database.catalogue.queriesDetail'
+    | 'plugins.database.catalogue.queriesOf'
+    | 'plugins.database.catalogue.teamQueries'
+    | 'plugins.database.catalogue.title'
+    | 'plugins.database.catalogue.yours'
+    | 'plugins.database.connect.alsoDeleteSecret'
     | 'plugins.database.connect.checkoutUnavailable'
     | 'plugins.database.connect.chooseFile'
     | 'plugins.database.connect.connectionString'
     | 'plugins.database.connect.defaultName'
+    | 'plugins.database.connect.deleteSecret'
     | 'plugins.database.connect.description'
     | 'plugins.database.connect.fileOutsideCheckout'
     | 'plugins.database.connect.filePath'
     | 'plugins.database.connect.filePathPlaceholder'
     | 'plugins.database.connect.footnote'
     | 'plugins.database.connect.forget'
+    | 'plugins.database.connect.keepSecret'
     | 'plugins.database.connect.name'
+    | 'plugins.database.connect.once'
+    | 'plugins.database.connect.onceFootnote'
+    | 'plugins.database.connect.oncePlaceholder'
     | 'plugins.database.connect.openFile'
+    | 'plugins.database.connect.openSavedSecret'
     | 'plugins.database.connect.pending'
+    | 'plugins.database.connect.remove'
+    | 'plugins.database.connect.retainSharedSecret'
+    | 'plugins.database.connect.retireTeamLogin'
+    | 'plugins.database.connect.saveForTeam'
+    | 'plugins.database.connect.saveForTeamFullLogin'
+    | 'plugins.database.connect.saveForTeamReadOnly'
     | 'plugins.database.connect.source'
     | 'plugins.database.connect.sourceFile'
     | 'plugins.database.connect.sourceFileDetail'
+    | 'plugins.database.connect.sourceOnce'
+    | 'plugins.database.connect.sourceOnceDetail'
     | 'plugins.database.connect.sourceServer'
     | 'plugins.database.connect.sourceServerDetail'
+    | 'plugins.database.connect.teamId'
     | 'plugins.database.connect.test'
+    | 'plugins.database.connect.unshare'
     | 'plugins.database.connection.unverifiedServer'
+    | 'plugins.database.done'
     | 'plugins.database.failure.database_cancelled'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_outcome_unknown'
@@ -1721,6 +1757,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.database_read_role_setup_failed'
     | 'plugins.database.failure.database_read_role_setup_incomplete'
     | 'plugins.database.failure.database_read_role_tls_hostname_required'
+    | 'plugins.database.failure.database_team_login_not_disabled'
     | 'plugins.database.failure.read_role_invalid'
     | 'plugins.database.failure.target_mismatch'
     | 'plugins.database.insights.activity'
@@ -1748,6 +1785,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.dismissFinding'
     | 'plugins.database.insights.findingBlockers'
     | 'plugins.database.insights.findingCalls'
+    | 'plugins.database.insights.findingExpired'
     | 'plugins.database.insights.findingGroup'
     | 'plugins.database.insights.findingsUnavailable'
     | 'plugins.database.insights.indexes'
@@ -1767,6 +1805,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.statements'
     | 'plugins.database.insights.tables'
     | 'plugins.database.insights.workflowUnavailable'
+    | 'plugins.database.overview.found'
+    | 'plugins.database.overview.foundDescription'
+    | 'plugins.database.overview.foundIn'
+    | 'plugins.database.overview.off'
+    | 'plugins.database.overview.on'
+    | 'plugins.database.overview.sqlite'
+    | 'plugins.database.overview.sqliteReadOnly'
     | 'plugins.database.readSetup.actionUnavailable'
     | 'plugins.database.readSetup.attach'
     | 'plugins.database.readSetup.back'
@@ -1787,7 +1832,48 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.readSetup.unknown'
     | 'plugins.database.refresh'
     | 'plugins.database.retry'
+    | 'plugins.database.savedQuery.audience'
+    | 'plugins.database.savedQuery.defaultsLead'
+    | 'plugins.database.savedQuery.deprecate'
+    | 'plugins.database.savedQuery.deprecated'
+    | 'plugins.database.savedQuery.draft'
+    | 'plugins.database.savedQuery.editDefaults'
+    | 'plugins.database.savedQuery.edited'
+    | 'plugins.database.savedQuery.invalidDefault'
+    | 'plugins.database.savedQuery.loadingMore'
+    | 'plugins.database.savedQuery.more'
+    | 'plugins.database.savedQuery.morePages'
+    | 'plugins.database.savedQuery.name'
+    | 'plugins.database.savedQuery.new'
+    | 'plugins.database.savedQuery.noStatement'
+    | 'plugins.database.savedQuery.noTeams'
+    | 'plugins.database.savedQuery.notNow'
+    | 'plugins.database.savedQuery.oneStatement'
+    | 'plugins.database.savedQuery.onlyYou'
+    | 'plugins.database.savedQuery.parameters'
+    | 'plugins.database.savedQuery.pending'
+    | 'plugins.database.savedQuery.railTitle'
+    | 'plugins.database.savedQuery.save'
+    | 'plugins.database.savedQuery.saveLead'
+    | 'plugins.database.savedQuery.saveTitle'
+    | 'plugins.database.savedQuery.savedAs'
+    | 'plugins.database.savedQuery.share'
+    | 'plugins.database.savedQuery.shareConsequence'
+    | 'plugins.database.savedQuery.shareOpen'
+    | 'plugins.database.savedQuery.shareSaved'
+    | 'plugins.database.savedQuery.shareTitle'
+    | 'plugins.database.savedQuery.team'
+    | 'plugins.database.savedQuery.teamView'
+    | 'plugins.database.savedQuery.teamsUnavailable'
+    | 'plugins.database.savedQuery.verified'
+    | 'plugins.database.savedQuery.verify'
+    | 'plugins.database.savedSecretUnavailable.body'
+    | 'plugins.database.savedSecretUnavailable.title'
+    | 'plugins.database.serviceStopped.bodyUnnamed'
+    | 'plugins.database.serviceStopped.titleUnnamed'
     | 'plugins.database.settings.title'
+    | 'plugins.database.targetUnavailable.body'
+    | 'plugins.database.targetUnavailable.title'
     | 'plugins.documentPreviews.archive'
     | 'plugins.documentPreviews.archiveContents'
     | 'plugins.documentPreviews.cancelled'
@@ -3572,6 +3658,326 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.write.resolve'
     | 'plugins.sentry.ui.write.resolved'
     | 'plugins.sentry.watch.sourceDescription'
+    | 'plugins.social.action.addAnalytics'
+    | 'plugins.social.action.cancelPost'
+    | 'plugins.social.action.draftWithAgent'
+    | 'plugins.social.action.edit'
+    | 'plugins.social.action.editWithAgent'
+    | 'plugins.social.action.newPost'
+    | 'plugins.social.action.postNow'
+    | 'plugins.social.action.postRest'
+    | 'plugins.social.action.relink'
+    | 'plugins.social.action.replyWithAgent'
+    | 'plugins.social.action.reschedule'
+    | 'plugins.social.action.verify'
+    | 'plugins.social.after.description'
+    | 'plugins.social.after.title'
+    | 'plugins.social.calendar.close'
+    | 'plugins.social.calendar.empty.description'
+    | 'plugins.social.calendar.empty.filtered'
+    | 'plugins.social.calendar.empty.month'
+    | 'plugins.social.calendar.empty.week'
+    | 'plugins.social.calendar.hint'
+    | 'plugins.social.calendar.month'
+    | 'plugins.social.calendar.more'
+    | 'plugins.social.calendar.nextMonth'
+    | 'plugins.social.calendar.nextWeek'
+    | 'plugins.social.calendar.previousMonth'
+    | 'plugins.social.calendar.previousWeek'
+    | 'plugins.social.calendar.status.failed'
+    | 'plugins.social.calendar.status.published'
+    | 'plugins.social.calendar.status.scheduled'
+    | 'plugins.social.calendar.today'
+    | 'plugins.social.calendar.today.day'
+    | 'plugins.social.calendar.today.title'
+    | 'plugins.social.calendar.view'
+    | 'plugins.social.calendar.week'
+    | 'plugins.social.campaign.draft'
+    | 'plugins.social.campaign.draft.description'
+    | 'plugins.social.campaign.ended'
+    | 'plugins.social.campaign.fact.posts'
+    | 'plugins.social.campaign.fact.posts.detail'
+    | 'plugins.social.campaign.keywords'
+    | 'plugins.social.campaign.keywords.attached'
+    | 'plugins.social.campaign.keywords.missing'
+    | 'plugins.social.campaign.keywords.none'
+    | 'plugins.social.campaign.post.clicks'
+    | 'plugins.social.campaign.posts'
+    | 'plugins.social.campaign.posts.ended'
+    | 'plugins.social.campaign.published'
+    | 'plugins.social.campaign.published.description'
+    | 'plugins.social.campaign.published.none'
+    | 'plugins.social.campaign.running'
+    | 'plugins.social.campaign.scheduled'
+    | 'plugins.social.campaign.scheduled.none'
+    | 'plugins.social.campaign.site.partial'
+    | 'plugins.social.campaign.site.tagged'
+    | 'plugins.social.campaigns'
+    | 'plugins.social.campaigns.empty'
+    | 'plugins.social.campaigns.empty.description'
+    | 'plugins.social.cancel.cleanup'
+    | 'plugins.social.column.campaign'
+    | 'plugins.social.column.post'
+    | 'plugins.social.column.reply'
+    | 'plugins.social.column.when'
+    | 'plugins.social.compose.altText'
+    | 'plugins.social.compose.approvalRequested'
+    | 'plugins.social.compose.articleTitleRequired'
+    | 'plugins.social.compose.attach.add'
+    | 'plugins.social.compose.attach.artifact'
+    | 'plugins.social.compose.attach.artifactField'
+    | 'plugins.social.compose.attach.from'
+    | 'plugins.social.compose.attach.noProject'
+    | 'plugins.social.compose.attach.path'
+    | 'plugins.social.compose.attach.pathField'
+    | 'plugins.social.compose.attach.project'
+    | 'plugins.social.compose.attach.source'
+    | 'plugins.social.compose.attachArtifact'
+    | 'plugins.social.compose.campaign'
+    | 'plugins.social.compose.close'
+    | 'plugins.social.compose.cloud.credential'
+    | 'plugins.social.compose.cloud.credentialMissing'
+    | 'plugins.social.compose.cloud.disclosure'
+    | 'plugins.social.compose.cloud.site'
+    | 'plugins.social.compose.delivery'
+    | 'plugins.social.compose.delivery.cloud'
+    | 'plugins.social.compose.delivery.machine'
+    | 'plugins.social.compose.description'
+    | 'plugins.social.compose.designMissing'
+    | 'plugins.social.compose.designVisual'
+    | 'plugins.social.compose.designVisual.description'
+    | 'plugins.social.compose.handoff'
+    | 'plugins.social.compose.handoffRefused'
+    | 'plugins.social.compose.hint.none'
+    | 'plugins.social.compose.hint.over'
+    | 'plugins.social.compose.hint.project'
+    | 'plugins.social.compose.hint.publicLink'
+    | 'plugins.social.compose.hint.ready'
+    | 'plugins.social.compose.hint.requirements'
+    | 'plugins.social.compose.homeDelivery'
+    | 'plugins.social.compose.homeDelivery.description'
+    | 'plugins.social.compose.images'
+    | 'plugins.social.compose.include'
+    | 'plugins.social.compose.keywords'
+    | 'plugins.social.compose.keywords.description'
+    | 'plugins.social.compose.keywords.missing'
+    | 'plugins.social.compose.mediaRequired'
+    | 'plugins.social.compose.networks'
+    | 'plugins.social.compose.networks.description'
+    | 'plugins.social.compose.oneImage'
+    | 'plugins.social.compose.over'
+    | 'plugins.social.compose.override.text'
+    | 'plugins.social.compose.override.title'
+    | 'plugins.social.compose.overrides'
+    | 'plugins.social.compose.overrides.description'
+    | 'plugins.social.compose.postNow'
+    | 'plugins.social.compose.preview'
+    | 'plugins.social.compose.preview.empty'
+    | 'plugins.social.compose.preview.network'
+    | 'plugins.social.compose.preview.none'
+    | 'plugins.social.compose.project'
+    | 'plugins.social.compose.project.cloudDescription'
+    | 'plugins.social.compose.project.description'
+    | 'plugins.social.compose.project.prepare'
+    | 'plugins.social.compose.publicLink'
+    | 'plugins.social.compose.publicLink.field'
+    | 'plugins.social.compose.publicLinks'
+    | 'plugins.social.compose.published'
+    | 'plugins.social.compose.reconnect'
+    | 'plugins.social.compose.removeMedia'
+    | 'plugins.social.compose.retry'
+    | 'plugins.social.compose.schedule'
+    | 'plugins.social.compose.scheduled'
+    | 'plugins.social.compose.text'
+    | 'plugins.social.compose.title'
+    | 'plugins.social.compose.unconfirmed'
+    | 'plugins.social.compose.visuals'
+    | 'plugins.social.compose.when'
+    | 'plugins.social.compose.when.now'
+    | 'plugins.social.compose.when.schedule'
+    | 'plugins.social.description'
+    | 'plugins.social.detail.partial'
+    | 'plugins.social.detail.partial.description'
+    | 'plugins.social.detail.partial.part'
+    | 'plugins.social.detail.performance'
+    | 'plugins.social.detail.post.subtitle'
+    | 'plugins.social.detail.replies'
+    | 'plugins.social.detail.replies.allAnswered'
+    | 'plugins.social.detail.replies.none'
+    | 'plugins.social.detail.replies.waiting'
+    | 'plugins.social.detail.scheduledPost'
+    | 'plugins.social.detail.sender'
+    | 'plugins.social.detail.thread'
+    | 'plugins.social.detail.thread.subtitle'
+    | 'plugins.social.edit.add'
+    | 'plugins.social.edit.clockTime'
+    | 'plugins.social.edit.date'
+    | 'plugins.social.edit.future'
+    | 'plugins.social.edit.mediaReview'
+    | 'plugins.social.edit.parts'
+    | 'plugins.social.edit.path'
+    | 'plugins.social.edit.remove'
+    | 'plugins.social.edit.reviewWithAgent'
+    | 'plugins.social.edit.save'
+    | 'plugins.social.edit.text'
+    | 'plugins.social.edit.time'
+    | 'plugins.social.edit.undoAgentEdit'
+    | 'plugins.social.evergreen.description'
+    | 'plugins.social.evergreen.repost'
+    | 'plugins.social.evergreen.reword'
+    | 'plugins.social.evergreen.title'
+    | 'plugins.social.filter.account'
+    | 'plugins.social.filter.done'
+    | 'plugins.social.filter.replies'
+    | 'plugins.social.filter.replies.answered'
+    | 'plugins.social.filter.replies.unanswered'
+    | 'plugins.social.filter.state'
+    | 'plugins.social.filter.state.scheduled'
+    | 'plugins.social.loading'
+    | 'plugins.social.metric.bookmarks'
+    | 'plugins.social.metric.impressions'
+    | 'plugins.social.metric.likes'
+    | 'plugins.social.metric.notMeasured'
+    | 'plugins.social.metric.replies'
+    | 'plugins.social.metric.reposts'
+    | 'plugins.social.metric.signUps'
+    | 'plugins.social.metric.site.missing'
+    | 'plugins.social.metric.site.missing.reason'
+    | 'plugins.social.metric.site.none'
+    | 'plugins.social.metric.site.source'
+    | 'plugins.social.metric.siteClicks'
+    | 'plugins.social.metric.unsupported'
+    | 'plugins.social.metric.views'
+    | 'plugins.social.metrics.error'
+    | 'plugins.social.noAccount'
+    | 'plugins.social.noAccount.action'
+    | 'plugins.social.noAccount.description'
+    | 'plugins.social.plug.delay'
+    | 'plugins.social.plug.description'
+    | 'plugins.social.plug.elapsed'
+    | 'plugins.social.plug.hours'
+    | 'plugins.social.plug.minutes'
+    | 'plugins.social.plug.schedule'
+    | 'plugins.social.plug.scheduled'
+    | 'plugins.social.plug.text'
+    | 'plugins.social.plug.title'
+    | 'plugins.social.publish.unconfirmed'
+    | 'plugins.social.published'
+    | 'plugins.social.published.empty'
+    | 'plugins.social.published.empty.description'
+    | 'plugins.social.published.metrics'
+    | 'plugins.social.published.replies'
+    | 'plugins.social.published.repliesNew'
+    | 'plugins.social.queue'
+    | 'plugins.social.queue.empty'
+    | 'plugins.social.queue.empty.description'
+    | 'plugins.social.queue.group.later'
+    | 'plugins.social.queue.group.needsYou'
+    | 'plugins.social.queue.group.nextWeek'
+    | 'plugins.social.queue.group.thisWeek'
+    | 'plugins.social.queue.group.today'
+    | 'plugins.social.queue.group.tomorrow'
+    | 'plugins.social.queue.noMatch'
+    | 'plugins.social.queue.noMatch.description'
+    | 'plugins.social.readFailed'
+    | 'plugins.social.recovery.description'
+    | 'plugins.social.recovery.failed'
+    | 'plugins.social.recovery.id'
+    | 'plugins.social.recovery.published'
+    | 'plugins.social.recovery.record'
+    | 'plugins.social.recovery.title'
+    | 'plugins.social.recovery.url'
+    | 'plugins.social.replies'
+    | 'plugins.social.replies.empty'
+    | 'plugins.social.replies.empty.description'
+    | 'plugins.social.replies.error'
+    | 'plugins.social.replies.inboxFailed'
+    | 'plugins.social.replies.loadMore'
+    | 'plugins.social.replies.loading'
+    | 'plugins.social.replies.moreFailed'
+    | 'plugins.social.replies.scope'
+    | 'plugins.social.reply.answered'
+    | 'plugins.social.reply.cancel'
+    | 'plugins.social.reply.more'
+    | 'plugins.social.reply.on'
+    | 'plugins.social.reply.send'
+    | 'plugins.social.reply.start'
+    | 'plugins.social.reply.text'
+    | 'plugins.social.search'
+    | 'plugins.social.search.published'
+    | 'plugins.social.search.replies'
+    | 'plugins.social.settings.account.reconnect'
+    | 'plugins.social.settings.accounts'
+    | 'plugins.social.settings.accounts.description'
+    | 'plugins.social.settings.accounts.none'
+    | 'plugins.social.settings.approval'
+    | 'plugins.social.settings.approval.open'
+    | 'plugins.social.settings.approval.row'
+    | 'plugins.social.settings.approval.row.detail'
+    | 'plugins.social.settings.bluesky.connect'
+    | 'plugins.social.settings.bluesky.connect.detail'
+    | 'plugins.social.settings.bluesky.password'
+    | 'plugins.social.settings.bluesky.password.detail'
+    | 'plugins.social.settings.byo.app'
+    | 'plugins.social.settings.byo.app.detail'
+    | 'plugins.social.settings.byo.callback'
+    | 'plugins.social.settings.byo.callback.later'
+    | 'plugins.social.settings.byo.callback.linkedin'
+    | 'plugins.social.settings.byo.callback.x'
+    | 'plugins.social.settings.byo.copy'
+    | 'plugins.social.settings.byo.keys'
+    | 'plugins.social.settings.byo.keys.detail'
+    | 'plugins.social.settings.byo.portal'
+    | 'plugins.social.settings.cap.article'
+    | 'plugins.social.settings.cap.length'
+    | 'plugins.social.settings.cap.machine'
+    | 'plugins.social.settings.cap.media'
+    | 'plugins.social.settings.cap.metrics'
+    | 'plugins.social.settings.cap.replies'
+    | 'plugins.social.settings.cap.threads'
+    | 'plugins.social.settings.cap.unlimited'
+    | 'plugins.social.settings.cap.video'
+    | 'plugins.social.settings.connect'
+    | 'plugins.social.settings.connected'
+    | 'plugins.social.settings.description'
+    | 'plugins.social.settings.guide.connect'
+    | 'plugins.social.settings.guide.connect.detail'
+    | 'plugins.social.settings.guide.contributed'
+    | 'plugins.social.settings.guide.prepare'
+    | 'plugins.social.settings.network.accounts'
+    | 'plugins.social.settings.network.none'
+    | 'plugins.social.settings.network.reconnect'
+    | 'plugins.social.settings.networks'
+    | 'plugins.social.settings.networks.description'
+    | 'plugins.social.settings.posts'
+    | 'plugins.social.settings.posts.needsYou'
+    | 'plugins.social.settings.posts.row'
+    | 'plugins.social.settings.posts.row.detail'
+    | 'plugins.social.settings.readFailed'
+    | 'plugins.social.settings.reconnect'
+    | 'plugins.social.state.failed'
+    | 'plugins.social.state.failed.reason'
+    | 'plugins.social.state.mediaMissing'
+    | 'plugins.social.state.mediaMissing.reason'
+    | 'plugins.social.state.mediaMissing.reason.bare'
+    | 'plugins.social.state.missed'
+    | 'plugins.social.state.missed.reason'
+    | 'plugins.social.state.notConfirmed'
+    | 'plugins.social.state.notConfirmed.claim'
+    | 'plugins.social.state.notConfirmed.reason'
+    | 'plugins.social.state.partial'
+    | 'plugins.social.state.partial.reason'
+    | 'plugins.social.tab.calendar'
+    | 'plugins.social.tab.campaigns'
+    | 'plugins.social.tab.published'
+    | 'plugins.social.tab.queue'
+    | 'plugins.social.tab.replies'
+    | 'plugins.social.tabs'
+    | 'plugins.social.thread.length'
+    | 'plugins.social.title'
+    | 'plugins.social.when.date'
+    | 'plugins.social.when.today'
+    | 'plugins.social.when.tomorrow'
     | 'plugins.triage.action.listEntries.description'
     | 'plugins.triage.action.listEntries.title'
     | 'plugins.triage.approval.configured.body'
@@ -5691,6 +6097,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.page.bot",
   "plugins.channels.page.botAttentionDescription",
   "plugins.channels.page.connectBot",
+  "plugins.channels.page.connectBotUnavailable",
   "plugins.channels.page.conversation",
   "plugins.channels.page.deletingDescription",
   "plugins.channels.page.description",
@@ -6577,8 +6984,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.agentsOff",
   "plugins.database.access.agentsRead",
   "plugins.database.access.agentsWrite",
+  "plugins.database.access.byEnvironment",
   "plugins.database.access.canEditLine",
   "plugins.database.access.changeFailed",
+  "plugins.database.access.editing",
   "plugins.database.access.editingOff",
   "plugins.database.access.level.ask",
   "plugins.database.access.level.none",
@@ -6588,6 +6997,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.pending",
   "plugins.database.access.readOnlyLine",
   "plugins.database.access.save",
+  "plugins.database.access.section",
+  "plugins.database.access.sectionDescription",
   "plugins.database.activity.cancel",
   "plugins.database.activity.cancelEnded",
   "plugins.database.activity.cancelFailed",
@@ -6622,26 +7033,57 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.turnOff",
   "plugins.database.capture.turnOn",
   "plugins.database.capture.unavailable",
+  "plugins.database.catalogue.connections",
+  "plugins.database.catalogue.description",
+  "plugins.database.catalogue.empty",
+  "plugins.database.catalogue.emptyDetail",
+  "plugins.database.catalogue.migrate",
+  "plugins.database.catalogue.next",
+  "plugins.database.catalogue.noQueries",
+  "plugins.database.catalogue.noTeamQueries",
+  "plugins.database.catalogue.queriesDetail",
+  "plugins.database.catalogue.queriesOf",
+  "plugins.database.catalogue.teamQueries",
+  "plugins.database.catalogue.title",
+  "plugins.database.catalogue.yours",
+  "plugins.database.connect.alsoDeleteSecret",
   "plugins.database.connect.checkoutUnavailable",
   "plugins.database.connect.chooseFile",
   "plugins.database.connect.connectionString",
   "plugins.database.connect.defaultName",
+  "plugins.database.connect.deleteSecret",
   "plugins.database.connect.description",
   "plugins.database.connect.fileOutsideCheckout",
   "plugins.database.connect.filePath",
   "plugins.database.connect.filePathPlaceholder",
   "plugins.database.connect.footnote",
   "plugins.database.connect.forget",
+  "plugins.database.connect.keepSecret",
   "plugins.database.connect.name",
+  "plugins.database.connect.once",
+  "plugins.database.connect.onceFootnote",
+  "plugins.database.connect.oncePlaceholder",
   "plugins.database.connect.openFile",
+  "plugins.database.connect.openSavedSecret",
   "plugins.database.connect.pending",
+  "plugins.database.connect.remove",
+  "plugins.database.connect.retainSharedSecret",
+  "plugins.database.connect.retireTeamLogin",
+  "plugins.database.connect.saveForTeam",
+  "plugins.database.connect.saveForTeamFullLogin",
+  "plugins.database.connect.saveForTeamReadOnly",
   "plugins.database.connect.source",
   "plugins.database.connect.sourceFile",
   "plugins.database.connect.sourceFileDetail",
+  "plugins.database.connect.sourceOnce",
+  "plugins.database.connect.sourceOnceDetail",
   "plugins.database.connect.sourceServer",
   "plugins.database.connect.sourceServerDetail",
+  "plugins.database.connect.teamId",
   "plugins.database.connect.test",
+  "plugins.database.connect.unshare",
   "plugins.database.connection.unverifiedServer",
+  "plugins.database.done",
   "plugins.database.failure.database_cancelled",
   "plugins.database.failure.database_connection_unavailable",
   "plugins.database.failure.database_outcome_unknown",
@@ -6653,6 +7095,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.failure.database_read_role_setup_failed",
   "plugins.database.failure.database_read_role_setup_incomplete",
   "plugins.database.failure.database_read_role_tls_hostname_required",
+  "plugins.database.failure.database_team_login_not_disabled",
   "plugins.database.failure.read_role_invalid",
   "plugins.database.failure.target_mismatch",
   "plugins.database.insights.activity",
@@ -6680,6 +7123,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.dismissFinding",
   "plugins.database.insights.findingBlockers",
   "plugins.database.insights.findingCalls",
+  "plugins.database.insights.findingExpired",
   "plugins.database.insights.findingGroup",
   "plugins.database.insights.findingsUnavailable",
   "plugins.database.insights.indexes",
@@ -6699,6 +7143,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.statements",
   "plugins.database.insights.tables",
   "plugins.database.insights.workflowUnavailable",
+  "plugins.database.overview.found",
+  "plugins.database.overview.foundDescription",
+  "plugins.database.overview.foundIn",
+  "plugins.database.overview.off",
+  "plugins.database.overview.on",
+  "plugins.database.overview.sqlite",
+  "plugins.database.overview.sqliteReadOnly",
   "plugins.database.readSetup.actionUnavailable",
   "plugins.database.readSetup.attach",
   "plugins.database.readSetup.back",
@@ -6719,7 +7170,48 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.readSetup.unknown",
   "plugins.database.refresh",
   "plugins.database.retry",
+  "plugins.database.savedQuery.audience",
+  "plugins.database.savedQuery.defaultsLead",
+  "plugins.database.savedQuery.deprecate",
+  "plugins.database.savedQuery.deprecated",
+  "plugins.database.savedQuery.draft",
+  "plugins.database.savedQuery.editDefaults",
+  "plugins.database.savedQuery.edited",
+  "plugins.database.savedQuery.invalidDefault",
+  "plugins.database.savedQuery.loadingMore",
+  "plugins.database.savedQuery.more",
+  "plugins.database.savedQuery.morePages",
+  "plugins.database.savedQuery.name",
+  "plugins.database.savedQuery.new",
+  "plugins.database.savedQuery.noStatement",
+  "plugins.database.savedQuery.noTeams",
+  "plugins.database.savedQuery.notNow",
+  "plugins.database.savedQuery.oneStatement",
+  "plugins.database.savedQuery.onlyYou",
+  "plugins.database.savedQuery.parameters",
+  "plugins.database.savedQuery.pending",
+  "plugins.database.savedQuery.railTitle",
+  "plugins.database.savedQuery.save",
+  "plugins.database.savedQuery.saveLead",
+  "plugins.database.savedQuery.saveTitle",
+  "plugins.database.savedQuery.savedAs",
+  "plugins.database.savedQuery.share",
+  "plugins.database.savedQuery.shareConsequence",
+  "plugins.database.savedQuery.shareOpen",
+  "plugins.database.savedQuery.shareSaved",
+  "plugins.database.savedQuery.shareTitle",
+  "plugins.database.savedQuery.team",
+  "plugins.database.savedQuery.teamView",
+  "plugins.database.savedQuery.teamsUnavailable",
+  "plugins.database.savedQuery.verified",
+  "plugins.database.savedQuery.verify",
+  "plugins.database.savedSecretUnavailable.body",
+  "plugins.database.savedSecretUnavailable.title",
+  "plugins.database.serviceStopped.bodyUnnamed",
+  "plugins.database.serviceStopped.titleUnnamed",
   "plugins.database.settings.title",
+  "plugins.database.targetUnavailable.body",
+  "plugins.database.targetUnavailable.title",
   "plugins.documentPreviews.archive",
   "plugins.documentPreviews.archiveContents",
   "plugins.documentPreviews.cancelled",
@@ -8504,6 +8996,326 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.write.resolve",
   "plugins.sentry.ui.write.resolved",
   "plugins.sentry.watch.sourceDescription",
+  "plugins.social.action.addAnalytics",
+  "plugins.social.action.cancelPost",
+  "plugins.social.action.draftWithAgent",
+  "plugins.social.action.edit",
+  "plugins.social.action.editWithAgent",
+  "plugins.social.action.newPost",
+  "plugins.social.action.postNow",
+  "plugins.social.action.postRest",
+  "plugins.social.action.relink",
+  "plugins.social.action.replyWithAgent",
+  "plugins.social.action.reschedule",
+  "plugins.social.action.verify",
+  "plugins.social.after.description",
+  "plugins.social.after.title",
+  "plugins.social.calendar.close",
+  "plugins.social.calendar.empty.description",
+  "plugins.social.calendar.empty.filtered",
+  "plugins.social.calendar.empty.month",
+  "plugins.social.calendar.empty.week",
+  "plugins.social.calendar.hint",
+  "plugins.social.calendar.month",
+  "plugins.social.calendar.more",
+  "plugins.social.calendar.nextMonth",
+  "plugins.social.calendar.nextWeek",
+  "plugins.social.calendar.previousMonth",
+  "plugins.social.calendar.previousWeek",
+  "plugins.social.calendar.status.failed",
+  "plugins.social.calendar.status.published",
+  "plugins.social.calendar.status.scheduled",
+  "plugins.social.calendar.today",
+  "plugins.social.calendar.today.day",
+  "plugins.social.calendar.today.title",
+  "plugins.social.calendar.view",
+  "plugins.social.calendar.week",
+  "plugins.social.campaign.draft",
+  "plugins.social.campaign.draft.description",
+  "plugins.social.campaign.ended",
+  "plugins.social.campaign.fact.posts",
+  "plugins.social.campaign.fact.posts.detail",
+  "plugins.social.campaign.keywords",
+  "plugins.social.campaign.keywords.attached",
+  "plugins.social.campaign.keywords.missing",
+  "plugins.social.campaign.keywords.none",
+  "plugins.social.campaign.post.clicks",
+  "plugins.social.campaign.posts",
+  "plugins.social.campaign.posts.ended",
+  "plugins.social.campaign.published",
+  "plugins.social.campaign.published.description",
+  "plugins.social.campaign.published.none",
+  "plugins.social.campaign.running",
+  "plugins.social.campaign.scheduled",
+  "plugins.social.campaign.scheduled.none",
+  "plugins.social.campaign.site.partial",
+  "plugins.social.campaign.site.tagged",
+  "plugins.social.campaigns",
+  "plugins.social.campaigns.empty",
+  "plugins.social.campaigns.empty.description",
+  "plugins.social.cancel.cleanup",
+  "plugins.social.column.campaign",
+  "plugins.social.column.post",
+  "plugins.social.column.reply",
+  "plugins.social.column.when",
+  "plugins.social.compose.altText",
+  "plugins.social.compose.approvalRequested",
+  "plugins.social.compose.articleTitleRequired",
+  "plugins.social.compose.attach.add",
+  "plugins.social.compose.attach.artifact",
+  "plugins.social.compose.attach.artifactField",
+  "plugins.social.compose.attach.from",
+  "plugins.social.compose.attach.noProject",
+  "plugins.social.compose.attach.path",
+  "plugins.social.compose.attach.pathField",
+  "plugins.social.compose.attach.project",
+  "plugins.social.compose.attach.source",
+  "plugins.social.compose.attachArtifact",
+  "plugins.social.compose.campaign",
+  "plugins.social.compose.close",
+  "plugins.social.compose.cloud.credential",
+  "plugins.social.compose.cloud.credentialMissing",
+  "plugins.social.compose.cloud.disclosure",
+  "plugins.social.compose.cloud.site",
+  "plugins.social.compose.delivery",
+  "plugins.social.compose.delivery.cloud",
+  "plugins.social.compose.delivery.machine",
+  "plugins.social.compose.description",
+  "plugins.social.compose.designMissing",
+  "plugins.social.compose.designVisual",
+  "plugins.social.compose.designVisual.description",
+  "plugins.social.compose.handoff",
+  "plugins.social.compose.handoffRefused",
+  "plugins.social.compose.hint.none",
+  "plugins.social.compose.hint.over",
+  "plugins.social.compose.hint.project",
+  "plugins.social.compose.hint.publicLink",
+  "plugins.social.compose.hint.ready",
+  "plugins.social.compose.hint.requirements",
+  "plugins.social.compose.homeDelivery",
+  "plugins.social.compose.homeDelivery.description",
+  "plugins.social.compose.images",
+  "plugins.social.compose.include",
+  "plugins.social.compose.keywords",
+  "plugins.social.compose.keywords.description",
+  "plugins.social.compose.keywords.missing",
+  "plugins.social.compose.mediaRequired",
+  "plugins.social.compose.networks",
+  "plugins.social.compose.networks.description",
+  "plugins.social.compose.oneImage",
+  "plugins.social.compose.over",
+  "plugins.social.compose.override.text",
+  "plugins.social.compose.override.title",
+  "plugins.social.compose.overrides",
+  "plugins.social.compose.overrides.description",
+  "plugins.social.compose.postNow",
+  "plugins.social.compose.preview",
+  "plugins.social.compose.preview.empty",
+  "plugins.social.compose.preview.network",
+  "plugins.social.compose.preview.none",
+  "plugins.social.compose.project",
+  "plugins.social.compose.project.cloudDescription",
+  "plugins.social.compose.project.description",
+  "plugins.social.compose.project.prepare",
+  "plugins.social.compose.publicLink",
+  "plugins.social.compose.publicLink.field",
+  "plugins.social.compose.publicLinks",
+  "plugins.social.compose.published",
+  "plugins.social.compose.reconnect",
+  "plugins.social.compose.removeMedia",
+  "plugins.social.compose.retry",
+  "plugins.social.compose.schedule",
+  "plugins.social.compose.scheduled",
+  "plugins.social.compose.text",
+  "plugins.social.compose.title",
+  "plugins.social.compose.unconfirmed",
+  "plugins.social.compose.visuals",
+  "plugins.social.compose.when",
+  "plugins.social.compose.when.now",
+  "plugins.social.compose.when.schedule",
+  "plugins.social.description",
+  "plugins.social.detail.partial",
+  "plugins.social.detail.partial.description",
+  "plugins.social.detail.partial.part",
+  "plugins.social.detail.performance",
+  "plugins.social.detail.post.subtitle",
+  "plugins.social.detail.replies",
+  "plugins.social.detail.replies.allAnswered",
+  "plugins.social.detail.replies.none",
+  "plugins.social.detail.replies.waiting",
+  "plugins.social.detail.scheduledPost",
+  "plugins.social.detail.sender",
+  "plugins.social.detail.thread",
+  "plugins.social.detail.thread.subtitle",
+  "plugins.social.edit.add",
+  "plugins.social.edit.clockTime",
+  "plugins.social.edit.date",
+  "plugins.social.edit.future",
+  "plugins.social.edit.mediaReview",
+  "plugins.social.edit.parts",
+  "plugins.social.edit.path",
+  "plugins.social.edit.remove",
+  "plugins.social.edit.reviewWithAgent",
+  "plugins.social.edit.save",
+  "plugins.social.edit.text",
+  "plugins.social.edit.time",
+  "plugins.social.edit.undoAgentEdit",
+  "plugins.social.evergreen.description",
+  "plugins.social.evergreen.repost",
+  "plugins.social.evergreen.reword",
+  "plugins.social.evergreen.title",
+  "plugins.social.filter.account",
+  "plugins.social.filter.done",
+  "plugins.social.filter.replies",
+  "plugins.social.filter.replies.answered",
+  "plugins.social.filter.replies.unanswered",
+  "plugins.social.filter.state",
+  "plugins.social.filter.state.scheduled",
+  "plugins.social.loading",
+  "plugins.social.metric.bookmarks",
+  "plugins.social.metric.impressions",
+  "plugins.social.metric.likes",
+  "plugins.social.metric.notMeasured",
+  "plugins.social.metric.replies",
+  "plugins.social.metric.reposts",
+  "plugins.social.metric.signUps",
+  "plugins.social.metric.site.missing",
+  "plugins.social.metric.site.missing.reason",
+  "plugins.social.metric.site.none",
+  "plugins.social.metric.site.source",
+  "plugins.social.metric.siteClicks",
+  "plugins.social.metric.unsupported",
+  "plugins.social.metric.views",
+  "plugins.social.metrics.error",
+  "plugins.social.noAccount",
+  "plugins.social.noAccount.action",
+  "plugins.social.noAccount.description",
+  "plugins.social.plug.delay",
+  "plugins.social.plug.description",
+  "plugins.social.plug.elapsed",
+  "plugins.social.plug.hours",
+  "plugins.social.plug.minutes",
+  "plugins.social.plug.schedule",
+  "plugins.social.plug.scheduled",
+  "plugins.social.plug.text",
+  "plugins.social.plug.title",
+  "plugins.social.publish.unconfirmed",
+  "plugins.social.published",
+  "plugins.social.published.empty",
+  "plugins.social.published.empty.description",
+  "plugins.social.published.metrics",
+  "plugins.social.published.replies",
+  "plugins.social.published.repliesNew",
+  "plugins.social.queue",
+  "plugins.social.queue.empty",
+  "plugins.social.queue.empty.description",
+  "plugins.social.queue.group.later",
+  "plugins.social.queue.group.needsYou",
+  "plugins.social.queue.group.nextWeek",
+  "plugins.social.queue.group.thisWeek",
+  "plugins.social.queue.group.today",
+  "plugins.social.queue.group.tomorrow",
+  "plugins.social.queue.noMatch",
+  "plugins.social.queue.noMatch.description",
+  "plugins.social.readFailed",
+  "plugins.social.recovery.description",
+  "plugins.social.recovery.failed",
+  "plugins.social.recovery.id",
+  "plugins.social.recovery.published",
+  "plugins.social.recovery.record",
+  "plugins.social.recovery.title",
+  "plugins.social.recovery.url",
+  "plugins.social.replies",
+  "plugins.social.replies.empty",
+  "plugins.social.replies.empty.description",
+  "plugins.social.replies.error",
+  "plugins.social.replies.inboxFailed",
+  "plugins.social.replies.loadMore",
+  "plugins.social.replies.loading",
+  "plugins.social.replies.moreFailed",
+  "plugins.social.replies.scope",
+  "plugins.social.reply.answered",
+  "plugins.social.reply.cancel",
+  "plugins.social.reply.more",
+  "plugins.social.reply.on",
+  "plugins.social.reply.send",
+  "plugins.social.reply.start",
+  "plugins.social.reply.text",
+  "plugins.social.search",
+  "plugins.social.search.published",
+  "plugins.social.search.replies",
+  "plugins.social.settings.account.reconnect",
+  "plugins.social.settings.accounts",
+  "plugins.social.settings.accounts.description",
+  "plugins.social.settings.accounts.none",
+  "plugins.social.settings.approval",
+  "plugins.social.settings.approval.open",
+  "plugins.social.settings.approval.row",
+  "plugins.social.settings.approval.row.detail",
+  "plugins.social.settings.bluesky.connect",
+  "plugins.social.settings.bluesky.connect.detail",
+  "plugins.social.settings.bluesky.password",
+  "plugins.social.settings.bluesky.password.detail",
+  "plugins.social.settings.byo.app",
+  "plugins.social.settings.byo.app.detail",
+  "plugins.social.settings.byo.callback",
+  "plugins.social.settings.byo.callback.later",
+  "plugins.social.settings.byo.callback.linkedin",
+  "plugins.social.settings.byo.callback.x",
+  "plugins.social.settings.byo.copy",
+  "plugins.social.settings.byo.keys",
+  "plugins.social.settings.byo.keys.detail",
+  "plugins.social.settings.byo.portal",
+  "plugins.social.settings.cap.article",
+  "plugins.social.settings.cap.length",
+  "plugins.social.settings.cap.machine",
+  "plugins.social.settings.cap.media",
+  "plugins.social.settings.cap.metrics",
+  "plugins.social.settings.cap.replies",
+  "plugins.social.settings.cap.threads",
+  "plugins.social.settings.cap.unlimited",
+  "plugins.social.settings.cap.video",
+  "plugins.social.settings.connect",
+  "plugins.social.settings.connected",
+  "plugins.social.settings.description",
+  "plugins.social.settings.guide.connect",
+  "plugins.social.settings.guide.connect.detail",
+  "plugins.social.settings.guide.contributed",
+  "plugins.social.settings.guide.prepare",
+  "plugins.social.settings.network.accounts",
+  "plugins.social.settings.network.none",
+  "plugins.social.settings.network.reconnect",
+  "plugins.social.settings.networks",
+  "plugins.social.settings.networks.description",
+  "plugins.social.settings.posts",
+  "plugins.social.settings.posts.needsYou",
+  "plugins.social.settings.posts.row",
+  "plugins.social.settings.posts.row.detail",
+  "plugins.social.settings.readFailed",
+  "plugins.social.settings.reconnect",
+  "plugins.social.state.failed",
+  "plugins.social.state.failed.reason",
+  "plugins.social.state.mediaMissing",
+  "plugins.social.state.mediaMissing.reason",
+  "plugins.social.state.mediaMissing.reason.bare",
+  "plugins.social.state.missed",
+  "plugins.social.state.missed.reason",
+  "plugins.social.state.notConfirmed",
+  "plugins.social.state.notConfirmed.claim",
+  "plugins.social.state.notConfirmed.reason",
+  "plugins.social.state.partial",
+  "plugins.social.state.partial.reason",
+  "plugins.social.tab.calendar",
+  "plugins.social.tab.campaigns",
+  "plugins.social.tab.published",
+  "plugins.social.tab.queue",
+  "plugins.social.tab.replies",
+  "plugins.social.tabs",
+  "plugins.social.thread.length",
+  "plugins.social.title",
+  "plugins.social.when.date",
+  "plugins.social.when.today",
+  "plugins.social.when.tomorrow",
   "plugins.triage.action.listEntries.description",
   "plugins.triage.action.listEntries.title",
   "plugins.triage.approval.configured.body",
