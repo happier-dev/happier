@@ -1,4 +1,5 @@
 import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers';
+import { createVitestExpoRouterAliases } from '../../../scripts/testing/vitestExpoRouterAliases';
 import { resolve } from 'node:path';
 
 import { configDefaults, defineConfig } from 'vitest/config';
@@ -39,8 +40,7 @@ export default defineConfig({
       { find: 'expo-constants', replacement: uiDev('expoConstantsStub.ts') },
       { find: 'expo-localization', replacement: uiDev('expoLocalizationStub.ts') },
       { find: 'expo-video', replacement: uiDev('expoVideoStub.ts') },
-      { find: 'expo-router/drawer', replacement: uiDev('expoRouterDrawerStub.ts') },
-      { find: 'expo-router', replacement: uiDev('expoRouterStub.ts') },
+      ...createVitestExpoRouterAliases(uiDev('')),
       { find: 'react-native-gesture-handler', replacement: uiDev('reactNativeGestureHandlerStub.ts') },
       { find: 'react-native-webview', replacement: uiDev('reactNativeWebviewStub.ts') },
       { find: /^expo$/, replacement: uiDev('expoStub.ts') },
@@ -59,7 +59,6 @@ export default defineConfig({
       { find: /^abort-controller\/polyfill\.mjs$/, replacement: uiDev('abortControllerPolyfillStub.ts') },
       { find: 'rn-encryption', replacement: uiDev('rnEncryptionStub.ts') },
       { find: 'react-native-purchases', replacement: uiDev('reactNativePurchasesStub.ts') },
-      { find: 'react-native-purchases-ui', replacement: uiDev('reactNativePurchasesUiStub.ts') },
       { find: 'react-native-mmkv', replacement: uiDev('reactNativeMmkvStub.ts') },
       { find: 'react-native-enriched-markdown', replacement: uiDev('reactNativeEnrichedMarkdownStub.tsx') },
       { find: 'posthog-react-native', replacement: uiDev('posthogReactNativeStub.tsx') },

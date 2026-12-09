@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config'
+import { createVitestExpoRouterAliases } from '../../scripts/testing/vitestExpoRouterAliases'
 import { dirname, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -245,12 +246,7 @@ export default defineConfig({
             { find: 'expo-localization', replacement: resolve('./sources/dev/expoLocalizationStub.ts') },
             // `expo-video` uses native/web view modules that Vitest cannot parse under Node.
             { find: 'expo-video', replacement: resolve('./sources/dev/expoVideoStub.ts') },
-            { find: 'expo-router/drawer', replacement: resolve('./sources/dev/expoRouterDrawerStub.ts') },
-            // Expo's Route-node SDK publishes JSX in .js; mounted native scenes
-            // supply their local module identity through this platform boundary.
-            ...(!useRealExpoRouter ? [{ find: /^expo-router\/build\/Route(?:\.js)?$/, replacement: resolve('./sources/dev/expoRouterRouteStub.ts') }] : []),
-            // `expo-router` pulls in RN internals via its native dev-server helpers.
-            ...(!useRealExpoRouter ? [{ find: /^expo-router$/, replacement: resolve('./sources/dev/expoRouterStub.ts') }] : []),
+            ...createVitestExpoRouterAliases(resolve('./sources/dev'), useRealExpoRouter),
             // `react-native-gesture-handler` imports React Native internals (Flow syntax) in node.
             { find: /^react-native-gesture-handler\/ReanimatedSwipeable$/, replacement: resolve('./sources/dev/reactNativeGestureHandlerStub.ts') },
             { find: 'react-native-gesture-handler', replacement: resolve('./sources/dev/reactNativeGestureHandlerStub.ts') },

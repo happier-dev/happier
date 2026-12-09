@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import { createVitestExpoRouterAliases } from '../../scripts/testing/vitestExpoRouterAliases';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -241,9 +242,7 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
         { find: 'expo-constants', replacement: uiDev('expoConstantsStub.ts') },
         { find: 'expo-localization', replacement: uiDev('expoLocalizationStub.ts') },
         { find: 'expo-video', replacement: uiDev('expoVideoStub.ts') },
-        { find: 'expo-router/drawer', replacement: uiDev('expoRouterDrawerStub.ts') },
-        { find: /^expo-router\/build\/Route(?:\.js)?$/, replacement: uiDev('expoRouterRouteStub.ts') },
-        { find: /^expo-router$/, replacement: uiDev('expoRouterStub.ts') },
+        ...createVitestExpoRouterAliases(uiDev('')),
         { find: 'react-native-gesture-handler', replacement: uiDev('reactNativeGestureHandlerStub.ts') },
         { find: 'react-native-webview', replacement: uiDev('reactNativeWebviewStub.ts') },
         { find: /^expo$/, replacement: uiDev('expoStub.ts') },
@@ -263,7 +262,6 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
         { find: /^@expo\/vector-icons(?:\/.*)?$/, replacement: uiDev('expoVectorIconsStub.ts') },
         { find: 'rn-encryption', replacement: uiDev('rnEncryptionStub.ts') },
         { find: 'react-native-purchases', replacement: uiDev('reactNativePurchasesStub.ts') },
-        { find: 'react-native-purchases-ui', replacement: uiDev('reactNativePurchasesUiStub.ts') },
         { find: 'react-native-mmkv', replacement: uiDev('reactNativeMmkvStub.ts') },
         {
           find: 'react-native-enriched-markdown/lib/module/web/streamingReveal.js',
