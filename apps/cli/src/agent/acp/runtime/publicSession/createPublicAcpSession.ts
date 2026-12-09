@@ -2082,17 +2082,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   const historySession: Parameters<typeof createAcpRewindControl>[1] = {
     getProviderSessionId: () => providerSessionId,
-    requestExtension: async (methods, params, requestOptions) => (
-      AgentRuntimeJsonValueV1Schema.parse(
-        await requestAcpHistoryExtension({
-          methods,
-          params,
-          ...(requestOptions ? { options: requestOptions } : {}),
-          requestExtension: (method, extensionParams, extensionOptions) => (
-            backend.requestExtension(method, extensionParams, extensionOptions)
-          ),
-        }),
-      ),
+    requestExtension: async (methods, params, requestOptions) => AgentRuntimeJsonValueV1Schema.parse(
+      await requestAcpHistoryExtension({
+        methods,
+        params,
+        ...(requestOptions ? { options: requestOptions } : {}),
+        requestExtension: (method, extensionParams, extensionOptions) => (
+          backend.requestExtension(method, extensionParams, extensionOptions)
+        ),
+      }),
     ),
   };
   const history = options.definition?.history;
@@ -2100,7 +2098,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ? createAcpRewindControl(history.rewind, historySession)
     : history?.createConversationRollback?.(historySession);
   const conversationRollback = providerRollback ? (() => {
-    const supportedModes = providerRollback.supportedModes ?? ['conversation_only'] as const;
+    const supportedModes: NonNullable<typeof providerRollback.supportedModes> = providerRollback.supportedModes ?? ['conversation_only'];
     const rollback: typeof providerRollback.rollback = async (request, requestOptions) => {
       if (!supportedModes.includes(request.mode ?? 'conversation_only')) {
         return {
