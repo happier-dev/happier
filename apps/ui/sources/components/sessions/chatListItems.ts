@@ -142,7 +142,7 @@ function buildMessageStructureKey(messageId: string, message: Message | undefine
         groupConsecutiveToolCalls && canGroupToolCallMessage(message)
             ? 'groupable'
             : 'standalone';
-    const thinkingKey = isThinkingTranscriptMessage(message) ? ':thinking' : '';
+    const thinkingKey = groupConsecutiveToolCalls && isThinkingTranscriptMessage(message) ? ':thinking' : '';
     return `${message.id}:${message.kind}:${message.createdAt}:${seq ?? ''}:${localId}:${groupKey}${thinkingKey}`;
 }
 
@@ -208,6 +208,51 @@ function buildPendingUserActionItems(
     return items;
 }
 
+/** Append both cold and incremental rows with the same consecutive-group boundaries. */
+function appendCommittedTranscriptMessage(
+    items: ChatListItem[],
+    openToolCallsGroupIndex: number | null,
+    message: Message,
+    messageId: string,
+    opts: Readonly<{
+        groupConsecutiveToolCalls?: boolean;
+        forkBoundaryBeforeMessageIds?: ReadonlySet<string>;
+        forkMetadataByMessageId?: Readonly<Record<string, ForkMessageMetadata>>;
+    }>,
+): number | null {
+    const forkMetadata = readForkMetadata(opts.forkMetadataByMessageId, message.id);
+    if (opts.forkBoundaryBeforeMessageIds?.has(messageId)) openToolCallsGroupIndex = null;
+
+    if (opts.groupConsecutiveToolCalls === true && canGroupToolCallMessage(message)) {
+        if (openToolCallsGroupIndex !== null) {
+            const group = items[openToolCallsGroupIndex];
+            if (group?.kind === 'tool-calls-group' && hasSameForkMetadata(group, forkMetadata)) {
+                items[openToolCallsGroupIndex] = { ...group, toolMessageIds: [...group.toolMessageIds, message.id] };
+                return openToolCallsGroupIndex;
+            }
+        }
+        const groupIndex = items.length;
+        items.push({
+            kind: 'tool-calls-group',
+            id: `toolCalls:linear:${message.id}`,
+            toolMessageIds: [message.id],
+            ...(forkMetadata ? { originSessionId: forkMetadata.originSessionId, isReadOnlyContext: forkMetadata.isReadOnlyContext } : {}),
+            createdAt: message.createdAt,
+        });
+        return groupIndex;
+    }
+
+    items.push({
+        kind: 'message',
+        id: `msg:${message.id}`,
+        messageId: message.id,
+        ...(forkMetadata ? { originSessionId: forkMetadata.originSessionId, isReadOnlyContext: forkMetadata.isReadOnlyContext } : {}),
+        createdAt: message.createdAt,
+        seq: normalizeSeq(message.seq),
+    });
+    return openToolCallsGroupIndex !== null && isThinkingTranscriptMessage(message) ? openToolCallsGroupIndex : null;
+}
+
 export function buildChatListItems(opts: {
     messageIdsOldestFirst: string[];
     messagesById: Record<string, Message>;
@@ -241,42 +286,12 @@ export function buildChatListItems(opts: {
 
     const includeCommittedMessages = opts.includeCommittedMessages !== false;
     if (includeCommittedMessages) {
-        const groupConsecutiveToolCalls = opts.groupConsecutiveToolCalls === true;
-        const toolCallsGroupIdForFirstToolMessageId = (messageId: string) => `toolCalls:linear:${messageId}`;
         let openToolCallsGroupIndex: number | null = null;
-
         for (const messageId of opts.messageIdsOldestFirst) {
-            const m = opts.messagesById[messageId];
-            if (!m) continue;
-            if (!visibleMessageIds.has(messageId)) continue;
-            if (isCommittedTranscriptMessageHiddenByCrossover(m, crossover)) continue;
-
-            if (groupConsecutiveToolCalls && canGroupToolCallMessage(m)) {
-                const prev = openToolCallsGroupIndex == null ? null : items[openToolCallsGroupIndex];
-                if (openToolCallsGroupIndex != null && prev?.kind === 'tool-calls-group') {
-                    items[openToolCallsGroupIndex] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
-                    continue;
-                }
-                openToolCallsGroupIndex = items.length;
-                items.push({
-                    kind: 'tool-calls-group',
-                    id: toolCallsGroupIdForFirstToolMessageId(m.id),
-                    toolMessageIds: [m.id],
-                    createdAt: m.createdAt,
-                });
-                continue;
-            }
-
-            items.push({
-                kind: 'message',
-                id: `msg:${m.id}`,
-                messageId: m.id,
-                createdAt: m.createdAt,
-                seq: typeof (m as any).seq === 'number' && Number.isFinite((m as any).seq) ? Math.trunc((m as any).seq) : null,
-            });
-            if (!isThinkingTranscriptMessage(m)) {
-                openToolCallsGroupIndex = null;
-            }
+            const message = opts.messagesById[messageId];
+            if (!message || !visibleMessageIds.has(messageId)) continue;
+            if (isCommittedTranscriptMessageHiddenByCrossover(message, crossover)) continue;
+            openToolCallsGroupIndex = appendCommittedTranscriptMessage(items, openToolCallsGroupIndex, message, messageId, opts);
         }
     }
 
@@ -319,7 +334,6 @@ export function buildChatListItemsCached(opts: {
 }): { cache: ChatListItemsBuildCache; items: ChatListItem[] } {
     const groupConsecutiveToolCalls = opts.groupConsecutiveToolCalls === true;
     const forkBoundarySignature = opts.forkBoundarySignature;
-    const forkBoundaryBeforeMessageIds = opts.forkBoundaryBeforeMessageIds;
     const messageStructureKeysOldestFirst = buildMessageStructureKeys(
         opts.messageIdsOldestFirst,
         opts.messagesById,
@@ -332,106 +346,17 @@ export function buildChatListItemsCached(opts: {
         isPrefix({ prefix: opts.cache.messageIdsOldestFirst, full: opts.messageIdsOldestFirst }) &&
         isPrefix({ prefix: opts.cache.messageStructureKeysOldestFirst, full: messageStructureKeysOldestFirst });
 
-    let committedItems: CommittedTranscriptItem[] = [];
-    let localIdsInTranscript: Set<string> = new Set<string>();
-    let openToolCallsGroupIndex: number | null = null;
-    const toolCallsGroupIdForFirstToolMessageId = (messageId: string) => `toolCalls:linear:${messageId}`;
+    const reusableCache = canReuse ? opts.cache : null;
+    const committedItems = reusableCache?.committedItems.slice() ?? [];
+    let openToolCallsGroupIndex = reusableCache?.openToolCallsGroupIndex ?? null;
+    const localIdsInTranscript = new Set(reusableCache?.localIdsInTranscript);
 
-    if (canReuse) {
-        committedItems = opts.cache!.committedItems.slice();
-        localIdsInTranscript = new Set(opts.cache!.localIdsInTranscript);
-        openToolCallsGroupIndex = opts.cache!.openToolCallsGroupIndex;
-
-        for (let i = opts.cache!.messageIdsOldestFirst.length; i < opts.messageIdsOldestFirst.length; i += 1) {
-            const messageId = opts.messageIdsOldestFirst[i]!;
-            const m = opts.messagesById[messageId];
-            if (!m) continue;
-            if ('localId' in m && m.localId) {
-                localIdsInTranscript.add(m.localId);
-            }
-
-            if (groupConsecutiveToolCalls && canGroupToolCallMessage(m)) {
-                const hasBoundaryBeforeMessage = forkBoundaryBeforeMessageIds?.has(messageId) === true;
-                const forkMetadata = readForkMetadata(opts.forkMetadataByMessageId, m.id);
-                const prev = openToolCallsGroupIndex == null ? null : committedItems[openToolCallsGroupIndex];
-                if (!hasBoundaryBeforeMessage && openToolCallsGroupIndex != null && prev?.kind === 'tool-calls-group' && hasSameForkMetadata(prev, forkMetadata)) {
-                    committedItems[openToolCallsGroupIndex] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
-                    continue;
-                }
-                openToolCallsGroupIndex = committedItems.length;
-                committedItems.push({
-                    kind: 'tool-calls-group',
-                    id: toolCallsGroupIdForFirstToolMessageId(m.id),
-                    toolMessageIds: [m.id],
-                    ...(forkMetadata ? { originSessionId: forkMetadata.originSessionId, isReadOnlyContext: forkMetadata.isReadOnlyContext } : {}),
-                    createdAt: m.createdAt,
-                });
-                continue;
-            }
-
-            committedItems.push({
-                kind: 'message',
-                id: `msg:${m.id}`,
-                messageId: m.id,
-                ...(readForkMetadata(opts.forkMetadataByMessageId, m.id)
-                    ? {
-                        originSessionId: readForkMetadata(opts.forkMetadataByMessageId, m.id)!.originSessionId,
-                        isReadOnlyContext: readForkMetadata(opts.forkMetadataByMessageId, m.id)!.isReadOnlyContext,
-                    }
-                    : {}),
-                createdAt: m.createdAt,
-                seq: normalizeSeq((m as any).seq),
-            });
-            if (!isThinkingTranscriptMessage(m)) {
-                openToolCallsGroupIndex = null;
-            }
-        }
-    } else {
-        committedItems = [];
-        localIdsInTranscript = new Set<string>();
-        for (const messageId of opts.messageIdsOldestFirst) {
-            const m = opts.messagesById[messageId];
-            if (!m) continue;
-            if ('localId' in m && m.localId) {
-                localIdsInTranscript.add(m.localId);
-            }
-
-            if (groupConsecutiveToolCalls && canGroupToolCallMessage(m)) {
-                const hasBoundaryBeforeMessage = forkBoundaryBeforeMessageIds?.has(messageId) === true;
-                const forkMetadata = readForkMetadata(opts.forkMetadataByMessageId, m.id);
-                const prev = openToolCallsGroupIndex == null ? null : committedItems[openToolCallsGroupIndex];
-                if (!hasBoundaryBeforeMessage && openToolCallsGroupIndex != null && prev?.kind === 'tool-calls-group' && hasSameForkMetadata(prev, forkMetadata)) {
-                    committedItems[openToolCallsGroupIndex] = { ...prev, toolMessageIds: [...prev.toolMessageIds, m.id] };
-                    continue;
-                }
-                openToolCallsGroupIndex = committedItems.length;
-                committedItems.push({
-                    kind: 'tool-calls-group',
-                    id: toolCallsGroupIdForFirstToolMessageId(m.id),
-                    toolMessageIds: [m.id],
-                    ...(forkMetadata ? { originSessionId: forkMetadata.originSessionId, isReadOnlyContext: forkMetadata.isReadOnlyContext } : {}),
-                    createdAt: m.createdAt,
-                });
-                continue;
-            }
-
-            committedItems.push({
-                kind: 'message',
-                id: `msg:${m.id}`,
-                messageId: m.id,
-                ...(readForkMetadata(opts.forkMetadataByMessageId, m.id)
-                    ? {
-                        originSessionId: readForkMetadata(opts.forkMetadataByMessageId, m.id)!.originSessionId,
-                        isReadOnlyContext: readForkMetadata(opts.forkMetadataByMessageId, m.id)!.isReadOnlyContext,
-                    }
-                    : {}),
-                createdAt: m.createdAt,
-                seq: normalizeSeq((m as any).seq),
-            });
-            if (!isThinkingTranscriptMessage(m)) {
-                openToolCallsGroupIndex = null;
-            }
-        }
+    for (let i = reusableCache?.messageIdsOldestFirst.length ?? 0; i < opts.messageIdsOldestFirst.length; i += 1) {
+        const messageId = opts.messageIdsOldestFirst[i]!;
+        const message = opts.messagesById[messageId];
+        if (!message) continue;
+        if ('localId' in message && message.localId) localIdsInTranscript.add(message.localId);
+        openToolCallsGroupIndex = appendCommittedTranscriptMessage(committedItems, openToolCallsGroupIndex, message, messageId, opts);
     }
 
     const visibleMessageIdsOldestFirst = filterVisibleContextCompactionLifecycleMessageIds(opts.messageIdsOldestFirst, opts.messagesById);
