@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { sealExternalActionRequestV2 } from './externalActionEncryption.js';
 import type { ActionExecutorContext } from './executor/types.js';
-import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
+import { readAgentMachineDriveActionV1, readExternalActionMachineReachTargetV1 } from './agentStartActions.js';
 
 const context: ActionExecutorContext = { serverId: 'home', defaultSessionId: 'current',
   externalActionTarget: { kind: 'machine', machineId: 'guest' }, executionRunTargetMachineId: 'guest' };
@@ -55,6 +55,19 @@ it('uses declared runtime targets for Agent drives including resume, terminal wo
   expect(readAgentMachineDriveActionV1('machines.terminal.read', {}, context)).toBeNull();
   expect(readAgentMachineDriveActionV1('session.spawn_new', { executionTarget: { serverId: 'home', machineId: 'guest' } }, context))
     .toBeNull();
+});
+
+it('classifies a Session open as a drive of its Machine for both envelope versions', () => {
+  const session = { kind: 'session' as const, sessionId: 'selected' };
+  const receiving = { kind: 'machine' as const, machineId: 'receiving' };
+  const v1 = (input: Record<string, unknown>, target?: typeof session) =>
+    ({ v: 1 as const, requestId: 'open', ...(target ? { target } : {}), input });
+  // An open without intent still resumes an inactive Session on its Machine.
+  expect(readExternalActionMachineReachTargetV1('session.open', v1({ sessionId: 'selected' }, session))).toEqual(session);
+  expect(readExternalActionMachineReachTargetV1('session.open', v1({ sessionId: 'selected' }), receiving)).toEqual(receiving);
+  expect(readExternalActionMachineReachTargetV1('session.open', v1({ sessionId: 'selected', intent: 'resume' }), receiving))
+    .toEqual(session);
+  expect(readExternalActionMachineReachTargetV1('session.list', v1({}, session))).toBeNull();
 });
 
 it('demands the explicit Sync controller for flush while passive relationship reads stay asleep', () => {

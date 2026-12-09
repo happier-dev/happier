@@ -34,7 +34,11 @@ export function isAgentStartActionV1(actionId: string): boolean {
   return readAgentStartActionV1(actionId) !== undefined;
 }
 
-/** A sealed operand cannot opt out of an Action's declared Machine demand. */
+/**
+ * Every Action that declares a Machine drive is a drive for reach, whatever its envelope version or input:
+ * an operand cannot opt out (a `session.open` without Resume intent still resumes an inactive Session).
+ * A readable v1 operand only narrows the target to the exact Session or Machine it names.
+ */
 export function readExternalActionMachineReachTargetV1(
   actionId: string,
   envelope: ExternalActionRequestEnvelope,
@@ -42,10 +46,10 @@ export function readExternalActionMachineReachTargetV1(
 ): Readonly<{ kind: 'machine'; machineId: string } | { kind: 'session'; sessionId: string } | { kind: 'unresolved' }> | null {
   const target = envelope.target ?? fallback;
   if (isAgentStartActionV1(actionId)) return target ?? { kind: 'unresolved' };
-  if (envelope.v === 2) return hasAgentMachineDriveActionV1(actionId) ? target ?? { kind: 'unresolved' } : null;
-  const demand = readAgentMachineDriveActionV1(actionId, envelope.input, {
+  if (!hasAgentMachineDriveActionV1(actionId)) return null;
+  const demand = envelope.v === 2 ? null : readAgentMachineDriveActionV1(actionId, envelope.input, {
     ...(target ? { externalActionTarget: target } : {}),
     ...(target?.kind === 'session' ? { defaultSessionId: target.sessionId } : {}),
   });
-  return demand?.target.kind === 'machine' || demand?.target.kind === 'session' ? demand.target : null;
+  return demand?.target.kind === 'machine' || demand?.target.kind === 'session' ? demand.target : target ?? { kind: 'unresolved' };
 }
