@@ -8437,11 +8437,15 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       chipTwoWaySync: 'synchro bidirectionnelle',
       runTheAgent: "Exécuter l’agent",
       agentInWorkspace: "Dans l’espace de travail",
-      agentOnController: ({ machine }: { machine: string }) => `Sur ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agent et sa connexion s’exécutent dans ${workspace}`,
+      agentOnController: ({ machine }: { machine: string }) => `Depuis ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agent et sa connexion restent dans ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `La connexion reste sur ${machine} ; fichiers, shell et builds s’exécutent dans ${workspace}`,
+        `L’agent et sa connexion restent sur ${machine} ; fichiers, shell et builds s’exécutent dans ${workspace}`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `Cet agent ne peut pas s'exécuter depuis ${machine}`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `L'agent et sa connexion restent dans ${workspace} ; cet agent ne peut pas s'exécuter depuis ${machine}`,
       theWorkspace: "l’espace de travail",
+      workspaceFallbackName: "Espace de travail",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent sur ${machine} · travaille dans ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copie ${path} depuis ${workspace} vers une copie sur ${machine} ; vous vérifiez ce qui revient`,

@@ -9225,11 +9225,15 @@ const enNewSession = {
     chipTwoWaySync: 'two-way sync',
     runTheAgent: "Run the agent",
     agentInWorkspace: "In the workspace",
-    agentOnController: ({ machine }: { machine: string }) => `On ${machine}`,
-    agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `The agent and its sign-in run in ${workspace}`,
+    agentOnController: ({ machine }: { machine: string }) => `From ${machine}`,
+    agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `The agent and its sign-in stay in ${workspace}`,
     agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-      `Sign-in stays on ${machine}; files, shell and builds run in ${workspace}`,
+      `The agent and its sign-in stay on ${machine}; files, shell and builds run in ${workspace}`,
+    agentControllerUnavailable: ({ machine }: { machine: string }) => `This agent can't run from ${machine}`,
+    agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+      `The agent and its sign-in stay in ${workspace}; this agent can't run from ${machine}`,
     theWorkspace: "the workspace",
+    workspaceFallbackName: "Workspace",
     sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent on ${machine} · working in ${workspace}`,
     outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
       `Copies ${path} from ${workspace} to a copy on ${machine}; you review what comes back`,

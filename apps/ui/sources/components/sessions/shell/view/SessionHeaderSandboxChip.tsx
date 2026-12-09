@@ -67,11 +67,15 @@ function SandboxChip(
     props.controllerMachineId,
     (machine) => (machine ? getMachineSentenceName(machine) : null),
   );
-  const name = sandbox?.launch?.name
-    ?? t(props.workspace ? 'newSession.remoteWorkspaceWhere.theWorkspace' : 'common.machine');
-  const label = props.workspace?.agent === 'controller' && host
-    ? t('newSession.remoteWorkspaceWhere.sessionHeaderOnController', { machine: host, workspace: name })
-    : host ? `${name} · ${host}` : name;
+  const launchName = sandbox?.launch?.name;
+  // A sandbox reads "name · host" (it runs on host). A workspace names itself alone; only an Agent running from the
+  // controller adds the controller, in words, so the chip never says the workspace runs on it.
+  const label = props.workspace
+    ? props.workspace.agent === 'controller' && host
+      ? t('newSession.remoteWorkspaceWhere.sessionHeaderOnController', {
+        machine: host, workspace: launchName ?? t('newSession.remoteWorkspaceWhere.theWorkspace') })
+      : launchName ?? t('newSession.remoteWorkspaceWhere.workspaceFallbackName')
+    : host ? `${launchName ?? t('common.machine')} · ${host}` : launchName ?? t('common.machine');
   const open = React.useCallback(() => {
     router.push(
       `/settings/machines/managed/${encodeURIComponent(props.managedId)}?serverId=${encodeURIComponent(props.serverId)}` as never,

@@ -82,7 +82,7 @@ describe('Project files authoring in the current placement', () => {
             executionTarget: { kind: 'machine', target: { serverId: 'home', machineId } },
             managedMachineSelection: null, hydratedPlacement,
         }));
-        expect(hook.getCurrent().sessionPlacement).toEqual(hydratedPlacement);
+        expect(hook.getCurrent().sessionPlacement).toEqual({ ...hydratedPlacement, agent: 'workspace' });
         expect(hook.getCurrent().projectFilesOutcome).toEqual({ origin: 'default', placementKind: 'in_place' });
         selectedPath = '/other';
         await hook.rerender();
@@ -99,35 +99,51 @@ describe('Project files authoring in the current placement', () => {
         const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'agent-pick-ref',
             managedId: 'coder-resource', rootPath: '/home/coder/api',
             controller: { machineId: target.machineId, installationId: 'install' } };
-        const render = (draftKey: string, hydratedPlacement: Parameters<typeof useNewSessionProjectFilesPlacement>[0]['hydratedPlacement']) =>
+        type Input = Parameters<typeof useNewSessionProjectFilesPlacement>[0];
+        const render = (draftKey: string, hydratedPlacement: Input['hydratedPlacement'],
+            controllerAgent: Input['controllerAgent'] = 'available') =>
             renderHook(() => useNewSessionProjectFilesPlacement({
                 draftKey, selectedPath: workspace.rootPath, executionTarget: { kind: 'machine', target },
-                managedMachineSelection: null, hydratedPlacement,
+                managedMachineSelection: null, hydratedPlacement, controllerAgent,
             }));
-        const hook = await render('first', { kind: 'in_place', workspace });
-        expect(hook.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
-        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace });
+        // A Project seed has made no choice yet: the Agent runs in the workspace, and the draft says so explicitly.
+        const first = await render('first', { kind: 'in_place', workspace });
+        expect(first.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
+        const savedFirst = first.getCurrent().sessionPlacement;
+        expect(savedFirst).toEqual({ kind: 'in_place', workspace, agent: 'workspace' });
+        await first.unmount();
 
-        await act(async () => hook.getCurrent().managedProjectPlacement?.selectAgent('controller'));
-        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
-        expect(hook.getCurrent().managedProjectPlacement?.agent).toBe('controller');
-        // A round trip through a copy keeps the Project's choice.
-        await act(async () => hook.getCurrent().managedProjectPlacement?.select('copy'));
-        await act(async () => hook.getCurrent().managedProjectPlacement?.select('in_place'));
-        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
-        await hook.unmount();
+        const second = await render('second', { kind: 'in_place', workspace });
+        await act(async () => second.getCurrent().managedProjectPlacement?.selectAgent('controller'));
+        expect(second.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
+        // A round trip through a copy keeps the choice.
+        await act(async () => second.getCurrent().managedProjectPlacement?.select('copy'));
+        await act(async () => second.getCurrent().managedProjectPlacement?.select('in_place'));
+        expect(second.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
+        await second.unmount();
 
-        // A new draft for the same Project starts from the remembered choice; a saved draft's own choice wins.
-        const next = await render('second', { kind: 'in_place', workspace });
+        // The first draft reopens as it was saved, not as the Project's latest choice.
+        const reopened = await render('first', savedFirst);
+        expect(reopened.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
+        expect(reopened.getCurrent().sessionPlacement).toEqual(savedFirst);
+        await reopened.unmount();
+        // A new draft for the Project starts from the remembered choice; another Project does not.
+        const next = await render('third', { kind: 'in_place', workspace });
         expect(next.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
         await next.unmount();
-        const saved = await render('third', { kind: 'in_place', workspace, agent: 'workspace' });
-        expect(saved.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
-        await act(async () => saved.getCurrent().managedProjectPlacement?.selectAgent('workspace'));
-        await saved.unmount();
         const other = await render('fourth', { kind: 'in_place', workspace: { ...workspace, workspaceId: 'other-project' } });
         expect(other.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
         await other.unmount();
+        // An Agent that cannot run from the controller is never sent there, even when the Project remembers it.
+        const unsupported = await render('fifth', { kind: 'in_place', workspace }, 'unavailable');
+        expect(unsupported.getCurrent().managedProjectPlacement).toMatchObject({ agent: 'workspace', controllerAgent: 'unavailable' });
+        expect(unsupported.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'workspace' });
+        await unsupported.unmount();
+        // While support is still being read, the remembered choice stands rather than flipping.
+        const reading = await render('sixth', { kind: 'in_place', workspace }, 'unknown');
+        expect(reading.getCurrent().managedProjectPlacement?.agent).toBe('controller');
+        await reading.unmount();
+
     });
 
     it.each(['ssh', 'coder'])('offers the controller copy for a %s root through its managed address', async provider => {
@@ -163,7 +179,7 @@ describe('Project files authoring in the current placement', () => {
         }));
         expect(reopened.getCurrent().sessionPlacement).toEqual(copyPlacement);
         await act(async () => reopened.getCurrent().managedProjectPlacement?.select('in_place'));
-        expect(reopened.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace });
+        expect(reopened.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'workspace' });
         machineId = 'other-controller';
         await reopened.rerender();
         expect(reopened.getCurrent().managedProjectPlacement).toBeUndefined();
@@ -217,7 +233,7 @@ describe('Project files authoring in the current placement', () => {
         await act(async () => hook.getCurrent().managedProjectPlacement?.select('in_place'));
         expect(hook.getCurrent().managedProjectPlacement?.selected).toBe('in_place');
         expect(hook.getCurrent().managedProjectPlacement?.copyOptionId).toBeNull();
-        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace });
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'workspace' });
         await hook.unmount();
     });
 

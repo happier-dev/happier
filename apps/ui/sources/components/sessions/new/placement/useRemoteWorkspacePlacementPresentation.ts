@@ -57,6 +57,7 @@ export function useRemoteWorkspacePlacementPresentation(
     const controllerMachineId = workspace?.controller.machineId ?? null;
     const selected = managedProjectPlacement?.selected ?? null;
     const agent = managedProjectPlacement?.agent ?? 'workspace';
+    const controllerUnavailable = managedProjectPlacement?.controllerAgent === 'unavailable';
     const copyOptionId = managedProjectPlacement?.copyOptionId ?? null;
     const gitClone = managedProjectPlacement?.projectFiles?.kind === 'git_clone'
         ? managedProjectPlacement.projectFiles
@@ -130,6 +131,7 @@ export function useRemoteWorkspacePlacementPresentation(
             placement: selected,
             agent,
             onSelectAgent,
+            ...(controllerUnavailable ? { controllerUnavailable: true as const } : {}),
             copyOptionId,
             gitRepository,
             gitBranch,
@@ -154,6 +156,7 @@ export function useRemoteWorkspacePlacementPresentation(
     }, [
         agent,
         controllerMachineId,
+        controllerUnavailable,
         copyOptionId,
         gitCloneBranch,
         gitCloneRepo,

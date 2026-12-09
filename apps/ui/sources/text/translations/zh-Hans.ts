@@ -8332,11 +8332,15 @@ export const zhHans: TranslationStructure = {
       chipTwoWaySync: '双向同步',
       runTheAgent: "运行代理",
       agentInWorkspace: "在工作区中",
-      agentOnController: ({ machine }: { machine: string }) => `在 ${machine} 上`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `代理及其登录在 ${workspace} 中运行`,
+      agentOnController: ({ machine }: { machine: string }) => `从 ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `代理及其登录留在 ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `登录留在 ${machine}；文件、Shell 和构建在 ${workspace} 中运行`,
+        `代理及其登录留在 ${machine}；文件、Shell 和构建在 ${workspace} 中运行`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `此智能体无法从 ${machine} 运行`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `智能体及其登录保留在 ${workspace} 中；此智能体无法从 ${machine} 运行`,
       theWorkspace: "工作区",
+      workspaceFallbackName: "工作区",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `将 ${workspace} 中的 ${path} 复制到 ${machine} 的副本；由你审核回传的更改`,

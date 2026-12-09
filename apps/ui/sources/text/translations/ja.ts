@@ -8929,11 +8929,15 @@ localTailscale: {
       chipTwoWaySync: '双方向同期',
       runTheAgent: "エージェントの実行場所",
       agentInWorkspace: "ワークスペース内",
-      agentOnController: ({ machine }: { machine: string }) => `${machine} 上`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `エージェントとそのサインインは ${workspace} で実行されます`,
+      agentOnController: ({ machine }: { machine: string }) => `${machine} から`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `エージェントとそのサインインは ${workspace} に残ります`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `サインインは ${machine} に残り、ファイル・シェル・ビルドは ${workspace} で実行されます`,
+        `エージェントとそのサインインは ${machine} に残り、ファイル・シェル・ビルドは ${workspace} で実行されます`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `このエージェントは ${machine} から実行できません`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `エージェントとそのサインインは ${workspace} に留まります。このエージェントは ${machine} から実行できません`,
       theWorkspace: "ワークスペース",
+      workspaceFallbackName: "ワークスペース",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `${machine} 上のエージェント · ${workspace} で作業中`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `${workspace} の ${path} を ${machine} のコピーへ複製します。戻す変更は確認できます`,

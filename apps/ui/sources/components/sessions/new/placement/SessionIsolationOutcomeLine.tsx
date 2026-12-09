@@ -8,6 +8,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { Text } from '@/components/ui/text/Text';
+import { HAPPIER_SEGMENTED_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
 import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { t } from '@/text';
@@ -34,8 +35,12 @@ export function SessionIsolationOutcomeLine(
   }>,
 ): React.ReactElement | null {
   const content = props.outcome.speaks ? <SessionIsolationOutcomeContent {...props} outcome={props.outcome} /> : null;
+  // A remote workspace's line can carry the Agent choice, so every one of its outcomes keeps that control's height:
+  // switching in place, copy or offline never moves a bottom-anchored composer.
+  const remote = props.outcome.speaks && (props.outcome.kind === 'remote'
+    || ((props.outcome.kind === 'offline' || props.outcome.kind === 'absent') && props.outcome.inRemoteWorkspace === true));
   return props.reserveSpace
-    ? <View testID="session-isolation-outcome-slot" style={styles.slot}>{content}</View>
+    ? <View testID="session-isolation-outcome-slot" style={[styles.slot, remote ? styles.slotWithControl : null]}>{content}</View>
     : content;
 }
 
@@ -56,9 +61,10 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
       : undefined;
     const agentChoice = remote.placement === 'in_place' && remote.onSelectAgent ? (
       <RemoteWorkspaceAgentChoice testID={`${testID}.agent`} controllerName={remote.controllerName}
-        agent={remote.agent} onSelect={remote.onSelectAgent} />
+        agent={remote.agent} onSelect={remote.onSelectAgent} controllerUnavailable={remote.controllerUnavailable === true} />
     ) : undefined;
-    return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} lead={agentChoice} text={description.text} link={null} />;
+    return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} lead={agentChoice} wrapsAfterLead
+      text={description.text} link={null} />;
   }
   const sandboxRow = (projectFiles: typeof props.projectFiles, text: (syncsBothWays: boolean) => string,
     link: Readonly<{ label: string; onPress: () => void }> | null) => {
@@ -126,6 +132,10 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
     : null);
 }
 
+/** The compact segmented track the Agent choice draws, from the segmented geometry owner. */
+const COMPACT_SEGMENTED_TRACK_PX = HAPPIER_SEGMENTED_METRICS.trackPaddingPx * 2
+  + HAPPIER_SEGMENTED_METRICS.segmentPaddingVerticalPx.compact * 2 + HAPPIER_SEGMENTED_METRICS.labelSlotPx.compact;
+
 /** The meta line's mark: one step under the row mark, the size of the line's own glyphs. */
 const OUTCOME_MARK_SIZE = 14;
 
@@ -139,6 +149,11 @@ export function OutcomeRow(
     text: React.ReactNode;
     /** A control that reads as the sentence's first words (the Project files verb phrase). */
     lead?: React.ReactNode;
+    /**
+     * The sentence after the lead is the consequence itself (the Agent choice): it wraps under the control on a
+     * narrow line instead of keeping one cut line.
+     */
+    wrapsAfterLead?: boolean;
     glyph: IconName;
     mark?: React.ReactNode;
     warning?: boolean;
@@ -164,7 +179,7 @@ export function OutcomeRow(
           {props.lead}
           {/* After a verb phrase the sentence keeps one line (lab sbx-outcome phone). Alone it wraps whole: a status
               sentence (an offline Machine's) is never cut mid-sentence (WF-ACCEPT-1118B item 7). */}
-          <Text style={props.warning ? styles.warning : styles.text} {...(props.lead ? { numberOfLines: 1 } : {})}
+          <Text style={props.warning ? styles.warning : styles.text} {...(props.lead && !props.wrapsAfterLead ? { numberOfLines: 1 } : {})}
             {...(typeof props.text === 'string' ? { accessibilityLabel: props.text } : {})}>
             {props.text}
           </Text>
@@ -187,6 +202,7 @@ export function OutcomeRow(
 
 const styles = StyleSheet.create((theme) => ({
   slot: { minHeight: Typography.variant('meta').lineHeight + theme.space.s8 },
+  slotWithControl: { minHeight: COMPACT_SEGMENTED_TRACK_PX + theme.space.s8 },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',

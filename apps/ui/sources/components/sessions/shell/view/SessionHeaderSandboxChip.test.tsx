@@ -148,8 +148,10 @@ describe('SessionHeaderSandboxChip (F6)', () => {
     expect(routerMock.value!.spies.push).toHaveBeenCalledWith(
       `/settings/machines/managed/api-dev?serverId=${encodeURIComponent(serverId)}`);
     await onController.unmount();
+    // With the Agent in the workspace, the chip names the workspace alone: "X · host" would say it runs on the controller.
     const inWorkspace = await renderScreen(<SessionHeaderSandboxChip sessionId="in-place-workspace" serverId={serverId} />);
-    expect(inWorkspace.findByTestId('session-header-sandbox-chip')!.props.accessibilityLabel).toBe(`${workspace} · devbox`);
+    expect(inWorkspace.findByTestId('session-header-sandbox-chip')!.props.accessibilityLabel).toBe(
+      t('newSession.remoteWorkspaceWhere.workspaceFallbackName'));
     await inWorkspace.unmount();
   });
 

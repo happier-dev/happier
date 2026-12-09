@@ -8725,11 +8725,15 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       chipTwoWaySync: 'sync bidirecional',
       runTheAgent: "Executar o agente",
       agentInWorkspace: "No workspace",
-      agentOnController: ({ machine }: { machine: string }) => `Em ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `O agente e o login dele executam em ${workspace}`,
+      agentOnController: ({ machine }: { machine: string }) => `De ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `O agente e o login dele ficam em ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `O login fica em ${machine}; arquivos, shell e builds executam em ${workspace}`,
+        `O agente e o login dele ficam em ${machine}; arquivos, shell e builds executam em ${workspace}`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `Este agente não pode ser executado a partir de ${machine}`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `O agente e o seu início de sessão ficam em ${workspace}; este agente não pode ser executado a partir de ${machine}`,
       theWorkspace: "o workspace",
+      workspaceFallbackName: "Workspace",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente em ${machine} · trabalhando em ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} de ${workspace} para uma cópia em ${machine}; você revisa o que volta`,

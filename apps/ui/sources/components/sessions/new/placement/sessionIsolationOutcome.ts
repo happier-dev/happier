@@ -27,8 +27,8 @@ export type SessionIsolationOutcomeInput = Readonly<{
 
 type SpokenOutcome =
     | { kind: 'approval'; approval: NewSessionLaunchApprovalNoticeState }
-    | { kind: 'absent'; text: string }
-    | { kind: 'offline' | 'directOnce'; machine: string }
+    | { kind: 'absent'; text: string; inRemoteWorkspace?: true }
+    | { kind: 'offline' | 'directOnce'; machine: string; inRemoteWorkspace?: true }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
     | { kind: 'shared'; sharedMachine: NonNullable<SessionIsolationOutcomeInput['sharedMachine']> }
     | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: NonNullable<ReturnType<typeof describeRemoteWorkspaceOutcome>> }
@@ -50,10 +50,10 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
     const machine = remoteWorkspace?.controllerName ?? machineName;
     const absent = managedPresence?.offline;
     if ((remoteWorkspace || !placementPreset) && machine && absent?.state === 'resource_absent') {
-        return { speaks: true, kind: 'absent', text: absent.word };
+        return { speaks: true, kind: 'absent', text: absent.word, ...(remoteWorkspace ? { inRemoteWorkspace: true as const } : {}) };
     }
     if (remoteWorkspace) {
-        if (input.offline) return { speaks: true, kind: 'offline', machine: remoteWorkspace.controllerName };
+        if (input.offline) return { speaks: true, kind: 'offline', machine: remoteWorkspace.controllerName, inRemoteWorkspace: true };
         const description = describeRemoteWorkspaceOutcome(remoteWorkspace);
         return description ? { speaks: true, kind: 'remote', remote: remoteWorkspace, description } : QUIET;
     }

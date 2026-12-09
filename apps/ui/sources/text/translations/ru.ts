@@ -8367,11 +8367,15 @@ export const ru: TranslationStructure = {
       chipTwoWaySync: 'двусторонняя синхр.',
       runTheAgent: "Запуск агента",
       agentInWorkspace: "В рабочей среде",
-      agentOnController: ({ machine }: { machine: string }) => `На ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Агент и его вход работают в ${workspace}`,
+      agentOnController: ({ machine }: { machine: string }) => `С ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Агент и его вход остаются в ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `Вход остаётся на ${machine}; файлы, оболочка и сборки работают в ${workspace}`,
+        `Агент и его вход остаются на ${machine}; файлы, оболочка и сборки работают в ${workspace}`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `Этот агент не может работать с ${machine}`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Агент и его вход остаются в ${workspace}; этот агент не может работать с ${machine}`,
       theWorkspace: "рабочей среде",
+      workspaceFallbackName: "Рабочая среда",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Агент на ${machine} · работает в ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Копирует ${path} из ${workspace} в копию на ${machine}; вы проверяете, что вернуть`,

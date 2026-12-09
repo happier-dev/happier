@@ -23,6 +23,11 @@ export type NewSessionProjectFilesOutcome = Readonly<{
 type ManagedProjectPlacementMode = 'in_place' | 'copy';
 type InPlaceSelection = Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
 export type InPlaceAgentLocation = NonNullable<InPlaceSelection['agent']>;
+/**
+ * Whether the selected Agent can run from the workspace's controller, from its current daemon declaration.
+ * `unknown` while that declaration is being read: the requested choice stands rather than flipping.
+ */
+export type ControllerAgentSupport = 'available' | 'unavailable' | 'unknown';
 
 /** The device-local memory of where the Agent runs, per Project (Home + NUL + workspace ref id). */
 function remoteWorkspaceAgentKey(workspace: InPlaceSelection['workspace']): string {
@@ -36,6 +41,8 @@ export type ManagedProjectPlacementModel = Readonly<{
     selected: ManagedProjectPlacementMode;
     /** Where the Agent runs while `selected === 'in_place'`: in the workspace (default) or on its controller. */
     agent: InPlaceAgentLocation;
+    /** Whether the Agent can run from the controller; `unavailable` keeps it in the workspace. */
+    controllerAgent: ControllerAgentSupport;
     /** Active Project files mode when `selected === 'copy'` (canonical `ProjectFilesOptionId`). */
     copyOptionId: ProjectFilesOptionId | null;
     /** Active Project files choice when `selected === 'copy'`. */
@@ -55,6 +62,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     managedMachineSelection: Pick<ManagedMachineSelectionDraft, 'selection'> | null;
     hydratedPlacement?: SessionPlacementSelectionV1;
     projectFilesSource?: SessionProjectFilesSourceV1;
+    controllerAgent?: ControllerAgentSupport;
 }>): Readonly<{
     sessionPlacement: SessionPlacementSelectionV1 | undefined;
     projectFilesOverride: SessionProjectFilesV1 | undefined;
@@ -111,11 +119,15 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const rememberedAgent = useStorage(React.useCallback((state: ReturnType<typeof storage.getState>) => agentKey
         ? state.localSettings.remoteWorkspaceAgentV1[agentKey] : undefined, [agentKey]),
     { localSettings: ['remoteWorkspaceAgentV1'] });
-    const agent: InPlaceAgentLocation = currentEdit?.agent ?? (hydrated?.kind === 'in_place' ? hydrated.agent : undefined)
-        ?? rememberedAgent ?? 'workspace';
-    // Absent `agent` is In the workspace, so only the controller choice is written.
+    const controllerAgent = input.controllerAgent ?? 'unknown';
+    const requestedAgent: InPlaceAgentLocation = currentEdit?.agent
+        ?? (hydrated?.kind === 'in_place' ? hydrated.agent : undefined) ?? rememberedAgent ?? 'workspace';
+    // An Agent that cannot run from the controller is never sent there, whatever was remembered or saved.
+    const agent: InPlaceAgentLocation = controllerAgent === 'unavailable' ? 'workspace' : requestedAgent;
+    // The choice is always written: a saved draft reopens as it was, while a Project seed (no `agent`) takes the
+    // Project's remembered choice.
     const inPlace = React.useMemo<InPlaceSelection | undefined>(() => managedProject && managedProjectMode === 'in_place'
-        ? { kind: 'in_place', workspace: managedProject, ...(agent === 'controller' ? { agent } : {}) } : undefined,
+        ? { kind: 'in_place', workspace: managedProject, agent } : undefined,
     [agent, managedProject, managedProjectMode]);
     const currentChoice = currentEdit ? currentEdit.value : matchingHydrated?.projectFiles;
     const projectFilesOverride = inPlace ? undefined : currentChoice
@@ -156,12 +168,13 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         workspace: managedProject,
         selected: managedProjectMode,
         agent,
+        controllerAgent,
         copyOptionId: managedCopyOptionId,
         projectFiles: managedProjectMode === 'copy' ? projectFilesOverride : undefined,
         select: selectManagedProjectPlacement,
         selectCopyOption: selectManagedProjectCopyOption,
         selectAgent: selectManagedProjectAgent,
-    } : undefined, [agent, managedCopyOptionId, managedProject, managedProjectMode, projectFilesOverride,
+    } : undefined, [agent, controllerAgent, managedCopyOptionId, managedProject, managedProjectMode, projectFilesOverride,
         selectManagedProjectAgent, selectManagedProjectCopyOption, selectManagedProjectPlacement]);
     const sessionPlacement = React.useMemo(() => {
         if (!placement || inPlace) return undefined;

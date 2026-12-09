@@ -8067,11 +8067,15 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
       chipTwoWaySync: 'sincronització bidireccional',
       runTheAgent: "Executa l’agent",
       agentInWorkspace: "A l’espai de treball",
-      agentOnController: ({ machine }: { machine: string }) => `A ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agent i el seu inici de sessió s’executen a ${workspace}`,
+      agentOnController: ({ machine }: { machine: string }) => `Des de ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agent i el seu inici de sessió es queden a ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `La sessió es queda a ${machine}; els fitxers, l’intèrpret i les compilacions s’executen a ${workspace}`,
+        `L’agent i el seu inici de sessió es queden a ${machine}; els fitxers, l’intèrpret i les compilacions s’executen a ${workspace}`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `Aquest agent no es pot executar des de ${machine}`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `L'agent i el seu inici de sessió es queden a ${workspace}; aquest agent no es pot executar des de ${machine}`,
       theWorkspace: "l’espai de treball",
+      workspaceFallbackName: "Espai de treball",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent a ${machine} · treballant a ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} de ${workspace} a una còpia a ${machine}; tu revises què torna`,

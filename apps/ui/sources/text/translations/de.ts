@@ -8582,11 +8582,15 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         chipTwoWaySync: 'Zwei-Wege-Sync',
         runTheAgent: "Agent ausführen",
         agentInWorkspace: "Im Workspace",
-        agentOnController: ({ machine }: { machine: string }) => `Auf ${machine}`,
-        agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Der Agent und seine Anmeldung laufen in ${workspace}`,
+        agentOnController: ({ machine }: { machine: string }) => `Von ${machine}`,
+        agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Der Agent und seine Anmeldung bleiben in ${workspace}`,
         agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-          `Die Anmeldung bleibt auf ${machine}; Dateien, Shell und Builds laufen in ${workspace}`,
+          `Der Agent und seine Anmeldung bleiben auf ${machine}; Dateien, Shell und Builds laufen in ${workspace}`,
+        agentControllerUnavailable: ({ machine }: { machine: string }) => `Dieser Agent kann nicht von ${machine} aus laufen`,
+        agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+          `Der Agent und seine Anmeldung bleiben in ${workspace}; dieser Agent kann nicht von ${machine} aus laufen`,
         theWorkspace: "dem Workspace",
+        workspaceFallbackName: "Workspace",
         sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent auf ${machine} · arbeitet in ${workspace}`,
         outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
           `Kopiert ${path} aus ${workspace} in eine Kopie auf ${machine}; du prüfst, was zurückkommt`,

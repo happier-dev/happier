@@ -19,6 +19,8 @@ export function RemoteWorkspaceAgentChoice(
     controllerName: string;
     agent: AgentLocation;
     onSelect: (agent: AgentLocation) => void;
+    /** The selected Agent cannot run from the controller: the option stays visible, unavailable with its reason. */
+    controllerUnavailable?: boolean;
   }>,
 ) {
   const label = t('newSession.remoteWorkspaceWhere.runTheAgent');
@@ -33,9 +35,13 @@ export function RemoteWorkspaceAgentChoice(
         label: t('newSession.remoteWorkspaceWhere.agentOnController', {
           machine: props.controllerName,
         }),
+        ...(props.controllerUnavailable ? {
+          disabled: true,
+          unavailableReason: t('newSession.remoteWorkspaceWhere.agentControllerUnavailable', { machine: props.controllerName }),
+        } : {}),
       },
     ],
-    [props.controllerName],
+    [props.controllerName, props.controllerUnavailable],
   );
   return (
     <View testID={props.testID} style={styles.row}>
@@ -60,11 +66,17 @@ export function RemoteWorkspaceAgentChoice(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // On a phone the choice drops under "Run the agent" and a long Machine name wraps inside its option (a value
+  // choice never cuts a name), so the line never runs past the field.
   row: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     columnGap: theme.space.s8,
-    flexShrink: 0,
+    rowGap: theme.space.s4,
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: '100%',
   },
   label: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 0 },
 }));

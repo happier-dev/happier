@@ -8470,11 +8470,15 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       chipTwoWaySync: 'sync dwukierunkowy',
       runTheAgent: "Uruchom agenta",
       agentInWorkspace: "W przestrzeni roboczej",
-      agentOnController: ({ machine }: { machine: string }) => `Na ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Agent i jego logowanie działają w ${workspace}`,
+      agentOnController: ({ machine }: { machine: string }) => `Z ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Agent i jego logowanie zostają w ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `Logowanie zostaje na ${machine}; pliki, powłoka i kompilacje działają w ${workspace}`,
+        `Agent i jego logowanie zostają na ${machine}; pliki, powłoka i kompilacje działają w ${workspace}`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `Ten agent nie może działać z ${machine}`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Agent i jego logowanie pozostają w ${workspace}; ten agent nie może działać z ${machine}`,
       theWorkspace: "przestrzeni roboczej",
+      workspaceFallbackName: "Przestrzeń robocza",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent na ${machine} · pracuje w ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Kopiuje ${path} z ${workspace} do kopii na ${machine}; Ty sprawdzasz, co wraca`,

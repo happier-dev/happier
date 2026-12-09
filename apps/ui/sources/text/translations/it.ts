@@ -8845,11 +8845,15 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       chipTwoWaySync: 'sync bidirezionale',
       runTheAgent: "Esegui l’agente",
       agentInWorkspace: "Nell’area di lavoro",
-      agentOnController: ({ machine }: { machine: string }) => `Su ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agente e il suo accesso vengono eseguiti in ${workspace}`,
+      agentOnController: ({ machine }: { machine: string }) => `Da ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agente e il suo accesso restano in ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `L’accesso resta su ${machine}; file, shell e build vengono eseguiti in ${workspace}`,
+        `L’agente e il suo accesso restano su ${machine}; file, shell e build vengono eseguiti in ${workspace}`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `Questo agente non può essere eseguito da ${machine}`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `L'agente e il suo accesso restano in ${workspace}; questo agente non può essere eseguito da ${machine}`,
       theWorkspace: "l’area di lavoro",
+      workspaceFallbackName: "Area di lavoro",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente su ${machine} · lavora in ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} da ${workspace} in una copia su ${machine}; tu rivedi cosa torna`,

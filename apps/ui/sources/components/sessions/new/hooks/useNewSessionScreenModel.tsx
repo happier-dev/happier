@@ -61,6 +61,8 @@ import { useCurrentRoutePathname } from '@/components/appShell/workspace/current
 import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementSessions';
 import { SameFolderWorktreeHint } from '@/components/sessions/new/components/SameFolderWorktreeHint';
 import { useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
+import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
+import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { useNewSessionPlacementMachines } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementMachines';
 import { useRemoteWorkspacePlacementPresentation } from '@/components/sessions/new/placement/useRemoteWorkspacePlacementPresentation';
 import {
@@ -2413,13 +2415,26 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const newSessionComposerCanSubmitRef = React.useRef(false);
     const newSessionComposerPresentedRef = React.useRef(false);
     newSessionComposerPresentedRef.current = newSessionRouteIsFocused && newSessionLayoutPresented;
+    const hydratedSessionPlacement = hydratedTempAuthoringDraft?.sessionPlacement ?? hydratedPersistedContentAuthoringDraft?.sessionPlacement;
+    // A remote workspace's in-place Agent can run from its controller (the selected Machine) only when the Agent's
+    // daemon V2 row declares it; read only while a workspace Project is in the draft.
+    const controllerAgentRow = useCurrentProjectedAgentCapabilities({
+        agentId: agentPolicyType,
+        machineId: selectedMachineId,
+        serverId: targetServerId,
+        enabled: hydratedSessionPlacement?.kind === 'in_place'
+            || (hydratedSessionPlacement?.kind === 'machine' && hydratedSessionPlacement.projectFilesSource !== undefined
+                && 'workspace' in hydratedSessionPlacement.projectFilesSource),
+    });
     const projectFilesPlacement = useNewSessionProjectFilesPlacement({
         draftKey: approvalProfileDraftKey,
         selectedPath,
         executionTarget,
         managedMachineSelection,
-        hydratedPlacement: hydratedTempAuthoringDraft?.sessionPlacement ?? hydratedPersistedContentAuthoringDraft?.sessionPlacement,
+        hydratedPlacement: hydratedSessionPlacement,
         projectFilesSource,
+        controllerAgent: !controllerAgentRow ? 'unknown'
+            : supportsAgentControllerWorkspace(controllerAgentRow.capabilities?.sessions) ? 'available' : 'unavailable',
     });
     const { sessionPlacement } = projectFilesPlacement;
     const newSessionComposerFileScope = React.useMemo(() => resolveNewSessionFileSuggestionScope({

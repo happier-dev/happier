@@ -226,11 +226,27 @@ describe('session isolation outcome line', () => {
         const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset, remoteWorkspace });
         const screen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={outcome} />);
         expect(screen.getTextContent()).toContain('newSession.remoteWorkspaceWhere.agentOnControllerOutcome');
+        // The consequence is the one fact the line exists to say: on a narrow line it wraps under the choice, never cut.
+        const { Text } = await import('@/components/ui/text/Text');
+        const sentence = screen.findAllByType(Text as never).find((node: { props: { children?: unknown } }) =>
+            String(node.props.children).includes('agentOnControllerOutcome'));
+        expect(sentence?.props.numberOfLines).toBeUndefined();
         const bar = screen.findByType(SegmentedTabBar as never);
         expect(bar.props.activeTabId).toBe('controller');
         expect(bar.props.tabs.map((tab: { id: string }) => tab.id)).toEqual(['workspace', 'controller']);
         bar.props.onSelectTab('workspace');
         expect(chosen).toEqual(['workspace']);
+
+        // An Agent that cannot run from the controller keeps the option visible, unavailable with its reason, and the
+        // line says where it runs instead.
+        const unsupported = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset,
+            remoteWorkspace: { ...remoteWorkspace, agent: 'workspace', controllerUnavailable: true } });
+        const unsupportedScreen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={unsupported} />);
+        expect(unsupportedScreen.getTextContent()).toContain('newSession.remoteWorkspaceWhere.agentControllerUnavailableOutcome');
+        const unsupportedBar = unsupportedScreen.findByType(SegmentedTabBar as never);
+        expect(unsupportedBar.props.activeTabId).toBe('workspace');
+        expect(unsupportedBar.props.tabs[1]).toMatchObject({ id: 'controller', disabled: true,
+            unavailableReason: 'newSession.remoteWorkspaceWhere.agentControllerUnavailable' });
 
         // A copy says its consequence and offers no Agent choice.
         const copy = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset,
@@ -341,6 +357,6 @@ describe('session isolation outcome line', () => {
             offline: false,
             managedPresence: absentPresence,
             remoteWorkspace,
-        })).toEqual({ speaks: true, kind: 'absent', text: 'Removed from Coder' });
+        })).toEqual({ speaks: true, kind: 'absent', text: 'Removed from Coder', inRemoteWorkspace: true });
     });
 });

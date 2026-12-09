@@ -8616,11 +8616,15 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       chipTwoWaySync: 'sincronización bidireccional',
       runTheAgent: "Ejecutar el agente",
       agentInWorkspace: "En el espacio de trabajo",
-      agentOnController: ({ machine }: { machine: string }) => `En ${machine}`,
-      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `El agente y su inicio de sesión se ejecutan en ${workspace}`,
+      agentOnController: ({ machine }: { machine: string }) => `Desde ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `El agente y su inicio de sesión se quedan en ${workspace}`,
       agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `El inicio de sesión se queda en ${machine}; archivos, shell y compilaciones se ejecutan en ${workspace}`,
+        `El agente y su inicio de sesión se quedan en ${machine}; archivos, shell y compilaciones se ejecutan en ${workspace}`,
+      agentControllerUnavailable: ({ machine }: { machine: string }) => `Este agente no puede ejecutarse desde ${machine}`,
+      agentControllerUnavailableOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `El agente y su inicio de sesión se quedan en ${workspace}; este agente no puede ejecutarse desde ${machine}`,
       theWorkspace: "el espacio de trabajo",
+      workspaceFallbackName: "Espacio de trabajo",
       sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente en ${machine} · trabajando en ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} desde ${workspace} a una copia en ${machine}; revisas lo que vuelve`,
