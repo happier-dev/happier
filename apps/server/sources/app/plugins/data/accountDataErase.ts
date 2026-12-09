@@ -816,6 +816,23 @@ export async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, a
     return resources.filter(resource => !hosted.has(resource.managedId));
 }
 
+/** The read-only deterministic refusal checks used by both preview and retirement. */
+export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, accountId: string) {
+    const ownership = await assertHomeOwnershipSurvivesTransitionInTx(tx, {
+        targetAccountId: accountId, removesAccount: true,
+    });
+    if (ownership.status === "rejected") return { status: "rejected" as const, code: ownership.code };
+    const teamOwnership = await assertTeamOwnershipAllowsAccountErasureInTx(tx, {
+        accountId, includeSoleOwnerTeams: true,
+    });
+    if (teamOwnership.status === "rejected") return { status: "rejected" as const, code: teamOwnership.code };
+    const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
+        accountId, preflight: true,
+    });
+    if (deploymentCleanup.status === "rejected") return deploymentCleanup;
+    return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [] };
+}
+
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
     const actor: AccountErasureActor = input.actor ?? { kind: "self" };
     const pendingKey = pendingErasureKey(input.accountId, actor);
@@ -875,33 +892,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         const actorRejection = invocation === "request"
             ? await admitAccountErasureActorInTx(tx, { actor, accountId: input.accountId }) : null;
         if (actorRejection) return { status: "rejected" as const, code: actorRejection };
-        // Lifecycle admission already excludes competing Home/Team ownership
-        // changes through the complete existing exclusive Account cohort.
-        // Ownership is decided before any irreversible external deletion, and
-        // it applies to every entry point: a Home must never be left without an
-        // active owner because one of its owners erased their Account.
-        const ownership = await assertHomeOwnershipSurvivesTransitionInTx(tx, {
-            targetAccountId: input.accountId,
-            removesAccount: true,
-        });
-        if (ownership.status === "rejected") {
-            return { status: "rejected" as const, code: ownership.code };
-        }
-        // The same question for every Team this Account owns, answered by the
-        // Team membership owner. It runs before the terminal disable for the
-        // same reason as the Home check: a refused erasure must leave the
-        // Account exactly as it found it.
-        const teamOwnership = await assertTeamOwnershipAllowsAccountErasureInTx(tx, {
-            accountId: input.accountId, includeSoleOwnerTeams: true,
-        });
-        if (teamOwnership.status === "rejected") {
-            return { status: "rejected" as const, code: teamOwnership.code };
-        }
-
-        const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
-            accountId: input.accountId, preflight: true,
-        });
-        if (deploymentCleanup.status === "rejected") return deploymentCleanup;
+        // The preview and retirement consume the same canonical ownership and deployment checks.
+        const precondition = await readAccountErasureBlockingPreconditionInTx(tx, input.accountId);
+        if (precondition.status === "rejected") return precondition;
 
         const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
         if (!acceptsManagedResourceDispositions(resources, dispositions)) {
@@ -949,7 +942,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ? { status: "rejected" as const, code: "home_owner_transfer_required" as const }
                 : { status: "already-deleted" as const };
         }
-        for (const team of teamOwnership.soleOwnerTeams ?? []) {
+        for (const team of precondition.soleOwnerTeams) {
             await enqueueEndingTeamBillingInTx(tx, team, process.env);
         }
         if (invocation === "request") {
@@ -980,7 +973,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return {
             status: "captured" as const,
             dispositions,
-            soleOwnerTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)),
+            soleOwnerTeamIds: new Set(precondition.soleOwnerTeams.map(team => team.id)),
             locators: await captureAccountErasureBlobLocatorsInTx(tx, input.accountId),
         };
     };

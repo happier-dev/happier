@@ -23,6 +23,7 @@ export const AccountErasurePreviewResponseV1Schema = lazyZodSchema(() => z.stric
   sharedEnvironments: z.array(z.strictObject({ ...sharedEnvironment, ...DeploymentArtifactContentReferenceV1Schema.shape })),
   storeCancellations: z.optional(z.array(AccountErasureStoreCancellationV1Schema)),
   managedResources: z.optional(z.array(ManagedResourceDependencyV1Schema)),
+  erasureBlocked: z.optional(z.boolean()),
 }));
 export type AccountErasurePreviewResponseV1 = z.infer<typeof AccountErasurePreviewResponseV1Schema>;
 

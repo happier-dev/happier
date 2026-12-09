@@ -109,6 +109,7 @@ export function createCliAccountLifecycleAction(params: Readonly<{
       ...(context.signal ? { signal: context.signal } : {}),
     }).then(response => AccountErasurePreviewResponseV1Schema.safeParse(response.data)).catch(() => null);
     const canRevokeBeforeErasure = previewResponse?.success === true
+      && previewResponse.data.erasureBlocked === false
       && previewResponse.data.managedResources?.length === 0
       && !previewResponse.data.storeCancellations?.length;
     const manualRevokeRequired = !canRevokeBeforeErasure || !await revokeOauthBeforeErasure({ credentials: params.credentials,

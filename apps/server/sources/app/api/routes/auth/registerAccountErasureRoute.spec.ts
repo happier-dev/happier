@@ -253,6 +253,13 @@ describe("registerAccountErasureRoute", () => {
         await createAccount("last-owner", "owner");
         const disconnect = vi.fn();
 
+        await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
+            const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+                headers: { "x-test-user-id": "last-owner" } });
+            expect(preview.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).erasureBlocked).toBe(true);
+        });
+
         expect(await erase("last-owner", disconnect)).toEqual({
             statusCode: 409, body: { error: "home_owner_transfer_required" },
         });
@@ -278,6 +285,12 @@ describe("registerAccountErasureRoute", () => {
             pluginId: "happier.deploy.vercel", contributionLocalId: "runtime", targetKind: "vercel", state: "deployed", ...content,
         } });
         const disconnect = vi.fn();
+        await withAuthenticatedTestApp(app => registerAccountErasureRoute(app), async app => {
+            const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+                headers: { "x-test-user-id": account.id } });
+            expect(preview.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).erasureBlocked).toBe(true);
+        });
         expect(await erase(account.id, disconnect)).toEqual({ statusCode: 409, body: {
             error: "account_erasure_deployment_cleanup_required", blocker: {
                 reason: "provider_resource", environmentId: environment.id, targetLinkId: target.id, targetKind: "vercel",
@@ -312,7 +325,7 @@ describe("registerAccountErasureRoute", () => {
                 headers: { "x-test-user-id": "impact-owner" } });
             expect(response.statusCode, response.body).toBe(200);
             expect(AccountErasurePreviewResponseV1Schema.parse(response.json())).toEqual({ sharedEnvironments: [{ environmentId: "shared", contentArtifactId: "shared",
-                contentHeaderVersion: 1, contentBodyVersion: 1, memberCount: 1 }], managedResources: [] });
+                contentHeaderVersion: 1, contentBodyVersion: 1, memberCount: 1 }], managedResources: [], erasureBlocked: false });
         });
         expect(disconnect).not.toHaveBeenCalled();
         expect(await db.account.findUnique({ where: { id: "impact-owner" }, select: { status: true } })).toEqual({ status: "active" });

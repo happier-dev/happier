@@ -18,7 +18,7 @@ const terminalCredentials = (accountId = 'owner'): StoredCredentials => ({
 const terminal: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
 
 async function home(reply: (attempt: number) => Readonly<{ status: number; body: unknown }>, profile: unknown = { id: 'owner' },
-  machines: unknown[] = [], preview: unknown = { sharedEnvironments: [], managedResources: [] }) {
+  machines: unknown[] = [], preview: unknown = { sharedEnvironments: [], managedResources: [], erasureBlocked: false }) {
   const app = Fastify();
   const bodies: unknown[] = [];
   app.get('/v1/account/profile', async () => profile);
@@ -143,6 +143,24 @@ describe('CLI Account self-deletion', () => {
       reply: () => ({ status: 409, body: { error: 'account_erasure_managed_resources_review_required', resources: [resource] } }) });
     const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
     expect(result).toMatchObject({ ok: false, errorCode: 'account_erasure_managed_resources_review_required' });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('does not revoke upstream OAuth when sole Home ownership blocks erasure', async () => {
+    const account = { service: { pluginId: 'example.oauth', localId: 'provider' }, accountId: 'work' };
+    const transport = await import('@/session/transport/rpc/machineRpc');
+    const rpc = vi.spyOn(transport, 'callMachineRpc').mockResolvedValue({ status: 'remoteOnly', account,
+      remoteStatus: 'remoteRevoked' });
+    const { serverId, action } = await setup({ machines: [{ id: 'machine-a' }],
+      preview: { sharedEnvironments: [], managedResources: [], erasureBlocked: true },
+      profile: { id: 'owner', connectedAccountsV4: [{
+        ref: account, status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true,
+        configurationRevision: '1', scopes: [], kind: 'oauth',
+      }] },
+      reply: () => ({ status: 409, body: { error: 'home_owner_transfer_required' } }) });
+    const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
+    expect(result).toMatchObject({ ok: false, errorCode: 'home_owner_transfer_required' });
     expect(rpc).not.toHaveBeenCalled();
   });
 
