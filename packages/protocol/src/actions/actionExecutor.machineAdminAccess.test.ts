@@ -11,7 +11,7 @@ describe('administrator policy Action front door', () => {
     expectedAdminAccess: { version: 1, mode: 'none' }, adminAccess: { version: 1, mode: 'preauthorized' },
     comparison: 'field' } as const;
 
-  it.each(['cli', 'agent', 'mcp'] as const)('uses the physical Machine preference, not ambient or Environment scope (%s)', async surface => {
+  it.each(['cli', 'mcp'] as const)('uses the exact Machine preference for %s', async surface => {
     let effects = 0;
     // Target-daemon transport is the only substituted boundary.
     const executor = createActionExecutor({ machineAdminAccessAction: async () => { effects++; return { status: 'unavailable' }; } });
@@ -46,7 +46,7 @@ describe('administrator policy Action front door', () => {
     expect(effects).toBe(0);
   });
 
-  it('requires configurable agent approval for policy changes and routes both operations to the target daemon', () => {
+  it('declares scoped approval defaults and routes both operations to the target daemon', () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1 });
     const set = ActionIdSchema.parse('machines.setup.adminAccess.set');
     const inspect = ActionIdSchema.parse('machines.setup.adminAccess.inspect');

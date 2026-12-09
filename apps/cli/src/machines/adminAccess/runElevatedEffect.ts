@@ -237,12 +237,12 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
         const previousPolicy = MachineAdminAccessV1Schema.parse(input.previousPolicy);
         const policy = MachineAdminAccessV1Schema.parse(input.policy);
         if (input.signal?.aborted) return { outcome: 'not_applied', reasonCode: 'cancelled' };
-        if (!await input.verifyCurrent() || !MachineAdminAccessFieldV1.equal(policy, await dependencies.readPolicy())) {
-            return { outcome: 'not_applied', reasonCode: 'plan_stale' };
-        }
         const verifyCurrent = input.verifyCurrent;
         const observation = await dependencies.observe();
+        // Native observation may outlast the desired policy. Admit authentication only after it settles.
+        const current = await verifyCurrent() && MachineAdminAccessFieldV1.equal(policy, await dependencies.readPolicy());
         if (input.signal?.aborted) return { outcome: 'not_applied', reasonCode: 'cancelled' };
+        if (!current) return { outcome: 'not_applied', reasonCode: 'plan_stale' };
         if (observation.reasonCode === 'platformUnsupported') return { outcome: 'not_applied', reasonCode: 'platform_unsupported' };
         if (previousPolicy.mode === 'none' && policy.mode === 'none') {
             return observation.managedDropIn !== 'absent' || observation.reasonCode === 'observationFailed'

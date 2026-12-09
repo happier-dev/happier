@@ -186,7 +186,8 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
     await writeFile(MANAGED_SUDOERS_PATH, previous.content.value, { mode: 0o600 });
     await chmod(MANAGED_SUDOERS_PATH, 0o440);
   }
-  let rootAllowed = true, loseTerminal = false;
+  let rootAllowed = true;
+  let lostNativeEvidence: 'terminal' | 'terminal-and-verification' | undefined;
   const launches: Parameters<MachineElevationSpawn>[0][] = [];
   const nativeFailures: unknown[] = [];
   const records: unknown[] = [];
@@ -213,11 +214,11 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
       const rootInput = initialPolicy.mode === 'ask' ? new PassThrough() : stdin;
       const controller = new AbortController();
       const stdout = new Transform({ transform(chunk: Buffer, _encoding, callback) {
-        const record: unknown = JSON.parse(chunk.toString('utf8'));
+        const record = JSON.parse(chunk.toString('utf8')) as Record<string, unknown>;
         records.push(record);
-        if (loseTerminal && record && typeof record === 'object' && 'type' in record && record.type === 'result'
-          && 'result' in record && record.result && typeof record.result === 'object' && 'status' in record.result
-          && record.result.status !== 'checked') { callback(); return; }
+        if (lostNativeEvidence && (record.type === 'result'
+          || (lostNativeEvidence === 'terminal-and-verification' && record.type === 'progress'
+            && record.phase === 'verify' && record.status === 'satisfied'))) { callback(); return; }
         callback(null, chunk);
       } });
       output.pipe(stdout);
@@ -225,14 +226,20 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
         let forward: Promise<void> | undefined;
         if (initialPolicy.mode === 'ask') {
           expect(invocation.args).toContain('-k');
-          stderr.write(`[happier-sudo-password:${initialPolicy.administratorUsername}]\n`);
           const lines = createInterface({ input: stdin, crlfDelay: Infinity });
           const iterator = lines[Symbol.asyncIterator]();
-          const answer = await iterator.next();
-          passwords.push(answer.value ?? '');
-          if (answer.done || answer.value !== 'one-use-password') throw new Error('Authentication denied');
-          // Sudo consumes one transient password line; the root interpreter
-          // receives only the remaining canonical CHECK/APPLY frames.
+          const innerSudo = invocation.args.slice(invocation.args.indexOf('--') + 1);
+          expect(innerSudo[0]).toBe('sudo');
+          for (const sudoArgs of [invocation.args, innerSudo]) {
+            const prompt = sudoArgs[sudoArgs.indexOf('-p') + 1];
+            if (!prompt) throw new Error('Missing native sudo prompt');
+            stderr.write(prompt.replace('%p', initialPolicy.administratorUsername));
+            const answer = await iterator.next();
+            if (answer.done) return 1;
+            passwords.push(answer.value);
+            if (answer.value !== 'one-use-password') throw new Error('Authentication denied');
+          }
+          // Both sudo hops consume the same transient response. Only operation frames reach the root interpreter.
           forward = (async () => {
             for await (const line of { [Symbol.asyncIterator]: () => iterator }) rootInput.write(line + '\n');
             rootInput.end();
@@ -259,7 +266,8 @@ async function createHostBoundary(encryptionMode: 'plain' | 'e2ee', initialPolic
   });
   return { ...h, launches, nativeFailures, records, passwords,
     onNativeRead: (handler: NonNullable<typeof beforeNativeRead>) => { beforeNativeRead = handler; },
-    denyRoot: () => { rootAllowed = false; }, loseTerminal: () => { loseTerminal = true; },
+    denyRoot: () => { rootAllowed = false; },
+    loseNativeEvidence: (evidence: NonNullable<typeof lostNativeEvidence>) => { lostNativeEvidence = evidence; },
     readOperations: async () => {
       h.client.setRPCHandlers({ spawnSession: async () => { throw new Error('Administrator operation reads must not create a Session'); },
         stopSession: async () => ({ status: 'not_found' }), requestShutdown: () => {} });
@@ -409,7 +417,7 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     } finally { await h.close(); }
   });
 
-  it.each(['cli', 'agent'] as const)('returns the denied native capability with the saved Preauthorized intent (%s)', async surface => {
+  it.each(['cli', 'mcp', 'agent'] as const)('applies the caller approval policy before reconciling Preauthorized (%s)', async surface => {
     const h = await createHostBoundary('plain'); h.denyRoot();
     try {
       const preauthorizationIssue = { cause: 'sudo_denied', remedy: { kind: 'console', where: 'target_machine_console',
@@ -425,6 +433,13 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       const execution = await executor.execute(actionId, { machineId: 'machine', expectedMetadataVersion: 1,
         expectedAdminAccess: none, adminAccess: preauthorized, comparison: 'field' },
       { surface, serverId: configuration.activeServerId, actionsSettings });
+      // The Dec 4 approval ruling requires a person for Agent permission changes even with a waiver.
+      if (surface === 'agent') {
+        expect(execution).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+        expect(h.counts()).toMatchObject({ writes: 0, probes: 0 });
+        expect(h.launches).toEqual([]);
+        return;
+      }
       expect(execution).toMatchObject({ ok: true, result: { status: 'applied', policy: preauthorized, metadataVersion: 2,
         observation: { passwordlessSudoToRoot: 'denied' }, preauthorizationIssue,
         effect: { outcome: 'not_applied', reasonCode: 'not_preauthorized', preauthorizationIssue } } });
@@ -440,11 +455,11 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     } finally { await h.close(); }
   });
 
-  it('preserves desired success and unknown actual settlement after losing the root terminal, without replay', async () => {
-    const h = await createHostBoundary('plain'); h.loseTerminal();
+  it.each(['terminal', 'terminal-and-verification'] as const)('settles from available native evidence after losing %s, without replay', async lost => {
+    const h = await createHostBoundary('plain'); h.loseNativeEvidence(lost);
     try {
       expect(await h.set({}, h.operation())).toMatchObject({ status: 'applied', policy: preauthorized, metadataVersion: 2,
-        effect: { outcome: 'outcome_unknown' } });
+        effect: { outcome: lost === 'terminal' ? 'applied' : 'outcome_unknown' } });
       expect(h.launches).toHaveLength(1);
       expect(await readFile(MANAGED_SUDOERS_PATH, 'utf8')).toContain('NOPASSWD');
       expect(h.client.getMachineAdminAccessRights()).toMatchObject({ observation: { managedDropIn: 'valid' }, freshness: 'current' });
@@ -626,7 +641,8 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     expect(pending.operation).not.toHaveProperty('settledAt');
     expect(pending.operation).not.toHaveProperty('result');
     expect(h.client.getMachineMetadataSnapshot()).toMatchObject({ metadata: { adminAccess: preauthorized } });
-    expect(h.launches).toEqual([]);
+    expect(h.launches).toHaveLength(1);
+    expect(h.records).toEqual([]);
     expect(snapshots.some(snapshot => ['succeeded', 'failed', 'cancelled'].includes(snapshot.state))).toBe(false);
     const respond = (actorAccountId: string, callerAuthority: RpcHandlerContext['callerAuthority'] = 'present_user') => receive(RPC_METHODS.CAPABILITIES_INVOKE, {
       id: 'tool.systemTasks', method: 'respond', params: { taskId: task.id,
@@ -636,11 +652,11 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     expect(h.passwords).toEqual([]);
     expect(await respond('owner', 'account_automation')).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
     expect(h.passwords).toEqual([]);
-    expect(h.launches).toEqual([]);
+    expect(h.records).toEqual([]);
     if (completion === 'retire') {
       h.replaceInstallation();
       expect(await respond('owner')).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
-      expect(h.launches).toEqual([]);
+      expect(h.records).toEqual([]);
       expect(h.passwords).toEqual([]);
       return;
     }
@@ -650,7 +666,7 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
       const cancelled = ActionOperationGetV1ResponseSchema.parse(await receive(ACTION_OPERATION_RPC_METHODS_V2.get,
         { operationId: held.operationId, waitForTerminal: true }));
       expect(cancelled).toMatchObject({ kind: 'found', operation: { operationId: held.operationId, state: 'cancelled' } });
-      expect(h.launches).toEqual([]);
+      expect(h.records).toEqual([]);
       expect(h.passwords).toEqual([]);
       return;
     }
@@ -663,7 +679,7 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     const listed = ActionOperationListV1ResponseSchema.parse(await receive(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
     expect(listed.items.filter(snapshot => snapshot.actionId === 'machines.setup.adminAccess.set').map(snapshot => snapshot.operationId)).toEqual([held.operationId]);
     expect(h.launches).toHaveLength(1);
-    expect(h.passwords).toEqual(['one-use-password']);
+    expect(h.passwords).toEqual(['one-use-password', 'one-use-password']);
     expect(h.nativeFailures).toEqual([]);
     await Promise.all(notificationReads);
     const probesBeforeNextAdmission = h.counts().probes;
