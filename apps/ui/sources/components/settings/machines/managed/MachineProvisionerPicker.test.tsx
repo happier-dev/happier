@@ -789,7 +789,7 @@ describe('provisioner picker demand', () => {
     { provider: 'e2b' as const, withController: false }, { provider: 'e2b' as const, withController: true },
     { provider: 'freestyle' as const, withController: false }, { provider: 'freestyle' as const, withController: true },
     { provider: 'vercel' as const, withController: false }, { provider: 'vercel' as const, withController: true },
-  ])('presents $provider account configuration with controller=$withController', async ({ provider, withController }) => {
+  ])('promotes a newly connected $provider in the mounted picker with controller=$withController', async ({ provider, withController }) => {
     const bundled = await installBundledMachinePlugins(true);
     const manifest = bundled[provider];
     const serverId = await harness.addHome({ name: 'Connected cloud', serverUrl: 'https://connected-cloud.example.test',
@@ -802,11 +802,25 @@ describe('provisioner picker demand', () => {
     const controller = { machineId: 'controller', installationId: 'installation' };
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, withController
       ? [createControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId, activeAt: Date.now(), kind: 'persistent' })] : []);
+    const refreshedCatalog = createDeferred<void>();
+    let rereadingCatalog = false;
+    onTestFinished(() => refreshedCatalog.resolve());
     if (withController) {
+      const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+      // Real neighboring declarations put both connected kinds beyond the initial six cloud tiles.
+      const neighbors = await Promise.all([
+        import('../../../../../../../packages/plugins/machine-agent37/src/manifest'),
+        import('../../../../../../../packages/plugins/machine-boat/src/manifest'),
+        import('../../../../../../../packages/plugins/machine-crabbox/src/manifest'),
+        import('../../../../../../../packages/plugins/machine-cua/src/manifest'),
+        import('../../../../../../../packages/plugins/machine-daytona/src/manifest'),
+        import('../../../../../../../packages/plugins/machine-digitalocean/src/manifest'),
+      ]).then(modules => modules.map(module => PluginPortableReleaseManifestV1Schema.parse(module.PLUGIN_MANIFEST)));
       await answerControllerAction(serverId, '/v1/actions/machines.provisioners.list', {
-        select: value => { const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+        select: async value => { const request = ExternalActionRequestEnvelopeV1Schema.parse(value);
+          if (rereadingCatalog) await refreshedCatalog.promise;
           return { body: { v: 1, actionId: 'machines.provisioners.list', requestId: request.requestId, execution: { ok: true,
-            result: { controller, provisioners: Object.values(bundled).flatMap(manifest => manifest.contributes.machineProvisioners.map(descriptor => ({
+            result: { controller, provisioners: [...neighbors, ...Object.values(bundled)].flatMap(manifest => manifest.contributes.machineProvisioners.map(descriptor => ({
               contribution: { pluginId: manifest.id, localId: descriptor.id }, occurrenceId: `controller-${descriptor.id}`,
               acquireExecutionTarget: manifest.contributes.actions.find(action => action.id === descriptor.actions.acquire)!.execution.target, descriptor,
             }))) } } } }; },
@@ -823,11 +837,12 @@ describe('provisioner picker demand', () => {
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');
     const profileScope = { serverId, accountId: 'owner' };
     storage.getState().activateProfileScope(profileScope);
-    storage.getState().applyProfileForScope(profileScope, { ...profileDefaults, id: 'owner', connectedAccountsV4: [{
+    const connectedAccountsV4 = [{
       ref: { service: { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors[0]!.id }, accountId: `connected-${provider}` },
-      displayName: provider, status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+      displayName: provider, status: 'connected' as const, authenticationModeId: 'token', revisionSemantics: 'revisioned' as const,
       credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [],
-    }] });
+    }];
+    storage.getState().applyProfileForScope(profileScope, { ...profileDefaults, id: 'owner', connectedAccountsV4: [] });
     runtimeHost.current = provider === 'freestyle' && !withController ? 'native' : 'browser';
     onTestFinished(() => { runtimeHost.current = null; });
     const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
@@ -838,14 +853,42 @@ describe('provisioner picker demand', () => {
       const key = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: manifest.contributes.machineProvisioners[0]!.id });
       await waitForHomeGovernance(() => {
         const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards;
+        expect(cards?.find((card: { id: string }) => card.id === key)).toMatchObject({ readiness: 'needsAccount' });
+        if (withController && provider !== 'vercel') {
+          const cloudTiles = screen.tree.findAll(node => node.props.testIdPrefix === 'managed-picker.provisioners.cloud')[0];
+          expect(cloudTiles?.props.options.map((option: { id: string }) => option.id)).not.toContain(key);
+        }
+      });
+      await act(async () => storage.getState().applyProfileForScope(profileScope,
+        { ...profileDefaults, id: 'owner', connectedAccountsV4 }));
+      await waitForHomeGovernance(() => {
+        const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards;
         expect(cards?.find((card: { id: string }) => card.id === key))
           .toMatchObject({ readiness: provider === 'vercel' ? 'needsSetup' : 'ready',
             status: { label: provider === 'vercel' ? 'Needs setup' : 'Ready' }, action: { kind: 'choose' } });
         const cloudTiles = screen.tree.findAll(node => node.props.testIdPrefix === 'managed-picker.provisioners.cloud')[0];
         expect(cloudTiles?.props.options[0]?.id).toBe(key);
       });
+      if (withController) {
+        // Reconnecting refreshes the Account credential binding. Its last readiness stays visible while
+        // the replacement catalog reads; disabling admission must not move connected kinds behind the fold.
+        rereadingCatalog = true;
+        await act(async () => { await harness.switchAccount(serverId, 'owner', { currentAccount: true }); });
+        await waitForHomeGovernance(() => {
+          const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards;
+          expect(cards?.find((card: { id: string }) => card.id === key))
+            .toMatchObject({ readiness: provider === 'vercel' ? 'needsSetup' : 'ready', action: { disabled: true } });
+          const cloudTiles = screen.tree.findAll(node => node.props.testIdPrefix === 'managed-picker.provisioners.cloud')[0];
+          expect(cloudTiles?.props.options[0]?.id).toBe(key);
+        });
+        await act(async () => refreshedCatalog.resolve());
+        await waitForHomeGovernance(() => {
+          const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards;
+          expect(cards?.find((card: { id: string }) => card.id === key)?.action.disabled).not.toBe(true);
+        });
+      }
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
-    } finally { await screen.unmount(); }
+    } finally { await act(async () => refreshedCatalog.resolve()); await screen.unmount(); }
   });
 
   it('projects the same browser handoff on a directly opened configurator instead of asking for a hidden account (R8-9)', async () => {

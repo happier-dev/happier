@@ -272,8 +272,9 @@ const FLOW_TILE_GLYPH_SIZE = 14;
  */
 function flowRank(card: ManagedProvisionerCard): 0 | 1 | 2 {
   if (card.action.kind === 'handoff' || card.requiresController) return 2;
-  const connected = card.action.kind === 'choose' && !card.action.disabled
-    && (!card.needsSetup || card.readiness === 'needsSetup');
+  // A refreshed catalog can disable admission while retaining this Account's readiness.
+  const connected = card.action.kind === 'choose'
+    && (card.readiness === 'ready' || card.readiness === 'needsSetup');
   return connected ? 0 : 1;
 }
 

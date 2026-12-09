@@ -23,6 +23,7 @@ function card(
     billing: 'cloud',
     acquire: 'account',
     canSetUpHere: true,
+    readiness: 'ready',
     status: { tone: 'ready', label: 'Ready' },
     action: { kind: 'choose', label: 'Choose', onPress: vi.fn() },
     ...over,
@@ -32,6 +33,7 @@ function card(
 const needsAccount = (id: string) =>
   card(id, {
     needsSetup: true,
+    readiness: 'needsAccount',
     status: { tone: 'none', label: 'No account yet' },
     action: {
       kind: 'repair',
@@ -110,16 +112,19 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
       action: { kind: 'handoff', label: 'Get the app', onPress: vi.fn() },
     });
     // Connected, with one more step its own (a Vercel project): still a kind the person has, so it leads.
-    const connected = card('vercel', { needsSetup: true, readiness: 'needsSetup', status: { tone: 'attention', label: 'Needs setup' } });
+    const connected = card('vercel', { needsSetup: true, readiness: 'needsSetup', status: { tone: 'attention', label: 'Needs setup' },
+      action: { kind: 'choose', label: 'Choose', disabled: true, onPress: vi.fn() } });
+    const checking = card('checking', { readiness: 'unverified', needsSetup: true, status: { tone: 'none', label: 'Checking' },
+      action: { kind: 'choose', label: 'Choose', disabled: true, onPress: vi.fn() } });
     // A kind only one of your machines can run, with none there, can't go on from here either.
     const needsMachine = (id: string) => card(id, { needsSetup: true, requiresController: true, status: { tone: 'none', label: '' } });
-    const cloud = [needsApp('agent37'), needsApp('boat'), needsApp('crabbox'), needsMachine('cua'), needsAccount('daytona'),
+    const cloud = [checking, needsApp('agent37'), needsApp('boat'), needsApp('crabbox'), needsMachine('cua'), needsAccount('daytona'),
       needsApp('digitalocean'), needsAccount('e2b'), needsMachine('modal'), needsAccount('upstash'), connected];
     const { screen } = await renderTiles(cloud);
     const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
     const order = () => screen.tree.findAllByType(SelectionTiles).find((node) => node.props.testIdPrefix === `${TID}.cloud`)!
       .props.options.map((option: { id: string }) => option.id);
-    expect(order()).toEqual(['vercel', 'daytona', 'e2b', 'upstash', 'agent37', 'boat']);
+    expect(order()).toEqual(['vercel', 'checking', 'daytona', 'e2b', 'upstash', 'agent37']);
   });
 
   it('never folds a connected kind behind "+N more"', async () => {
