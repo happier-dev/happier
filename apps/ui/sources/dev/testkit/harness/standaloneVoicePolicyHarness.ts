@@ -295,6 +295,9 @@ export async function createStandaloneVoicePolicyHarness(params: Readonly<{
                 } });
                 const binding = voiceSessionBindingStore.getState().getByConversationSessionId(session.id);
                 if (!binding) throw new Error('Local Voice binding was not admitted');
+                // Production starts this Agent only through the local engine, which the controller loads on its
+                // first async use. Load it the same way so the controller answers Agent activity from the owner.
+                await localVoiceRuntimeController.setMuted(VOICE_AGENT_GLOBAL_SESSION_ID, false);
                 try {
                     await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
                 } catch (error) {
