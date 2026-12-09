@@ -214,6 +214,8 @@ it('refuses webhook setup until the person gives the Home its status notice toke
         ),
       ).toBeDefined(),
     );
+    // Why the Home needs it stands with the field before anything is saved.
+    expect(view.screen.findByTestId(`action-input.hostedWorkerSecret.${FIELD}.reason`)).toBeDefined();
     await view.pressSubmit();
     expect(view.submitted).not.toHaveBeenCalled();
     await view.settle(() => expect(view.screen.getTextContent()).toContain(t('pluginRuntime.requiredFieldMissing')));
@@ -244,6 +246,8 @@ it('submits exactly the consented token pin the setup Action accepts', async () 
         resourceRevision: 2,
       }),
     );
+    // A saved token comes first, and the reason still reads beside it.
+    expect(view.screen.findByTestId(`action-input.hostedWorkerSecret.${FIELD}.reason`)).toBeDefined();
     await view.pressSubmit();
     await view.settle(() => expect(view.submitted).toHaveBeenCalledTimes(1));
     expect(view.submitted.mock.calls[0]![0]).toEqual({

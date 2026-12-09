@@ -13481,12 +13481,18 @@ function ProviderSetupPicker(props: Readonly<{
           t={props.t}
         />
       ) : null}
-      {feedback === 'preparationUnavailable' ? (
+      {/* A refused Action reads through the host's failure presenter, which keeps its typed cause; the banners
+          below are for results the Action returned but this surface cannot use. */}
+      {feedback === 'preparationUnavailable' && prepareAction.execution.status === 'error' ? (
+        <Stack testID="channels-provider-setup-preparation-unavailable">
+          <Action.Failure execution={prepareAction.execution} />
+        </Stack>
+      ) : feedback === 'preparationUnavailable' ? (
         <Banner
           testID="channels-provider-setup-preparation-unavailable"
           tone="warning"
           title={props.t('plugins.channels.surface.providerPreparationUnavailableTitle', 'Could not prepare the provider')}
-          description={prepareAction.execution.status === 'error' ? prepareAction.execution.message : props.t(
+          description={props.t(
             'plugins.channels.surface.providerPreparationUnavailableDescription',
             'The provider did not return a usable setup result. Try again after refreshing this page.',
           )}
@@ -13675,7 +13681,11 @@ function ProviderSetupPicker(props: Readonly<{
           )}
         />
       ) : null}
-      {feedback === 'creationFailed' ? (
+      {feedback === 'creationFailed' && createAction.execution.status === 'error' ? (
+        <Stack testID="channels-provider-setup-creation-failed">
+          <Action.Failure execution={createAction.execution} />
+        </Stack>
+      ) : feedback === 'creationFailed' ? (
         <Banner
           testID="channels-provider-setup-creation-failed"
           tone="warning"
@@ -13686,7 +13696,11 @@ function ProviderSetupPicker(props: Readonly<{
           )}
         />
       ) : null}
-      {feedback === 'endpointEnsureFailed' ? (
+      {feedback === 'endpointEnsureFailed' && ensureEndpointAction.execution.status === 'error' ? (
+        <Stack testID="channels-provider-setup-endpoint-ensure-failed">
+          <Action.Failure execution={ensureEndpointAction.execution} />
+        </Stack>
+      ) : feedback === 'endpointEnsureFailed' ? (
         <Banner
           testID="channels-provider-setup-endpoint-ensure-failed"
           tone="warning"

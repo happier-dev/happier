@@ -2168,6 +2168,91 @@ describe('Channels mounted provider setup recovery', () => {
     }
   });
 
+  it('shows the endpoint owner\'s typed refusal through the host failure presenter', async () => {
+    const submittedProviderSetup = {
+      kind: 'submitted' as const,
+      action: providerSetupOperation.action,
+      input: { repository: 'happier-dev/happier' },
+      selection: {
+        target: {
+          pluginId: 'happier.channels',
+          sourceCustody: { kind: 'development', registeredRootId: 'channels-target-root-a' } as const,
+        },
+        point: providerSetupOperation.point,
+        contributor: providerPortableContributor(),
+      },
+      connectedAccount: {
+        kind: 'selected' as const,
+        fieldPath: 'credentialRef',
+        ref: {
+          service: { pluginId: 'com.example.conversation-provider', localId: 'provider-account' },
+          accountId: 'provider-account-a',
+        },
+      },
+      presentation: { connectedAccountLabel: 'Work account', machineDisplayName: 'Development Mac' },
+    };
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare) {
+        return {
+          kind: 'ready',
+          supportedTransports: ['checkpointedPull', 'durablePush'],
+          recommendedTransport: 'durablePush',
+          overlapSafety: 'safe',
+          replayContinuity: 'none',
+          outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
+        };
+      }
+      if (request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate) {
+        return {
+          kind: 'endpointRequired',
+          connectionId: 'connection-durable-1',
+          webhookContribution: { pluginId: 'com.example.conversation-provider', localId: 'webhook' },
+          targetMaterialization: {
+            pluginId: 'com.example.conversation-provider',
+            machineId: 'machine-1',
+            materializationId: 'materialization-1',
+          },
+          sourceInstanceId: 'channels.connection.connection-durable-1',
+          webhookEndpointSetup: { kind: 'accountEndpointV1', credential: 'serverGenerated' },
+          webhookEndpointIdempotencyKey: 'endpoint-attempt-0123456789abcdef',
+        };
+      }
+      if (request.action === 'plugin.webhook.endpoint.ensure') {
+        throw new PluginError({ code: 'hosted_worker_use_not_allowed', message: 'hosted_worker_use_not_allowed' });
+      }
+      throw new Error(`Unexpected mounted Action: ${String(request.action)}`);
+    });
+    const presented: string[] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-instance-79', mountNonce: 'fixture-mount-79' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: {
+        selectActionInput: async () => submittedProviderSetup,
+        executeAction,
+        readResource: bindingResourceReader(),
+        presentActionFailure: async ({ failure }) => {
+          presented.push(failure.errorCode);
+          return { reason: 'Your Home isn’t allowed to read this token.', nextStep: null, technicalDetails: [] };
+        },
+      },
+    });
+
+    try {
+      await fixture.press(await fixture.getByRole('button', { name: 'Set up Integration provider' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Create connection' }));
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="channels-provider-setup-endpoint-ensure-failed"]')?.textContent)
+          .toContain('Your Home isn’t allowed to read this token.');
+      });
+      expect(presented).toContain('hosted_worker_use_not_allowed');
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('cancels both selected outer relays when their Account lifetime retires before create reaches provider setup', async () => {
     const credentialRef = {
       service: {

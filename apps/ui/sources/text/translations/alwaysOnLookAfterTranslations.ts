@@ -48,6 +48,7 @@ const en = {
   cloudChecksUsed: ({ count, capacity }: Usage) => `${count} of ${capacity} cloud checks used`,
   addChecks: ({ count, price }: Pack) => `Add ${count} cloud checks (+${price}/mo)`,
   addChecksNoPrice: ({ count }: Count) => `Add ${count} cloud checks`,
+  statusNoticeReason: ({ home }: Home) => `With webhooks, ${home} is the only one that receives your chat’s updates, so it needs this bot token to send the chat status notices.`,
 };
 
 type Copy = { [K in keyof typeof en]: (typeof en)[K] };
@@ -90,6 +91,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `${count} de ${capacity} comprovacions al núvol en ús`,
     addChecks: ({ count, price }: Pack) => `Afegeix ${count} comprovacions al núvol (+${price}/mes)`,
     addChecksNoPrice: ({ count }: Count) => `Afegeix ${count} comprovacions al núvol`,
+    statusNoticeReason: ({ home }: Home) => `Amb webhooks, ${home} és l’únic que rep les actualitzacions del xat, així que necessita aquest token del bot per enviar avisos d’estat al xat.`,
   },
   de: {
     startAndDeploy: ({ price }: Price) => `Always-On starten (${price}/Monat) und bereitstellen`,
@@ -127,6 +129,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `${count} von ${capacity} Cloud-Prüfungen belegt`,
     addChecks: ({ count, price }: Pack) => `${count} Cloud-Prüfungen hinzufügen (+${price}/Monat)`,
     addChecksNoPrice: ({ count }: Count) => `${count} Cloud-Prüfungen hinzufügen`,
+    statusNoticeReason: ({ home }: Home) => `Mit Webhooks empfängt nur ${home} die Updates deines Chats. Deshalb braucht ${home} dieses Bot-Token, um dem Chat Statushinweise zu senden.`,
   },
   es: {
     startAndDeploy: ({ price }: Price) => `Activar Always-On (${price}/mes) y desplegar`,
@@ -164,6 +167,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `${count} de ${capacity} comprobaciones en la nube en uso`,
     addChecks: ({ count, price }: Pack) => `Añadir ${count} comprobaciones en la nube (+${price}/mes)`,
     addChecksNoPrice: ({ count }: Count) => `Añadir ${count} comprobaciones en la nube`,
+    statusNoticeReason: ({ home }: Home) => `Con webhooks, ${home} es el único que recibe las actualizaciones de tu chat, así que necesita este token del bot para enviar avisos de estado al chat.`,
   },
   fr: {
     startAndDeploy: ({ price }: Price) => `Activer Always-On (${price}/mois) et déployer`,
@@ -201,6 +205,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `${count} vérifications cloud utilisées sur ${capacity}`,
     addChecks: ({ count, price }: Pack) => `Ajouter ${count} vérifications cloud (+${price}/mois)`,
     addChecksNoPrice: ({ count }: Count) => `Ajouter ${count} vérifications cloud`,
+    statusNoticeReason: ({ home }: Home) => `Avec les webhooks, seul ${home} reçoit les mises à jour de votre chat : il a donc besoin de ce jeton de bot pour envoyer des avis d’état au chat.`,
   },
   it: {
     startAndDeploy: ({ price }: Price) => `Attiva Always-On (${price}/mese) e distribuisci`,
@@ -238,6 +243,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `${count} di ${capacity} controlli cloud in uso`,
     addChecks: ({ count, price }: Pack) => `Aggiungi ${count} controlli cloud (+${price}/mese)`,
     addChecksNoPrice: ({ count }: Count) => `Aggiungi ${count} controlli cloud`,
+    statusNoticeReason: ({ home }: Home) => `Con i webhook, solo ${home} riceve gli aggiornamenti della tua chat, quindi gli serve questo token del bot per inviare avvisi di stato alla chat.`,
   },
   ja: {
     startAndDeploy: ({ price }: Price) => `Always-On を開始（${price}/月）してデプロイ`,
@@ -275,6 +281,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `クラウドチェック ${capacity} 件中 ${count} 件を使用中`,
     addChecks: ({ count, price }: Pack) => `クラウドチェックを ${count} 件追加（+${price}/月）`,
     addChecksNoPrice: ({ count }: Count) => `クラウドチェックを ${count} 件追加`,
+    statusNoticeReason: ({ home }: Home) => `Webhook では、チャットの更新を受け取るのは ${home} だけです。そのため、チャットに状態の通知を送るにはこのボットトークンが必要です。`,
   },
   pl: {
     startAndDeploy: ({ price }: Price) => `Włącz Always-On (${price}/mies.) i wdróż`,
@@ -312,6 +319,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `${count} z ${capacity} sprawdzeń w chmurze w użyciu`,
     addChecks: ({ count, price }: Pack) => `Dodaj ${count} sprawdzeń w chmurze (+${price}/mies.)`,
     addChecksNoPrice: ({ count }: Count) => `Dodaj ${count} sprawdzeń w chmurze`,
+    statusNoticeReason: ({ home }: Home) => `Przy webhookach tylko ${home} odbiera aktualizacje czatu, więc potrzebuje tego tokenu bota, aby wysyłać do czatu powiadomienia o stanie.`,
   },
   pt: {
     startAndDeploy: ({ price }: Price) => `Ativar Always-On (${price}/mês) e implantar`,
@@ -349,6 +357,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `${count} de ${capacity} verificações na nuvem em uso`,
     addChecks: ({ count, price }: Pack) => `Adicionar ${count} verificações na nuvem (+${price}/mês)`,
     addChecksNoPrice: ({ count }: Count) => `Adicionar ${count} verificações na nuvem`,
+    statusNoticeReason: ({ home }: Home) => `Com webhooks, só ${home} recebe as atualizações do seu chat, por isso precisa deste token do bot para enviar avisos de estado ao chat.`,
   },
   ru: {
     startAndDeploy: ({ price }: Price) => `Включить Always-On (${price}/мес.) и развернуть`,
@@ -386,6 +395,7 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `Используется облачных проверок: ${count} из ${capacity}`,
     addChecks: ({ count, price }: Pack) => `Добавить облачные проверки: ${count} (+${price}/мес.)`,
     addChecksNoPrice: ({ count }: Count) => `Добавить облачные проверки: ${count}`,
+    statusNoticeReason: ({ home }: Home) => `При вебхуках обновления чата получает только ${home}, поэтому ему нужен этот токен бота, чтобы отправлять в чат уведомления о состоянии.`,
   },
   'zh-Hans': {
     startAndDeploy: ({ price }: Price) => `开启 Always-On（${price}/月）并部署`,
@@ -423,5 +433,6 @@ export const alwaysOnLookAfterTranslations = {
     cloudChecksUsed: ({ count, capacity }: Usage) => `已使用 ${count}/${capacity} 个云端检查`,
     addChecks: ({ count, price }: Pack) => `添加 ${count} 个云端检查（+${price}/月）`,
     addChecksNoPrice: ({ count }: Count) => `添加 ${count} 个云端检查`,
+    statusNoticeReason: ({ home }: Home) => `使用 Webhook 时，只有 ${home} 会收到聊天的更新，因此它需要这个机器人令牌来向聊天发送状态通知。`,
   },
 } satisfies Record<string, Copy>;

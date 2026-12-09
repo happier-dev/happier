@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { HomeTokenInformation } from '@happier-dev/plugin-ui/components';
 import {
   HappierInputField,
+  HappierText,
   HappierValidationMessage,
 } from '@happier-dev/plugin-ui/presentation';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
@@ -23,13 +24,21 @@ import { t } from '@/text';
 import { CHOICE_ACTION_VALUE, MarkedActionChoice } from './ActionInputFields';
 
 /**
- * Each purpose whose Home reading the person can be told about before saving a new token. A purpose without one only
+ * Each purpose whose Home reading the person can be told about before saving a new token: the disclosure beside Save,
+ * and the reason the Home needs it, which stands with the field whichever token is chosen. A purpose without one only
  * offers tokens that already carry its consent: the field never saves a Home-readable token it cannot explain.
  */
 const DISCLOSED_PURPOSES: Partial<
-  Record<HostedWorkerSecretPurposeV1, 'statusNotice'>
+  Record<
+    HostedWorkerSecretPurposeV1,
+    Readonly<{ disclosure: 'statusNotice'; reason: (home: string) => string }>
+  >
 > = {
-  channel_status_notice: 'statusNotice',
+  // Webhooks reach only the Home, so only the Home can tell the chat it is waking the machine.
+  channel_status_notice: {
+    disclosure: 'statusNotice',
+    reason: (home) => t('alwaysOnLookAfter.statusNoticeReason', { home }),
+  },
 };
 
 const GAP_STYLE = { gap: 10 } as const;
@@ -92,7 +101,8 @@ function AccountHostedWorkerSecretField(
   const [token, setToken] = React.useState('');
   const testID =
     props.testID ?? `action-input.hostedWorkerSecret.${field.path}`;
-  const disclosure = DISCLOSED_PURPOSES[props.consent.purpose];
+  const disclosed = DISCLOSED_PURPOSES[props.consent.purpose];
+  const disclosure = disclosed?.disclosure;
 
   if (read.status === 'failed') {
     return (
@@ -169,9 +179,20 @@ function AccountHostedWorkerSecretField(
       />
     ) : null;
 
+  const reason = disclosed ? (
+    <HappierText
+      testID={`${testID}.reason`}
+      variant="meta"
+      tone="secondary"
+    >
+      {disclosed.reason(offer.kind === 'unavailable' ? '' : offer.homeName)}
+    </HappierText>
+  ) : null;
+
   return (
     <View style={GAP_STYLE}>
       {choice}
+      {choice ? reason : null}
       {showForm ? (
         <>
           <HappierInputField<string>
@@ -191,6 +212,7 @@ function AccountHostedWorkerSecretField(
             controlTestID={`${testID}.token`}
             theme={props.theme}
           />
+          {choice ? null : reason}
           {/* Read before Save: the Home must read this one token for this purpose, the stated exception to E2EE. */}
           <CorePluginUiPresentationScope>
             <HomeTokenInformation
