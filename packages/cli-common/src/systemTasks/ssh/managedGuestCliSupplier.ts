@@ -324,9 +324,9 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       const archivePath = `${stage}/archive`;
       input.signal?.throwIfAborted();
       if (cacheStatus !== 'cached' && (!directStage || staged.status !== 0)) {
-        // Curl 5/6/7 are proxy DNS, DNS and connect failures. Shell 127
-        // means curl is missing. Both cases can use the controller's route.
-        if (directStage && ![5, 6, 7, 127].includes(staged.status)) {
+        // Curl 5/6/7/35 are proxy DNS, DNS, connection and TLS handshake failures.
+        // Shell 127 means curl is missing. The controller authenticates HTTPS itself.
+        if (directStage && ![5, 6, 7, 35, 127].includes(staged.status)) {
           throw new SystemTaskExecutionError('guest_payload_missing', `The guest could not download the admitted Home CLI archive (exit ${staged.status}).`);
         }
         const response = await (input.fetchImpl ?? globalThis.fetch)(guestCliPayload.url, {

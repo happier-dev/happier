@@ -197,6 +197,7 @@ describe('managed guest CLI source supplier', () => {
   it.each([
     { outcome: 'warm', curlStatus: 0 },
     { outcome: 'DNS fallback', curlStatus: 6 },
+    { outcome: 'TLS connection fallback', curlStatus: 35 },
     { outcome: 'missing curl fallback', curlStatus: 127 },
     { outcome: 'exclusive stage refused', curlStatus: 0 },
     { outcome: 'TLS refusal', curlStatus: 60 },
@@ -301,7 +302,7 @@ describe('managed guest CLI source supplier', () => {
         await expect(install()).resolves.toMatchObject({ versionId: `local-${digest}` });
         expect(commands).toHaveLength(4);
       }
-      const fallbackDownloads = curlStatus === 6 || curlStatus === 127 ? 1 : 0;
+      const fallbackDownloads = outcome.endsWith('fallback') ? 1 : 0;
       expect(fetchArchive).toHaveBeenCalledTimes(fallbackDownloads);
       expect(transferArchive).toHaveBeenCalledTimes(fallbackDownloads);
       const guestRequests = (await readFile(requests, 'utf8')).trim().split('\n');

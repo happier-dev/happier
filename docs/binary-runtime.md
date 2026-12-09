@@ -344,8 +344,10 @@ descriptors never choose the retained archive. The installer verifies the pinned
 archive digest before extraction or execution. For native managed enrollment without
 a byte channel, the guest can fetch a reachable, credential-free HTTPS archive
 from the admitted Home directly into private staging. If the guest cannot resolve
-or connect to Home, or has no curl, the controller fetches the same admitted archive
-and delivers it over the existing native file transport. SSH and plain HTTP Home
+or connect to Home, including a TLS handshake failure, or has no curl, the
+controller fetches the same admitted archive over verified HTTPS and delivers it
+over the existing native file transport. A guest certificate verification refusal
+stops enrollment. SSH and plain HTTP Home
 URLs use controller delivery. A cold Session or workspace target with an admitted
 byte channel streams the gzip archive directly into private staging. Its install
 root retains one compressed archive for digest-verified reuse. The guest verifies
