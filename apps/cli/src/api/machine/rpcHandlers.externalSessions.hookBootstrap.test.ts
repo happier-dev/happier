@@ -69,6 +69,7 @@ it.each([
       source: 'network',
       scopeKey,
       settings: AccountSettingsSchema.parse({}),
+      settingsSecretsReadKeys: [],
       settingsVersion: 1,
       loadedAtMs: Date.now(),
     });
