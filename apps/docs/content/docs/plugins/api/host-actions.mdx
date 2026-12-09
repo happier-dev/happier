@@ -25301,13 +25301,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `sessions.external.materialize.start`
 
-**Materialize external session** — Start or converge on the canonical external-session materialization operation. To continue a session that cannot be taken over, materialize it, then fork it with the replay strategy (the app's "Continue in a new session"). Requires a mounted plugin caller. Use the host-mounted import; standalone CLI invocation and an explicit Machine do not supply plugin provenance.
+**Materialize external session** — Start or converge on the canonical external-session materialization operation. To continue a session that cannot be taken over, materialize it, then fork it with the replay strategy (the app's "Continue in a new session").
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `rpc`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
 
 ### Input guidance
 

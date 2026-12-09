@@ -907,6 +907,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "sessions.external.candidate.delete",
   "sessions.external.follow",
   "sessions.external.link.ensure",
+  "sessions.external.materialize.start",
   "sessions.external.operation.cancel",
   "sessions.external.operation.discard",
   "sessions.external.operation.resume",
@@ -3780,6 +3781,9 @@ export type GeneratedActions = Readonly<{
         readonly ensure: (input: PublicActionInputById["sessions.external.link.ensure"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.external.link.ensure">>;
       }> ;
       readonly listCandidates: (input: PublicActionInputById["sessions.external.candidates.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.external.candidates.list">>;
+      readonly materialize: Readonly<{
+        readonly start: (input: PublicActionInputById["sessions.external.materialize.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.external.materialize.start">>;
+      }> ;
       readonly operation: Readonly<{
         readonly cancel: (input: PublicActionInputById["sessions.external.operation.cancel"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.external.operation.cancel">>;
         readonly discard: (input: PublicActionInputById["sessions.external.operation.discard"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.external.operation.discard">>;
@@ -7119,6 +7123,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           ensure: (input: PublicActionInputById["sessions.external.link.ensure"], options?: ActionExecutionOptions) => execute("sessions.external.link.ensure", input, options),
         },
         listCandidates: (input: PublicActionInputById["sessions.external.candidates.list"], options?: ActionExecutionOptions) => execute("sessions.external.candidates.list", input, options),
+        materialize: {
+          start: (input: PublicActionInputById["sessions.external.materialize.start"], options?: ActionExecutionOptions) => execute("sessions.external.materialize.start", input, options),
+        },
         operation: {
           cancel: (input: PublicActionInputById["sessions.external.operation.cancel"], options?: ActionExecutionOptions) => execute("sessions.external.operation.cancel", input, options),
           discard: (input: PublicActionInputById["sessions.external.operation.discard"], options?: ActionExecutionOptions) => execute("sessions.external.operation.discard", input, options),

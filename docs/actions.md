@@ -59,9 +59,9 @@ In unreleased 0.3 source, plugin-provenance-only Actions are excluded from
 standalone CLI invocation by the canonical Action spec exposure normalizer.
 `actions get`, generated help and Action context descriptions direct callers to
 the host-mounted import, which supplies the mounted plugin caller. An explicit
-Machine does not supply that provenance. This includes external-session
-materialization and plugin self-revocation; their execution provenance checks
-remain enforced.
+Machine does not supply that provenance. Plugin self-revocation requires the
+mounted caller. External Session materialization also supports standalone CLI
+and signed Home/PAT invocation through the existing requester-aware owner.
 
 In unreleased 0.3, a server-to-daemon transport refusal retains its closed RPC
 code and validated `failureCause` through the existing Action failure projection.

@@ -587,7 +587,7 @@ describe('ActionSpec-generated plugin action types', () => {
     expect(PublicActionIdSchema.parse('session.spawn_new')).toBe('session.spawn_new');
     expect(PublicActionIdSchema.safeParse('sessions.subagents.list').success).toBe(true);
     expect(PublicActionIdSchema.safeParse('sessions.subagents.upsert').success).toBe(false);
-    expect(PublicActionIdSchema.safeParse('sessions.external.materialize.start').success).toBe(false);
+    expect(PublicActionIdSchema.safeParse('sessions.external.materialize.start').success).toBe(true);
     expect(PublicActionIdSchema.safeParse('plugins.permissions.grants.revoke').success).toBe(false);
     expect(PublicActionIdSchema.safeParse('projects.list').success).toBe(true);
     expect(PublicActionIdSchema.safeParse('ui.current_context.read').success).toBe(true);
@@ -600,7 +600,7 @@ describe('ActionSpec-generated plugin action types', () => {
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'session.spawn_new')).toBe(true);
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'sessions.subagents.list')).toBe(true);
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'sessions.subagents.upsert')).toBe(false);
-    expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'sessions.external.materialize.start')).toBe(false);
+    expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'sessions.external.materialize.start')).toBe(true);
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'plugins.permissions.grants.revoke')).toBe(false);
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'devices.simulator.input.orientation')).toBe(false);
     expect(Object.hasOwn(PUBLIC_ACTION_INPUT_SCHEMAS, 'plugins.install')).toBe(true);
@@ -613,7 +613,8 @@ describe('ActionSpec-generated plugin action types', () => {
     expectTypeOf<Extract<PublicActionId, 'ui.current_context.read'>>()
       .toEqualTypeOf<'ui.current_context.read'>();
     expectTypeOf<Extract<PublicActionId, 'sessions.subagents.upsert'>>().toEqualTypeOf<never>();
-    expectTypeOf<Extract<PublicActionId, 'sessions.external.materialize.start'>>().toEqualTypeOf<never>();
+    expectTypeOf<Extract<PublicActionId, 'sessions.external.materialize.start'>>()
+      .toEqualTypeOf<'sessions.external.materialize.start'>();
     expectTypeOf<Extract<PublicActionId, 'plugins.permissions.grants.revoke'>>().toEqualTypeOf<never>();
     expectTypeOf<Extract<PublicActionId, 'devices.simulator.input.orientation'>>().toEqualTypeOf<never>();
     expectTypeOf<Extract<PublicActionId, 'approval.request.decide'>>()
@@ -661,7 +662,7 @@ describe('ActionSpec-generated plugin action types', () => {
     void canonicalInputWithoutTarget;
 
     // @ts-expect-error only public API Actions have a generated input schema.
-    const unavailableSchema = PUBLIC_ACTION_INPUT_SCHEMAS['sessions.external.materialize.start'];
+    const unavailableSchema = PUBLIC_ACTION_INPUT_SCHEMAS['plugins.permissions.grants.revoke'];
     expectTypeOf(unavailableSchema).toEqualTypeOf<never>();
   });
 

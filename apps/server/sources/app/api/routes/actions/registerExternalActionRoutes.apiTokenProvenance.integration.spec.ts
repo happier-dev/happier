@@ -750,6 +750,57 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
         }
     });
 
+    it('admits External Session materialization for the Machine owner and refuses a different Account', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            metadata: encodePlainMachineStoredContent({ host: 'owner-host', platform: 'linux', happyCliVersion: '0.3.0',
+                homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(32), active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        const actionId = 'sessions.external.materialize.start';
+        const sessionId = crypto.randomUUID();
+        const input = { request: { v: 1, idempotencyKey: crypto.randomUUID(), sessionId,
+            plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null } };
+        const result = { ok: true, operation: { sessionId, operationId: crypto.randomUUID(), revision: 1 } };
+        const forwarded: Array<string | undefined> = [];
+        // Replace only the daemon socket hop. Home resolves the Machine and carries the requester.
+        const forwardRpc: ExternalActionForwardRpcCall = async ({ callParams }) => {
+            const request = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+            forwarded.push(request.executionAuthorization?.binding.accountId);
+            return { ok: true, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId, requestId: request.envelope.requestId, execution: { ok: true, result },
+            })) } as Awaited<ReturnType<ExternalActionForwardRpcCall>>;
+        };
+        const app = createTestApp(createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc }));
+        await app.ready();
+        try {
+            const pat = async (accountId: string) => auth.createApiToken({ accountId, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(accountId, 'External Session import') });
+            const invoke = async (accountId: string) => app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${(await pat(accountId)).token}` },
+                payload: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id }, input } });
+
+            const admitted = await invoke(owner.id);
+            expect(admitted.statusCode).toBe(200);
+            expect(parseExternalActionResponseEnvelopeV1(admitted.json())).toMatchObject({
+                actionId, execution: { ok: true, result },
+            });
+            expect(forwarded).toEqual([owner.id]);
+
+            const refused = await invoke(other.id);
+            expect(refused.statusCode).toBe(200);
+            expect(parseExternalActionResponseEnvelopeV1(refused.json())).toMatchObject({
+                actionId, execution: { ok: false, errorCode: 'target_not_local' },
+            });
+            expect(forwarded).toEqual([owner.id]);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("rejects missing and invalid credentials before the JSON parser", async () => {
         const parse = vi.fn();
         const dispatch = vi.fn(async () => dispatchedResponse({

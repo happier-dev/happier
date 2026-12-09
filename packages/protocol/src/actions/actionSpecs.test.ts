@@ -3947,7 +3947,8 @@ describe('Action Spec Registry', () => {
       expect(spec.bindings?.rpcMethod).toBe(rpcMethod);
       expect(spec.bindings?.rpcMethodAliases).toBeUndefined();
       expect(spec.surfaces.rpc).toBe(true);
-      expect(spec.surfaces.api).toBe(id !== 'sessions.external.materialize.start');
+      expect(spec.surfaces.api).toBe(true);
+      expect(spec.surfaces.cli).toBe(true);
       // Raw durable takeover Start is not a plugin-discoverable workflow:
       // SessionsService.external.takeover privately delegates to it.
       expect(spec.surfaces.plugin).toBe(id !== 'sessions.external.takeover.start');
