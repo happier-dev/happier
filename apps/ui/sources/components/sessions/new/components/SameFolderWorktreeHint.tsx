@@ -16,6 +16,11 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
+const SAME_FOLDER_WORKTREE_SCOPE = Object.freeze({ isDataReady: true, sessions: true });
+const selectReadySessions = (state: { isDataReady: boolean; sessions: Record<string, import("@/sync/domains/state/storageTypes").Session> }) => (
+    state.isDataReady ? state.sessions : null
+);
+
 const styles = StyleSheet.create(theme => ({
     row: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8 },
     action: { color: theme.colors.text.link },
@@ -32,10 +37,13 @@ export function SameFolderWorktreeHint(props: Readonly<{
     quickCreateWorktreeRef: React.MutableRefObject<(() => void) | null>;
     sameFolderSelectedRef: React.MutableRefObject<(() => void) | null>;
 }>) {
-    const working = useStorage(state => state.isDataReady && hasWorkingSessionInSameFolder({
-        sessions: Object.values(state.sessions), serverId: props.serverId, machineId: props.machineId,
+    // Select only the ready sessions map so getSessionStatus inside hasWorkingSessionInSameFolder
+    // cannot transitively capture sessionMessages on the storage proxy during live streaming.
+    const readySessions = useStorage(selectReadySessions, SAME_FOLDER_WORKTREE_SCOPE);
+    const working = React.useMemo(() => readySessions !== null && hasWorkingSessionInSameFolder({
+        sessions: Object.values(readySessions), serverId: props.serverId, machineId: props.machineId,
         path: props.path, machineHomeDir: props.machineHomeDir, machinePlatform: props.machinePlatform,
-    }));
+    }), [readySessions, props.serverId, props.machineId, props.path, props.machineHomeDir, props.machinePlatform]);
     const refs = useProjectAccountWorkspaceRefs(working);
     const projectRef = React.useMemo(() => {
         const matching = (refs ?? []).filter(ref => !isManagedWorkspaceRefV2(ref)

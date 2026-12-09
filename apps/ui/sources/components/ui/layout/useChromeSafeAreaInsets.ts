@@ -10,6 +10,68 @@ type Edge = 'top' | 'bottom' | 'left' | 'right';
 
 const CSS_SAFE_AREA_VAR_PREFIX = '--happier-safe-area-';
 const UNKNOWN_VIEWPORT_KEY = 'unknown';
+const ZERO_INSETS: EdgeInsets = Object.freeze({ top: 0, bottom: 0, left: 0, right: 0 });
+
+function areInsetsEqual(left: EdgeInsets, right: EdgeInsets): boolean {
+    return left.top === right.top
+        && left.bottom === right.bottom
+        && left.left === right.left
+        && left.right === right.right;
+}
+
+function normalizeInsets(insets: EdgeInsets): EdgeInsets {
+    return hasAnyPositiveInset(insets) ? insets : ZERO_INSETS;
+}
+
+const webSafeAreaListeners = new Set<() => void>();
+let webSafeAreaSnapshot: EdgeInsets | null = null;
+
+function readStableWebSafeAreaSnapshot(): EdgeInsets {
+    const next = normalizeInsets(readWebSafeAreaInsetsFromCss());
+    if (webSafeAreaSnapshot && areInsetsEqual(webSafeAreaSnapshot, next)) {
+        return webSafeAreaSnapshot;
+    }
+    webSafeAreaSnapshot = next;
+    return next;
+}
+
+function handleWebSafeAreaViewportChange(): void {
+    const previous = webSafeAreaSnapshot;
+    const next = readStableWebSafeAreaSnapshot();
+    if (previous && areInsetsEqual(previous, next)) return;
+    for (const listener of webSafeAreaListeners) listener();
+}
+
+function subscribeWebSafeAreaInsets(listener: () => void): () => void {
+    if (webSafeAreaListeners.size === 0) {
+        if (webSafeAreaSnapshot === null) {
+            readStableWebSafeAreaSnapshot();
+        }
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('resize', handleWebSafeAreaViewportChange);
+            window.addEventListener('orientationchange', handleWebSafeAreaViewportChange);
+        }
+    }
+    webSafeAreaListeners.add(listener);
+    return () => {
+        webSafeAreaListeners.delete(listener);
+        if (webSafeAreaListeners.size === 0) {
+            if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+                window.removeEventListener('resize', handleWebSafeAreaViewportChange);
+                window.removeEventListener('orientationchange', handleWebSafeAreaViewportChange);
+            }
+            webSafeAreaSnapshot = null;
+        }
+    };
+}
+
+function getWebSafeAreaSnapshot(): EdgeInsets {
+    return webSafeAreaSnapshot ?? readStableWebSafeAreaSnapshot();
+}
+
+function getZeroInsets(): EdgeInsets {
+    return ZERO_INSETS;
+}
 
 type CachedNativeSafeAreaInsets = Readonly<{
     insets: EdgeInsets;
@@ -117,14 +179,27 @@ function resolveNativeSafeAreaInsets(
     return merged;
 }
 
-export function useChromeSafeAreaInsets(): EdgeInsets {
-    const isDesktopOverlayWindow = resolveDesktopWindowContext().chrome === 'destination';
+function useWebChromeSafeAreaInsets(): EdgeInsets {
+    const insets = safeAreaContext.useSafeAreaInsets();
+    const webFallback = React.useSyncExternalStore(
+        subscribeWebSafeAreaInsets,
+        getWebSafeAreaSnapshot,
+        getZeroInsets,
+    );
+    const top = Math.max(insets.top, webFallback.top);
+    const bottom = Math.max(insets.bottom, webFallback.bottom);
+    const left = Math.max(insets.left, webFallback.left);
+    const right = Math.max(insets.right, webFallback.right);
+    return React.useMemo<EdgeInsets>(
+        () => (top === 0 && bottom === 0 && left === 0 && right === 0 ? ZERO_INSETS : { top, bottom, left, right }),
+        [top, bottom, left, right],
+    );
+}
+
+function useNativeChromeSafeAreaInsets(): EdgeInsets {
     const dimensions = usePresentationWindowDimensions();
     const insets = safeAreaContext.useSafeAreaInsets();
     const nativeFallback = React.useMemo<EdgeInsets>(() => {
-        if (Platform.OS === 'web') {
-            return { top: 0, bottom: 0, left: 0, right: 0 };
-        }
         const moduleShape = safeAreaContext as unknown as {
             initialWindowMetrics?: unknown;
             default?: { initialWindowMetrics?: unknown };
@@ -146,47 +221,34 @@ export function useChromeSafeAreaInsets(): EdgeInsets {
         })();
         const initial = (initialWindowMetrics as { insets?: EdgeInsets } | null)?.insets ?? null;
         if (!initial) {
-            return { top: 0, bottom: 0, left: 0, right: 0 };
+            return ZERO_INSETS;
         }
-        return {
-            top: typeof initial.top === 'number' ? initial.top : 0,
-            bottom: typeof initial.bottom === 'number' ? initial.bottom : 0,
-            left: typeof initial.left === 'number' ? initial.left : 0,
-            right: typeof initial.right === 'number' ? initial.right : 0,
-        };
+        const top = typeof initial.top === 'number' ? initial.top : 0;
+        const bottom = typeof initial.bottom === 'number' ? initial.bottom : 0;
+        const left = typeof initial.left === 'number' ? initial.left : 0;
+        const right = typeof initial.right === 'number' ? initial.right : 0;
+        return top === 0 && bottom === 0 && left === 0 && right === 0 ? ZERO_INSETS : { top, bottom, left, right };
     }, []);
-    const [webFallback, setWebFallback] = React.useState<EdgeInsets>(() => (
-        Platform.OS === 'web' && !isDesktopOverlayWindow
-            ? readWebSafeAreaInsetsFromCss()
-            : { top: 0, bottom: 0, left: 0, right: 0 }
-    ));
+    const resolved = resolveNativeSafeAreaInsets(
+        insets,
+        nativeFallback,
+        createViewportKey(dimensions.width, dimensions.height),
+    );
+    return React.useMemo<EdgeInsets>(
+        () => (
+            resolved.top === 0 && resolved.bottom === 0 && resolved.left === 0 && resolved.right === 0
+                ? ZERO_INSETS
+                : { top: resolved.top, bottom: resolved.bottom, left: resolved.left, right: resolved.right }
+        ),
+        [resolved.top, resolved.bottom, resolved.left, resolved.right],
+    );
+}
 
-    React.useEffect(() => {
-        if (Platform.OS !== 'web' || isDesktopOverlayWindow) return;
-        const update = () => setWebFallback(readWebSafeAreaInsetsFromCss());
-        update();
-        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-            window.addEventListener('resize', update);
-            window.addEventListener('orientationchange', update);
-            return () => {
-                window.removeEventListener('resize', update);
-                window.removeEventListener('orientationchange', update);
-            };
-        }
-        return undefined;
-    }, [isDesktopOverlayWindow]);
-
-    if (isDesktopOverlayWindow) {
-        return { top: 0, bottom: 0, left: 0, right: 0 };
+export function useChromeSafeAreaInsets(): EdgeInsets {
+    if (resolveDesktopWindowContext().chrome === 'destination') {
+        return ZERO_INSETS;
     }
-
-    if (Platform.OS !== 'web') {
-        return resolveNativeSafeAreaInsets(
-            insets,
-            nativeFallback,
-            createViewportKey(dimensions.width, dimensions.height),
-        );
-    }
-
-    return mergeSafeAreaInsets(insets, webFallback);
+    return Platform.OS === 'web'
+        ? useWebChromeSafeAreaInsets()
+        : useNativeChromeSafeAreaInsets();
 }

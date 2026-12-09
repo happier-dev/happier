@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useRouter } from 'expo-router';
-import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
+import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import type { PluginUiDestinationReferenceV1, PluginUiInstanceKeyV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
@@ -86,27 +86,34 @@ function useOpenAppPanelPage(): OpenAppRightSidebarTabInput['openAppPage'] {
     } : undefined, [dispatch, facts]);
 }
 
+function isPluginPanelsRoute(pathname: string): boolean {
+    return pathname.replace(/\/+$/, '') === PLUGIN_PANELS_ROUTE;
+}
+
+const selectAppPaneNavigationActions = (value: AppPaneContextValue) => ({
+    dispatch: value.dispatch,
+    getReadState: value.getReadState,
+});
+
 /** The live bindings of {@link openAppRightSidebarTab}: pane state, the device and the router. */
 export function useOpenAppRightSidebarTab(): (destination: PluginUiDestinationReferenceV1) => void {
     const router = useRouter();
-    const pathname = useCurrentRoutePathname();
-    const pane = useOptionalAppPaneContext(value => ({
-        dispatch: value.dispatch,
-        activeScopeId: value.state.activeScopeId,
-        getReadState: value.getReadState,
-    }));
+    const onPluginPanelsRoute = useCurrentRoutePathnameSelector(isPluginPanelsRoute);
+    const pane = useOptionalAppPaneContext(selectAppPaneNavigationActions);
     const openWindow = useOpenPaneDestinationWindow();
     const openAppPage = useOpenAppPanelPage();
     const sidePanesAvailable = useDetailsPaneAvailable();
-    // Read at press time, so the callback stays stable across navigation and pane changes.
-    const latest = React.useRef({ router, pathname, pane, sidePanesAvailable, openAppPage });
-    latest.current = { router, pathname, pane, sidePanesAvailable, openAppPage };
+    // Read active scope at press time and subscribe only to the plugin-panels boolean so
+    // ordinary route navigations and pane-scope switches never re-render shell callers.
+    const latest = React.useRef({ router, onPluginPanelsRoute, pane, sidePanesAvailable, openAppPage });
+    latest.current = { router, onPluginPanelsRoute, pane, sidePanesAvailable, openAppPage };
     return React.useCallback((destination) => {
         const facts = latest.current;
         const dispatch = facts.pane?.dispatch;
         if (!dispatch) return;
-        const scopeId = facts.pane?.activeScopeId;
-        if (scopeId && facts.pane?.getReadState().scopes[scopeId]?.right.presentation) {
+        const readState = facts.pane?.getReadState();
+        const scopeId = readState?.activeScopeId ?? null;
+        if (scopeId && readState?.scopes[scopeId]?.right.presentation) {
             fireAndForget(openWindow(scopeId, selectedPaneDestinationTabKey('right'), () => {
                 dispatch({ type: 'selectRightDestination', scopeId, destination: { kind: 'plugin', destination } });
             }), { tag: 'openAppRightSidebarTab' });
@@ -114,9 +121,9 @@ export function useOpenAppRightSidebarTab(): (destination: PluginUiDestinationRe
         }
         openAppRightSidebarTab({
             destination,
-            activeScopeId: facts.pane?.activeScopeId ?? null,
+            activeScopeId: scopeId,
             sidePanesAvailable: facts.sidePanesAvailable,
-            pathname: facts.pathname,
+            pathname: facts.onPluginPanelsRoute ? PLUGIN_PANELS_ROUTE : '',
             openAppPage: facts.openAppPage,
             select: (scopeId, selected) => dispatch({ type: 'selectRightDestination', scopeId, destination: selected }),
             navigate: (href) => {
@@ -163,22 +170,19 @@ export function createAppScopeRightSidebarDestinationHandler(input: Readonly<{
 /** The sole React adapter binding that owner to the live pane state, device and router. */
 export function useAppScopeRightSidebarDestinationHandler(window = false): PluginSurfaceDestinationContainerHandler {
     const router = useRouter();
-    const pathname = useCurrentRoutePathname();
-    const paneContext = useOptionalAppPaneContext(value => ({
-        dispatch: value.dispatch,
-        activeScopeId: value.state.activeScopeId,
-        getReadState: value.getReadState,
-    }));
+    const onPluginPanelsRoute = useCurrentRoutePathnameSelector(isPluginPanelsRoute);
+    const paneContext = useOptionalAppPaneContext(selectAppPaneNavigationActions);
     const openWindow = useOpenPaneDestinationWindow();
     const openAppPage = useOpenAppPanelPage();
     const sidePanesAvailable = useDetailsPaneAvailable();
     const store = usePluginSurfacePaneLaunchScope()?.store ?? null;
     const dispatch = paneContext?.dispatch ?? null;
-    const activeScopeId = paneContext?.activeScopeId ?? null;
-    const open = React.useMemo(() => (dispatch
+    const getReadState = paneContext?.getReadState ?? null;
+    const open = React.useMemo(() => (dispatch && getReadState
         ? (destination: PluginUiDestinationReferenceV1, instanceKey?: PluginUiInstanceKeyV1) => {
-            const scopeId = paneContext?.getReadState().activeScopeId;
-            if (window || (scopeId && paneContext?.getReadState().scopes[scopeId]?.right.presentation)) {
+            const readState = getReadState();
+            const scopeId = readState.activeScopeId;
+            if (window || (scopeId && readState.scopes[scopeId]?.right.presentation)) {
                 if (!scopeId) return { ok: false as const, code: 'unavailable' as const, reason: 'desktop_window_pane_owner_unavailable' };
                 return openWindow(scopeId, selectedPaneDestinationTabKey('right'), () => dispatch({
                     type: 'selectRightDestination', scopeId, destination: { kind: 'plugin', destination,
@@ -186,17 +190,17 @@ export function useAppScopeRightSidebarDestinationHandler(window = false): Plugi
                 }));
             }
             return openAppRightSidebarTab({
-            destination,
-            ...(instanceKey === undefined ? {} : { instanceKey }),
-            activeScopeId,
-            sidePanesAvailable,
-            pathname,
-            openAppPage,
-            select: (scopeId, selected) => dispatch({ type: 'selectRightDestination', scopeId, destination: selected }),
-            navigate: (href) => { router.push(href as Parameters<typeof router.push>[0]); },
+                destination,
+                ...(instanceKey === undefined ? {} : { instanceKey }),
+                activeScopeId: scopeId,
+                sidePanesAvailable,
+                pathname: onPluginPanelsRoute ? PLUGIN_PANELS_ROUTE : '',
+                openAppPage,
+                select: (scopeId, selected) => dispatch({ type: 'selectRightDestination', scopeId, destination: selected }),
+                navigate: (href) => { router.push(href as Parameters<typeof router.push>[0]); },
             });
         }
         : null
-    ), [activeScopeId, dispatch, openAppPage, openWindow, paneContext, pathname, router, sidePanesAvailable, window]);
+    ), [dispatch, getReadState, onPluginPanelsRoute, openAppPage, openWindow, router, sidePanesAvailable, window]);
     return React.useMemo(() => createAppScopeRightSidebarDestinationHandler({ store, open }), [open, store]);
 }

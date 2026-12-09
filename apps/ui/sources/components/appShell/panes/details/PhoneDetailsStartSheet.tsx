@@ -2,10 +2,15 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { Modal } from '@/modal';
 
-import { AppPaneContext, useAppPaneContext, type AppPaneContextSubscription } from '../AppPaneContext';
+import { AppPaneContext, AppPaneFocusReturnContext, useAppPaneContext, type AppPaneContextSubscription } from '../AppPaneContext';
 import { PaneRegionProvider } from '../paneRegion';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
-import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsPanelHost';
+import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+
+const LazySessionDetailsPanel = retryableLazy(async () => ({
+    default: (await import('@/components/sessions/panes/SessionDetailsPanelHost')).SessionDetailsPanel,
+}));
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet } from 'react-native-unistyles';
 import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionListBackChip';
@@ -23,7 +28,7 @@ function DetailsStartBody(props: Readonly<{ scopeId: string }>) {
     return <PaneRegionProvider region="details">
         <View style={{ flex: 1, minHeight: 0 }}>
             {adapter && destinationId ? adapter.render({ scopeId: props.scopeId, destinationId })
-                : address ? <SessionDetailsPanel sessionId={address.sessionId} routeServerId={address.serverId} scopeId={props.scopeId} /> : null}
+                : address ? <React.Suspense fallback={<DestinationBodyLoading holdLaunchCurtain={false} routeServerId={address.serverId} />}><LazySessionDetailsPanel sessionId={address.sessionId} routeServerId={address.serverId} scopeId={props.scopeId} /></React.Suspense> : null}
         </View>
     </PaneRegionProvider>;
 }
@@ -40,7 +45,9 @@ export function PhoneDetailsStartSheet(props: Readonly<{
     }, [pathname, props.onClose]);
     return <PhoneDetailsStartContext.Provider value={true}>
         <AppPaneContext.Provider value={props.subscription}>
-            <DetailsStartBody scopeId={props.scopeId} />
+            <AppPaneFocusReturnContext.Provider value={props.subscription.getSnapshot().overlayFocusReturnOwner}>
+                <DetailsStartBody scopeId={props.scopeId} />
+            </AppPaneFocusReturnContext.Provider>
         </AppPaneContext.Provider>
     </PhoneDetailsStartContext.Provider>;
 }

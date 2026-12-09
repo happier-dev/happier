@@ -5,7 +5,7 @@ import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/Wo
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { MobileBottomChromeHost } from './MobileBottomChromeHost';
 import { VoicePresenceAppShellMount } from '@/components/voice/presence/VoicePresenceAppShellMount';
-import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
+import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
 
@@ -19,12 +19,18 @@ import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
  */
 export type MobileBottomChromeSite = 'shell' | 'route';
 
-/** Keep Voice's existing primary-window and terminal-route exclusions at its selected mount site. */
-function FloatingVoicePresence(): React.ReactElement | null {
-    const pathname = useCurrentRoutePathname();
-    if (resolveDesktopWindowContext().role !== 'primary' || isTerminalConnectWebPathname(pathname)) return null;
+const WebFloatingVoicePresence = React.memo(function WebFloatingVoicePresence(): React.ReactElement | null {
+    const isTerminalConnect = useCurrentRoutePathnameSelector(isTerminalConnectWebPathname);
+    if (isTerminalConnect) return null;
     return <VoicePresenceAppShellMount />;
-}
+});
+
+/** Keep Voice's existing primary-window and terminal-route exclusions at its selected mount site. */
+const FloatingVoicePresence = React.memo(function FloatingVoicePresence(): React.ReactElement | null {
+    if (resolveDesktopWindowContext().role !== 'primary') return null;
+    if (Platform.OS !== 'web') return <VoicePresenceAppShellMount />;
+    return <WebFloatingVoicePresence />;
+});
 
 export function MobileBottomChromePortal(props: Readonly<{ site: MobileBottomChromeSite }>): React.ReactElement | null {
     // This web portal sits outside the curtain's stacking context. Release it with the curtain's fade.

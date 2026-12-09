@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { useCurrentRoutePathname, useCurrentRouteSegments } from './currentRouteLocation';
+import { useCurrentRoutePathnameSelector } from './currentRouteLocation';
 import { useAuth } from '@/auth/context/AuthContext';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
@@ -18,18 +18,21 @@ export function useWorkspaceShellEnabled(): boolean {
  * overlay). Standalone authenticated public web pages retain only route entry, so their explicit
  * destination goes through the workspace before its chrome appears.
  */
+function selectWebWorkspaceBypass(pathname: string): boolean {
+    if (Platform.OS !== 'web') return false;
+    if (isTerminalConnectWebPathname(pathname)) return true;
+    const normalized = pathname.split('/').filter(Boolean);
+    if (normalized.length === 0 || normalized[0] === 'index') return false;
+    return isPublicRouteForUnauthenticated(normalized) && !matchWorkspaceDestinationRoute(pathname);
+}
+
 export function useWorkspacePresentation(): 'shell' | 'destination' | 'phone' | 'entry' | null {
     const auth = useAuth();
-    const pathname = useCurrentRoutePathname();
-    const segments = useCurrentRouteSegments();
+    // Subscribe only to the web standalone-entry bypass boolean so authenticated navigations
+    // across workspace routes never re-render the root sidebar navigator or shell wrapper.
+    const bypass = useCurrentRoutePathnameSelector(selectWebWorkspaceBypass);
     const isTablet = useIsTablet();
     const windowContext = resolveDesktopWindowContext();
-    const normalized: readonly string[] = segments.filter((segment) => !(segment.startsWith('(') && segment.endsWith(')')));
-    // Public access does not remove chrome from an authenticated workspace destination.
-    // Standalone link/auth flows keep their entry host; route admission owns the distinction.
-    const standalonePublicRoute = normalized.length > 0 && normalized[0] !== 'index'
-        && isPublicRouteForUnauthenticated([...segments]) && !matchWorkspaceDestinationRoute(pathname);
-    const bypass = Platform.OS === 'web' && (isTerminalConnectWebPathname(pathname) || standalonePublicRoute);
     if (!auth.isAuthenticated || windowContext.role === 'presenter') return null;
     if (windowContext.role === 'secondary') return windowContext.chrome === 'destination' ? 'destination' : 'shell';
     if (bypass) return 'entry';

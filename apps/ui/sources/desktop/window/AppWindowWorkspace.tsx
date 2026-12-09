@@ -18,7 +18,11 @@ import { failDesktopAppWindow } from './appWindowRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolvePaneTabParentDestination } from '@/components/appShell/panes/paneTabWindowTransfer';
 import { AppWindowRecordContext } from './AppWindowRecordContext';
-import { DesktopDestinationWindow } from './DesktopDestinationWindow';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+
+const LazyDesktopDestinationWindow = retryableLazy(async () => ({
+    default: (await import('./DesktopDestinationWindow')).DesktopDestinationWindow,
+}));
 
 export { useDesktopAppWindowRecord } from './AppWindowRecordContext';
 
@@ -125,7 +129,7 @@ export function AppWindowWorkspace(props: Readonly<{
         && (scope?.serverId !== appWindow.record.homeId || scope?.accountId !== appWindow.record.accountId)) return <PaneLoadingFallback />;
     return <AppWindowRecordContext.Provider value={record}>
         <WorkspaceProvider enabled={auth.isAuthenticated} appWindow={appWindow} catalog={props.catalog}>
-            {appWindow.record.chrome === 'full' ? <DesktopDestinationWindow full>{props.children}</DesktopDestinationWindow> : props.children}
+            {appWindow.record.chrome === 'full' ? <React.Suspense fallback={<PaneLoadingFallback />}><LazyDesktopDestinationWindow full>{props.children}</LazyDesktopDestinationWindow></React.Suspense> : props.children}
         </WorkspaceProvider>
     </AppWindowRecordContext.Provider>;
 }

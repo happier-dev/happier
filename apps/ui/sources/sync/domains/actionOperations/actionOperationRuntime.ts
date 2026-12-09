@@ -1,3 +1,7 @@
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import * as React from 'react';
 
 import type {
@@ -373,13 +377,55 @@ export function bindActionOperationRuntimeToAccountLifetime(params: Readonly<{
     });
 }
 
-export function ActionOperationRuntime(): null {
+type ActionOperationMachineLists = Readonly<{
+    machineIds: readonly string[];
+    sharedMachineIds: readonly string[];
+}>;
+
+const ACTION_OPERATION_MACHINE_SCOPE: StorageSubscriptionScope = Object.freeze({
+    machines: true,
+    machineListByServerId: true,
+    machineListStatusByServerId: true,
+    profileScope: true,
+});
+
+function areStringArraysEqual(left: readonly string[], right: readonly string[]): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (left[i] !== right[i]) return false;
+    }
+    return true;
+}
+
+function areActionOperationMachineListsEqual(left: ActionOperationMachineLists, right: ActionOperationMachineLists): boolean {
+    return areStringArraysEqual(left.machineIds, right.machineIds)
+        && areStringArraysEqual(left.sharedMachineIds, right.sharedMachineIds);
+}
+
+function selectActionOperationMachineLists(state: StorageState): ActionOperationMachineLists {
+    const machines = resolveVisibleMachinesForActiveServerFromState(state);
+    const machineIds: string[] = [];
+    const sharedMachineIds: string[] = [];
+    for (const machine of machines) {
+        machineIds.push(machine.id);
+        if (machine.isShared) sharedMachineIds.push(machine.id);
+    }
+    machineIds.sort();
+    sharedMachineIds.sort();
+    return { machineIds, sharedMachineIds };
+}
+
+export const ActionOperationRuntime = React.memo(function ActionOperationRuntime(): null {
     const accountScope = useActiveServerAccountScope();
     const isMachineListSettled = useIsMachineListSettled(accountScope?.serverId ?? null);
     const membership = useMachinePresenceMembership(accountScope?.serverId ?? null);
-    const machineIds = useAllMachines(machines => machines.map(machine => machine.id).sort());
     // Machines held by another Account: this Account's requests there get no push, so they hold their own read.
-    const sharedMachineIds = useAllMachines(machines => machines.flatMap(machine => machine.isShared ? [machine.id] : []).sort());
+    const { machineIds, sharedMachineIds } = useStorage(
+        selectActionOperationMachineLists,
+        ACTION_OPERATION_MACHINE_SCOPE,
+        areActionOperationMachineListsEqual,
+    );
     const sharedMachineIdsKey = sharedMachineIds.join('\u0001');
     const socket = useSocketStatus();
     const coordinator = React.useMemo(() => createActionOperationRuntimeCoordinator(), []);
@@ -446,7 +492,7 @@ export function ActionOperationRuntime(): null {
         accountLifetimeRef.current = null;
     }, [coordinator]);
     return null;
-}
+});
 
 /** Observation ingress for non-polling callers; daemon state remains canonical. */
 export function publishActionOperationObservation(input: Readonly<{

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useAppPaneContext } from '../AppPaneProvider';
+import { useOptionalPaneFocusReturnOwner } from '../AppPaneContext';
 import type { PaneOverlayFocusSurface } from '../paneOverlayFocusReturn';
 import type { FocusReturnMutableRef, FocusReturnTarget } from '@/keyboard/focusReturn';
 
@@ -13,9 +13,8 @@ export function usePaneOverlayFocusReturnRef(
     scopeId: string,
     surface: PaneOverlayFocusSurface,
 ): FocusReturnMutableRef {
-    const context = useAppPaneContext(value => ({ overlayFocusReturnOwner: value.overlayFocusReturnOwner }));
+    const owner = useOptionalPaneFocusReturnOwner();
     const localRef = React.useRef<FocusReturnTarget>(null);
-    const owner = context.overlayFocusReturnOwner;
 
     return React.useMemo(
         () => owner?.getRef(scopeId, surface) ?? localRef,

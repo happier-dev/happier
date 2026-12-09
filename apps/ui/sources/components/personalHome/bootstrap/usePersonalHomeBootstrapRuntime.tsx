@@ -1,5 +1,6 @@
+import { useSegments } from 'expo-router';
 import * as React from 'react';
-import { useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
+import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
 import { openAddHome } from '@/components/homes/add/openAddHome';
@@ -829,18 +830,18 @@ function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
     );
 }
 
-function EligibleDesktopPersonalHomeBootstrapRuntime(props: Readonly<{
+function selectPersonalHomeBootstrapBypass(pathname: string): boolean {
+    return shouldBypassPersonalHomeBootstrapForSegments(pathname.split('/').filter(Boolean));
+}
+
+function EligibleDesktopPersonalHomeBootstrapRouteGate(props: Readonly<{
     children: React.ReactNode;
     requested: boolean;
     onSettled: (profile?: ServerProfile) => void;
 }>): React.ReactElement {
-    const firstRun = useFirstRunPersonalHome();
-    const segments = useCurrentRouteSegments();
-    const activeSelection = useActiveServerSnapshot();
-    useServerProfilesGeneration();
-    const activeProfile = getServerProfileById(activeSelection.serverId);
-    if (shouldBypassPersonalHomeBootstrapForSegments(segments)
-        || (!firstRun && !props.requested && isExplicitExistingHomeSelection(activeProfile, activeSelection.isSelectionExplicit))) {
+    const pathnameBypass = useCurrentRoutePathnameSelector(selectPersonalHomeBootstrapBypass);
+    const expoSegments = useSegments();
+    if (pathnameBypass || shouldBypassPersonalHomeBootstrapForSegments(expoSegments)) {
         return <>{props.children}</>;
     }
 
@@ -853,6 +854,26 @@ function EligibleDesktopPersonalHomeBootstrapRuntime(props: Readonly<{
         >
             {props.children}
         </PersonalHomeBootstrapRuntimeInner>
+    );
+}
+
+function EligibleDesktopPersonalHomeBootstrapRuntime(props: Readonly<{
+    children: React.ReactNode;
+    requested: boolean;
+    onSettled: (profile?: ServerProfile) => void;
+}>): React.ReactElement {
+    const firstRun = useFirstRunPersonalHome();
+    const activeSelection = useActiveServerSnapshot();
+    useServerProfilesGeneration();
+    const activeProfile = getServerProfileById(activeSelection.serverId);
+    if (!firstRun && !props.requested && isExplicitExistingHomeSelection(activeProfile, activeSelection.isSelectionExplicit)) {
+        return <>{props.children}</>;
+    }
+
+    return (
+        <EligibleDesktopPersonalHomeBootstrapRouteGate requested={props.requested} onSettled={props.onSettled}>
+            {props.children}
+        </EligibleDesktopPersonalHomeBootstrapRouteGate>
     );
 }
 
