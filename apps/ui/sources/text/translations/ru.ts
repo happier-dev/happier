@@ -8342,10 +8342,14 @@ export const ru: TranslationStructure = {
       chipGitClone: 'клон Git',
       chipOneWaySync: 'односторонняя синхр.',
       chipTwoWaySync: 'двусторонняя синхр.',
-      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-        `Запускается в ${workspace} на ${provider}, через ${machine}`,
-      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `Запускается в ${workspace}, через ${machine}`,
+      runTheAgent: "Запуск агента",
+      agentInWorkspace: "В рабочей среде",
+      agentOnController: ({ machine }: { machine: string }) => `На ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Агент и его вход работают в ${workspace}`,
+      agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Вход остаётся на ${machine}; файлы, оболочка и сборки работают в ${workspace}`,
+      theWorkspace: "рабочей среде",
+      sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Агент на ${machine} · работает в ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Копирует ${path} из ${workspace} в копию на ${machine}; вы проверяете, что вернуть`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -9920,6 +9924,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         permission_denied: "Доступ к этой операции запрещён. Проверьте свои разрешения.",
         admission_unavailable: "Не удалось авторизовать запрос. Проверьте права доступа перед повторной попыткой.",
         execution_run_target_unavailable: "Машина, выбранная для этого запуска, была недоступна. Проверьте, что она в сети, и попробуйте снова.",
+        controller_workspace_agent_unavailable: "Этот агент пока не может работать в рабочей среде со своего контроллера. Выберите «В рабочей среде» под сообщением и отправьте его снова.",
         execution_run_protocol_unsupported: "Машине, выбранной для этого запуска, нужна более новая версия Happier. Обновите Happier на машине и попробуйте снова.",
         controller_unavailable: "Управляющая машина недоступна. Проверьте её подключение перед повторной попыткой.",
         controller_retired: "Управляющая машина больше не активна для этой операции. Проверьте настройки машины.",

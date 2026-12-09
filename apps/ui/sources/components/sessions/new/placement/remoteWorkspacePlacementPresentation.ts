@@ -11,6 +11,10 @@ export type RemoteWorkspaceOutcomeProps = Readonly<{
     isSsh: boolean;
     providerGlyph: IconName;
     placement: 'in_place' | 'copy';
+    /** Where the Agent runs when it works in place: in the workspace, or on the controller with tools in it. */
+    agent: 'workspace' | 'controller';
+    /** Chooses where the Agent runs; absent where the line only reports. */
+    onSelectAgent?: (agent: 'workspace' | 'controller') => void;
     copyOptionId: ProjectFilesOptionId | null;
     gitRepository?: string | null;
     gitBranch?: string | null;
@@ -61,17 +65,11 @@ export function describeRemoteWorkspaceOutcome(input: RemoteWorkspaceOutcomeProp
 }> | null {
     const workspace = input.workspaceName?.trim() || null;
     if (input.placement === 'in_place') {
-        if (!workspace) return null;
-        const text = input.providerTitle
-            ? t('newSession.remoteWorkspaceWhere.outcomeInWorkspaceWithProvider', {
-                workspace,
-                provider: input.providerTitle,
-                machine: input.controllerName,
-            })
-            : t('newSession.remoteWorkspaceWhere.outcomeInWorkspace', {
-                workspace,
-                machine: input.controllerName,
-            });
+        // The consequence of where the Agent runs: where its sign-in goes and where its tools act.
+        const named = workspace ?? t('newSession.remoteWorkspaceWhere.theWorkspace');
+        const text = input.agent === 'controller'
+            ? t('newSession.remoteWorkspaceWhere.agentOnControllerOutcome', { workspace: named, machine: input.controllerName })
+            : t('newSession.remoteWorkspaceWhere.agentInWorkspaceOutcome', { workspace: named });
         return { text, glyph: input.providerGlyph };
     }
     const optionId = input.copyOptionId ?? 'copy_once';

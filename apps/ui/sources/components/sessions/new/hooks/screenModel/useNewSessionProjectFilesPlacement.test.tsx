@@ -94,6 +94,42 @@ describe('Project files authoring in the current placement', () => {
         await hook.unmount();
     });
 
+    it('sends where the Agent runs for an in-place checkout and remembers it for that Project', async () => {
+        const target = { serverId: 'home', machineId: 'controller' };
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'agent-pick-ref',
+            managedId: 'coder-resource', rootPath: '/home/coder/api',
+            controller: { machineId: target.machineId, installationId: 'install' } };
+        const render = (draftKey: string, hydratedPlacement: Parameters<typeof useNewSessionProjectFilesPlacement>[0]['hydratedPlacement']) =>
+            renderHook(() => useNewSessionProjectFilesPlacement({
+                draftKey, selectedPath: workspace.rootPath, executionTarget: { kind: 'machine', target },
+                managedMachineSelection: null, hydratedPlacement,
+            }));
+        const hook = await render('first', { kind: 'in_place', workspace });
+        expect(hook.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace });
+
+        await act(async () => hook.getCurrent().managedProjectPlacement?.selectAgent('controller'));
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
+        expect(hook.getCurrent().managedProjectPlacement?.agent).toBe('controller');
+        // A round trip through a copy keeps the Project's choice.
+        await act(async () => hook.getCurrent().managedProjectPlacement?.select('copy'));
+        await act(async () => hook.getCurrent().managedProjectPlacement?.select('in_place'));
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
+        await hook.unmount();
+
+        // A new draft for the same Project starts from the remembered choice; a saved draft's own choice wins.
+        const next = await render('second', { kind: 'in_place', workspace });
+        expect(next.getCurrent().sessionPlacement).toEqual({ kind: 'in_place', workspace, agent: 'controller' });
+        await next.unmount();
+        const saved = await render('third', { kind: 'in_place', workspace, agent: 'workspace' });
+        expect(saved.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
+        await act(async () => saved.getCurrent().managedProjectPlacement?.selectAgent('workspace'));
+        await saved.unmount();
+        const other = await render('fourth', { kind: 'in_place', workspace: { ...workspace, workspaceId: 'other-project' } });
+        expect(other.getCurrent().managedProjectPlacement?.agent).toBe('workspace');
+        await other.unmount();
+    });
+
     it.each(['ssh', 'coder'])('offers the controller copy for a %s root through its managed address', async provider => {
         const target = { serverId: 'home', machineId: 'controller' };
         const workspace = { v: 2 as const, kind: 'managed' as const, serverId: target.serverId,

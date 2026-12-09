@@ -8591,10 +8591,14 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       chipGitClone: 'clon de Git',
       chipOneWaySync: 'sincronización en un sentido',
       chipTwoWaySync: 'sincronización bidireccional',
-      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-        `Se ejecuta en ${workspace} en ${provider}, vía ${machine}`,
-      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `Se ejecuta en ${workspace}, vía ${machine}`,
+      runTheAgent: "Ejecutar el agente",
+      agentInWorkspace: "En el espacio de trabajo",
+      agentOnController: ({ machine }: { machine: string }) => `En ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `El agente y su inicio de sesión se ejecutan en ${workspace}`,
+      agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `El inicio de sesión se queda en ${machine}; archivos, shell y compilaciones se ejecutan en ${workspace}`,
+      theWorkspace: "el espacio de trabajo",
+      sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente en ${machine} · trabajando en ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} desde ${workspace} a una copia en ${machine}; revisas lo que vuelve`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -9454,6 +9458,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         permission_denied: "No se permite el acceso a esta operación. Revisa tus permisos.",
         admission_unavailable: "No se pudo autorizar la solicitud. Revisa el acceso antes de volver a intentarlo.",
         execution_run_target_unavailable: "La máquina elegida para esta ejecución no estaba disponible. Comprueba que esté en línea e inténtalo de nuevo.",
+        controller_workspace_agent_unavailable: "Este agente aún no puede trabajar en un espacio de trabajo desde su controlador. Elige “En el espacio de trabajo” bajo tu mensaje y vuelve a enviarlo.",
         execution_run_protocol_unsupported: "La máquina elegida para esta ejecución necesita una versión más reciente de Happier. Actualiza Happier en la máquina e inténtalo de nuevo.",
         controller_unavailable: "La máquina de control no está disponible. Revisa su conexión antes de volver a intentarlo.",
         controller_retired: "La máquina de control ya no está activa para esta operación. Revisa la configuración de la máquina.",

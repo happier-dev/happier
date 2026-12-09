@@ -13,7 +13,7 @@ import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { StatusPill } from '@/components/ui/status/StatusPill';
-import { useSessionSandboxPlacement } from '@/hooks/session/useSessionSandboxPlacement';
+import { useSessionManagedPlace } from '@/hooks/session/useSessionSandboxPlacement';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
@@ -21,7 +21,9 @@ import { t } from '@/text';
 /**
  * The sandbox a Session runs in, named in its header after the folder ("Node 22 sandbox · devbox", lab machine-sandboxes
  * `firstsend-chip`). It opens the same managed resource detail a Machine's Sandboxes tab opens. The placement is the
- * Session's immutable birth record (display only); a Session that runs directly draws nothing.
+ * Session's immutable birth record (display only); a Session that runs directly draws nothing. A Session working in
+ * place in a remote workspace names it the same way, or "Agent on nl3 · working in api-dev" when its Agent runs on the
+ * controller (lab remote-ws-agent-1209).
  */
 export const SessionHeaderSandboxChip = React.memo(
   function SessionHeaderSandboxChip(
@@ -30,16 +32,14 @@ export const SessionHeaderSandboxChip = React.memo(
       serverId: string | null;
     }>,
   ) {
-    const placement = useSessionSandboxPlacement(
-      props.sessionId,
-      props.serverId,
-    );
-    if (!placement || !props.serverId) return null;
+    const place = useSessionManagedPlace(props.sessionId, props.serverId);
+    if (!place || !props.serverId) return null;
     return (
       <SandboxChip
         serverId={props.serverId}
-        managedId={placement.managedId}
-        controllerMachineId={placement.controller?.machineId ?? null}
+        managedId={place.managedId}
+        controllerMachineId={place.controllerMachineId}
+        workspace={place.kind === 'workspace' ? { agent: place.agent } : null}
       />
     );
   },
@@ -50,6 +50,8 @@ function SandboxChip(
     serverId: string;
     managedId: string;
     controllerMachineId: string | null;
+    /** A remote workspace the Session works in place, and where its Agent runs. */
+    workspace: Readonly<{ agent: 'workspace' | 'controller' }> | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -65,8 +67,11 @@ function SandboxChip(
     props.controllerMachineId,
     (machine) => (machine ? getMachineSentenceName(machine) : null),
   );
-  const name = sandbox?.launch?.name ?? t('common.machine');
-  const label = host ? `${name} · ${host}` : name;
+  const name = sandbox?.launch?.name
+    ?? t(props.workspace ? 'newSession.remoteWorkspaceWhere.theWorkspace' : 'common.machine');
+  const label = props.workspace?.agent === 'controller' && host
+    ? t('newSession.remoteWorkspaceWhere.sessionHeaderOnController', { machine: host, workspace: name })
+    : host ? `${name} · ${host}` : name;
   const open = React.useCallback(() => {
     router.push(
       `/settings/machines/managed/${encodeURIComponent(props.managedId)}?serverId=${encodeURIComponent(props.serverId)}` as never,

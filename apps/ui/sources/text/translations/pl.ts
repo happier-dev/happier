@@ -8445,10 +8445,14 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       chipGitClone: 'klon Git',
       chipOneWaySync: 'sync jednokierunkowy',
       chipTwoWaySync: 'sync dwukierunkowy',
-      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-        `Działa w ${workspace} na ${provider}, przez ${machine}`,
-      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `Działa w ${workspace}, przez ${machine}`,
+      runTheAgent: "Uruchom agenta",
+      agentInWorkspace: "W przestrzeni roboczej",
+      agentOnController: ({ machine }: { machine: string }) => `Na ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Agent i jego logowanie działają w ${workspace}`,
+      agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `Logowanie zostaje na ${machine}; pliki, powłoka i kompilacje działają w ${workspace}`,
+      theWorkspace: "przestrzeni roboczej",
+      sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent na ${machine} · pracuje w ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Kopiuje ${path} z ${workspace} do kopii na ${machine}; Ty sprawdzasz, co wraca`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -9294,6 +9298,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         permission_denied: "Dostęp do tej operacji jest niedozwolony. Sprawdź swoje uprawnienia.",
         admission_unavailable: "Nie udało się autoryzować żądania. Sprawdź dostęp przed ponowną próbą.",
         execution_run_target_unavailable: "Maszyna wybrana do tego uruchomienia była niedostępna. Sprawdź, czy jest online, i spróbuj ponownie.",
+        controller_workspace_agent_unavailable: "Ten agent nie może jeszcze pracować w przestrzeni roboczej ze swojego kontrolera. Wybierz „W przestrzeni roboczej” pod wiadomością i wyślij ją ponownie.",
         execution_run_protocol_unsupported: "Maszyna wybrana do tego uruchomienia wymaga nowszej wersji Happier. Zaktualizuj Happier na maszynie i spróbuj ponownie.",
         controller_unavailable: "Maszyna sterująca jest niedostępna. Sprawdź jej połączenie przed ponowną próbą.",
         controller_retired: "Maszyna sterująca nie jest już aktywna dla tej operacji. Sprawdź konfigurację maszyny.",

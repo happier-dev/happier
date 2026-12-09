@@ -146,6 +146,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
             placement: 'copy',
+            agent: 'workspace',
             copyOptionId: 'copy_once',
         })).toBe('NLDW3-5-36-33 · copy once');
 
@@ -153,6 +154,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
             placement: 'copy',
+            agent: 'workspace',
             copyOptionId: 'git_clone',
         })).toBe('NLDW3-5-36-33 · git clone');
 
@@ -160,6 +162,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
             placement: 'copy',
+            agent: 'workspace',
             copyOptionId: 'keep_synced',
         })).toBe('NLDW3-5-36-33 · one-way sync');
 
@@ -167,6 +170,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
             placement: 'copy',
+            agent: 'workspace',
             copyOptionId: 'keep_both_in_sync',
         })).toBe('NLDW3-5-36-33 · two-way sync');
 
@@ -179,9 +183,10 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             isSsh: false,
             providerGlyph: 'terminal',
             placement: 'in_place',
+            agent: 'workspace',
             copyOptionId: null,
         })).toEqual({
-            text: 'Runs in qa-rws-workspace on Coder, via NLDW3-5-36-33',
+            text: 'The agent and its sign-in run in qa-rws-workspace',
             glyph: 'terminal',
         });
 
@@ -194,9 +199,10 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             isSsh: true,
             providerGlyph: 'hard-drives',
             placement: 'in_place',
+            agent: 'controller',
             copyOptionId: null,
         })).toEqual({
-            text: 'Runs in gpu-box, via NLDW3-5-36-33',
+            text: 'Sign-in stays on NLDW3-5-36-33; files, shell and builds run in gpu-box',
             glyph: 'hard-drives',
         });
 
@@ -209,6 +215,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             isSsh: false,
             providerGlyph: 'terminal',
             placement: 'copy',
+            agent: 'workspace',
             copyOptionId: 'copy_once',
         })).toEqual({
             text: 'Copies /home/coder/qa-rws-repo from qa-rws-workspace to a copy on NLDW3-5-36-33; you review what comes back',
@@ -224,6 +231,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             isSsh: false,
             providerGlyph: 'terminal',
             placement: 'copy',
+            agent: 'workspace',
             copyOptionId: 'git_clone',
             gitRepository: 'acme/api',
             gitBranch: 'main',
@@ -241,6 +249,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             isSsh: false,
             providerGlyph: 'terminal',
             placement: 'copy',
+            agent: 'workspace',
             copyOptionId: 'keep_synced',
         })).toEqual({
             text: 'Syncs /home/coder/qa-rws-repo one way into a copy on NLDW3-5-36-33',
@@ -256,6 +265,7 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             isSsh: false,
             providerGlyph: 'terminal',
             placement: 'copy',
+            agent: 'workspace',
             copyOptionId: 'keep_both_in_sync',
         })).toEqual({
             text: 'Syncs /home/coder/qa-rws-repo both ways with a copy on NLDW3-5-36-33',

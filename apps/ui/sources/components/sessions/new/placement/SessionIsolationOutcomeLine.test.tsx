@@ -213,6 +213,32 @@ describe('session isolation outcome line', () => {
         expect(onOverrideChange).toHaveBeenCalledWith(undefined);
     });
 
+    it('lets the person run the Agent in the workspace or on its controller from the in-place line', async () => {
+        const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
+        const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
+        const chosen: string[] = [];
+        const remoteWorkspace = {
+            workspaceName: 'api-dev', controllerName: 'nl3', rootPath: '/home/coder/api', providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder', isSsh: false, providerGlyph: 'terminal' as const,
+            placement: 'in_place' as const, agent: 'controller' as const, copyOptionId: null,
+            onSelectAgent: (agent: 'workspace' | 'controller') => { chosen.push(agent); },
+        };
+        const outcome = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset, remoteWorkspace });
+        const screen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={outcome} />);
+        expect(screen.getTextContent()).toContain('newSession.remoteWorkspaceWhere.agentOnControllerOutcome');
+        const bar = screen.findByType(SegmentedTabBar as never);
+        expect(bar.props.activeTabId).toBe('controller');
+        expect(bar.props.tabs.map((tab: { id: string }) => tab.id)).toEqual(['workspace', 'controller']);
+        bar.props.onSelectTab('workspace');
+        expect(chosen).toEqual(['workspace']);
+
+        // A copy says its consequence and offers no Agent choice.
+        const copy = describeSessionIsolationOutcome({ machineName: 'nl3', snapshot: unset,
+            remoteWorkspace: { ...remoteWorkspace, placement: 'copy', copyOptionId: 'copy_once' } });
+        const copyScreen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={copy} />);
+        expect(copyScreen.findAllByType(SegmentedTabBar as never)).toHaveLength(0);
+    });
+
     it('renders Coder and SSH default remote workspace outcomes and all four controller-copy mode consequences', async () => {
         const coderBase = {
             workspaceName: 'qa-rws-workspace',
@@ -223,10 +249,11 @@ describe('session isolation outcome line', () => {
             isSsh: false,
             providerGlyph: 'terminal' as const,
             placement: 'in_place' as const,
+            agent: 'workspace' as const,
             copyOptionId: null,
         };
         const coderInPlace = await render({ remoteWorkspace: coderBase });
-        expect(coderInPlace.text).toContain('newSession.remoteWorkspaceWhere.outcomeInWorkspaceWithProvider');
+        expect(coderInPlace.text).toContain('newSession.remoteWorkspaceWhere.agentInWorkspaceOutcome');
         expect(coderInPlace.text).not.toContain('machineDetailPage.isolation.outcome.directly');
         expect(coderInPlace.link).toBeUndefined();
 
@@ -240,8 +267,7 @@ describe('session isolation outcome line', () => {
                 providerGlyph: 'hard-drives' as const,
             },
         });
-        expect(sshInPlace.text).toContain('newSession.remoteWorkspaceWhere.outcomeInWorkspace');
-        expect(sshInPlace.text).not.toContain('outcomeInWorkspaceWithProvider');
+        expect(sshInPlace.text).toContain('newSession.remoteWorkspaceWhere.agentInWorkspaceOutcome');
 
         const copyOnce = await render({
             remoteWorkspace: { ...coderBase, placement: 'copy', copyOptionId: 'copy_once' },

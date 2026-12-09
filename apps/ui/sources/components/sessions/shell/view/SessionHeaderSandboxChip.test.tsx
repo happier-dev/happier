@@ -27,6 +27,19 @@ const { upsertAndActivateServer } =
   await import('@/sync/domains/server/serverRuntime');
 const { SessionHeaderSandboxChip } = await import('./SessionHeaderSandboxChip');
 
+function inPlaceCorrespondence(agent: 'workspace' | 'controller') {
+  return buildSessionCreationCorrespondence({
+    identity: { callerCreationNamespace: 'account', creationKey: `in-place-${agent}` },
+    recipe: {
+      execution: { machineId: 'devbox', directory: { kind: 'managed' } },
+      organization: { folderId: null, tagIds: [] },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'fixture.agent', localId: 'coder' } },
+      inPlaceWorkspace: { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'api-ref', managedId: 'api-dev',
+        controller: { machineId: 'devbox', installationId: 'devbox-installation' }, rootPath: '/home/coder/api', agent },
+    },
+  });
+}
+
 function correspondence(origin: 'machine_policy' | 'session_defaults') {
   return buildSessionCreationCorrespondence({
     identity: {
@@ -92,8 +105,16 @@ describe('SessionHeaderSandboxChip (F6)', () => {
         sessionCreationCorrespondenceV1: correspondence('session_defaults'),
       } as never,
     });
+    const inPlace = (agent: 'workspace' | 'controller') => createSessionFixture({
+      id: `in-place-${agent}`,
+      serverId,
+      metadata: { machineId: 'devbox', path: '/home/coder/api', host: 'devbox', homeDir: '/home/coder',
+        sessionCreationCorrespondenceV1: inPlaceCorrespondence(agent) } as never,
+    });
+    const inWorkspace = inPlace('workspace');
+    const onController = inPlace('controller');
     storage.setState({
-      sessions: { [sandboxed.id]: sandboxed, [direct.id]: direct },
+      sessions: { [sandboxed.id]: sandboxed, [direct.id]: direct, [inWorkspace.id]: inWorkspace, [onController.id]: onController },
       machines: { [devbox.id]: devbox },
       machineListByServerId: { [serverId]: [devbox] },
     });
@@ -115,6 +136,21 @@ describe('SessionHeaderSandboxChip (F6)', () => {
       `/settings/machines/managed/${encodeURIComponent('node-22 sandbox')}?serverId=${encodeURIComponent(serverId)}`,
     );
     await screen.unmount();
+  });
+
+  it('names where the Agent runs for a Session working in place in a remote workspace', async () => {
+    const { t } = await import('@/text');
+    const workspace = t('newSession.remoteWorkspaceWhere.theWorkspace');
+    const onController = await renderScreen(<SessionHeaderSandboxChip sessionId="in-place-controller" serverId={serverId} />);
+    expect(onController.findByTestId('session-header-sandbox-chip')!.props.accessibilityLabel).toBe(
+      t('newSession.remoteWorkspaceWhere.sessionHeaderOnController', { machine: 'devbox', workspace }));
+    await act(async () => onController.pressByTestId('session-header-sandbox-chip'));
+    expect(routerMock.value!.spies.push).toHaveBeenCalledWith(
+      `/settings/machines/managed/api-dev?serverId=${encodeURIComponent(serverId)}`);
+    await onController.unmount();
+    const inWorkspace = await renderScreen(<SessionHeaderSandboxChip sessionId="in-place-workspace" serverId={serverId} />);
+    expect(inWorkspace.findByTestId('session-header-sandbox-chip')!.props.accessibilityLabel).toBe(`${workspace} · devbox`);
+    await inWorkspace.unmount();
   });
 
   it('draws nothing for a Session that runs directly or was placed by Session defaults', async () => {

@@ -8557,10 +8557,14 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         chipGitClone: 'Git-Klon',
         chipOneWaySync: 'Einweg-Sync',
         chipTwoWaySync: 'Zwei-Wege-Sync',
-        outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-          `Läuft in ${workspace} auf ${provider}, über ${machine}`,
-        outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-          `Läuft in ${workspace}, über ${machine}`,
+        runTheAgent: "Agent ausführen",
+        agentInWorkspace: "Im Workspace",
+        agentOnController: ({ machine }: { machine: string }) => `Auf ${machine}`,
+        agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `Der Agent und seine Anmeldung laufen in ${workspace}`,
+        agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+          `Die Anmeldung bleibt auf ${machine}; Dateien, Shell und Builds laufen in ${workspace}`,
+        theWorkspace: "dem Workspace",
+        sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent auf ${machine} · arbeitet in ${workspace}`,
         outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
           `Kopiert ${path} aus ${workspace} in eine Kopie auf ${machine}; du prüfst, was zurückkommt`,
         outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -9481,6 +9485,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             permission_denied: "Der Zugriff auf diesen Vorgang ist nicht erlaubt. Prüfe deine Berechtigungen.",
             admission_unavailable: "Die Anfrage konnte nicht autorisiert werden. Prüfe den Zugriff, bevor du es erneut versuchst.",
             execution_run_target_unavailable: "Die für diesen Lauf gewählte Maschine war nicht verfügbar. Prüfe, ob sie online ist, und versuche es noch einmal.",
+            controller_workspace_agent_unavailable: "Dieser Agent kann noch nicht von seinem Controller aus in einem Workspace arbeiten. Wähle unter deiner Nachricht „Im Workspace“ und sende sie erneut.",
             execution_run_protocol_unsupported: "Die für diesen Lauf gewählte Maschine braucht ein neueres Happier. Aktualisiere Happier auf der Maschine und versuche es noch einmal.",
             controller_unavailable: "Der steuernde Rechner ist nicht verfügbar. Prüfe seine Verbindung, bevor du es erneut versuchst.",
             controller_retired: "Der steuernde Rechner ist für diesen Vorgang nicht mehr aktiv. Prüfe die Rechnereinrichtung.",

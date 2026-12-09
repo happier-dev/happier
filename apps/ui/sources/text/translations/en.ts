@@ -9222,10 +9222,14 @@ const enNewSession = {
     chipGitClone: 'git clone',
     chipOneWaySync: 'one-way sync',
     chipTwoWaySync: 'two-way sync',
-    outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-      `Runs in ${workspace} on ${provider}, via ${machine}`,
-    outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-      `Runs in ${workspace}, via ${machine}`,
+    runTheAgent: "Run the agent",
+    agentInWorkspace: "In the workspace",
+    agentOnController: ({ machine }: { machine: string }) => `On ${machine}`,
+    agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `The agent and its sign-in run in ${workspace}`,
+    agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+      `Sign-in stays on ${machine}; files, shell and builds run in ${workspace}`,
+    theWorkspace: "the workspace",
+    sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent on ${machine} · working in ${workspace}`,
     outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
       `Copies ${path} from ${workspace} to a copy on ${machine}; you review what comes back`,
     outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -10349,6 +10353,7 @@ const enSession = {
       permission_denied: "Access to this operation is not allowed. Check your permissions.",
       admission_unavailable: "The request could not be authorized. Check access before retrying.",
       execution_run_target_unavailable: "The Machine picked for this run wasn’t available. Check that it’s online, then try again.",
+      controller_workspace_agent_unavailable: "This agent can’t work in a workspace from its controller yet. Choose “In the workspace” under your message and send again.",
       execution_run_protocol_unsupported: "The Machine picked for this run needs a newer Happier. Update Happier on the Machine, then try again.",
       controller_unavailable: "The control machine is unavailable. Check its connection before retrying.",
       controller_retired: "The control machine is no longer active for this operation. Review the machine setup.",

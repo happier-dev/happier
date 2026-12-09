@@ -36,6 +36,17 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     ];
     for (const message of messages) expect(message).toContain(failureCause.nativeErrorReason);
   });
+  it('tells the person to run the Agent in the workspace when its controller cannot host workspace tools', async () => {
+    await preloadTranslations('en');
+    const result = {
+      type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'controller_workspace_agent_unavailable',
+        message: 'Controller Agent workspace tools are unavailable' },
+    } satisfies SessionSpawnNewResultV1;
+    const message = resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details');
+    expect(message).toContain(t('session.startFailure.cause.controller_workspace_agent_unavailable'));
+    expect(message).not.toContain(t('newSession.failedToStart'));
+  });
   it('asks for an accepted Workspace when native managed placement is ambiguous', async () => {
     await preloadTranslations('en');
     const result = {

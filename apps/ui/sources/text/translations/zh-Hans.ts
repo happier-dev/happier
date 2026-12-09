@@ -8307,10 +8307,14 @@ export const zhHans: TranslationStructure = {
       chipGitClone: 'Git 克隆',
       chipOneWaySync: '单向同步',
       chipTwoWaySync: '双向同步',
-      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-        `通过 ${machine} 在 ${provider} 的 ${workspace} 中运行`,
-      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `通过 ${machine} 在 ${workspace} 中运行`,
+      runTheAgent: "运行代理",
+      agentInWorkspace: "在工作区中",
+      agentOnController: ({ machine }: { machine: string }) => `在 ${machine} 上`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `代理及其登录在 ${workspace} 中运行`,
+      agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `登录留在 ${machine}；文件、Shell 和构建在 ${workspace} 中运行`,
+      theWorkspace: "工作区",
+      sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `将 ${workspace} 中的 ${path} 复制到 ${machine} 的副本；由你审核回传的更改`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -9141,6 +9145,7 @@ export const zhHans: TranslationStructure = {
         permission_denied: "不允许访问此操作。请检查你的权限。",
         admission_unavailable: "无法授权此请求。请在重试前检查访问权限。",
         execution_run_target_unavailable: "为此运行选择的机器不可用。请确认它在线，然后重试。",
+        controller_workspace_agent_unavailable: "此代理暂时无法从其控制器在工作区中工作。请在消息下方选择“在工作区中”，然后重新发送。",
         execution_run_protocol_unsupported: "为此运行选择的机器需要更新版本的 Happier。请更新机器上的 Happier，然后重试。",
         controller_unavailable: "控制机器不可用。请在重试前检查其连接。",
         controller_retired: "控制机器对此操作已不再有效。请检查机器设置。",

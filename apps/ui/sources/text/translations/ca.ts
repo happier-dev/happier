@@ -8042,10 +8042,14 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
       chipGitClone: 'clon de Git',
       chipOneWaySync: 'sincronització en un sentit',
       chipTwoWaySync: 'sincronització bidireccional',
-      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-        `S’executa a ${workspace} a ${provider}, via ${machine}`,
-      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `S’executa a ${workspace}, via ${machine}`,
+      runTheAgent: "Executa l’agent",
+      agentInWorkspace: "A l’espai de treball",
+      agentOnController: ({ machine }: { machine: string }) => `A ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agent i el seu inici de sessió s’executen a ${workspace}`,
+      agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `La sessió es queda a ${machine}; els fitxers, l’intèrpret i les compilacions s’executen a ${workspace}`,
+      theWorkspace: "l’espai de treball",
+      sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agent a ${machine} · treballant a ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} de ${workspace} a una còpia a ${machine}; tu revises què torna`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -8768,6 +8772,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             permission_denied: "No es permet l’accés a aquesta operació. Revisa els teus permisos.",
             admission_unavailable: "No s’ha pogut autoritzar la sol·licitud. Revisa l’accés abans de tornar-ho a provar.",
             execution_run_target_unavailable: "La màquina triada per a aquesta execució no estava disponible. Comprova que estigui en línia i torna-ho a provar.",
+            controller_workspace_agent_unavailable: "Aquest agent encara no pot treballar en un espai de treball des del seu controlador. Tria “A l’espai de treball” sota el missatge i torna’l a enviar.",
             execution_run_protocol_unsupported: "La màquina triada per a aquesta execució necessita una versió més nova de Happier. Actualitza Happier a la màquina i torna-ho a provar.",
             controller_unavailable: "La màquina de control no està disponible. Revisa’n la connexió abans de tornar-ho a provar.",
             controller_retired: "La màquina de control ja no està activa per a aquesta operació. Revisa la configuració de la màquina.",

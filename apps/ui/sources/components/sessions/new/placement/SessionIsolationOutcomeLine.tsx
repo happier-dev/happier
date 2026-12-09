@@ -13,6 +13,7 @@ import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDi
 import { t } from '@/text';
 import { NewSessionLaunchApprovalNotice } from '../components/NewSessionLaunchApprovalNotice';
 import { ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
+import { RemoteWorkspaceAgentChoice } from './RemoteWorkspaceAgentChoice';
 import { RemoteWorkspaceProviderMark } from './RemoteWorkspaceProviderMark';
 import type { SessionIsolationOutcome } from './sessionIsolationOutcome';
 
@@ -53,7 +54,11 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
     const mark = remote.placement === 'in_place' && !remote.isSsh && remote.providerPluginId
       ? <RemoteWorkspaceProviderMark pluginId={remote.providerPluginId} size={OUTCOME_MARK_SIZE} fallbackGlyph={description.glyph} />
       : undefined;
-    return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} text={description.text} link={null} />;
+    const agentChoice = remote.placement === 'in_place' && remote.onSelectAgent ? (
+      <RemoteWorkspaceAgentChoice testID={`${testID}.agent`} controllerName={remote.controllerName}
+        agent={remote.agent} onSelect={remote.onSelectAgent} />
+    ) : undefined;
+    return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} lead={agentChoice} text={description.text} link={null} />;
   }
   const sandboxRow = (projectFiles: typeof props.projectFiles, text: (syncsBothWays: boolean) => string,
     link: Readonly<{ label: string; onPress: () => void }> | null) => {

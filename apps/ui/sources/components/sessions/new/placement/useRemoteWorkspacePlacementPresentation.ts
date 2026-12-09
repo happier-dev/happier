@@ -56,6 +56,7 @@ export function useRemoteWorkspacePlacementPresentation(
     const rootPath = workspace?.rootPath ?? null;
     const controllerMachineId = workspace?.controller.machineId ?? null;
     const selected = managedProjectPlacement?.selected ?? null;
+    const agent = managedProjectPlacement?.agent ?? 'workspace';
     const copyOptionId = managedProjectPlacement?.copyOptionId ?? null;
     const gitClone = managedProjectPlacement?.projectFiles?.kind === 'git_clone'
         ? managedProjectPlacement.projectFiles
@@ -94,6 +95,9 @@ export function useRemoteWorkspacePlacementPresentation(
     const onSelectCopyOption = useEventCallback((optionId: ProjectFilesOptionId) => {
         managedProjectPlacement?.selectCopyOption(optionId);
     });
+    const onSelectAgent = useEventCallback((next: 'workspace' | 'controller') => {
+        managedProjectPlacement?.selectAgent(next);
+    });
 
     return React.useMemo(() => {
         if (!hasPlacement || !rootPath || !controllerMachineId || !selected) {
@@ -124,6 +128,8 @@ export function useRemoteWorkspacePlacementPresentation(
             isSsh,
             providerGlyph,
             placement: selected,
+            agent,
+            onSelectAgent,
             copyOptionId,
             gitRepository,
             gitBranch,
@@ -146,6 +152,7 @@ export function useRemoteWorkspacePlacementPresentation(
         };
         return { chipLabel, outcome, popover };
     }, [
+        agent,
         controllerMachineId,
         copyOptionId,
         gitCloneBranch,
@@ -153,6 +160,7 @@ export function useRemoteWorkspacePlacementPresentation(
         hasPlacement,
         isSsh,
         normalizedControllerDisplayName,
+        onSelectAgent,
         onSelectCopyOption,
         onSelectInPlace,
         providerLocalId,

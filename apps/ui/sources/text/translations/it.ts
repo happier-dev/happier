@@ -8820,10 +8820,14 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       chipGitClone: 'clone Git',
       chipOneWaySync: 'sync unidirezionale',
       chipTwoWaySync: 'sync bidirezionale',
-      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-        `Eseguito in ${workspace} su ${provider}, tramite ${machine}`,
-      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `Eseguito in ${workspace}, tramite ${machine}`,
+      runTheAgent: "Esegui l’agente",
+      agentInWorkspace: "Nell’area di lavoro",
+      agentOnController: ({ machine }: { machine: string }) => `Su ${machine}`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `L’agente e il suo accesso vengono eseguiti in ${workspace}`,
+      agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `L’accesso resta su ${machine}; file, shell e build vengono eseguiti in ${workspace}`,
+      theWorkspace: "l’area di lavoro",
+      sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `Agente su ${machine} · lavora in ${workspace}`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `Copia ${path} da ${workspace} in una copia su ${machine}; tu rivedi cosa torna`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -9683,6 +9687,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         permission_denied: "L’accesso a questa operazione non è consentito. Controlla i tuoi permessi.",
         admission_unavailable: "Non è stato possibile autorizzare la richiesta. Controlla l’accesso prima di riprovare.",
         execution_run_target_unavailable: "La macchina scelta per questa esecuzione non era disponibile. Controlla che sia online, poi riprova.",
+        controller_workspace_agent_unavailable: "Questo agente non può ancora lavorare in un’area di lavoro dal suo controller. Scegli “Nell’area di lavoro” sotto il messaggio e invialo di nuovo.",
         execution_run_protocol_unsupported: "La macchina scelta per questa esecuzione richiede una versione più recente di Happier. Aggiorna Happier sulla macchina, poi riprova.",
         controller_unavailable: "La macchina di controllo non è disponibile. Controlla la connessione prima di riprovare.",
         controller_retired: "La macchina di controllo non è più attiva per questa operazione. Controlla la configurazione della macchina.",

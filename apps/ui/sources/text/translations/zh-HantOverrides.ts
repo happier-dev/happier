@@ -7224,10 +7224,14 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       chipGitClone: 'Git 複製',
       chipOneWaySync: '單向同步',
       chipTwoWaySync: '雙向同步',
-      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-        `透過 ${machine} 在 ${provider} 的 ${workspace} 中執行`,
-      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `透過 ${machine} 在 ${workspace} 中執行`,
+      runTheAgent: "執行代理",
+      agentInWorkspace: "在工作區中",
+      agentOnController: ({ machine }: { machine: string }) => `在 ${machine} 上`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `代理及其登入在 ${workspace} 中執行`,
+      agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `登入留在 ${machine}；檔案、Shell 和建置在 ${workspace} 中執行`,
+      theWorkspace: "工作區",
+      sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `代理在 ${machine} · 在 ${workspace} 中工作`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `將 ${workspace} 中的 ${path} 複製到 ${machine} 的副本；由你審核回傳的變更`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -7877,6 +7881,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               permission_denied: "不允許存取此操作。請檢查你的權限。",
               admission_unavailable: "無法授權此請求。請在重試前檢查存取權限。",
               execution_run_target_unavailable: "為此執行選擇的機器無法使用。請確認它在線上，然後重試。",
+              controller_workspace_agent_unavailable: "此代理暫時無法從其控制器在工作區中工作。請在訊息下方選擇「在工作區中」，然後重新傳送。",
               execution_run_protocol_unsupported: "為此執行選擇的機器需要較新版本的 Happier。請更新機器上的 Happier，然後重試。",
               controller_unavailable: "控制機器無法使用。請在重試前檢查其連線。",
               controller_retired: "控制機器對此操作已不再有效。請檢查機器設定。",

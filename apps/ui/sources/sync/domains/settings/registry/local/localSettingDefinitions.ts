@@ -152,6 +152,14 @@ const localSettingInputs = {
         description: 'How Storage → Whole disk shows a folder on this device, per machine: list, map or rings, and the list sort',
         storageScope: 'local',
     },
+    remoteWorkspaceAgentV1: {
+        // #890: where the Agent runs for an in-place remote Project, per Project (Home + NUL + workspace ref id).
+        // Absent means In the workspace; a saved draft's own choice wins over this.
+        schema: z.catch(z.record(z.string(), z.enum(['workspace', 'controller'])), {}),
+        default: {},
+        description: 'Where the agent runs for each remote workspace Project on this device: in the workspace or on its controller',
+        storageScope: 'local',
+    },
     pluginsCollectionViewV1: {
         // Grid (default) or List, remembered per Plugins view on this device.
         schema: z.catch(z.object({

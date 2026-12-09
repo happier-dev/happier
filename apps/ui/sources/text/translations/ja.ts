@@ -8904,10 +8904,14 @@ localTailscale: {
       chipGitClone: 'Git クローン',
       chipOneWaySync: '片方向同期',
       chipTwoWaySync: '双方向同期',
-      outcomeInWorkspaceWithProvider: ({ workspace, provider, machine }: { workspace: string; provider: string; machine: string }) =>
-        `${provider} 上の ${workspace} で実行（${machine} 経由）`,
-      outcomeInWorkspace: ({ workspace, machine }: { workspace: string; machine: string }) =>
-        `${workspace} で実行（${machine} 経由）`,
+      runTheAgent: "エージェントの実行場所",
+      agentInWorkspace: "ワークスペース内",
+      agentOnController: ({ machine }: { machine: string }) => `${machine} 上`,
+      agentInWorkspaceOutcome: ({ workspace }: { workspace: string }) => `エージェントとそのサインインは ${workspace} で実行されます`,
+      agentOnControllerOutcome: ({ workspace, machine }: { workspace: string; machine: string }) =>
+        `サインインは ${machine} に残り、ファイル・シェル・ビルドは ${workspace} で実行されます`,
+      theWorkspace: "ワークスペース",
+      sessionHeaderOnController: ({ workspace, machine }: { workspace: string; machine: string }) => `${machine} 上のエージェント · ${workspace} で作業中`,
       outcomeCopyOnce: ({ path, workspace, machine }: { path: string; workspace: string; machine: string }) =>
         `${workspace} の ${path} を ${machine} のコピーへ複製します。戻す変更は確認できます`,
       outcomeCopyOnceUnnamed: ({ path, machine }: { path: string; machine: string }) =>
@@ -9763,6 +9767,7 @@ localTailscale: {
         permission_denied: "この操作へのアクセスは許可されていません。権限を確認してください。",
         admission_unavailable: "リクエストを承認できませんでした。再試行する前にアクセス権を確認してください。",
         execution_run_target_unavailable: "この実行に選ばれたマシンは利用できませんでした。オンラインか確認してから、もう一度お試しください。",
+        controller_workspace_agent_unavailable: "このエージェントはまだコントローラーからワークスペースで作業できません。メッセージの下で「ワークスペース内」を選んで、もう一度送信してください。",
         execution_run_protocol_unsupported: "この実行に選ばれたマシンには新しい Happier が必要です。マシン上の Happier を更新してから、もう一度お試しください。",
         controller_unavailable: "制御マシンを利用できません。再試行する前に接続を確認してください。",
         controller_retired: "制御マシンはこの操作で有効ではなくなりました。マシンの設定を確認してください。",
