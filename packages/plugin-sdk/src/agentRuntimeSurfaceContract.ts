@@ -699,10 +699,24 @@ type _AgentSubagentEvidencePublisherMustNotExposeLifecycleMutationActions = Asse
   Equal<keyof AgentSessionHostServices['subagents'], 'observe'>
 >;
 
+// Providers supply their child correlation. The host binds the Agent and parent Session.
+type AgentSubagentEvidence = Parameters<AgentSessionHostServices['subagents']['observe']>[0];
 type _AgentSubagentEvidenceMustStayBoundedToNativeCorrelation = AssertTrue<
   Equal<
-    keyof Parameters<AgentSessionHostServices['subagents']['observe']>[0],
-    'observationId' | 'groupId' | 'status' | 'detail'
+    keyof AgentSubagentEvidence,
+    'observationId' | 'groupId' | 'status' | 'detail' | 'nativeChild'
+  >
+>;
+
+type _AgentNativeChildMustExposeOnlyVendorCorrelation = AssertTrue<
+  Equal<
+    AgentSubagentEvidence['nativeChild'],
+    Readonly<{
+      vendorSessionId?: string;
+      agentKind?: string;
+      sidechainId?: string;
+      label?: string;
+    }> | undefined
   >
 >;
 
