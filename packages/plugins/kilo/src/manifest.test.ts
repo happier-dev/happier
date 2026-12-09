@@ -1,8 +1,10 @@
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it } from 'vitest';
 
 import { KILO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
-import { PLUGIN_MANIFEST } from './manifest.js';
+import { PLUGIN_MANIFEST, KILO_PLUGIN } from './manifest.js';
 
 describe('Kilo plugin manifest', () => {
   it('uses the strict target manifest and declares its custom ACP handoff', () => {
@@ -60,5 +62,24 @@ describe('Kilo plugin manifest', () => {
       protocols: ['openai-chat', 'openai-responses', 'anthropic'],
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
     }] });
+  });
+
+  it('uses the Kilo profile billing origin to report an exact credit balance', async () => {
+    const [gateway] = PLUGIN_MANIFEST.contributes.providers;
+    const source = gateway.usageSources?.[0];
+    expect(source).toMatchObject({ path: '/api/profile/balance', billingCredential: {
+      origin: 'https://api.kilo.ai', slotId: 'billingKey', forwardPublicHeaders: ['x-kilocode-organizationid'],
+      destination: { kind: 'httpHeader', format: 'bearer' },
+    } });
+    if (!source) throw new Error('Missing Kilo credit balance source');
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: KILO_PLUGIN });
+    try {
+      const parser = kit.registration('providers', 'kilo-gateway')?.usageParsers?.[source.parser];
+      expect(ProviderUsageParseResultV1Schema.parse(parser?.({ balance: -0.5 })).meters).toMatchObject([
+        { meterId: 'account-credits', remaining: -0.5, used: null, limit: null, unit: 'usd', currency: 'USD', confidence: 'exact' },
+      ]);
+      expect(parser?.({})).toEqual({ meters: [] });
+      expect(() => parser?.({ balance: '12' })).toThrow(TypeError);
+    } finally { await kit.dispose(); }
   });
 });

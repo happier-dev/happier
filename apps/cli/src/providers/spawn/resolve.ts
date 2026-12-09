@@ -1,7 +1,7 @@
 import { SessionModelRefSchema, readSessionModelRefProviderConnectionId, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { createProviderBindingSecurityFingerprintV1, createProviderObservationAuthorizationFingerprintV1, createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1, createProviderUsageRequestFingerprintV1, createProviderEndpointSetFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
+import { createProviderBindingSecurityFingerprintV1, createProviderObservationAuthorizationFingerprintV1, createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1, createProviderUsageRequestFingerprintV1, createProviderEndpointSetFingerprintV1, resolveProviderUsageRequestTargetV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { isProviderDestinationGrantFingerprintV2 } from '@happier-dev/protocol/providers/fingerprints';
 import { createProviderErrorV1, providerBindingIncompatibilityCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { mergeProviderCatalogV1, resolveProviderCatalogReferenceV1 } from '@happier-dev/protocol/providers/catalog/merge';
@@ -139,7 +139,7 @@ type ProviderDispatchGrantAuthorization = (destination: AssessedProviderEndpoint
 function captureProviderDispatchGrantAuthorization(input: Readonly<{
   record: ResolvedProviderConnectionRecord;
   providerSettings: ProviderSettingsV1;
-  endpointTemplateId: string;
+  endpointTemplateId: string | null;
 }>): ProviderDispatchGrantAuthorization {
   const machineGrant = input.record.authorization.authorized && input.record.authorization.grantKind === 'machine'
     ? input.providerSettings.machineGrants.find(grant => grant.connectionId === input.record.connectionId && grant.machineId === input.record.machineId)
@@ -532,12 +532,6 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
       error: createProviderErrorV1('provider_probe_authorization_invalid', context),
     };
   }
-  const normalizedRequestedUrl = normalizeProviderEndpointUrlSyntax(input.request.endpointUrl).normalizedUrl;
-  const endpoint = record.endpoints.find((candidate) =>
-    candidate.endpointTemplateId === input.request.endpointTemplateId
-    && candidate.protocol === input.request.protocol
-    && candidate.normalizedUrl === normalizedRequestedUrl);
-  if (!endpoint) return { ok: false, error: createProviderErrorV1('provider_endpoint_unavailable', context) };
   const facts = resolveProviderSourceFacts(record);
   const declaredProbes = [
     ...('probes' in facts.catalog ? facts.catalog.probes : []),
@@ -549,6 +543,14 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
   const usageSource = usageSourceId !== undefined && record.source.kind === 'contribution'
     ? record.source.definition.usageSources?.find(source => source.id === usageSourceId)
     : undefined;
+  const endpoint = record.endpoints.find((candidate) =>
+    candidate.endpointTemplateId === input.request.endpointTemplateId && candidate.protocol === input.request.protocol);
+  if (!endpoint) return { ok: false, error: createProviderErrorV1('provider_endpoint_unavailable', context) };
+  const usageTarget = usageSource ? resolveProviderUsageRequestTargetV1(usageSource, endpoint) : null;
+  const endpointUrl = usageTarget?.endpointUrl ?? endpoint.normalizedUrl;
+  if (endpointUrl !== normalizeProviderEndpointUrlSyntax(input.request.endpointUrl).normalizedUrl) {
+    return { ok: false, error: createProviderErrorV1('provider_endpoint_unavailable', context) };
+  }
   const candidates = usageSourceId !== undefined ? (usageSource ? [usageSource] : []) : declaredProbes;
   const declaredProbe = candidates.find((probe) =>
     probe.endpointTemplateId === endpoint.endpointTemplateId
@@ -557,8 +559,8 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
   if (!declaredProbe) {
     return { ok: false, error: createProviderErrorV1('provider_probe_authorization_invalid', context) };
   }
-  const expectedProbeRequestFingerprint = usageSource
-    ? createProviderUsageRequestFingerprintV1({ endpointUrl: endpoint.normalizedUrl, source: usageSource, publicHeaders: endpoint.publicHeaders })
+  const expectedProbeRequestFingerprint = usageSource && usageTarget
+    ? createProviderUsageRequestFingerprintV1({ ...usageTarget, source: usageSource })
     : createProviderProbeRequestFingerprintV1({
     method: 'GET',
     endpointUrl: endpoint.normalizedUrl,
@@ -602,11 +604,16 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
       ? { transport: selectedTransport, selectedProtocol: endpoint.protocol, selectedUse: billingCredential ? 'management' : 'probe' }
       : null,
   });
+  const billingOrigin = billingCredential?.origin;
+  const authorizeDispatch = captureProviderDispatchGrantAuthorization({ record, providerSettings,
+    endpointTemplateId: billingOrigin ? null : endpoint.endpointTemplateId });
   return {
     ok: true,
     ticket: {
       deployment: 'external',
-      authorizeDestination: captureProviderDispatchGrantAuthorization({ record, providerSettings, endpointTemplateId: endpoint.endpointTemplateId }),
+      authorizeDestination: destination => billingOrigin && destination.locality !== 'public'
+        ? { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) }
+        : authorizeDispatch(destination),
       connectionId: record.connectionId,
       connectionRevision: record.connection.revision,
       machineId: input.request.machineId,
@@ -615,7 +622,7 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
       grantFingerprint: record.authorization.grantFingerprint,
       connectionScope: record.scope,
       endpointTemplateId: endpoint.endpointTemplateId,
-      endpointUrl: endpoint.normalizedUrl,
+      endpointUrl,
       protocol: endpoint.protocol,
       probeRequestFingerprint: input.request.probeRequestFingerprint,
       selectedSecretBindingId: reference.kind === 'apiKey' ? reference.secretId : null,

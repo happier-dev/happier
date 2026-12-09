@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { CanonicalHttpOriginSchema } from '../../http/canonicalHttpOrigin.js';
 
 import {
   PROVIDER_WIRE_PROTOCOL_LIMITS_V1,
@@ -20,7 +21,7 @@ import { ProviderOriginRelativePathSchema } from '../originRelativePathSchema.js
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
 import { ProviderHttpsUrlSchema } from '../httpsUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
-import { ProviderEndpointPolicyV1Shape } from '../endpointPolicyV1.js';
+import { ProviderEndpointPolicyV1Shape, ProviderPublicHeaderNameV1Schema } from '../endpointPolicyV1.js';
 export { ProviderEndpointAddressConstraintV1Schema, ProviderModelIdPatternV1Schema, ProviderPublicHeaderHintsV1Schema, providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
 import { ProviderModelIdSchema } from '../ids.js';
 import { ProviderAgentTargetKeySchema } from '../ids.js';
@@ -594,14 +595,24 @@ export const ProviderUsageSourceV1Schema = lazyZodSchema(() => z.strictObject({
     slotId: ProviderLocalIdSchema,
     title: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
     keyUrl: z.optional(ProviderHttpsUrlSchema),
+    origin: z.optional(CanonicalHttpOriginSchema.check(z.startsWith('https://'))),
+    forwardPublicHeaders: z.optional(z.array(ProviderPublicHeaderNameV1Schema).check(
+      z.refine(names => new Set(names).size === names.length, 'Duplicate billing header'),
+    )),
     destination: ProviderCredentialDestinationV1Schema,
-  })),
+  }).check(z.refine(credential => credential.origin !== undefined || credential.forwardPublicHeaders === undefined,
+    'Billing header forwarding requires an explicit origin'))),
 }));
 export type ProviderUsageSourceV1 = z.infer<typeof ProviderUsageSourceV1Schema>;
-export const ProviderUsageParseResultV1Schema = lazyZodSchema(() => z.strictObject({
-  meters: z.array(ConnectedServiceQuotaMeterV1Schema),
-}));
+export const ProviderUsageParseResultV1Schema = lazyZodSchema(() => {
+  const { used, limit, utilizationPct, resetsAt } = ConnectedServiceQuotaMeterV1Schema.shape;
+  return z.strictObject({ meters: z.array(z.safeExtend(ConnectedServiceQuotaMeterV1Schema, {
+    used: z._default(used, null), limit: z._default(limit, null),
+    utilizationPct: z._default(utilizationPct, null), resetsAt: z._default(resetsAt, null),
+  })) });
+});
 export type ProviderUsageParseResultV1 = z.infer<typeof ProviderUsageParseResultV1Schema>;
+export type ProviderUsageParseResultInputV1 = z.input<typeof ProviderUsageParseResultV1Schema>;
 
 export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

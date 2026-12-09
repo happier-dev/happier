@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { parseOpenRouterCredits, parseOpenRouterKeyUsage, parseOpenRouterRequestCost } from './parsers.js';
 
 describe('OpenRouter usage', () => {
@@ -9,7 +10,9 @@ describe('OpenRouter usage', () => {
       { cost_details: { upstream_inference_cost: 9 } }]) expect(parseOpenRouterRequestCost(usage)).toBeNull();
   });
   it('keeps key spend separate from nullable allowance and account credits', () => {
-    const { meters } = parseOpenRouterKeyUsage({ data: { usage_daily: 1, usage_weekly: 2, usage_monthly: 3, usage: 4, limit: null, limit_remaining: null } });
+    const { meters } = ProviderUsageParseResultV1Schema.parse(parseOpenRouterKeyUsage({
+      data: { usage_daily: 1, usage_weekly: 2, usage_monthly: 3, usage: 4, limit: null, limit_remaining: null },
+    }));
     expect(meters.map(m => [m.meterId, m.used, m.limit, m.unit])).toEqual([
       ['key-spend-daily', 1, null, 'usd'], ['key-spend-weekly', 2, null, 'usd'],
       ['key-spend-monthly', 3, null, 'usd'], ['key-spend-lifetime', 4, null, 'usd'],
@@ -17,9 +20,11 @@ describe('OpenRouter usage', () => {
     ]);
     expect(meters.every(m => m.limitScope === undefined && m.utilizationPct === null)).toBe(true);
     expect(meters.every(m => m.currency === 'USD')).toBe(true);
-    expect(parseOpenRouterKeyUsage({ data: { usage: 100, limit: 10, limit_remaining: 7 } }).meters.at(-1))
+    expect(ProviderUsageParseResultV1Schema.parse(parseOpenRouterKeyUsage({
+      data: { usage: 100, limit: 10, limit_remaining: 7 },
+    })).meters.at(-1))
       .toMatchObject({ used: 3, limit: 10, remaining: 7, utilizationPct: null });
-    expect(parseOpenRouterCredits({ data: { total_credits: 10, total_usage: 12 } }).meters)
+    expect(ProviderUsageParseResultV1Schema.parse(parseOpenRouterCredits({ data: { total_credits: 10, total_usage: 12 } })).meters)
       .toMatchObject([{ meterId: 'account-credits', remaining: -2, unit: 'usd', currency: 'USD', limitScope: 'account',
         limit: null, utilizationPct: null }]);
   });

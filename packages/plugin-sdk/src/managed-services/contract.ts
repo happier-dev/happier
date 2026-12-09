@@ -21,7 +21,7 @@ import type { PluginExecSpawnRequest } from '../services/io.js';
 import type { HttpMethod } from '../services/io.js';
 import type { PluginInvocationContext } from '../invocation.js';
 import type { PluginProjectNativeFailureV1 } from '../projectNativeAdapters.js';
-import type { ProviderUsageParseResultV1 } from '@happier-dev/protocol/providers/contributions';
+import type { ProviderUsageParseResultInputV1 } from '@happier-dev/protocol/providers/contributions';
 
 export type ProviderLocalId = PluginContributionLocalId;
 export const ManagedServiceLocalIdSchema: Readonly<{
@@ -564,7 +564,7 @@ export type ProviderCatalogParseResult = Readonly<{
 export type ProviderCatalogParser = (body: unknown) => ProviderCatalogParseResult;
 
 /** Maps decoded upstream usage onto Q1 facts; the host owns snapshot identity and clocks. */
-export type ProviderUsageParseResult = Readonly<ProviderUsageParseResultV1>;
+export type ProviderUsageParseResult = Readonly<ProviderUsageParseResultInputV1>;
 export type ProviderUsageParser = (body: unknown) => ProviderUsageParseResult;
 /** Decodes the terminal usage block's charged USD amount; null means unavailable.
  * The host owns request correlation, completion, accounting and deduplication. */

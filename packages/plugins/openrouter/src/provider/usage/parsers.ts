@@ -20,8 +20,7 @@ function amount(value: unknown): number | null {
   return value;
 }
 function meter(meterId: string, label: string, used: number | null, extra: Partial<UsageMeter> = {}): UsageMeter {
-  return { meterId, label, used, limit: null, unit: 'usd', currency: 'USD', utilizationPct: null, resetsAt: null,
-    status: 'ok', source: 'provider_api', confidence: 'exact', details: {}, ...extra };
+  return { meterId, label, used, unit: 'usd', status: 'ok', source: 'provider_api', confidence: 'exact', ...extra };
 }
 
 /** `/api/v1/key` describes this inference key, never the Account's credit balance. Its meters carry no

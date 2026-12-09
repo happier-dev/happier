@@ -95,6 +95,8 @@ import { join } from 'node:path';
 import { createProviderRuntimeStateStore } from '../runtimeState';
 import { createProviderCatalogService } from '../probe/catalog';
 import { createProviderProbeHttpClient } from '../probe/client';
+import { createProviderOperationLifetime } from '../operationLifetime';
+import { refreshProviderConnectionUsage } from '@/daemon/connectedServices/accountUsage/providerConnectionUsage';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 
@@ -180,6 +182,87 @@ const authoritativeRegistry = {
 const dns = new Map([['https://gateway.example/v1', ['1.1.1.1']]]);
 
 describe('declared Provider usage authorization', () => {
+  it('isolates an admitted billing origin and credential from the inference route', async () => {
+    const origin = 'https://billing.example';
+    const billingHeaders = { 'x-organization': 'member-org' };
+    const usageDefinition = ProviderContributionV1Schema.parse({ ...definition,
+      endpointTemplates: [{ ...definition.endpointTemplates[0], publicHeaders: { ...billingHeaders, 'x-inference-route': 'route-selection' } }],
+      usageSources: [{
+      id: 'balance', endpointTemplateId: 'responses', path: '/profile/balance', parser: 'example-balance',
+      billingCredential: { origin, slotId: 'billingKey', forwardPublicHeaders: ['x-organization'],
+        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+    }] });
+    const usageRegistry = { providersByContributionKey: new Map([[canonicalContributionKey, { ...contribution, definition: usageDefinition }]]) };
+    const settings = grantedSettings(usageRegistry);
+    const source = usageDefinition.usageSources![0]!;
+    const request = {
+      purpose: 'usage' as const, usageSourceId: source.id, connectionId, machineId: 'machine-a',
+      endpointTemplateId: 'responses', protocol: 'openai-responses' as const, endpointUrl: origin,
+      path: source.path, parser: source.parser,
+      probeRequestFingerprint: createProviderUsageRequestFingerprintV1({ endpointUrl: origin, source, publicHeaders: billingHeaders }),
+    };
+    const accountSettings = AccountSettingsSchema.parse({ secrets: [
+      { id: 'secret-a', name: 'Inference', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('inference', key, length => new Uint8Array(length).fill(1)) } },
+      { id: 'secret-billing', name: 'Billing', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('billing', key, length => new Uint8Array(length).fill(2)) } },
+    ] });
+    const bound = { ...settings, secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'secret-a', billingKey: 'secret-billing' } } } };
+    const makePort = (providerSettings: ProviderSettingsV1) => createRuntimeProviderProbeAuthorizationPort({
+      registry: usageRegistry, resolveAddresses: async () => ['1.1.1.1'], getAccountSettingsSnapshot: () => ({
+        source: 'network', settings: accountSettings, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [key], scopeKey: 'account-usage',
+        providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(providerSettings).catalog },
+      }),
+    });
+    await expect(makePort(settings).authorize(request)).resolves.toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    const port = makePort(bound);
+    const authorized = await port.authorize(request);
+    if (!authorized.ok || !authorized.credentialRef) throw new Error('Expected the explicitly bound billing credential');
+    expect(authorized.credentialRef.reference).toMatchObject({ kind: 'apiKey', secretId: 'secret-billing' });
+    const assess = (url: string) => assessProviderEndpoint(url, { purpose: 'configuration', resolvedAddresses: ['1.1.1.1'] });
+    await expect(port.authorizeDestination(authorized.ticket, request, assess(`${origin}${source.path}`))).resolves.toEqual({ ok: true });
+    await expect(port.authorizeDestination(authorized.ticket, request, assess(`https://gateway.example${source.path}`))).resolves.toMatchObject({
+      ok: false, error: { code: 'provider_authorization_changed' },
+    });
+    const privateDestination = assessProviderEndpoint(`${origin}${source.path}`, {
+      purpose: 'configuration', privateNetworkConfirmed: true, resolvedAddresses: ['127.0.0.1'],
+    });
+    await expect(port.authorizeDestination(authorized.ticket, request, privateDestination)).resolves.toMatchObject({
+      ok: false, error: { code: 'provider_authorization_changed' },
+    });
+    await expect(port.authorize({ ...request, endpointUrl: 'https://unrelated.example' })).resolves.toMatchObject({ ok: false });
+
+    const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a', providerSettings: bound,
+      registry: usageRegistry, dnsEvidenceByEndpointUrl: dns });
+    if (resolved.status !== 'resolved') throw new Error('Expected the granted usage connection');
+    let redirected = false;
+    const requests: string[] = [];
+    const client = createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: async outbound => {
+      requests.push(outbound.url);
+      expect(outbound.headers).toMatchObject({ ...billingHeaders, authorization: 'Bearer billing' });
+      expect(outbound.headers['x-inference-route']).toBeUndefined();
+      return redirected
+        ? { status: 302, headers: { location: 'https://unrelated.example/profile' }, body: Buffer.alloc(0) }
+        : { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from('{"balance":0}') };
+    } });
+    const refresh = () => refreshProviderConnectionUsage({ connection: resolved.record, providerSettings: bound,
+      authorization: port, admitSource: () => ({ ok: true }), client, staleAfterMs: 1000,
+      operationScope: { lifetime: createProviderOperationLifetime({}) },
+      parsers: { activationOccurrenceId: 'activation', isCurrent: () => true,
+        parsersByFormat: { 'example-balance': body => {
+          if (!body || typeof body !== 'object' || !('balance' in body) || body.balance !== 0) throw new Error('Unexpected balance');
+          return { meters: [{ meterId: 'balance', label: 'Balance', unit: 'usd', remaining: body.balance, status: 'ok' }] };
+        } } },
+    });
+    await expect(refresh()).resolves.toMatchObject({ status: 'success', sources: [{ status: 'ok',
+      snapshot: { meters: [{ remaining: 0, used: null, limit: null, currency: 'USD' }] } }] });
+    redirected = true;
+    await expect(refresh()).resolves.toMatchObject({ status: 'success', sources: [{ status: 'error',
+      error: { code: 'provider_probe_response_invalid' } }] });
+    expect(requests).toEqual([`${origin}${source.path}`, `${origin}${source.path}`]);
+  });
+
   it('uses only its declared billing slot and fences replacement without changing inference authorization', async () => {
     const usageDefinition = ProviderContributionV1Schema.parse({ ...definition, usageSources: [{
       id: 'credits', endpointTemplateId: 'responses', path: '/credits', parser: 'example-credits',

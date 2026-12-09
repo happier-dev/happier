@@ -1,6 +1,6 @@
 import { buildProviderAccountUsageOpaqueLocalCredentialRef, buildProviderAccountUsageRecordId,
   ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { createProviderUsageRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
+import { createProviderUsageRequestFingerprintV1, resolveProviderUsageRequestTargetV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol';
@@ -75,13 +75,12 @@ async function prepareSavedUsageSource<TTicket, TCredentialRef>(
   if (!endpoint || !hasParser || connection.source.kind !== 'contribution') {
     return { status: 'error', error: createProviderErrorV1('provider_contribution_unavailable', identity) };
   }
+  const target = resolveProviderUsageRequestTargetV1(source, endpoint);
   const request: ProviderProbeAuthorizationRequest = {
     purpose: 'usage', usageSourceId: source.id, ...identity,
-    endpointTemplateId: endpoint.endpointTemplateId, endpointUrl: endpoint.normalizedUrl,
+    endpointTemplateId: endpoint.endpointTemplateId, endpointUrl: target.endpointUrl,
     protocol: endpoint.protocol, path: source.path, parser: source.parser,
-    probeRequestFingerprint: createProviderUsageRequestFingerprintV1({
-      endpointUrl: endpoint.normalizedUrl, source, publicHeaders: endpoint.publicHeaders,
-    }),
+    probeRequestFingerprint: createProviderUsageRequestFingerprintV1({ ...target, source }),
   };
   const admission = await input.admitSource(source.id);
   if (!admission.ok) return { status: 'error', error: admission.error };
@@ -91,7 +90,8 @@ async function prepareSavedUsageSource<TTicket, TCredentialRef>(
   const contributionKey = connection.source.contributionKey;
   return { status: 'ok', authority: {
     request: {
-      endpointUrl: endpoint.normalizedUrl, path: source.path, publicHeaders: endpoint.publicHeaders,
+      ...target, path: source.path,
+      ...(source.billingCredential?.origin ? { followRedirects: false } : {}),
       credentialPolicy: source.billingCredential || connection.source.definition.credential?.required ? 'required' : 'optional',
       authorizeDestination: async destination => {
         const validation = await input.authorization.authorizeDestination(authorization.ticket, request, destination, input.operationScope);

@@ -176,6 +176,26 @@ describe('ProviderContributionV1Schema', () => {
       [{ ...source, extra: true }],
     ]) expect(ProviderContributionV1Schema.safeParse({ ...value, usageSources }).success).toBe(false);
   });
+  it('requires a separate billing credential for a declared external usage origin', () => {
+    const source = { id: 'balance', endpointTemplateId: 'responses', path: '/profile/balance', parser: 'balance-v1' };
+    const billingCredential = { slotId: 'managementKey', destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } };
+    const origin = 'https://billing.example';
+    const parseSource = (usageSource: unknown) => ProviderContributionV1Schema.safeParse({ ...validContribution(), usageSources: [usageSource] });
+
+    expect(parseSource({ ...source, billingCredential: { ...billingCredential, origin } })).toMatchObject({
+      success: true, data: { usageSources: [{ ...source, billingCredential: { ...billingCredential, origin } }] },
+    });
+    expect(parseSource({ ...source, origin }).success).toBe(false);
+    for (const invalidOrigin of ['http://billing.example', 'https://billing.example/profile', 'https://token@billing.example']) {
+      expect(parseSource({ ...source, billingCredential: { ...billingCredential, origin: invalidOrigin } }).success).toBe(false);
+    }
+    expect(parseSource({ ...source, billingCredential: { ...billingCredential, origin,
+      forwardPublicHeaders: ['X-Organization'] } })).toMatchObject({ success: true,
+      data: { usageSources: [{ billingCredential: { forwardPublicHeaders: ['x-organization'] } }] } });
+    for (const forwardPublicHeaders of [['Authorization'], ['X-Org', 'x-org']]) {
+      expect(parseSource({ ...source, billingCredential: { ...billingCredential, origin, forwardPublicHeaders } }).success).toBe(false);
+    }
+  });
   it('admits and preserves only the explicit private source-envelope transport', () => {
     const value = { ...validContribution(),
       catalog: { ...validContribution().catalog, sourceRegistryVersion: 'source-envelope/v1' },

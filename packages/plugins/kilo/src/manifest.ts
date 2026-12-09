@@ -15,6 +15,7 @@ import { KILO_CODEX_PURPOSE, prepareKiloConnectedAccount } from './agent/runtime
 import { KILO_KEY_ACCOUNTS, KILO_KEY_DECLARATIONS, KILO_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { KILO_GATEWAY_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
+import { KILO_BALANCE_PARSER_ID, parseKiloProfileBalance } from './provider/usage.js';
 
 const {
   id: KILO_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -33,7 +34,8 @@ export const KILO_PLUGIN = definePlugin({
   version: '0.0.0',
   displayName: 'Kilo',
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
-  providers: { 'kilo-gateway': { declaration: KILO_GATEWAY_PROVIDER_CONTRIBUTION } },
+  providers: { 'kilo-gateway': { declaration: KILO_GATEWAY_PROVIDER_CONTRIBUTION,
+    usageParsers: { [KILO_BALANCE_PARSER_ID]: parseKiloProfileBalance } } },
   hostAccess: {
     required: [{
       id: 'kilo-workspace',

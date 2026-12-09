@@ -31,6 +31,7 @@ import {
   ProviderModelLoadDescriptorV1Schema,
   ProviderInlineCompletionOperationV1Schema,
   ProviderUsageSourceV1Schema,
+  type ProviderUsageSourceV1,
   resolveProviderManagedRuntimeDeclarationV1,
 } from './contributions/v1.js';
 import type { ProviderCatalogCommandFallbackV1 } from './detection/v1.js';
@@ -217,11 +218,19 @@ function normalizeEndpoint(endpoint: ProviderSecurityEndpointV1) {
   };
 }
 
-function projectUsageSourceSecurityFacts(source: import('./contributions/v1.js').ProviderUsageSourceV1) {
+function projectUsageBillingDisclosure(billing: NonNullable<ProviderUsageSourceV1['billingCredential']>) {
+  return { slotId: billing.slotId, destination: normalizeDestination(billing.destination),
+    ...(billing.origin ? { origin: billing.origin } : {}),
+    ...(billing.forwardPublicHeaders?.length ? {
+      forwardPublicHeaders: [...billing.forwardPublicHeaders].sort(compareProviderCanonicalStringsV1),
+    } : {}),
+  };
+}
+
+function projectUsageSourceSecurityFacts(source: ProviderUsageSourceV1) {
   const parsed = ProviderUsageSourceV1Schema.parse(source);
   return { id: parsed.id, endpointTemplateId: parsed.endpointTemplateId, path: parsed.path, parser: parsed.parser,
-    ...(parsed.billingCredential ? { billingCredential: { slotId: parsed.billingCredential.slotId,
-      destination: parsed.billingCredential.destination } } : {}) };
+    ...(parsed.billingCredential ? { billingCredential: projectUsageBillingDisclosure(parsed.billingCredential) } : {}) };
 }
 
 export function createProviderConnectionSecurityFingerprintV1(input: Readonly<{
@@ -233,7 +242,7 @@ export function createProviderConnectionSecurityFingerprintV1(input: Readonly<{
   credentialTransports: readonly ProviderCredentialTransportV1[];
   modelLoad?: ProviderModelLoadDescriptorV1;
   inlineCompletion?: readonly import('./contributions/v1.js').ProviderInlineCompletionOperationV1[];
-  usageSources?: readonly import('./contributions/v1.js').ProviderUsageSourceV1[];
+  usageSources?: readonly ProviderUsageSourceV1[];
   managedDeployment?: Readonly<{
     gatewayPlacement?: ProviderGatewayPlacementV1;
     implementationIdentity: Readonly<{ pluginId: string; localId: string }>;
@@ -316,7 +325,7 @@ export function createProviderConnectionSecurityFingerprintV2(
   // and its destination still change which credential the host discloses.
   const billingCredentialDestinations = [...new Map((input.usageSources ?? []).flatMap(source =>
     source.billingCredential ? [{ endpointTemplateId: source.endpointTemplateId,
-      slotId: source.billingCredential.slotId, destination: normalizeDestination(source.billingCredential.destination) }] : [])
+      ...projectUsageBillingDisclosure(source.billingCredential) }] : [])
     .map(destination => [JSON.stringify(destination), destination])).entries()]
     .sort(([left], [right]) => compareProviderCanonicalStringsV1(left, right)).map(([, destination]) => destination);
   const sharedFacts = {
@@ -665,7 +674,7 @@ export function createProviderProbeRequestFingerprintV1(input: Readonly<{
 /** Usage is a declared GET operation with its own parser and credential authority. */
 export function createProviderUsageRequestFingerprintV1(input: Readonly<{
   endpointUrl: string;
-  source: import('./contributions/v1.js').ProviderUsageSourceV1;
+  source: ProviderUsageSourceV1;
   publicHeaders: Readonly<Record<string, string>>;
 }>): ProviderProbeRequestFingerprintV1 {
   const source = projectUsageSourceSecurityFacts(input.source);
@@ -675,6 +684,17 @@ export function createProviderUsageRequestFingerprintV1(input: Readonly<{
     source,
     publicHeaders: normalizeProviderPublicHeaders(input.publicHeaders),
   }));
+}
+
+export function resolveProviderUsageRequestTargetV1(
+  source: ProviderUsageSourceV1,
+  endpoint: Readonly<{ normalizedUrl: string; publicHeaders: Readonly<Record<string, string>> }>,
+): Readonly<{ endpointUrl: string; publicHeaders: Readonly<Record<string, string>> }> {
+  const billing = source.billingCredential;
+  if (!billing?.origin) return { endpointUrl: endpoint.normalizedUrl, publicHeaders: endpoint.publicHeaders };
+  const forward = new Set(billing.forwardPublicHeaders);
+  return { endpointUrl: ProviderEndpointUrlSyntaxSchema.parse(billing.origin),
+    publicHeaders: Object.fromEntries(Object.entries(endpoint.publicHeaders).filter(([name]) => forward.has(name))) };
 }
 
 /**

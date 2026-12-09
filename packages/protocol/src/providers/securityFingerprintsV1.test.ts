@@ -172,6 +172,16 @@ describe('typed provider security fingerprints', () => {
     expect(createProviderConnectionSecurityFingerprintV2({ ...connectionInput, usageSources: [{ ...billing,
       billingCredential: { ...billing.billingCredential, slotId: 'another-key' },
     }] })).not.toBe(billingConsent);
+    const externalBilling = { ...billing, billingCredential: { ...billing.billingCredential,
+      origin: 'https://billing.example', forwardPublicHeaders: ['x-organization'] } };
+    const externalConsent = createProviderConnectionSecurityFingerprintV2({ ...connectionInput, usageSources: [externalBilling] });
+    expect(externalConsent).not.toBe(billingConsent);
+    expect(createProviderConnectionSecurityFingerprintV2({ ...connectionInput, usageSources: [{ ...externalBilling,
+      billingCredential: { ...externalBilling.billingCredential, origin: 'https://other-billing.example' },
+    }] })).not.toBe(externalConsent);
+    expect(createProviderConnectionSecurityFingerprintV2({ ...connectionInput, usageSources: [{ ...externalBilling,
+      billingCredential: { ...externalBilling.billingCredential, forwardPublicHeaders: ['x-other-organization'] },
+    }] })).not.toBe(externalConsent);
   });
   it('binds managed connection grants to the selected hub and preserves the omitted session-machine contract', () => {
     const base = { ...connectionInput, endpoints: [], managedDeployment: publicManagedDeploymentWithPurposes([]) };

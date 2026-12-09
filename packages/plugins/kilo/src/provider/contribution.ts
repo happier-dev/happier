@@ -1,4 +1,5 @@
 import type { ProviderContribution, ProviderEndpointTemplateV1 } from '@happier-dev/plugin-sdk/providers';
+import { KILO_BALANCE_PARSER_ID } from './usage.js';
 
 const origin = 'https://ai-gateway.kilo.ai';
 const endpoint = {
@@ -48,5 +49,13 @@ export const KILO_GATEWAY_PROVIDER_CONTRIBUTION = {
       pathWhenPublicHeader: { header: 'x-kilocode-organizationid', prefix: '/api/v1/organizations', suffix: '/models' },
     }],
   },
+  usageSources: [{
+    id: 'account-credits', endpointTemplateId: 'kilo-gateway-chat', path: '/api/profile/balance', parser: KILO_BALANCE_PARSER_ID,
+    billingCredential: {
+      slotId: 'billingKey', title: 'Kilo billing key', keyUrl: 'https://kilo.ai/docs/gateway/authentication',
+      origin: 'https://api.kilo.ai', forwardPublicHeaders: ['x-kilocode-organizationid'],
+      destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
+    },
+  }],
   quotaTelemetry: { errorFields: { '402': ['message', 'code'], '429': ['message', 'code'] } },
 } satisfies ProviderContribution;
