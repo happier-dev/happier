@@ -53,6 +53,118 @@ import { setHolderReplayRange, type HolderReplayRange } from './sessionHolderRep
 const FRAME_HEADER_BYTES = 5;
 
 /**
+ * O(1)-append, O(N)-assembly length-prefixed frame reader shared by live holder
+ * attachments (`SessionHolderChild`) and adoptability probes (`readAdoptableHolderHello`).
+ * Avoids O(K^2) `Buffer.concat([buffered, chunk])` churn on multi-chunk stdout/replay frames.
+ */
+class HolderFrameBuffer {
+    private chunks: Buffer[] = [];
+    private head = 0;
+    private offset = 0;
+    private totalBytes = 0;
+
+    push(data: Buffer): void {
+        if (data.byteLength === 0) return;
+        this.chunks.push(data);
+        this.totalBytes += data.byteLength;
+    }
+
+    takeFrame(): Readonly<{ kind: string; payload: Buffer; ownsPayload: boolean }> | null {
+        if (this.totalBytes < FRAME_HEADER_BYTES) return null;
+        const first = this.chunks[this.head]!;
+        const firstAvail = first.byteLength - this.offset;
+        let kindByte: number;
+        let length: number;
+        if (firstAvail >= FRAME_HEADER_BYTES) {
+            kindByte = first[this.offset]!;
+            length = first.readUInt32BE(this.offset + 1);
+        } else {
+            const header = this.peekHeaderBytes();
+            kindByte = header[0]!;
+            length = header.readUInt32BE(1);
+        }
+        const frameBytes = FRAME_HEADER_BYTES + length;
+        if (this.totalBytes < frameBytes) return null;
+
+        const kind = String.fromCharCode(kindByte);
+        if (firstAvail >= frameBytes) {
+            const payloadStart = this.offset + FRAME_HEADER_BYTES;
+            const payload = first.subarray(payloadStart, payloadStart + length);
+            this.advance(frameBytes);
+            return { kind, payload, ownsPayload: false };
+        }
+
+        this.advance(FRAME_HEADER_BYTES);
+        return { kind, payload: this.takeBytesOwned(length), ownsPayload: true };
+    }
+
+    private peekHeaderBytes(): Buffer {
+        const header = Buffer.allocUnsafe(FRAME_HEADER_BYTES);
+        let written = 0;
+        let idx = this.head;
+        let off = this.offset;
+        while (written < FRAME_HEADER_BYTES) {
+            const chunk = this.chunks[idx]!;
+            const take = Math.min(FRAME_HEADER_BYTES - written, chunk.byteLength - off);
+            chunk.copy(header, written, off, off + take);
+            written += take;
+            idx += 1;
+            off = 0;
+        }
+        return header;
+    }
+
+    private compactIfNeeded(): void {
+        if (this.head === this.chunks.length) {
+            this.chunks.length = 0;
+            this.head = 0;
+            this.offset = 0;
+        } else if (this.head >= 64) {
+            this.chunks = this.chunks.slice(this.head);
+            this.head = 0;
+        }
+    }
+
+    private advance(count: number): void {
+        let remaining = count;
+        this.totalBytes -= count;
+        while (remaining > 0) {
+            const chunk = this.chunks[this.head]!;
+            const avail = chunk.byteLength - this.offset;
+            if (remaining < avail) {
+                this.offset += remaining;
+                return;
+            }
+            remaining -= avail;
+            this.head += 1;
+            this.offset = 0;
+        }
+        this.compactIfNeeded();
+    }
+
+    private takeBytesOwned(length: number): Buffer {
+        const out = Buffer.allocUnsafe(length);
+        let written = 0;
+        this.totalBytes -= length;
+        while (written < length) {
+            const chunk = this.chunks[this.head]!;
+            const avail = chunk.byteLength - this.offset;
+            const take = Math.min(length - written, avail);
+            chunk.copy(out, written, this.offset, this.offset + take);
+            written += take;
+            if (take < avail) {
+                this.offset += take;
+            } else {
+                this.head += 1;
+                this.offset = 0;
+            }
+        }
+        this.compactIfNeeded();
+        return out;
+    }
+}
+
+/**
  * Each Session's local Agent-tree roots, by the Session's hosted scope (one process can host
  * several Sessions): its holders, whose children are the Agents (each leads its own process group
  * under the holder), and the Session-owned managed service processes an Agent runs through (for
@@ -626,7 +738,7 @@ export class SessionHolderChild extends HolderProcess {
     private reattaching = false;
     /** The current attachment received the holder's hello (it was live). */
     private attachmentLive = false;
-    private buffered: Buffer = Buffer.alloc(0);
+    private readonly frameBuffer = new HolderFrameBuffer();
     private exitSeen = false;
     private closed = false;
     private finiteWorkspaceChannel = false;
@@ -870,7 +982,7 @@ export class SessionHolderChild extends HolderProcess {
         this.onHello = onHello;
         this.pauseAfterHello = pauseAfterHello;
         socket.on('data', (data: Buffer) => {
-            this.buffered = this.buffered.byteLength ? Buffer.concat([this.buffered, data]) : data;
+            this.frameBuffer.push(data);
             this.deliverFrames();
         });
         for (const stream of [this.stdoutStream, this.stderrStream]) {
@@ -1018,12 +1130,10 @@ export class SessionHolderChild extends HolderProcess {
     private acknowledgedSeq = 0;
 
     private deliverFrames(): void {
-        while (!this.deliveryPaused && this.buffered.byteLength >= FRAME_HEADER_BYTES) {
-            const length = this.buffered.readUInt32BE(1);
-            if (this.buffered.byteLength < FRAME_HEADER_BYTES + length) break;
-            const kind = String.fromCharCode(this.buffered[0]!);
-            const payload = this.buffered.subarray(FRAME_HEADER_BYTES, FRAME_HEADER_BYTES + length);
-            this.buffered = this.buffered.subarray(FRAME_HEADER_BYTES + length);
+        while (!this.deliveryPaused) {
+            const frame = this.frameBuffer.takeFrame();
+            if (!frame) break;
+            const { kind, payload } = frame;
             if (kind === 'H') {
                 const hello = JSON.parse(payload.toString('utf8')) as SessionHolderHello;
                 this.attachmentLive = true;
@@ -1560,19 +1670,19 @@ function holderHelloMatches(hello: SessionHolderHello, expected: Readonly<{ hold
 export function readAdoptableHolderHello(channel: Duplex, held: SessionHeldAgentV1,
     acceptsAgent?: (hello: SessionHolderHello) => boolean): Promise<boolean> {
     return new Promise((resolve) => {
-        let buffered = Buffer.alloc(0);
+        const frameBuffer = new HolderFrameBuffer();
         let settled = false;
         const finish = (adoptable: boolean) => { if (settled) return; settled = true; channel.destroy(); resolve(adoptable); };
         channel.once('error', () => finish(false));
         channel.once('close', () => finish(false));
         channel.on('data', (data: Buffer) => {
-            buffered = Buffer.concat([buffered, data]);
-            if (buffered.byteLength < FRAME_HEADER_BYTES) return;
-            const length = buffered.readUInt32BE(1);
-            if (buffered.byteLength < FRAME_HEADER_BYTES + length) return;
-            if (String.fromCharCode(buffered[0]!) !== 'H') return finish(false);
+            if (settled) return;
+            frameBuffer.push(data);
+            const frame = frameBuffer.takeFrame();
+            if (!frame) return;
+            if (frame.kind !== 'H') return finish(false);
             try {
-                const hello = JSON.parse(buffered.subarray(FRAME_HEADER_BYTES, FRAME_HEADER_BYTES + length).toString('utf8')) as SessionHolderHello;
+                const hello = JSON.parse(frame.payload.toString('utf8')) as SessionHolderHello;
                 const meta = hello.meta as { role?: unknown } | null | undefined;
                 finish(holderHelloMatches(hello, held) && meta?.role === 'primary'
                     && acceptsAgent?.(hello) !== false);

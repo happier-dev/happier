@@ -91,7 +91,12 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         params.onDroppedLine?.({ reason, line });
       };
 
-      const enqueueLine = (line: string, range?: HolderReplayRange, parsedObject?: unknown): void => {
+      const enqueueLine = (
+        line: string,
+        range?: HolderReplayRange,
+        parsedObject?: unknown,
+        rawLineBytesWithNewline?: Uint8Array,
+      ): void => {
         if (!line.trim()) {
           if (range) params.acceptDiscardedRange?.(range);
           return;
@@ -112,7 +117,12 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
             preparsed = undefined;
           }
         }
-        const bytes = encoder.encode((filtered ?? line) + '\n');
+        const canReuseRawBytes = rawLineBytesWithNewline !== undefined
+          && (filtered === undefined || filtered === line)
+          && !line.includes('\uFFFD');
+        const bytes = canReuseRawBytes
+          ? rawLineBytesWithNewline
+          : encoder.encode((filtered ?? line) + '\n');
         if (preparsed !== undefined) {
           preparsedAcpFrames.set(bytes, preparsed);
         }
@@ -137,15 +147,15 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
         pendingFragments.push(fragment);
         pendingRange = joinHolderReplayRanges(pendingRange, range);
       };
-      const finishLine = (): Readonly<{ text: string; range?: HolderReplayRange }> => {
+      const finishLine = (): Readonly<{ text: string; rawBytes: Uint8Array; range?: HolderReplayRange }> => {
         const bytes = pendingFragments.length === 1 ? pendingFragments[0]! : Buffer.concat(pendingFragments);
         const range = pendingRange;
         pendingFragments = [];
         pendingRange = undefined;
-        return { text: decoder.decode(bytes, { stream: true }), range };
+        return { text: decoder.decode(bytes, { stream: true }), rawBytes: bytes, range };
       };
 
-      const handleLine = (line: string, range: HolderReplayRange | undefined) => {
+      const handleLine = (line: string, range: HolderReplayRange | undefined, rawLineBytesWithNewline?: Uint8Array) => {
         if (multiline) {
           const nextBytes: number = multiline.bytes + line.length + 1;
           if (nextBytes > maxMultilineBytes) {
@@ -153,7 +163,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
             if (multiline.range) params.acceptDiscardedRange?.(multiline.range);
             multiline = null;
             // Re-process current line normally (it may be a new JSON object or log output).
-            enqueueLine(line, range);
+            enqueueLine(line, range, undefined, rawLineBytesWithNewline);
             return;
           }
           multiline.chunks.push(line);
@@ -175,7 +185,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
             try {
               const parsed = JSON.parse(trimmed);
               if (typeof parsed === 'object' && parsed !== null) {
-                enqueueLine(line, range, parsed);
+                enqueueLine(line, range, parsed, rawLineBytesWithNewline);
                 return;
               }
             } catch {
@@ -196,7 +206,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
           return;
         }
 
-        enqueueLine(line, range);
+        enqueueLine(line, range, undefined, rawLineBytesWithNewline);
       };
 
       const readPendingMultiline = (): MultilineJsonState | null => multiline;
@@ -223,7 +233,7 @@ export function createAcpFilteredStdoutReadable(params: Readonly<{
           for (let newline = bytes.indexOf(10); newline !== -1; newline = bytes.indexOf(10, start)) {
             append(newline + 1);
             const line = finishLine();
-            handleLine(line.text.slice(0, -1), line.range);
+            handleLine(line.text.slice(0, -1), line.range, line.rawBytes);
             start = newline + 1;
           }
           if (start < bytes.length) append(bytes.length);

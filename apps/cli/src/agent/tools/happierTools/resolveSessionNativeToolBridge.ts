@@ -8,13 +8,20 @@ import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/age
 import type { AgentSessionNativeToolDescriptor } from '@happier-dev/plugin-sdk/agents/runtime';
 import { z } from 'zod/mini';
 
-import { projectSessionBoundActionToolInputSchema } from './actionToolContext';
+import { bindContextualActionToolInput, projectSessionBoundActionToolInputSchema } from './actionToolContext';
 import { isBuiltInHappierToolAdmitted, listBuiltInHappierTools } from './listBuiltInHappierTools';
 import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import { resolveActionsSettingsWithEnvironmentOverride } from '@/settings/actionsSettings';
 import { projectMcpToolInputJsonSchema } from '@/mcp/server/projectMcpToolInputJsonSchema';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
+
+// Native tool JSON Schema presentation depends only on the schema identity and
+// which contextual default field names are bound, never on Session-specific values.
+const projectedNativeToolInputSchemas = new WeakMap<
+  object,
+  Map<string, ReturnType<typeof AgentRuntimeJsonValueV1Schema.parse>>
+>();
 
 function projectJsonSchema(schema: unknown) {
   const jsonSchema = schema instanceof z.core.$ZodType
@@ -24,6 +31,46 @@ function projectJsonSchema(schema: unknown) {
     ? projectMcpToolInputJsonSchema(jsonSchema as Readonly<Record<string, unknown>>)
     : jsonSchema;
   return AgentRuntimeJsonValueV1Schema.parse(objectSchema);
+}
+
+function readProjectedNativeToolInputSchema(params: Readonly<{
+  actionId: string | undefined;
+  inputSchema: unknown;
+  contextualDefaults: Parameters<typeof bindContextualActionToolInput>[0]['contextualDefaults'];
+  context: Parameters<typeof bindContextualActionToolInput>[0]['context'];
+}>) {
+  const fields = params.actionId
+    ? Object.keys(bindContextualActionToolInput({
+        actionId: params.actionId,
+        input: {},
+        context: params.context,
+        contextualDefaults: params.contextualDefaults,
+      }) as Record<string, unknown>)
+    : [];
+  const cacheKey = fields.length === 0 ? '' : fields.length === 1 ? fields[0]! : fields.sort().join('\0');
+  const cacheTarget = params.inputSchema && typeof params.inputSchema === 'object' ? params.inputSchema : null;
+  if (cacheTarget) {
+    const cached = projectedNativeToolInputSchemas.get(cacheTarget)?.get(cacheKey);
+    if (cached !== undefined) return cached;
+  }
+  const projectedSchema = params.actionId
+    ? projectSessionBoundActionToolInputSchema({
+        actionId: params.actionId,
+        inputSchema: params.inputSchema,
+        contextualDefaults: params.contextualDefaults,
+        context: params.context,
+      })
+    : params.inputSchema;
+  const projected = projectJsonSchema(projectedSchema);
+  if (cacheTarget) {
+    let entries = projectedNativeToolInputSchemas.get(cacheTarget);
+    if (!entries) {
+      entries = new Map();
+      projectedNativeToolInputSchemas.set(cacheTarget, entries);
+    }
+    entries.set(cacheKey, projected);
+  }
+  return projected;
 }
 
 function isSessionAgentToolAvailableWithSettings(params: Readonly<{
@@ -123,26 +170,25 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
     pluginToolCatalog: params.pluginToolCatalog,
   });
 
+  const toolContext = {
+    defaultSessionId: params.sessionId,
+    defaultSessionMachineId: params.sessionMachineId ?? null,
+    defaultSessionRootPath: params.sessionRootPath ?? null,
+    defaultSessionWorkspace: params.sessionWorkspace ?? null,
+  };
+
   return Object.freeze(tools.flatMap((tool) => {
     if (tool.name === 'change_title' && !titleUpdatesEnabled) return [];
-    const projectedSchema = tool.actionId
-      ? projectSessionBoundActionToolInputSchema({
-          actionId: tool.actionId,
-          inputSchema: tool.inputSchema,
-          contextualDefaults: tool.contextualDefaults ?? null,
-          context: {
-            defaultSessionId: params.sessionId,
-            defaultSessionMachineId: params.sessionMachineId ?? null,
-            defaultSessionRootPath: params.sessionRootPath ?? null,
-            defaultSessionWorkspace: params.sessionWorkspace ?? null,
-          },
-        })
-      : tool.inputSchema;
     return [Object.freeze({
       name: tool.name,
       title: tool.title,
       description: tool.description,
-      inputSchema: projectJsonSchema(projectedSchema),
+      inputSchema: readProjectedNativeToolInputSchema({
+        actionId: tool.actionId,
+        inputSchema: tool.inputSchema,
+        contextualDefaults: tool.contextualDefaults ?? null,
+        context: toolContext,
+      }),
     })];
   }));
 }

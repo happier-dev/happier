@@ -58,37 +58,73 @@ async function* readEventData(response: Response, signal: AbortSignal): AsyncGen
     const decoder = new TextDecoder();
     const abort = () => { void reader.cancel(signal.reason).catch(() => undefined); };
     signal.addEventListener('abort', abort, { once: true });
-    let buffer = '';
+    const pendingLineParts: string[] = [];
+    let pendingCr = false;
     let data: string[] = [];
-    let lineStart = 0;
-    let scanned = 0;
+    const takePendingLine = (): string => {
+        if (pendingLineParts.length === 0) return '';
+        const line = pendingLineParts.length === 1 ? pendingLineParts[0]! : pendingLineParts.join('');
+        pendingLineParts.length = 0;
+        return line;
+    };
+    const pushLine = (line: string): string | null => {
+        if (line === '' && data.length) {
+            const frame = data.join('\n');
+            data = [];
+            return frame;
+        }
+        if (line === 'data' || line.startsWith('data:')) {
+            const value = line.slice(5);
+            data.push(value.startsWith(' ') ? value.slice(1) : value);
+        }
+        return null;
+    };
     try {
         signal.throwIfAborted();
         while (true) {
             const part = await reader.read();
             signal.throwIfAborted();
-            buffer += decoder.decode(part.value, { stream: !part.done });
-            for (; scanned < buffer.length; scanned++) {
-                const separator = buffer[scanned];
-                if (separator !== '\n' && separator !== '\r') continue;
-                if (separator === '\r' && scanned + 1 === buffer.length && !part.done) break;
-                const line = buffer.slice(lineStart, scanned);
-                if (separator === '\r' && buffer[scanned + 1] === '\n') scanned++;
-                lineStart = scanned + 1;
-                if (line === '' && data.length) {
-                    const frame = data.join('\n');
-                    data = [];
+            const chunk = decoder.decode(part.value, { stream: !part.done });
+            let pos = 0;
+            if (pendingCr && (chunk.length > 0 || part.done)) {
+                pendingCr = false;
+                if (chunk.length > 0 && chunk.charCodeAt(0) === 0x0a /* \n */) pos = 1;
+                const frame = pushLine(takePendingLine());
+                if (frame !== null) {
                     yield frame;
                     signal.throwIfAborted();
-                } else if (line === 'data' || line.startsWith('data:')) {
-                    const value = line.slice(5);
-                    data.push(value.startsWith(' ') ? value.slice(1) : value);
+                }
+            }
+            while (pos < chunk.length) {
+                const nextLf = chunk.indexOf('\n', pos);
+                const nextCr = chunk.indexOf('\r', pos);
+                if (nextLf === -1 && nextCr === -1) {
+                    pendingLineParts.push(pos === 0 ? chunk : chunk.slice(pos));
+                    break;
+                }
+                const isCr = nextCr !== -1 && (nextLf === -1 || nextCr < nextLf);
+                const sep = isCr ? nextCr : nextLf;
+                if (isCr && sep + 1 === chunk.length && !part.done) {
+                    if (sep > pos) pendingLineParts.push(chunk.slice(pos, sep));
+                    pendingCr = true;
+                    break;
+                }
+                const segment = sep === pos ? '' : chunk.slice(pos, sep);
+                let line: string;
+                if (pendingLineParts.length === 0) {
+                    line = segment;
+                } else {
+                    if (segment.length > 0) pendingLineParts.push(segment);
+                    line = takePendingLine();
+                }
+                pos = isCr && sep + 1 < chunk.length && chunk.charCodeAt(sep + 1) === 0x0a ? sep + 2 : sep + 1;
+                const frame = pushLine(line);
+                if (frame !== null) {
+                    yield frame;
+                    signal.throwIfAborted();
                 }
             }
             if (part.done) return;
-            buffer = buffer.slice(lineStart);
-            scanned -= lineStart;
-            lineStart = 0;
         }
     } finally {
         signal.removeEventListener('abort', abort);

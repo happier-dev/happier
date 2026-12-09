@@ -10,6 +10,7 @@ type TrailingOption = NonNullable<PluginAgentAcpModelSuffixOptionV2['trailingOpt
 
 type SuffixVariant = Readonly<{
   model: AgentAcpModel;
+  modelId: string;
   stemId: string;
   value: string;
   trailingSegment: string;
@@ -108,10 +109,11 @@ function trailingValueForSegment(option: TrailingOption, segment: string): strin
 
 function parseVariant(
   model: AgentAcpModel,
+  modelId: string,
   declaration: PluginAgentAcpModelSuffixOptionV2,
   patterns: ReturnType<typeof buildPatterns>,
 ): SuffixVariant | null {
-  const parsed = parseModelId(model.id, patterns);
+  const parsed = parseModelId(modelId, patterns);
   if (!parsed) return null;
   const legacyProjectedName = model.name.replace(patterns.primaryName, '');
   if (legacyProjectedName === model.name || !legacyProjectedName.trim()) return null;
@@ -125,6 +127,7 @@ function parseVariant(
   if (declaration.trailingOption && trailingValue === null) return null;
   return {
     model,
+    modelId,
     stemId: parsed.stemId,
     value: parsed.value,
     trailingSegment: parsed.trailingSegment,
@@ -157,12 +160,14 @@ function isCompleteTrailingMatrix(
 function buildProjectedVariants(
   declaration: PluginAgentAcpModelSuffixOptionV2,
   patterns: ReturnType<typeof buildPatterns>,
-  normalizedModelState: AgentAcpModelState,
+  modelsWithIds: readonly Readonly<{ model: AgentAcpModel; id: string }>[],
+  availableModelIds: ReadonlySet<string>,
 ): readonly ProjectedVariant[] {
-  const parsed = normalizedModelState.availableModels.flatMap((model) => {
-    const variant = parseVariant(model, declaration, patterns);
-    return variant ? [variant] : [];
-  });
+  const parsed: SuffixVariant[] = [];
+  for (const { model, id } of modelsWithIds) {
+    const variant = parseVariant(model, id, declaration, patterns);
+    if (variant) parsed.push(variant);
+  }
   const variantsByStem = new Map<string, SuffixVariant[]>();
   for (const variant of parsed) {
     const variants = variantsByStem.get(variant.stemId) ?? [];
@@ -173,7 +178,7 @@ function buildProjectedVariants(
     declaration.trailingOption
       ? [...variantsByStem.entries()]
           .filter(([stemId, variants]) => isCompleteTrailingMatrix(variants, declaration.trailingOption!)
-            && !normalizedModelState.availableModels.some((model) => model.id === stemId))
+            && !availableModelIds.has(stemId))
           .map(([stemId]) => stemId)
       : [],
   );
@@ -242,12 +247,19 @@ function projectModelState(
   patterns: ReturnType<typeof buildPatterns>,
   normalizedModelState: AgentAcpModelState,
 ): AgentAcpModelState {
-  const projectedVariants = buildProjectedVariants(declaration, patterns, normalizedModelState);
+  const modelsWithIds = normalizedModelState.availableModels.map((model) => ({ model, id: model.id }));
+  const availableModelIds = new Set<string>();
+  for (const entry of modelsWithIds) availableModelIds.add(entry.id);
+  const projectedVariants = buildProjectedVariants(declaration, patterns, modelsWithIds, availableModelIds);
   const variantsByProjectedId = new Map<string, ProjectedVariant[]>();
+  const projectedByModelId = new Map<string, ProjectedVariant>();
   for (const projected of projectedVariants) {
     const variants = variantsByProjectedId.get(projected.projectedId) ?? [];
     variants.push(projected);
     variantsByProjectedId.set(projected.projectedId, variants);
+    if (!projectedByModelId.has(projected.variant.modelId)) {
+      projectedByModelId.set(projected.variant.modelId, projected);
+    }
   }
 
   const collapsibleIds = new Set(
@@ -257,17 +269,15 @@ function projectModelState(
         && new Set(variants.map((candidate) => (
           `${candidate.variant.value}\u0000${candidate.variant.trailingValue}`
         ))).size === variants.length)
-      .filter(([projectedId]) => !normalizedModelState.availableModels.some(
-        (model) => model.id === projectedId,
-      ))
+      .filter(([projectedId]) => !availableModelIds.has(projectedId))
       .map(([projectedId]) => projectedId),
   );
   if (collapsibleIds.size === 0) return normalizedModelState;
 
   const availableModels: AgentAcpModel[] = [];
   const emittedGroups = new Set<string>();
-  for (const model of normalizedModelState.availableModels) {
-    const projected = projectedVariants.find((candidate) => candidate.variant.model.id === model.id);
+  for (const { model, id } of modelsWithIds) {
+    const projected = projectedByModelId.get(id);
     if (!projected || !collapsibleIds.has(projected.projectedId)) {
       availableModels.push(model);
       continue;
@@ -276,7 +286,7 @@ function projectModelState(
     emittedGroups.add(projected.projectedId);
     const variants = variantsByProjectedId.get(projected.projectedId)!;
     const selected = variants.find(
-      (candidate) => candidate.variant.model.id === normalizedModelState.currentModelId,
+      (candidate) => candidate.variant.modelId === normalizedModelState.currentModelId,
     ) ?? variants[0]!;
     const trailingOptionId = declaration.trailingOption?.id;
     const retainedOptions = selected.variant.model.modelOptions?.filter(
@@ -298,9 +308,7 @@ function projectModelState(
     });
   }
 
-  const currentVariant = projectedVariants.find(
-    (candidate) => candidate.variant.model.id === normalizedModelState.currentModelId,
-  );
+  const currentVariant = projectedByModelId.get(normalizedModelState.currentModelId);
   return {
     currentModelId: currentVariant && collapsibleIds.has(currentVariant.projectedId)
       ? currentVariant.projectedId

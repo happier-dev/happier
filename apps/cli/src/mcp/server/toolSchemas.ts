@@ -10,19 +10,26 @@ import { bindContextualActionToolInput, projectSessionBoundActionToolInputSchema
 import { projectMcpToolInputJsonSchema, rewriteMcpJsonSchemaReferences } from './projectMcpToolInputJsonSchema';
 import { compactToolJsonSchema } from './compactToolJsonSchema';
 
-const ACTION_APPROVAL_REQUEST_CREATED_RESULT_JSON_SCHEMA = zodSchemaToJsonSchemaObject(
-    ActionApprovalRequestCreatedResultSchema,
-    { target: 'draft-7' },
-);
+let cachedApprovalRequestCreatedResultJsonSchema: JsonSchemaObject | undefined;
+function getApprovalRequestCreatedResultJsonSchema(): JsonSchemaObject {
+    return cachedApprovalRequestCreatedResultJsonSchema ??= zodSchemaToJsonSchemaObject(
+        ActionApprovalRequestCreatedResultSchema,
+        { target: 'draft-7' },
+    );
+}
 
-const ACTION_OPERATION_ACCEPTED_RESULT_JSON_SCHEMA = zodSchemaToJsonSchemaObject(
-    ActionOperationAcceptedResultSchema,
-    { target: 'draft-7' },
-);
+let cachedOperationAcceptedResultJsonSchema: JsonSchemaObject | undefined;
+function getOperationAcceptedResultJsonSchema(): JsonSchemaObject {
+    return cachedOperationAcceptedResultJsonSchema ??= zodSchemaToJsonSchemaObject(
+        ActionOperationAcceptedResultSchema,
+        { target: 'draft-7' },
+    );
+}
 
 // Input presentation depends on the schema and supplied field names, never
 // Session values. Keep static schema conversion out of subsequent Session starts.
 const inputSchemas = new WeakMap<object, Map<string, z.ZodMiniType>>();
+const outputSchemas = new WeakMap<object, z.ZodMiniType | null>();
 
 export function toMcpToolInputSchema(params: Readonly<{
     actionId: string | null | undefined;
@@ -41,8 +48,8 @@ export function toMcpToolInputSchema(params: Readonly<{
     };
     const fields = params.actionId ? Object.keys(bindContextualActionToolInput({
         actionId: params.actionId, input: {}, context, contextualDefaults: params.contextualDefaults,
-    }) as Record<string, unknown>).sort() : [];
-    const key = JSON.stringify(fields);
+    }) as Record<string, unknown>) : [];
+    const key = fields.length === 0 ? '' : fields.length === 1 ? fields[0]! : fields.sort().join('\0');
     const cache = params.inputSchema && typeof params.inputSchema === 'object'
         ? inputSchemas.get(params.inputSchema) : undefined;
     const cached = cache?.get(key);
@@ -73,11 +80,16 @@ export function toMcpToolObjectSchema(schema: unknown, field: 'inputSchema' | 'o
         throw new Error(`Plugin tool ${field} must be a JSON Schema object`);
     }
     if (field === 'outputSchema') {
+        const cached = outputSchemas.get(schema);
+        if (cached !== undefined) return cached ?? undefined;
         const completed = schema instanceof z.core.$ZodType
             ? schema
             : createPluginJsonSchemaZodObjectAdapter(schema);
         const completedJsonSchema = projectActionOutputJsonSchema(completed, { target: 'draft-7', reused: 'ref' });
-        if (completedJsonSchema === undefined) return undefined;
+        if (completedJsonSchema === undefined) {
+            outputSchemas.set(schema, null);
+            return undefined;
+        }
         const completedMcpJsonSchema = nestMcpOutputJsonSchema(projectActionSchemaForToolAdvertisement(completedJsonSchema));
         // Admission and approval creation are execution outcomes, separate from
         // completed output. Canonical dispatch decides which receipt is valid.
@@ -87,12 +99,19 @@ export function toMcpToolObjectSchema(schema: unknown, field: 'inputSchema' | 'o
                 ctx.addIssue({ code: 'custom', message: 'Value does not match the Action outputSchema' });
             }
         }));
+        let compactedJsonSchema: JsonSchemaObject | undefined;
         adapter._zod.processJSONSchema = (_ctx, json) => {
-            Object.assign(json, compactToolJsonSchema({
+            compactedJsonSchema ??= compactToolJsonSchema({
                 type: 'object',
-                anyOf: [completedMcpJsonSchema, ACTION_APPROVAL_REQUEST_CREATED_RESULT_JSON_SCHEMA, ACTION_OPERATION_ACCEPTED_RESULT_JSON_SCHEMA],
-            }));
+                anyOf: [
+                    completedMcpJsonSchema,
+                    getApprovalRequestCreatedResultJsonSchema(),
+                    getOperationAcceptedResultJsonSchema(),
+                ],
+            });
+            Object.assign(json, compactedJsonSchema);
         };
+        outputSchemas.set(schema, adapter);
         return adapter;
     }
     const declaredZodSchema = schema instanceof z.core.$ZodType;

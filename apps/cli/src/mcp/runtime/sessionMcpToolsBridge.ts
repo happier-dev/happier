@@ -110,7 +110,8 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
 }>): ManagedSessionMcpToolsBridge {
   type Connection = ReturnType<typeof input.pool.get>;
   type AppOrigin = Readonly<{ server: SessionCustomMcpServer; connection: Connection; resourceUri: string }>;
-  const probes = new WeakMap<Connection, Promise<readonly SelectedTool[]>>();
+  type ProbedTools = Readonly<{ tools: readonly SelectedTool[]; byName: ReadonlyMap<string, SelectedTool> }>;
+  const probes = new WeakMap<Connection, Promise<ProbedTools>>();
   const appOrigins = new Map<string, AppOrigin>();
   input.pool.signal.addEventListener('abort', () => appOrigins.clear(), { once: true });
   function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -125,33 +126,36 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     });
   }
   const open = (server: SessionCustomMcpServer) => input.pool.get(server.id, server.connection);
-  function probe(server: SessionCustomMcpServer, connection: Connection, signal: AbortSignal): Promise<readonly SelectedTool[]> {
+  function probe(server: SessionCustomMcpServer, connection: Connection, signal: AbortSignal): Promise<ProbedTools> {
     let pending = probes.get(connection);
     if (!pending) {
       const poolSignal = input.pool.signal;
       pending = (async () => {
         const entry = await connection;
         const tools: SelectedTool[] = [];
+        const byName = new Map<string, SelectedTool>();
         let cursor: string | undefined;
         try {
           do {
             const result = await entry.client.listTools(cursor ? { cursor } : undefined, { signal: poolSignal });
             const page = entry.redactOutput(result, ListToolsResultSchema) as ListToolsResult;
-            tools.push(...page.tools.map(tool => {
+            for (const tool of page.tools) {
               const metadata = tool._meta ?? {};
               const currentUri = readRecord(metadata.ui).resourceUri;
               const legacyUri = metadata['ui/resourceUri'];
               const uri = currentUri !== undefined && legacyUri !== undefined && currentUri !== legacyUri
                 ? undefined : currentUri ?? legacyUri;
-              return { ...tool, source: server.source, visibility: readMcpToolVisibilityV1(metadata),
+              const selected: SelectedTool = { ...tool, source: server.source, visibility: readMcpToolVisibilityV1(metadata),
                 ...(typeof uri === 'string' && uri.startsWith('ui://') ? { resourceUri: uri } : {}) };
-            }));
+              tools.push(selected);
+              if (!byName.has(selected.name)) byName.set(selected.name, selected);
+            }
             cursor = result.nextCursor;
           } while (cursor);
         } catch (error) {
           throw entry.redactError(error);
         }
-        return tools;
+        return { tools, byName };
       })();
       probes.set(connection, pending);
       void pending.catch(() => { if (probes.get(connection) === pending) probes.delete(connection); });
@@ -189,8 +193,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     let tool: SelectedTool | undefined;
     let entry: Awaited<Connection>;
     try {
-      tool = (await probe(server, connection, active))
-        .find(tool => tool.name === request.toolName);
+      tool = (await probe(server, connection, active)).byName.get(request.toolName);
       if (!tool) return permissionDenied;
       if (model && !isModelVisible(tool)) return permissionDenied;
       entry = await connection;
@@ -246,7 +249,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
           // connection on demand before publishing any of their tool names.
           const tools = !connection && snapshot?.tools.every(tool => tool.visibility !== undefined)
             ? snapshot.tools
-            : await probe(server, connection ?? open(server), active);
+            : (await probe(server, connection ?? open(server), active)).tools;
           return { tools: projectDiscoveredCustomMcpTools(server.source, tools.filter(isModelVisible), server.settings?.tools) };
         } catch (error) {
           active.throwIfAborted();
@@ -264,13 +267,14 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       const active = await input.pool.admit(signal);
       const server = findServer(source);
       if (!server || input.isConfined() || !isExposedCustomMcpTool(server.settings?.tools, name)) return undefined;
-      return (await probe(server, open(server), active)).find(tool => tool.name === name && isModelVisible(tool));
+      const found = (await probe(server, open(server), active)).byName.get(name);
+      return found && isModelVisible(found) ? found : undefined;
     },
     async listNative(source, signal) {
       const active = await input.pool.admit(signal);
       const server = findServer(source);
       if (!server || input.hasNoTools?.()) return { tools: [] };
-      const tools = await probe(server, open(server), active);
+      const { tools } = await probe(server, open(server), active);
       return { tools: tools.filter(tool => isModelVisible(tool) && isExposedCustomMcpTool(server.settings?.tools, tool.name))
         .map(({ source: _source, visibility: _visibility, resourceUri: _resourceUri, ...tool }) => tool) };
     },

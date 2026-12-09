@@ -50,7 +50,8 @@ export function createAcpNdJsonStream(
     typeof item === 'object' && item !== null && typeof (item as InOrderSettlement).settleInOrder === 'function';
   const source = new ReadableStream<AnyMessage | InOrderSettlement>({
     async start(controller) {
-      let content = '';
+      const pendingParts: string[] = [];
+      let hasPending = false;
       let contentRange: HolderReplayRange | undefined;
       const reader = input.getReader();
       adoption = options?.sessionHolderAdoption?.(message => {
@@ -80,6 +81,34 @@ export function createAcpNdJsonStream(
         }
         enqueueParsedMessage(message, range);
       };
+      const consumeDecodedChunk = (chunk: string): void => {
+        if (!chunk) return;
+        let start = 0;
+        let newline = chunk.indexOf('\n', start);
+        if (newline === -1) {
+          pendingParts.push(chunk);
+          hasPending = true;
+          return;
+        }
+        if (hasPending) {
+          if (newline > 0) pendingParts.push(chunk.slice(0, newline));
+          const line = pendingParts.length === 1 ? pendingParts[0]! : pendingParts.join('');
+          pendingParts.length = 0;
+          hasPending = false;
+          enqueueLine(line, contentRange);
+        } else {
+          enqueueLine(chunk.slice(0, newline), contentRange);
+        }
+        start = newline + 1;
+        while ((newline = chunk.indexOf('\n', start)) !== -1) {
+          enqueueLine(chunk.slice(start, newline), contentRange);
+          start = newline + 1;
+        }
+        if (start < chunk.length) {
+          pendingParts.push(chunk.slice(start));
+          hasPending = true;
+        }
+      };
       let terminalError: unknown = null;
       try {
         // eslint-disable-next-line no-constant-condition
@@ -88,7 +117,7 @@ export function createAcpNdJsonStream(
           if (done) break;
           if (!value) continue;
           contentRange = joinHolderReplayRanges(contentRange, getHolderReplayRange(value));
-          if (!content) {
+          if (!hasPending) {
             const preparsed = takePreparsedAcpFrame(value);
             if (preparsed !== undefined) {
               enqueueParsedMessage(preparsed as AnyMessage, contentRange);
@@ -96,18 +125,16 @@ export function createAcpNdJsonStream(
               continue;
             }
           }
-          content += textDecoder.decode(value, { stream: true });
-          const lines = content.split('\n');
-          content = lines.pop() || '';
-          for (const line of lines) {
-            enqueueLine(line, contentRange);
-          }
-          if (!content) contentRange = undefined;
+          consumeDecodedChunk(textDecoder.decode(value, { stream: true }));
+          if (!hasPending) contentRange = undefined;
         }
 
-        content += textDecoder.decode();
-        for (const line of content.split('\n')) {
-          enqueueLine(line, contentRange);
+        consumeDecodedChunk(textDecoder.decode());
+        if (hasPending) {
+          const tail = pendingParts.length === 1 ? pendingParts[0]! : pendingParts.join('');
+          pendingParts.length = 0;
+          hasPending = false;
+          enqueueLine(tail, contentRange);
         }
       } catch (error) {
         terminalError = error;
