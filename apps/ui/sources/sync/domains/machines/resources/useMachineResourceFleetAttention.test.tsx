@@ -139,6 +139,23 @@ describe('always-on Machine resource attention', () => {
         } finally { await hook.unmount(); facts.mockRestore(); parse.mockRestore(); presence.mockRestore(); }
     });
 
+    it('keeps ranked detail keyed for Fleet without building ordered entries', async () => {
+        const fixtures = [resourceMachine('keyed-attention', 'needs_you'), resourceMachine('keyed-sibling', 'calm')];
+        const serverId = getActiveServerSnapshot().serverId;
+        const { publishMachineInventoryForTest: publishInventory } = await import('@/dev/testkit/harness/machinePresence');
+        await publishInventory({ serverId, accountId: 'resource-account' }, fixtures);
+        const { useMachineAttention } = await import('./useMachineAttention');
+        const groups = [{ serverId, accountScope: { serverId, accountId: 'resource-account' },
+            serverName: '', status: 'idle' as const, machines: storage.getState().machineListByServerId[serverId] ?? [] }];
+        const hook = await renderHook(() => useMachineAttention(groups, 'reasons'));
+        try {
+            const snapshot = hook.getCurrent();
+            expect(snapshot.rankedKeys).toHaveLength(1);
+            expect(snapshot.entriesByKey.get(snapshot.rankedKeys[0]!)?.machineId).toBe('keyed-attention');
+            expect(snapshot.entries).toHaveLength(0);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps named attention quiet while preserving renamed Machines and action details', async () => {
         const fixtures = [resourceMachine('named-attention', 'needs_you'), resourceMachine('named-sibling', 'calm')];
         const serverId = setMachines(fixtures);

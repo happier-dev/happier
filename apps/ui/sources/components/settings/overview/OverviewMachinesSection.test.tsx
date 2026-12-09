@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { invokeTestInstanceHandler, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -17,7 +17,9 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock({ AppState: createReactNativeAppStateEmitter('active').appState });
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key: string) => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key, params) => key === 'machineAttention.words.diskFull' ? `${key}(${params?.volume})` : key,
+}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 const account = createProviderSettingsAccountHarness();
@@ -27,6 +29,11 @@ const { OverviewMachinesSection } = await import('./OverviewMachinesSection');
 const { useMachineFleetModel, MachineFleetWidget } = await import('@/components/machines/widgets/MachineFleetWidget');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { ItemList } = await import('@/components/ui/lists/ItemList');
+const { SettingsPageSearchProvider } = await import('@/components/settings/shell/SettingsPageSearchContext');
+const { SettingsPageSearch } = await import('@/components/settings/shell/SettingsPageSearch');
+const { resolvePageRowMetrics } = await import('@/components/ui/lists/pageRowMetrics');
+const rowHeight = resolvePageRowMetrics({ density: 'cozy', shape: 'standard' }).minHeightPx;
 let releaseInventoryRead: (() => void) | null = null;
 
 describe('Settings › Overview Machines', () => {
@@ -134,6 +141,87 @@ describe('Machine fleet without managed inventory', () => {
         // The Overview summary owner's own sentence, never "N machines are calm".
         expect(screen.getTextContent()).toContain('machineAttention.fleet.otherOnlineCalm');
         expect(screen.getTextContent()).not.toContain('machines.widgets.body.fleet.othersCalm');
+    });
+
+    it.each(['rail', 'phone'] as const)('windows the %s attention sheet and reveals current links and headlines', async layout => {
+        const serverId = getActiveServerSnapshot().serverId;
+        const at = Date.now();
+        const attention = (since: number, volumeLabel: string) => ({
+            level: 'needs_you',
+            reasons: [{ key: 'disk', level: 'needs_you', since, metric: 'disk', kind: 'disk_full',
+                volumeId: 'data', volumeLabel, nextStep: 'free_up_space' }],
+        });
+        const resources = { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 8, memoryTotalBytes: 32e9, bootedAt: 1 } };
+        const ids = Array.from({ length: 400 }, (_, index) => `overview-${String(index).padStart(3, '0')}`);
+        const machine = (id: string, index: number) => createMachineFixture({
+            id, active: true, activeAt: at, presenceProtocolVersion: 1, daemonStateVersion: 1,
+            metadata: { ...createMachineFixture().metadata!, displayName: id, host: id },
+            daemonState: { status: 'running', resources: { ...resources, attention: index < 40
+                ? attention(at - 60_000 + index, 'Old disk') : { level: 'calm', reasons: [] } } },
+        });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, ids.map(machine));
+        const last = ids[39]!;
+        const rowId = `overview.machine.${last}`;
+        const width = layout === 'rail' ? 860 : 390;
+        const listTop = 0;
+        const viewportHeight = 180;
+        let offset = 0;
+        const rect = (top: number, height: number) => ({ getBoundingClientRect: () =>
+            ({ left: 0, top: top - offset, width, height }) });
+        const section = <OverviewMachinesSection testID="overview" />;
+        const scrollerId = layout === 'rail' ? 'rail-settings-body' : 'settings-page-body';
+        const screen = await renderScreen(layout === 'rail'
+            ? <ItemList testID={scrollerId}>{section}</ItemList>
+            : <SettingsPageSearchProvider><SettingsPageSearch>{section}</SettingsPageSearch></SettingsPageSearchProvider>, {
+            createNodeMock: element => {
+                if (element.props.testID === scrollerId) return { getInnerViewNode: () => rect(0, 4000) };
+                if (element.props.testID === 'overview.attention') return rect(listTop, 40 * rowHeight);
+                return null;
+            },
+        });
+        const sentences = await import('@/components/machines/summary/machineResourceSentences');
+        const readSummary = vi.spyOn(sentences, 'describeFleetDescription');
+        const prepareRow = vi.spyOn(sentences, 'describeMachineAttentionWord');
+        const scroll = async (y: number) => act(async () => {
+            offset = y;
+            invokeTestInstanceHandler(screen.findHostByTestId(scrollerId), 'onScroll', { nativeEvent: { contentOffset: { x: 0, y } } });
+        });
+        const replace = (since: number, label: string) => act(async () => {
+            const row = storage.getState().machineRecordsByServerId[serverId]![last]!;
+            storage.getState().applyMachines([{ ...row, daemonStateVersion: row.daemonStateVersion + 1,
+                daemonState: { resources: { ...resources, attention: attention(since, label) } } }], false,
+                { sourceServerId: serverId, sourceAccountId: 'account-a' });
+        });
+        try {
+            await act(async () => invokeTestInstanceHandler(screen.findHostByTestId(scrollerId), 'onLayout', {
+                nativeEvent: { layout: { width, height: viewportHeight, x: 0, y: 0 } },
+            }));
+            await scroll(listTop);
+            expect(screen.findByTestId(`overview.machine.${ids[0]}`), screen.getTextContent()).not.toBeNull();
+            expect.soft(screen.findByTestId(rowId) !== null, 'far attention row mounted').toBe(false);
+            readSummary.mockClear();
+            prepareRow.mockClear();
+            await replace(at - 60_000 + 39, 'Current disk');
+            const reclassified = readSummary.mock.calls.reduce((count, [input]) => count + ('subjects' in input ? input.subjects.length : 0), 0);
+            expect.soft(reclassified, 'summary subjects handed to the ranker').toBe(0);
+            expect.soft(prepareRow.mock.calls.length, 'row descriptions prepared for an offscreen receipt').toBe(0);
+            await scroll(listTop + 39 * rowHeight);
+            expect(screen.findHostByTestId(rowId)).not.toBeNull();
+            expect(screen.getTextContent()).toContain('machineAttention.words.diskFull(Current disk)');
+            await screen.pressByTestIdAsync(rowId);
+            const { router } = await import('expo-router');
+            expect(router.push).toHaveBeenLastCalledWith(`/settings/machines/${last}?serverId=${encodeURIComponent(serverId)}`);
+            expect(screen.findHostByTestId('overview.all')).not.toBeNull();
+            await scroll(listTop);
+            await replace(at - 90_000, 'Current disk');
+            const rows = screen.findAll(node => typeof node.type === 'string' && /^overview\.machine\./.test(String(node.props.testID)));
+            expect(rows[0]?.props.testID).toBe(rowId);
+        } finally {
+            readSummary.mockRestore();
+            prepareRow.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it('shows that it is reading, never "no machines", until the list has arrived', async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    createExactWidgetViewportTracker,
     createNearViewportTracker,
     createScrollViewNearViewportTracker,
     isSpanNearViewport,
@@ -33,6 +34,27 @@ describe('near-viewport window', () => {
         expect(visibleNotifications).toBe(2);
         expect(prebuildNotifications).toBe(1);
     });
+    it('publishes the measured exact viewport once at a bucket crossing and on each independent layout change', async () => {
+        const tracker = createNearViewportTracker({ quantum: 100, initialViewportHeight: 800 });
+        const exact = createExactWidgetViewportTracker(tracker);
+        tracker.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 800 } } } as never);
+        scrollTo(tracker, 99);
+        const samples: Array<readonly [number | undefined, number]> = [];
+        const release = exact.subscribe(() => samples.push([exact.getWindow()?.top, exact.getLayoutRevision()]));
+        scrollTo(tracker, 100);
+        scrollTo(tracker, 100);
+        expect.soft(samples).toEqual([[100, 0]]);
+        tracker.invalidateLayout();
+        expect.soft(samples.slice(-1)).toEqual([[100, 1]]);
+        tracker.onContentSizeChange(300, 1600);
+        tracker.onContentSizeChange(300, 1600);
+        await Promise.resolve();
+        expect.soft(samples).toEqual([[100, 0], [100, 1], [100, 2]]);
+        release();
+        scrollTo(tracker, 101);
+        expect(samples.at(-1)).toEqual([100, 2]);
+    });
+
     it('measures against the native inner view ref rather than its numeric native node handle', async () => {
         let offset = 0;
         const content = { measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(10, -100, 800, 6000) };

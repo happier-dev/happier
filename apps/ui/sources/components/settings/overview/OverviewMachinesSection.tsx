@@ -1,18 +1,23 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
+import { PageCollectionVirtualizer, useOptionalPluginUiScrollActivityTracker,
+    type CollectionVirtualizerRequest, type PageCollectionGeometry } from '@happier-dev/plugin-ui/advanced';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
   machinePageHref,
   machinesIndexHref,
 } from '@/components/machines/page/machinePageHref';
-import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import {
+  useMachineAttentionRow, useMachineAttentionRowReader, type MachineAttentionRowReader,
+} from '@/components/machines/attention/useMachineAttentionRow';
+import { useMachinesDoor, type MachinesDoor } from '@/components/machines/page/machinesDoor';
+import {
+  describeFleetDescription,
   describeMachineAttentionWord,
   selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
-import { describeFleetDescription } from '@/components/machines/summary/machineResourceSentences';
 import {
   describeRest,
   useMachineFleetModel,
@@ -20,6 +25,12 @@ import {
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroupRowPositionProvider } from '@/components/ui/lists/ItemGroupRowPosition';
+import { PageFrameWidthsContext } from '@/components/ui/lists/listPresentation';
+import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
@@ -34,8 +45,9 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
  */
 export const OverviewMachinesSection = React.memo(
   function OverviewMachinesSection(props: Readonly<{ testID: string }>) {
-    const { theme } = useUnistyles();
-    const { homeLabel, status, settled, refresh, fleet, machineCount, presence, needs, reportingCount, onlineCount } = useMachineFleetModel();
+    const { homeLabel, status, settled, refresh, machineCount, presence, needs, needsByKey, ranked, reportingCount, onlineCount, thisComputerMachineId } =
+      useMachineFleetModel(undefined, 'ordered-reasons');
+    const reader = useMachineAttentionRowReader(needsByKey);
     const door = useMachinesDoor();
     const router = useRouter();
     const open = React.useCallback(
@@ -46,10 +58,6 @@ export const OverviewMachinesSection = React.memo(
       },
       [router],
     );
-    const byKey = React.useMemo(
-      () => new Map(fleet.map((entry) => [entry.key, entry])),
-      [fleet],
-    );
     const offline = presence.offline;
     const failed = status === 'error' || status === 'signedOut';
     const reading = !failed && !settled && machineCount === 0;
@@ -59,48 +67,18 @@ export const OverviewMachinesSection = React.memo(
           ? t('machines.widgets.body.fleet.noMachines')
           // The Overview's own sentence for the machines online ("Nothing on the 2 machines online needs you."), then
           // who is offline; never a count of "calm" machines (RU2).
-          : [describeFleetDescription({ subjects: needs, reportingCount, onlineCount, nowMs: Date.now() }),
+          : [describeFleetDescription({ lookSubjects: needs, reportingCount, onlineCount, nowMs: Date.now() }),
               describeRest([], offline, 0)].filter(Boolean).join(' ') || null;
-    const tone = resolveMachineAttentionWordColor(theme.colors);
+    const showFreshness = machineCount > 0 && (failed || status === 'loading');
     return (
       <ItemGroup title={t('machines.widgets.machine_fleet')} description={homeLabel}>
-        {machineCount > 0 && (failed || status === 'loading') ? (
+        {showFreshness ? (
           <SurfaceFreshnessLine testID={`${props.testID}.freshness`} busy={status === 'loading'}
             reason={t(status === 'loading' ? 'machines.widgets.body.common.loading' : 'machines.widgets.body.common.readFailed')}
             action={failed ? { testID: `${props.testID}.retry`, label: t('common.retry'), onPress: refresh } : undefined} />
         ) : null}
-        {needs.map((need) => {
-          const entry = byKey.get(need.key);
-          const reason = selectHeadlineReason(need.attention);
-          if (!entry || !reason) return null;
-          return (
-            <Item
-              key={need.key}
-              testID={`${props.testID}.machine.${entry.machine.id}`}
-              icon={
-                <Icon
-                  name={entry.thisComputer ? 'laptop' : 'desktop'}
-                  color={theme.colors.text.secondary}
-                />
-              }
-              title={entry.name}
-              titleEllipsizeMode="middle"
-              detail={describeMachineAttentionWord(reason)}
-              detailStyle={{ color: tone }}
-              onPress={() =>
-                open(
-                  machinePageHref({
-                    door,
-                    target: {
-                      serverId: entry.serverId,
-                      machineId: entry.machine.id,
-                    },
-                  }),
-                )
-              }
-            />
-          );
-        })}
+        {ranked.length > 0 ? <OverviewMachineAttentionRows keys={ranked} reader={reader}
+          firstInSheet={!showFreshness} thisComputerId={thisComputerMachineId} door={door} open={open} testID={props.testID} /> : null}
         {reading ? <SurfaceStateCard testID={`${props.testID}.loading`} kind="loading" size="line"
           title={t('machines.widgets.body.common.loading')} /> : failed && machineCount === 0 ? (
           <SurfaceStateCard testID={`${props.testID}.error`} kind="error" size="line"
@@ -119,3 +97,60 @@ export const OverviewMachinesSection = React.memo(
     );
   },
 );
+
+const untrackedPage = createNearViewportTracker({ initialViewportHeight: 0, quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX });
+const readKey = (key: string) => key;
+const ignoreHandle = () => {};
+
+const OverviewMachineAttentionRows = React.memo(function OverviewMachineAttentionRows({
+  keys, reader, firstInSheet, thisComputerId, door, open, testID,
+}: Readonly<{
+  keys: readonly string[];
+  thisComputerId: string | null;
+  reader: MachineAttentionRowReader;
+  firstInSheet: boolean;
+  door: MachinesDoor;
+  open(href: string): void;
+  testID: string;
+}>) {
+  const tracker = useOptionalPluginUiScrollActivityTracker() ?? untrackedPage;
+  const active = useLayoutPresentationActive();
+  const width = React.useContext(PageFrameWidthsContext)?.column ?? null;
+  const { minHeightPx } = usePageRowMetrics();
+  const geometry = React.useMemo<PageCollectionGeometry>(() => ({
+    width, headerHeight: 0, defaultRowHeight: minHeightPx, rowHeight: () => minHeightPx, rowTabOrder: true,
+  }), [width, minHeightPx]);
+  const request = React.useMemo<CollectionVirtualizerRequest<string>>(() => ({
+    kind: 'flat', role: 'group', items: keys, keyForItem: readKey, onHandle: ignoreHandle,
+    testID: `${testID}.attention`,
+    renderItem: (key, index) => <OverviewMachineAttentionRow rowKey={key} reader={reader}
+      firstInSheet={firstInSheet && index === 0} thisComputerId={thisComputerId} door={door} open={open} testID={testID} />,
+  }), [keys, reader, firstInSheet, thisComputerId, door, open, testID]);
+  return <PageCollectionVirtualizer request={request} geometry={geometry} tracker={tracker} tabStopKey={null} active={active} />;
+});
+
+const OverviewMachineAttentionRow = React.memo(function OverviewMachineAttentionRow({
+  rowKey, reader, firstInSheet, thisComputerId, door, open, testID,
+}: Readonly<{
+  rowKey: string;
+  thisComputerId: string | null;
+  reader: MachineAttentionRowReader;
+  firstInSheet: boolean;
+  door: MachinesDoor;
+  open(href: string): void;
+  testID: string;
+}>) {
+  const { theme } = useUnistyles();
+  const entry = useMachineAttentionRow(reader, rowKey);
+  const reason = entry && selectHeadlineReason(entry.attention);
+  if (!entry || !reason) return null;
+  return <ItemGroupRowPositionProvider value={{ isFirst: firstInSheet, isLast: false }}>
+    <Item testID={`${testID}.machine.${entry.machineId}`}
+      icon={<Icon name={entry.machineId === thisComputerId ? 'laptop' : 'desktop'} color={theme.colors.text.secondary} />}
+      title={entry.name} titleEllipsizeMode="middle"
+      detail={describeMachineAttentionWord(reason)}
+      detailStyle={{ color: resolveMachineAttentionWordColor(theme.colors) }}
+      showDivider
+      onPress={() => open(machinePageHref({ door, target: { serverId: entry.serverId, machineId: entry.machineId } }))} />
+  </ItemGroupRowPositionProvider>;
+});

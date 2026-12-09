@@ -9,6 +9,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { MachineAddWays } from '@/components/machines/add/MachineAddWays';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
+import {
+  useMachineAttentionRow, useMachineAttentionRowReader, type MachineAttentionRowReader,
+} from '@/components/machines/attention/useMachineAttentionRow';
 import { useMachineAttention } from '@/sync/domains/machines/resources/useMachineAttention';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from '@/components/machines/index/MachineCardBody';
 import { useHeldByInteraction } from '@/components/widgets/NearViewportWindow';
@@ -182,7 +185,7 @@ export function MachineFleetWidget(props: MachineWidgetBodyProps) {
  * them need the person, and whether the machine list has arrived. The widget and any page that
  * summarises the fleet (Settings › Overview) read this one model.
  */
-export function useMachineFleetModel(owningServerId?: string, readAttention = true) {
+export function useMachineFleetModel(owningServerId?: string, attentionDetails: 'none' | 'reasons' | 'ordered-reasons' = 'reasons') {
   const explicitServerId = owningServerId?.trim();
   const activeServer = useActiveServerSnapshot(!explicitServerId);
   const serverId = resolveServerProfileScopeIdForIdentifier(explicitServerId || activeServer.serverId);
@@ -228,12 +231,13 @@ export function useMachineFleetModel(owningServerId?: string, readAttention = tr
   }, [accountScope, membership]);
   const presenceRows = useMachinePresenceRows(rows, readFleetMachine, readFleetServerId, readFleetKey, readPresence);
   const fleet = React.useMemo(() => placeOnlineFleetFirst(presenceRows), [presenceRows]);
+  const readAttention = attentionDetails !== 'none';
   const attentionGroups = React.useMemo(() => readAttention ? [{ serverId, accountScope, serverName: '', status,
     machines: enrolled }] : NO_ATTENTION_GROUPS, [accountScope, enrolled, readAttention, serverId, status]);
-  const attention = useMachineAttention(attentionGroups, 'reasons');
+  const attention = useMachineAttention(attentionGroups, readAttention ? attentionDetails : 'reasons');
   const presence = React.useMemo(() => partitionMachineFleetPresence(fleet, entry => entry.fleetPresence), [fleet]);
   // How many machines report resources and are online: the Overview summary owner's inputs (`describeFleetDescription`).
-  return { serverId, homeLabel, status, settled, refresh, fleet, machineCount: membership?.count ?? 0, presence,
+  return { serverId, homeLabel, status, settled, refresh, fleet, machineCount: membership?.count ?? 0, presence, thisComputerMachineId,
     needs: attention.entries, needsByKey: attention.entriesByKey, ranked: attention.rankedKeys, reportingCount: attention.reportingCount, onlineCount: attention.onlineCount };
 }
 
@@ -245,9 +249,8 @@ function FleetBody(props: MachineWidgetBodyProps) {
   const { style, metrics } = React.useMemo(() => resolveFleetPresentation(props.input, { style: deviceStyle, metrics: deviceMetrics }),
     [props.input, deviceStyle, deviceMetrics]);
   const { serverId, status, settled: machineListSettled, refresh, fleet, presence, ranked, needsByKey } =
-    useMachineFleetModel(props.serverId, size !== 'large');
-  const [rowReasons] = React.useState(() => createFleetRowReasons(needsByKey));
-  React.useLayoutEffect(() => rowReasons.update(needsByKey), [rowReasons, needsByKey]);
+    useMachineFleetModel(props.serverId, size === 'large' ? 'none' : 'reasons');
+  const rowReasons = useMachineAttentionRowReader(needsByKey);
   const rowFleet = size === 'large' ? NO_FLEET_ROWS : fleet;
   const order = useFleetRowOrder(rowFleet, ranked);
   const byKey = React.useMemo(() => new Map(rowFleet.map(entry => [entry.key, entry])), [rowFleet]);
@@ -344,27 +347,6 @@ function FleetBody(props: MachineWidgetBodyProps) {
   );
 }
 
-/** Attention already owns the reasons. Publish their row changes to the bodies inside the window. */
-function createFleetRowReasons(initial: ReadonlyMap<string, MachineAttentionEntry>) {
-  let current = initial;
-  const listeners = new Map<string, () => void>();
-  return {
-    get: (key: string) => current.get(key) ?? null,
-    subscribe(key: string, listener: () => void) {
-      listeners.set(key, listener);
-      return () => { if (listeners.get(key) === listener) listeners.delete(key); };
-    },
-    update(next: typeof initial) {
-      if (current === next) return;
-      const previous = current;
-      current = next;
-      for (const [key, listener] of listeners) {
-        if (previous.get(key) !== next.get(key)) listener();
-      }
-    },
-  };
-}
-
 type FleetRowPresentation = Readonly<{
   style: MachineSummaryStyle;
   metrics: readonly MachineSummaryMetric[];
@@ -373,7 +355,6 @@ type FleetRowPresentation = Readonly<{
 }>;
 
 type FleetWindowReport = (sequence: string, rows: readonly FleetMachine[]) => void;
-type FleetReasonReader = ReturnType<typeof createFleetRowReasons>;
 
 const UNTRACKED_FLEET = createNearViewportTracker({ initialViewportHeight: 0, quantum: ITEM_COMPACT_MIN_HEIGHT_PX });
 const FLEET_ROW_GEOMETRY: PageCollectionGeometry = {
@@ -442,7 +423,7 @@ const FleetRowSequence = React.memo(function FleetRowSequence(
     rows: readonly FleetMachine[];
     columns: boolean;
     compact: boolean;
-    reasons: FleetReasonReader;
+    reasons: MachineAttentionRowReader;
     reportWindow: FleetWindowReport;
     sequence: string;
   }>,
@@ -472,7 +453,7 @@ const FleetWindowedRows = React.memo(function FleetWindowedRows(
     size: 'medium' | 'full' | 'tall';
     online: readonly FleetMachine[];
     offline: readonly FleetMachine[];
-    reasons: FleetReasonReader;
+    reasons: MachineAttentionRowReader;
     reportWindow: FleetWindowReport;
   }>,
 ) {
@@ -496,14 +477,11 @@ const FleetWindowedRows = React.memo(function FleetWindowedRows(
 const FleetWindowedRowContent = React.memo(function FleetWindowedRowContent(
   { reasons, ...props }: FleetRowPresentation & Readonly<{
     entry: FleetMachine;
-    reasons: FleetReasonReader;
+    reasons: MachineAttentionRowReader;
     compact: boolean;
   }>,
 ) {
-  const key = props.entry.key;
-  const subscribe = React.useCallback((listener: () => void) => reasons.subscribe(key, listener), [reasons, key]);
-  const get = React.useCallback(() => reasons.get(key), [reasons, key]);
-  const need = React.useSyncExternalStore(subscribe, get, get);
+  const need = useMachineAttentionRow(reasons, props.entry.key);
   return React.createElement(FleetMachineRow, { ...props, need });
 });
 

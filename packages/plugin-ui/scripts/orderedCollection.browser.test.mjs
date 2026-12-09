@@ -22,6 +22,8 @@ async function bundleFixture() {
         import { createRoot } from 'react-dom/client';
         import { PageCollectionVirtualizer } from './src/presentation/collection/pageCollectionVirtualizer.tsx';
 
+        import { useHappierTreeInteraction } from './src/presentation/navigation/treeInteraction.ts';
+
         const scroller = document.getElementById('scroller');
         const listeners = new Set();
         let viewport = { top: 0, bottom: 160 };
@@ -45,9 +47,22 @@ async function bundleFixture() {
         const keyForItem = id => id;
         const rowHeight = () => 40;
         const noHandle = () => {};
+        const treeNodes = [{ key: 'tree', kind: 'leaf', expanded: false, depth: 0, parentKey: null }];
+        function Tree() {
+          const [focusedKey, setFocus] = useState(null);
+          const tree = useHappierTreeInteraction({ visibleNodes: treeNodes, focusedKey,
+            onFocus: setFocus, onExpandedChange: noHandle, onActivate: noHandle });
+          return <button id="tree" ref={node => tree.bindFocusTarget('tree', node)}
+            onFocus={() => tree.onFocusChange('tree', true)} onBlur={() => tree.onFocusChange('tree', false)}>Tree</button>;
+        }
         function Fixture() {
+          const flat = window.flatWidth !== undefined;
+          const [fleet, showFleet] = useState(true);
+          const [tree, showTree] = useState(false);
+          window.showFleet = showFleet;
+          window.showTree = showTree;
           const [rows, setRows] = useState(ids);
-          const [width, setWidth] = useState(520);
+          const [width, setWidth] = useState(window.flatWidth ?? 520);
           const [expanded, setExpanded] = useState(false);
           window.reorder = () => setRows([ids[1], ids[0], ...ids.slice(2)]);
           window.expand = () => setExpanded(true);
@@ -57,11 +72,13 @@ async function bundleFixture() {
             <button data-testid={id + '-open'}>Open</button>
             <button data-testid={id + '-action'}>Processes</button>
           </div>;
-          return <div style={{ width }}><PageCollectionVirtualizer
+          return <div style={{ width }}>{tree ? <Tree /> : null}{fleet ? <PageCollectionVirtualizer
             request={{ kind: 'flat', role: 'group', items: rows, keyForItem, renderItem, onHandle: noHandle }}
             geometry={{ width, rowHeight, defaultRowHeight: 40, headerHeight: 0,
-              orderedColumns: { gap: 10, minColumnWidth: 140, stackedGap: 10 } }}
-            tracker={tracker} retainedKeys={retainedKeys} tabStopKey={null} /></div>;
+              rowTabOrder: flat, orderedColumns: flat ? undefined : { gap: 10, minColumnWidth: 140, stackedGap: 10 } }}
+            tracker={tracker} retainedKeys={flat ? undefined : retainedKeys} tabStopKey={null} /> : null}
+            {flat ? <button id="all-machines">All Machines</button> : null}
+          </div>;
         }
         createRoot(document.getElementById('root')).render(<Fixture />);
       `,
@@ -75,10 +92,39 @@ async function bundleFixture() {
   return outputFiles[0].text;
 }
 
-async function mount(t, browser, fixture) {
+async function mount(t, browser, fixture, flatWidth) {
   const page = await browser.newPage();
   t.after(() => page.close());
   await page.setContent('<input id="editor" aria-label="Editor"><div id="scroller" style="height:160px;overflow:auto"><div id="root"></div></div>');
+  await page.evaluate(width => {
+    window.flatWidth = width;
+    const capture = new Map();
+    const counters = { callbacks: 0, timers: 0 };
+    const add = document.addEventListener;
+    const remove = document.removeEventListener;
+    document.addEventListener = function (type, listener, options) {
+      if ((type !== 'pointerdown' && type !== 'keydown') || options !== true) return add.call(this, type, listener, options);
+      let listeners = capture.get(type);
+      if (!listeners) capture.set(type, listeners = new Map());
+      if (listeners.has(listener)) return;
+      const wrapped = event => {
+        counters.callbacks++;
+        const setTimer = window.setTimeout;
+        window.setTimeout = (...args) => { counters.timers++; return setTimer(...args); };
+        try { listener(event); } finally { window.setTimeout = setTimer; }
+      };
+      listeners.set(listener, wrapped);
+      return add.call(this, type, wrapped, options);
+    };
+    document.removeEventListener = function (type, listener, options) {
+      const listeners = options === true ? capture.get(type) : undefined;
+      const wrapped = listeners?.get(listener);
+      if (wrapped) listeners.delete(listener);
+      return remove.call(this, type, wrapped ?? listener, options);
+    };
+    window.captureCounts = () => ({ pointer: capture.get('pointerdown')?.size ?? 0,
+      key: capture.get('keydown')?.size ?? 0, ...counters });
+  }, flatWidth);
   await page.addScriptTag({ content: fixture });
   await page.getByTestId('0-open').waitFor();
   return page;
@@ -132,6 +178,79 @@ for (const [name, engine] of [['Chromium', chromium], ['WebKit', webkit]]) {
     }
   });
 }
+
+test('a flat sheet preserves its extent and focus while revealing offscreen rows in Chromium', async t => {
+  const fixture = await bundleFixture();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const width of [860, 390]) {
+    const page = await mount(t, browser, fixture, width);
+    const scroller = page.locator('#scroller');
+    const extent = await scroller.evaluate(node => node.scrollHeight);
+    const first = page.getByTestId('0-open');
+    const last = page.getByTestId('39-open');
+    await first.focus();
+    await page.evaluate(() => window.position(1490));
+    await last.waitFor();
+    assert.equal(await first.evaluate(node => document.activeElement === node, null, { timeout: 500 }), true);
+    assert.equal(await scroller.evaluate(node => node.scrollHeight), extent);
+    await last.focus();
+    await first.waitFor({ state: 'detached' });
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#all-machines').evaluate(node => document.activeElement === node), true);
+  }
+});
+
+test('Fleet and Tree share capture tracking in Chromium and release the last consumer', async t => {
+  const fixture = await bundleFixture();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await mount(t, browser, fixture);
+  const counts = () => page.evaluate(() => window.captureCounts());
+  const outsideInput = () => page.evaluate(() => {
+    const editor = document.querySelector('#editor');
+    editor.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+  });
+  assert.deepEqual(await counts(), { pointer: 1, key: 1, callbacks: 0, timers: 0 });
+  await page.evaluate(() => window.showFleet(false));
+  await page.getByTestId('0-open').waitFor({ state: 'detached' });
+  await outsideInput();
+  assert.deepEqual(await counts(), { pointer: 0, key: 0, callbacks: 0, timers: 0 });
+  await page.evaluate(() => { window.showFleet(true); window.showTree(true); });
+  await page.locator('#tree').waitFor();
+  assert.deepEqual(await counts(), { pointer: 1, key: 1, callbacks: 0, timers: 0 });
+
+  const row = page.getByTestId('0-action');
+  await row.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await page.getByTestId('1-open').evaluate(node => document.activeElement === node), true);
+  await page.locator('#editor').click();
+  assert.equal(await page.locator('#editor').evaluate(node => document.activeElement === node), true);
+
+  await row.focus();
+  await row.evaluate(node => {
+    const cell = node.closest('[data-collection-row]');
+    const parent = cell.parentNode;
+    const successor = cell.nextElementSibling;
+    cell.remove();
+    parent.insertBefore(cell, successor);
+  });
+  assert.equal(await row.evaluate(node => document.activeElement === node), true);
+  await page.evaluate(() => window.showFleet(false));
+  await page.getByTestId('0-open').waitFor({ state: 'detached' });
+  const retained = await counts();
+  assert.equal(retained.pointer, 1);
+  assert.equal(retained.key, 1);
+  await outsideInput();
+  assert.deepEqual(await counts(), { ...retained, callbacks: retained.callbacks + 2, timers: retained.timers + 2 });
+  await page.evaluate(() => window.showTree(false));
+  await page.locator('#tree').waitFor({ state: 'detached' });
+  const released = await counts();
+  await outsideInput();
+  assert.deepEqual(await counts(), { ...released, pointer: 0, key: 0 });
+});
 
 test('ordered Collection keeps the reading edge after a measured disclosure and reflow', async t => {
   const fixture = await bundleFixture();

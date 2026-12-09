@@ -1913,6 +1913,14 @@ describe('Machines widget presentation', () => {
             expect(results.at(-1)!.admits, 'Home meter watches at unchanged range').toBe(0);
           }
           expect([...drawnRowLayouts().keys()]).toEqual([...layout.keys()]);
+          // Bracket a Home bucket boundary that does not change the Full Collection's drawn indices.
+          await act(async () => { await scrollTo(43); });
+          const listener = vi.fn();
+          const release = viewport.subscribe(listener);
+          await record('same exact viewport range', '', () => scrollTo(44));
+          release();
+          expect(listener).toHaveBeenCalledTimes(1);
+          expect(results.at(-1)!.wrappers).toBe(0);
         }
         await record('scroll', '', () => scrollTo(88));
         expect(results.at(-1)!.shellCallbacks).toBeLessThan(12);

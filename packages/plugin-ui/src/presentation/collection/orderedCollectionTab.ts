@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Platform, type View } from 'react-native';
 
-import { installUserFocusMoveTracker, recoverWebFocusAfterBlur } from '../interaction/webFocusRecovery.js';
+import { recoverWebFocusAfterBlur, retainUserFocusMoveTracker } from '../interaction/webFocusRecovery.js';
 import { listWebFocusableElements } from '../interaction/webFocusableElements.js';
 import { useHappierCollectionRowFocus } from './rowFocus.js';
 
@@ -24,7 +24,7 @@ export function useOrderedCollectionTab(options: Readonly<{
   useLayoutEffect(() => {
     const node: unknown = root.current;
     if (!active || Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) return;
-    installUserFocusMoveTracker();
+    const releaseFocusTracker = retainUserFocusMoveTracker();
     const rowOf = (element: EventTarget | null) => element instanceof Element
       ? element.closest<HTMLElement>('[data-collection-row]') : null;
     const onFocus = (event: FocusEvent) => {
@@ -76,6 +76,7 @@ export function useOrderedCollectionTab(options: Readonly<{
       node.removeEventListener('focusout', onBlur);
       node.removeEventListener('keydown', onKey);
       rowFocus.abandon();
+      releaseFocusTracker?.();
     };
   }, [active, root, rowFocus]);
 

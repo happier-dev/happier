@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
 import type { HappierFocusable } from '../portableTypes.js';
-import { focusIsElsewhere, installUserFocusMoveTracker, recoverWebFocusAfterBlur } from '../interaction/webFocusRecovery.js';
+import { focusIsElsewhere, recoverWebFocusAfterBlur, retainUserFocusMoveTracker } from '../interaction/webFocusRecovery.js';
 
 /** Already-visible owner data; keys carry no path or filesystem meaning. */
 export type HappierTreeNode = Readonly<{
@@ -97,7 +97,7 @@ export type HappierTreePosition = Readonly<{ positionInSet: number; setSize: num
  *   rows a windowed host builds out of order or only in part.
  */
 export function useHappierTreeInteraction(input: HappierTreeInteraction) {
-  installUserFocusMoveTracker();
+  useLayoutEffect(retainUserFocusMoveTracker, []);
   const inputRef = useRef(input);
   inputRef.current = input;
   const previousNodes = useRef<readonly HappierTreeNode[]>([]);

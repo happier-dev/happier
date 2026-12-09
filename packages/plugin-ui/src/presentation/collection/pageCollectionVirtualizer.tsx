@@ -20,6 +20,8 @@ import { CatalogDirectory } from './CatalogDirectory.js';
 export type PageCollectionGeometry = Readonly<{
   rowHeight(key: string): number; headerHeight: number; width: number | null; defaultRowHeight: number;
   rowGapPx?: number;
+  /** Independently tabbable controls in a flat row sequence. */
+  rowTabOrder?: boolean;
   /** A flat sequence read down the lead column, then down the trailing column. */
   orderedColumns?: Readonly<{ gap: number; minColumnWidth: number; stackedGap: number }>;
   directory?: Readonly<{
@@ -505,8 +507,11 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     return () => request.onHandle(null);
   }, [handle, request.onHandle]);
 
+  // A group of authored row controls uses the page's Tab order, outside List's roving focus owner.
+  const rowTabs = orderedColumns !== undefined || (geometry.rowTabOrder === true && request.kind === 'flat'
+    && request.renderRows === undefined && geometry.directory === undefined);
   const orderedTab = useOrderedCollectionTab({
-    active: orderedColumns !== undefined && presented, root, index: cellIndex.cellOfKey,
+    active: rowTabs && cells.length > 0 && presented, root, index: cellIndex.cellOfKey,
     keyAt: at => cells[at]?.keys[0], reveal: positionRow,
   });
 
@@ -543,7 +548,8 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   const renderCell = (at: number) => {
     const cell = cells[at]!;
     return (
-    <View key={cell.key} style={cell.gap ? { paddingBottom: cell.gap } : undefined}
+    <View key={cell.key} {...(rowTabs ? { dataSet: { collectionRow: cell.key } } : undefined)}
+      style={cell.gap ? { paddingBottom: cell.gap } : undefined}
       onLayout={(event: HappierLayoutChangeEvent) => recordHeight(at, event.nativeEvent.layout.height)}>
       {cell.header && request.kind === 'sections'
         ? cell.part ? request.renderPartHeading?.(cell.sectionIndex!) ?? null : request.renderSectionHeader(cell.sectionIndex!)

@@ -82,8 +82,18 @@ export function createExactWidgetViewportTracker(tracker: NearViewportTracker): 
         ...tracker,
         getWindow: tracker.getVisibleWindow,
         subscribe(listener) {
-            const unsubscribeLayout = tracker.subscribe(listener);
-            const unsubscribeViewport = tracker.subscribeVisibleWindow(listener);
+            let viewport = tracker.getVisibleWindow();
+            let revision = tracker.getLayoutRevision();
+            const publishChange = () => {
+                const nextViewport = tracker.getVisibleWindow();
+                const nextRevision = tracker.getLayoutRevision();
+                if (nextViewport === viewport && nextRevision === revision) return;
+                viewport = nextViewport;
+                revision = nextRevision;
+                listener();
+            };
+            const unsubscribeLayout = tracker.subscribe(publishChange);
+            const unsubscribeViewport = tracker.subscribeVisibleWindow(publishChange);
             return () => { unsubscribeLayout(); unsubscribeViewport(); };
         },
     };
