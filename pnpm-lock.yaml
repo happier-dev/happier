@@ -259,6 +259,7 @@ patchedDependencies:
   metro-source-map@0.83.5: 1ef606a94094961c6b5eb46e47baef9c51e4f7f5edeffc6a5c36007e6da5de5c
   metro@0.83.5: 5072426008fee7b6e363d361c85c258c55c443eb473d93deb473e01d64c6c48a
   monaco-editor@0.57.0: 8da161c44266b77841f54ef081271cb1b26ed3d415cce29ae7850a6028a8578e
+  mysql2@3.26.1: 3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02
   react-native-audio-api@0.8.4: 5a718ff0caa33487678b9eca44d8474b523a77d0bfb0142bcc784cbb22e0dff7
   react-native-enriched-markdown@0.5.0: e2ae2ed37f75cab8a3dee1cc3366fd409758792076742ebfb67c6587ad5e5106
   react-native-reanimated@4.3.0: 03e74b9dbd188a51623480ccf5fe551c2cad7366145e5303f0a83041334cb593
@@ -2431,7 +2432,7 @@ importers:
         version: link:../plugin-sdk
       mysql2:
         specifier: 3.26.1
-        version: 3.26.1(@types/node@22.20.5)
+        version: 3.26.1(patch_hash=3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02)(@types/node@22.20.5)
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -3201,7 +3202,7 @@ importers:
         version: link:../../triage-sources
       mysql2:
         specifier: 3.26.1
-        version: 3.26.1(@types/node@25.0.10)
+        version: 3.26.1(patch_hash=3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02)(@types/node@25.0.10)
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -30458,7 +30459,7 @@ snapshots:
       named-placeholders: 1.1.6
       sql-escaper: 1.6.0
 
-  mysql2@3.26.1(@types/node@22.20.5):
+  mysql2@3.26.1(patch_hash=3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02)(@types/node@22.20.5):
     dependencies:
       '@types/node': 22.20.5
       aws-ssl-profiles: 1.1.2
@@ -30468,7 +30469,7 @@ snapshots:
       lru.min: 1.1.5
       sql-escaper: 1.10.3
 
-  mysql2@3.26.1(@types/node@25.0.10):
+  mysql2@3.26.1(patch_hash=3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02)(@types/node@25.0.10):
     dependencies:
       '@types/node': 25.0.10
       aws-ssl-profiles: 1.1.2

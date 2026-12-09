@@ -1,0 +1,12 @@
+diff --git a/lib/parsers/sql_charset.js b/lib/parsers/sql_charset.js
+--- a/lib/parsers/sql_charset.js
++++ b/lib/parsers/sql_charset.js
+@@ -3,7 +3,7 @@
+ const StringParser = require('./string.js');
+ 
+ const SUBSTITUTE = '?';
+-const NON_ASCII = /[\u0080-￿]/;
++const NON_ASCII = /[\u0080-\uFFFF]/;
+ 
+ const UNKNOWN = 0;
+ const SAFE = 1;
