@@ -360,7 +360,7 @@ function classifyReviewCommentMigrationError(
 function accountEncryptionTransitionFailure(status: string): Readonly<{
     statusCode: 400 | 404 | 500;
     body:
-        | Readonly<{ error: "invalid-params"; reason: "migration_inventory_changed" }>
+        | Readonly<{ error: "invalid-params"; reason: "migration_inventory_changed" | "recipient_key_unavailable" }>
         | Readonly<{ error: "migration_too_large" }>
         | Readonly<{ error: "not_found" }>
         | Readonly<{ error: "internal" }>;
@@ -373,6 +373,9 @@ function accountEncryptionTransitionFailure(status: string): Readonly<{
     }
     if (status === "migration_too_large") {
         return { statusCode: 400, body: { error: "migration_too_large" } };
+    }
+    if (status === "recipient_key_unavailable") {
+        return { statusCode: 400, body: { error: "invalid-params", reason: "recipient_key_unavailable" } };
     }
     return {
         statusCode: 400,
@@ -842,6 +845,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         accountId: request.userId,
                         transitionId: request.body.transitionId,
                         items: request.body.items,
+                        targetAccountRecipient: request.body.targetAccountRecipient,
                     })
                 );
                 if (result.status !== "staged") {

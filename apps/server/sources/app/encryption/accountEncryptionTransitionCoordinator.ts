@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionInventoryItem, type AccountEncryptionMigrateCollectionStageItem, type AccountEncryptionMigrateTransitionPrepareRequest, type AccountEncryptionMigrateTransitionPrepareResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { AccountPqCurrentBindingProofSchema, type AccountPqCurrentBindingProof } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseAccountPasswordCredentialV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -20,6 +23,7 @@ import { getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPubl
 import { assertAccountActive } from "@/app/auth/accountStatus";
 import { isE2eePasswordCredentialBoundToAccount } from "@/app/auth/password/e2eePasswordCredentialAccountBinding";
 import {
+    readAccountPqModeConversionBindingInTx,
     verifyAccountContentKeyBindingForAccountPublicKey,
 } from "@/app/encryption/accountContentKeyAdmission";
 import {
@@ -257,6 +261,7 @@ export type AccountEncryptionTransitionStageCoordinatorResult =
             | "migration_incomplete"
             | "migration_too_large"
             | "stage_conflict"
+            | "recipient_key_unavailable"
             | "invalid_content"
             | "identity_relocation_unsupported";
     }>;
@@ -315,6 +320,7 @@ export type AccountEncryptionTransitionActivateCoordinatorResult =
             | "source_mismatch"
             | "migration_incomplete"
             | "migration_too_large"
+            | "recipient_key_unavailable"
             | "invalid_content"
             | "identity_relocation_unsupported";
     }>;
@@ -687,6 +693,7 @@ const accountEncryptionTransitionSelect = {
     targetAccountPublicKey: true,
     targetContentPublicKey: true,
     targetContentPublicKeySig: true,
+    targetAccountRecipient: true,
     targetPasswordCredential: true,
     targetPasswordRevision: true,
     status: true,
@@ -2397,6 +2404,7 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
         accountId: string;
         transitionId: string;
         items: readonly AccountEncryptionMigrateCollectionStageItem[];
+        targetAccountRecipient?: AccountPqCurrentBindingProof;
         now?: Date;
     }>,
 ): Promise<AccountEncryptionTransitionStageCoordinatorResult> {
@@ -2458,6 +2466,20 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
         await abandonAccountEncryptionTransitionInTx(params.tx, transition.id, now);
         return { status: "invalid_content" };
     }
+    const requestedTarget = params.targetAccountRecipient;
+    let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
+    if (source.toMode === "e2ee"
+        && (pqcWriterActivationEnabled || requestedTarget || transition.targetAccountRecipient !== null)) {
+        const admittedTarget = await readAccountPqModeConversionBindingInTx(params.tx, params.accountId, requestedTarget);
+        if (!admittedTarget) return { status: "recipient_key_unavailable" };
+        if (transition.targetAccountRecipient !== null
+            && !pluginJsonValuesEqual(transition.targetAccountRecipient, admittedTarget)) {
+            return { status: "stage_conflict" };
+        }
+        targetRecipient = projectVerifiedOtherResourceRecipientV1(admittedTarget.binding);
+    } else if (requestedTarget) {
+        return { status: "invalid_content" };
+    }
     const stagesByIdentity = new Map(
         current.stages.map((stage) => [stageIdentityKey(stage), stage] as const),
     );
@@ -2483,6 +2505,7 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
         fromMode: source.fromMode,
         toMode: source.toMode,
         ownerContentPublicKeyFingerprint: transition.targetContentKeyFingerprint,
+        targetRecipient,
         limits: {
             participantLimit: capacity.participantLimit,
             encodedByteLimit: capacity.encodedByteLimit,
@@ -2565,6 +2588,8 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
     await params.tx.accountEncryptionTransition.update({
         where: { id: transition.id },
         data: {
+            ...(requestedTarget && transition.targetAccountRecipient === null
+                ? { targetAccountRecipient: toPrismaJson(requestedTarget) } : {}),
             censusTargetBytes: aggregateStaged.targetBytes,
             stagedParticipantCount: aggregateStaged.participantCount,
             stagedSourceBytes: aggregateStaged.sourceBytes,
@@ -3135,6 +3160,19 @@ export async function activateAccountEncryptionTransitionCoordinatorInTx(
         await abandonAccountEncryptionTransitionInTx(params.tx, transition.id, now);
         return { status: "invalid_content" };
     }
+    let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
+    if (source.toMode === "e2ee"
+        && (transition.targetAccountRecipient !== null || (pqcWriterActivationEnabled && directiveItems.length > 0))) {
+        const stagedTarget = AccountPqCurrentBindingProofSchema.safeParse(transition.targetAccountRecipient);
+        const admittedTarget = stagedTarget.success
+            ? await readAccountPqModeConversionBindingInTx(params.tx, params.accountId, stagedTarget.data)
+            : null;
+        if (!admittedTarget) {
+            await abandonAccountEncryptionTransitionInTx(params.tx, transition.id, now);
+            return { status: "recipient_key_unavailable" };
+        }
+        targetRecipient = projectVerifiedOtherResourceRecipientV1(admittedTarget.binding);
+    }
     const validatedAutomations = await validateStagedAutomationTargetsForActivationInTx({
         tx: params.tx,
         accountId: params.accountId,
@@ -3155,6 +3193,7 @@ export async function activateAccountEncryptionTransitionCoordinatorInTx(
         fromMode: source.fromMode,
         toMode: source.toMode,
         ownerContentPublicKeyFingerprint: transition.targetContentKeyFingerprint,
+        targetRecipient,
         limits: {
             participantLimit: capacity.participantLimit,
             encodedByteLimit: capacity.encodedByteLimit,
@@ -3174,6 +3213,7 @@ export async function activateAccountEncryptionTransitionCoordinatorInTx(
         fromMode: source.fromMode,
         toMode: source.toMode,
         ownerContentPublicKeyFingerprint: transition.targetContentKeyFingerprint,
+        targetRecipient,
         limits: {
             participantLimit: capacity.participantLimit,
             encodedByteLimit: capacity.encodedByteLimit,

@@ -4,6 +4,7 @@ import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type A
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { type PluginCollectionContentEnvelopeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { PluginCollectionSharingCensusResponseV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -151,13 +152,14 @@ async function transitionResourceInTx(tx: Tx, accountId: string, row: PersistedT
 }
 
 async function validResourceTargetInTx(params: Readonly<{ tx: Tx; accountId: string; toMode: 'plain' | 'e2ee';
-    ownerContentPublicKeyFingerprint?: string | null }>, row: PersistedTransitionRow, item: AccountEncryptionMigrateCollectionStageItem): Promise<boolean> {
+    ownerContentPublicKeyFingerprint?: string | null; targetRecipient?: VerifiedOtherResourceRecipientV1 }>, row: PersistedTransitionRow, item: AccountEncryptionMigrateCollectionStageItem): Promise<boolean> {
     const resource = await transitionResourceInTx(params.tx, params.accountId, row);
     if (!resource) return item.recipientKeyEnvelopes === undefined
         && !(item.targetEnvelope.t === 'encrypted' && item.targetEnvelope.k === 'collection');
     if (params.toMode === 'e2ee' && (item.targetEnvelope.t !== 'encrypted' || item.targetEnvelope.k !== 'collection')) return false;
     return validateResourceAccountEncryptionMigrationKeysInTx(params.tx, { ownerAccountId: params.accountId, toMode: params.toMode,
-        ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint, recipients: resource.recipients,
+        ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint, targetRecipient: params.targetRecipient,
+        recipients: resource.recipients,
         recipientKeyEnvelopes: item.recipientKeyEnvelopes });
 }
 
@@ -412,6 +414,7 @@ export async function validatePluginCollectionAccountEncryptionTransitionStageIn
         fromMode: "plain" | "e2ee";
         toMode: "plain" | "e2ee";
         ownerContentPublicKeyFingerprint?: string | null;
+        targetRecipient?: VerifiedOtherResourceRecipientV1;
         limits: PluginCollectionAccountEncryptionTransitionLimits;
         items: readonly AccountEncryptionMigrateCollectionStageItem[];
     }>,
@@ -560,6 +563,7 @@ export async function applyPluginCollectionAccountEncryptionTransitionInTx(
         fromMode: "plain" | "e2ee";
         toMode: "plain" | "e2ee";
         ownerContentPublicKeyFingerprint?: string | null;
+        targetRecipient?: VerifiedOtherResourceRecipientV1;
         limits: PluginCollectionAccountEncryptionTransitionLimits;
         directive: PluginCollectionAccountEncryptionTransitionDirective;
     }>,

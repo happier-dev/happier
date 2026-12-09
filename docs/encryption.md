@@ -9078,6 +9078,12 @@ sealing. Home admits the same binding under the resource grant and content
 fences. Authorized historical reads still accept predecessor envelopes. Managed
 Tasks use the admitted target Account binding during Plain-to-E2EE conversion.
 
+Staged Collection mode conversion carries the direct Account mode producer's
+`targetAccountRecipient` in the Collection stage request. Home verifies and
+retains that exact proof on the transition, then rechecks it under the Account
+fence before applying Collection rows or flipping the mode. If the admitted
+binding is unavailable, the source rows and mode remain authoritative.
+
 Unpromoted Collection private payloads use the admitted Account storage policy
 and content material. Promoted Collection rows retain their private payload
 format under the row data key.

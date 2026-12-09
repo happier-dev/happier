@@ -14,6 +14,11 @@ import {
     serializeWorkflowStoredContentEnvelopeV1,
 } from "@happier-dev/protocol";
 import type { Prisma } from "@prisma/client";
+import { AccountEncryptionMigrateCollectionStageBatchRequestSchema } from "@happier-dev/protocol/account/encryptionMigrate";
+import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import tweetnacl from "tweetnacl";
 
 import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
@@ -26,7 +31,10 @@ import {
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { backfillPluginCollectionUsageTotalsInTx } from "@/app/plugins/data/collections/usageTotals";
 import {
+    readCurrentAccountPqBindingInTx,
     verifyAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
 
@@ -2418,6 +2426,122 @@ describe("Account encryption transition coordinator Collection participant", () 
             seq: 1,
         });
     });
+
+    it.skipIf(!pqcWriterActivationEnabled).each([false, true])(
+        "rechecks the staged Account target before applying a shared Collection (withdrawn=%s)",
+        async (withdrawn) => {
+            const owner = await createRotatedE2eeAccount({ seed: 56 });
+            const peer = await createRotatedE2eeAccount({ seed: 57 });
+            const ownerKeys = await db.account.findUniqueOrThrow({ where: { id: owner.accountId } });
+            const [ownerTarget, peerTarget] = await inTx(async tx => [
+                await readCurrentAccountPqBindingInTx(tx, owner.accountId),
+                await readCurrentAccountPqBindingInTx(tx, peer.accountId),
+            ]);
+            if (!ownerTarget || !peerTarget || !ownerKeys.publicKey || !ownerKeys.contentPublicKey || !ownerKeys.contentPublicKeySig) {
+                throw new Error("Expected retained Account bindings");
+            }
+            await db.account.update({ where: { id: owner.accountId }, data: { encryptionMode: "plain" } });
+            const contract = await createCollectionContract();
+            const sourceEnvelope = { t: "plain" as const, v: {} };
+            const row = await db.pluginCollectionRow.create({ data: {
+                accountId: owner.accountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: "shared-row",
+                contractId: contract.id, contractDigest: contract.contractDigest, schemaVersion: contract.schemaVersion,
+                revision: 1, contentEnvelope: sourceEnvelope,
+            } });
+            await db.pluginCollectionProjection.create({ data: {
+                rowDbId: row.id, accountId: owner.accountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
+                rowId: row.rowId, fieldId: "status", typedEncodedValue: JSON.stringify("open"), rowRevision: 1,
+            } });
+            await db.pluginCollectionGrant.create({ data: {
+                principalKind: "account", rowDbId: row.id, accountId: peer.accountId, accessLevel: "edit", createdByAccountId: owner.accountId,
+            } });
+            await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId: owner.accountId }));
+            const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints({
+                publicKey: ownerKeys.publicKey, contentPublicKey: ownerKeys.contentPublicKey,
+            });
+            const prepared = await inTx(tx => prepareAccountEncryptionTransitionCoordinatorInTx({
+                tx, accountId: owner.accountId, request: {
+                    toMode: "e2ee", expectedAccountVersion: ownerKeys.seq,
+                    expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                    expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                },
+            }));
+            if (prepared.status !== "prepared") throw new Error(`Expected prepared transition, got ${prepared.status}`);
+            const { transitionId } = prepared.transition;
+            await declareIsolatedFixtureCapacity(transitionId);
+            const binding = verifyAccountContentKeyBinding({
+                accountSigningPublicKey: new Uint8Array(Buffer.from(ownerKeys.publicKey, "hex")),
+                contentPublicKey: ownerKeys.contentPublicKey,
+                contentPublicKeySignature: ownerKeys.contentPublicKeySig,
+            });
+            if (!binding || !fingerprints.signingKeyFingerprint) throw new Error("Expected a valid content-key binding");
+            await expect(inTx(tx => authorizeAccountEncryptionTransitionCoordinatorInTx({
+                tx, accountId: owner.accountId, transitionId, authorization: {
+                    kind: "first_key", accountPublicKeyHex: ownerKeys.publicKey!, binding,
+                    signingKeyFingerprint: fingerprints.signingKeyFingerprint!,
+                },
+            }))).resolves.toEqual({ status: "authorized" });
+
+            const dataKey = tweetnacl.randomBytes(32);
+            const recipientKeyEnvelopes = await Promise.all([ownerTarget, peerTarget].map(({ proof }) =>
+                sealAccountRecipientDataKey({
+                    recipient: { kind: "other", recipient: projectVerifiedOtherResourceRecipientV1(proof.binding) },
+                    purpose: "collection", dataKey, randomBytes: tweetnacl.randomBytes,
+                })));
+            const request = AccountEncryptionMigrateCollectionStageBatchRequestSchema.parse({
+                transitionId, targetAccountRecipient: ownerTarget.proof, items: [{
+                    pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: row.rowId, expectedRevision: row.revision,
+                    schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest, sourceEnvelope,
+                    targetEnvelope: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
+                        writeRule: "predecessor", material: { type: "dataKey", machineKey: dataKey },
+                        payload: {}, randomBytes: tweetnacl.randomBytes,
+                    }) },
+                    recipientKeyEnvelopes,
+                }],
+            });
+            const stage = (targetAccountRecipient?: typeof ownerTarget.proof) => inTx(tx =>
+                stageAccountEncryptionTransitionCollectionsCoordinatorInTx({
+                    tx, accountId: owner.accountId, ...request, targetAccountRecipient,
+                }));
+            await expect(stage()).resolves.toEqual({ status: "recipient_key_unavailable" });
+            await expect(stage(peerTarget.proof)).resolves.toEqual({ status: "recipient_key_unavailable" });
+            await expect(stage(request.targetAccountRecipient)).resolves.toMatchObject({ status: "staged" });
+            await expect(stage(request.targetAccountRecipient)).resolves.toMatchObject({ status: "staged" });
+
+            if (withdrawn) {
+                await db.account.update({
+                    where: { id: owner.accountId },
+                    data: { xWingContentPublicKey: null },
+                });
+            }
+            const result = await inTx(tx => activateAccountEncryptionTransitionCoordinatorInTx({
+                tx, accountId: owner.accountId, transitionId,
+            }));
+            const updatedRow = await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: row.id } });
+            const updatedOwner = await db.account.findUniqueOrThrow({ where: { id: owner.accountId } });
+            if (withdrawn) {
+                expect(result).toEqual({ status: "recipient_key_unavailable" });
+                expect(updatedOwner.encryptionMode).toBe("plain");
+                expect(updatedRow).toMatchObject({ revision: 1, contentEnvelope: sourceEnvelope });
+                await expect(db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: row.id } })).resolves.toBe(0);
+                return;
+            }
+            expect(result).toMatchObject({ status: "activated", mode: "e2ee" });
+            expect(updatedOwner.encryptionMode).toBe("e2ee");
+            expect(updatedRow).toMatchObject({ revision: 2, contentEnvelope: request.items[0]?.targetEnvelope });
+            const envelopes = await db.pluginCollectionKeyEnvelope.findMany({ where: { rowDbId: row.id } });
+            expect(envelopes).toHaveLength(2);
+            const kem = await loadXWingDraft11();
+            for (const account of [owner, peer]) {
+                const envelope = envelopes.find(candidate => candidate.recipientAccountId === account.accountId);
+                if (!envelope) throw new Error("Expected the admitted recipient envelope");
+                expect(openEncryptedDataKeyEnvelopeV1({ envelope: envelope.encryptedDataKey, recipient: account.currentRecipient,
+                    purpose: "collection", kem })).toEqual(dataKey);
+                expect(openEncryptedDataKeyEnvelopeV1({ envelope: envelope.encryptedDataKey,
+                    recipientSecretKeyOrSeed: account.retiredContent.secretKey })).toBeNull();
+            }
+        },
+    );
 
     it("restores a retained plain Account only with its exact pinned key binding and rejects rekeying", async () => {
         const retained = createSignedAccountContentBinding();

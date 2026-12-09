@@ -1247,6 +1247,7 @@ function utf8JsonByteLength(value: unknown): number {
  */
 export const AccountEncryptionMigrateCollectionStageBatchRequestSchema = lazyZodSchema(() => z.strictObject({
     transitionId: AccountEncryptionMigrateTransitionIdSchema,
+    targetAccountRecipient: z.optional(AccountPqCurrentBindingProofSchema),
     items: z
       .array(AccountEncryptionMigrateCollectionStageItemSchema).check(z.minLength(1), z.maxLength(ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS)),
   }).check(z.superRefine((value, context) => {

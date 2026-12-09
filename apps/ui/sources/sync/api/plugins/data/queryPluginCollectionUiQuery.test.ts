@@ -151,7 +151,7 @@ async function loadClient(params?: Readonly<{
     vi.doMock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
         captureServerRequestAuthorityForServerAccountScope: async () => ({
             scope: lifetime.scope,
-            context: { token: 'account-token' },
+            context: { token: 'account-token', targetServerUrl: 'https://server.example' },
             request: transport,
             release: releaseAuthority,
         }),

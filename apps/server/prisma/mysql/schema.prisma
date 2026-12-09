@@ -1302,6 +1302,7 @@ model AccountEncryptionTransition {
     /// of the other mode. Null means the Account has no password to convert.
     targetPasswordCredential    Json?
     targetPasswordRevision      Int?
+    targetAccountRecipient      Json?
     /// `activeAccountId` is present only while this row is preparing or authorized.
     status                     String @db.VarChar(16)
     activeAccountId            String? @db.VarChar(191)  @unique
