@@ -57,7 +57,7 @@ import { readResolvedActionContribution } from '@/plugins/projection/registry/ac
 import { admitMountedSelectedActionInput, deriveMountedPluginInvocationCaller, type MountedAccountPluginExecutionSelectionResolver } from '@/plugins/runtime/invocation/mountedPluginInvocationCaller';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody,
+import { isForwardedOwnAccountSessionResumeCustody, isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody,
   isOriginalSessionInputAccountActionCustody, readWorkflowSetupRequesterRunId } from '../sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -465,6 +465,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
     && (isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
       || isOriginalSessionInputAccountActionCustody(executionAuthorization.data.binding)
+      || isForwardedOwnAccountSessionResumeCustody(executionAuthorization.data.binding)
       || (managedReviewedParent?.actionId === MANAGED_ACQUIRE_ACTION_ID_V1
         && isManagedEnrollmentPolicyChildAccountCustody(executionAuthorization.data.binding)));
   // A member's reviewed Setup leaf keeps its codec for the envelope and spends its

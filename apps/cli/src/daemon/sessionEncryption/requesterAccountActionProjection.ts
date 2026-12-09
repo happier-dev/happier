@@ -10,7 +10,7 @@ import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCu
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { requesterAccountEncryptionMode, requesterActionContext, rebindRequesterAccountActionContext, createAdmittedRequesterAccountActionContext, createRequesterAccountContextRetiredError, createRequesterEncryptionResolver, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -905,6 +905,21 @@ export function isManagedEnrollmentPolicyChildAccountCustody(binding: ExternalAc
     && binding.accountId === binding.custodianAccountId && isManagedEnrollmentPolicyChildActionIdV1(binding.actionId);
 }
 
+/**
+ * A managing Session's Resume, forwarded from another of the same Account's Machines,
+ * consumes that Account's own custody on the Session's Machine. The forwarder relays a
+ * Session-origin root only between one Account's Machines (deliverAdmittedExternalActionRoot),
+ * and the launch owner still rechecks the direct manager and its hold.
+ */
+export function isForwardedOwnAccountSessionResumeCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return 'authentication' in binding
+    && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
+    && binding.actionId === SESSION_OPEN_ACTION_ID_V1 && binding.accountId === binding.custodianAccountId
+    && !binding.workflowActionOrigin && binding.sessionActionOrigin?.caller.kind === 'session'
+    && binding.sessionActionSource !== undefined && binding.sessionActionSource.machineId !== binding.machineId
+    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId;
+}
+
 /** An original input may reuse only the custody already admitted for its exact Session. */
 export function isOriginalSessionInputExternalActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
   return !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
@@ -1130,7 +1145,8 @@ async function prepareRequesterAccountActionContextWithCustody(
       installationId: root.data.binding.installationId };
     if (recipient.machineId !== input.machineId || recipient.installationId !== input.installationId) return refused('requester_preparation_recipient');
     const ownAccount = isOriginalOwnAccountActionCustody(root.data.binding)
-      || (input.purpose.kind === 'external_action' && isManagedEnrollmentPolicyChildAccountCustody(root.data.binding));
+      || (input.purpose.kind === 'external_action' && (isManagedEnrollmentPolicyChildAccountCustody(root.data.binding)
+        || isForwardedOwnAccountSessionResumeCustody(root.data.binding)));
     const custodySessionId = readOriginalRequesterSessionCustodyId(root.data.binding);
     if (sessionCustody && (custodySessionId === null
       || input.purpose.kind !== 'external_action'

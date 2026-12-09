@@ -1427,7 +1427,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     'automation-forged-resume', 'manager-not-parent-resume', 'manager-person-hold-resume', 'manager-settings-disabled-resume',
     'manager-approval-required-resume', 'manager-launch-failed-resume', 'manager-replaced-at-launch-resume',
     'manager-prior-lead-hold-resume', 'manager-restart-resume', 'manager-home-replaced-resume',
-    'manager-shared-child-resume', 'manager-requester-retired-resume'] as const)('keeps exact resume tied to canonical runner startup while the pending capability lookup is unavailable (%s)', async outcome => {
+    'manager-shared-child-resume', 'manager-requester-retired-resume', 'manager-forwarded-resume'] as const)('keeps exact resume tied to canonical runner startup while the pending capability lookup is unavailable (%s)', async outcome => {
     const retainedRequesterResume = outcome.startsWith('retained-requester-');
     const automaticRetainedResume = outcome.startsWith('retained-requester-automatic');
     const lateHomeReplacement = automaticRetainedResume && outcome !== 'retained-requester-automatic-resume';
@@ -1437,7 +1437,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const signedStop = outcome === 'signed-stop' || outcome === 'stale-signed-stop';
     const managerResume = outcome.startsWith('manager-');
     const successfulManagerResume = outcome === 'manager-child-resume' || outcome === 'manager-prior-lead-hold-resume'
-      || outcome === 'manager-restart-resume' || outcome === 'manager-requester-retired-resume';
+      || outcome === 'manager-restart-resume' || outcome === 'manager-requester-retired-resume'
+      || outcome === 'manager-forwarded-resume';
     let managerHomeChanged = false;
     let managerRequesterRetired = false;
     let retainedSourceCurrent = true;
@@ -2120,15 +2121,21 @@ describe('Custom ACP fresh daemon launch composition', () => {
           sessionInputSource: { sourceSessionId: managerId, sourceTurnId: 'manager-turn', via: 'action' },
           agentStartContext,
         };
-        const authorization = sealExternalActionRequesterAccountContextV1({
-          authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'manager-resume-root', binding: {
-            accountId: 'df38-owner', custodianAccountId: 'df38-owner', authentication: { kind: 'account', tokenEpoch: 1 },
-            accountEncryptionMode: 'plain', serverIdentityId: 'df38-home', machineId: 'df38-machine',
-            installationId: installation.installationId, actionId: 'session.open', requestId: context.actionRequestId,
-            target: targetMachine, requestEnvelopeDigest: 'b'.repeat(43),
-            sessionActionOrigin: resolveSessionRoleRpcOrigin(context),
-            sessionActionSource: { machineId: 'df38-machine', installationId: installation.installationId },
-          } }),
+        // A manager on another of this Account's Machines forwards Home's root through the
+        // relay without a sealed requester box (#1060 QA9 row 3); this Machine spends its own
+        // Account custody for that root, as for an original own-Account Action.
+        const forwarded = outcome === 'manager-forwarded-resume';
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'manager-resume-root', binding: {
+          accountId: 'df38-owner', custodianAccountId: 'df38-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: 'plain', serverIdentityId: 'df38-home', machineId: 'df38-machine',
+          installationId: installation.installationId, actionId: 'session.open', requestId: context.actionRequestId,
+          target: targetMachine, requestEnvelopeDigest: 'b'.repeat(43),
+          sessionActionOrigin: resolveSessionRoleRpcOrigin(context),
+          sessionActionSource: forwarded ? { machineId: 'df38-manager-machine', installationId: 'df38-manager-installation' }
+            : { machineId: 'df38-machine', installationId: installation.installationId },
+        } });
+        const authorization = forwarded ? root : sealExternalActionRequesterAccountContextV1({
+          authorization: root,
           credentials: encodeStoredCredentials(storage.credentials), purpose: { kind: 'external_action' },
           installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes,
         });
@@ -2245,7 +2252,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
           : outcome === 'manager-approval-required-resume' ? 'approval_origin_unavailable'
           : outcome === 'manager-person-hold-resume' ? 'held_by_person'
           // Dispatch admits headless Resume only for the caller's direct managed child.
-          : outcome === 'manager-not-parent-resume' ? 'unsupported_action' : 'resume_failed';
+          : outcome === 'manager-not-parent-resume' ? 'unsupported_action'
+          // The launch owner's typed refusal reaches the manager unchanged.
+          : outcome === 'manager-launch-failed-resume' ? 'CHILD_EXITED_BEFORE_WEBHOOK'
+          : outcome === 'manager-replaced-at-launch-resume' ? 'intent_changed' : 'manager_resume_authority_unavailable';
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode });
         if (outcome === 'manager-not-parent-resume') {
           expect(result).toMatchObject({ details: { cause: 'action_scope_restricted' } });

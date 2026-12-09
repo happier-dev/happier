@@ -2218,6 +2218,39 @@ describe('executeExternalAction', () => {
     } })).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_envelope' });
     expect(managedMachineAction).toHaveBeenCalledTimes(1);
   });
+  it.each(['own', 'foreign'] as const)('prepares %s-Account custody for a managing Session Resume forwarded from another Machine only for its own Account', async custodian => {
+    // #1060 QA9 row 3: the managing Agent's Resume reaches the Session's Machine through
+    // Home's relay without a sealed box. Only that Account's own Machine opens its custody.
+    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse(JSON.parse(JSON.stringify(resolveSessionRoleRpcOrigin({
+      actionCaller: { kind: 'session', sessionId: 'manager', starterDepth: 0, turnDepth: 1 },
+      sessionInputSource: { sourceSessionId: 'manager', sourceTurnId: 'turn' },
+      callerPermissionMode: 'default', actionRequestId: 'resume-request',
+    }))));
+    const accountPrincipal = { accountId: 'requester', authority: 'account_automation' as const,
+      authentication: { kind: 'account' as const, tokenEpoch: 7 }, sessionActionOrigin };
+    const target = { kind: 'machine' as const, machineId: 'session-machine' };
+    const envelope = { v: 1 as const, requestId: 'resume-request', target, input: { sessionId: 'managed', intent: 'resume' } };
+    const authorization = { v: 1 as const, token: 'home-signed-resume', binding: {
+      accountId: 'requester', authentication: accountPrincipal.authentication, sessionActionOrigin,
+      sessionActionSource: { machineId: 'manager-machine', installationId: 'manager-installation' },
+      serverIdentityId: 'srv_home', machineId: target.machineId, installationId: 'installation',
+      custodianAccountId: custodian === 'own' ? 'requester' : 'machine-owner',
+      actionId: 'session.open', requestId: envelope.requestId, target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), accountEncryptionMode: 'plain' as const,
+    } };
+    const prepared: unknown[] = [];
+    await executeExternalAction({
+      actionId: 'session.open', envelope, principal: accountPrincipal, surface: 'ui',
+      currentMachineId: target.machineId, currentServerId: 'profile', currentInstallationId: 'installation',
+      executionAuthorization: authorization,
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).secretKey,
+      verifyExecutionAuthorization: async () => true,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'requester', encryption: null } }),
+      executor: createActionExecutor(createUnavailableHostActionDeps()),
+      prepareRequesterAccountContext: async request => { prepared.push(request.authorization.binding.custodianAccountId); return null; },
+    });
+    expect(prepared).toEqual(custodian === 'own' ? ['requester'] : []);
+  });
   it('admits ordinary Account proof without PAT grants and rejects changed pre-forward compute before any effect', async () => {
     const accountPrincipal = { accountId: 'requester', authority: 'present_user' as const,
       authentication: { kind: 'account' as const, tokenEpoch: 7 } };

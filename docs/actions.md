@@ -9040,7 +9040,10 @@ hold: the Agent's later `session.message.send` settles `held` with
 recovery. That headless Resume is routed the same way to the Session's Machine,
 but it is a Machine drive: the calling daemon and Home decide Machine reach as
 for any drive, and the Session's Machine resumes it only for its current direct
-manager. A managing Session's Stop never replaces a person's hold already on the
+manager. The calling Machine relays that root without a sealed requester box, so
+the Session's Machine, which belongs to the same Account, admits it with its own
+Account custody (`isForwardedOwnAccountSessionResumeCustody`) and its launch owner
+classifies it as the manager's explicit Resume, not an automatic one. A managing Session's Stop never replaces a person's hold already on the
 Session: the hold stays the person's, the Agent's send settles `held_by_person`
 with no recovery, and only a person resumes it. An Agent Stops only Sessions in its led subtree: a Session outside it, including
 another Account's Session, is refused as `target_outside_led_subtree` before
