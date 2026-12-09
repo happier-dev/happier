@@ -44,7 +44,7 @@ import { auth } from '@/app/auth/auth';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { prepareE2eePrivateLabelForAccount } from '@/testkit/privateLabelFixture';
+import { prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
 import { registerTeamCredentialResourceRoutes } from "./registerTeamCredentialResourceRoutes";
 import { upsertTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
@@ -409,7 +409,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id,
             custodianAccountId: custodian.id,
-            displayName: "Direct Provider credential",
+            displayName: storedPlainPrivateLabel("Direct Provider credential"),
             disclosureCeiling: "direct_allowed",
             sessionUsePolicy: "team_visibility_required",
             sourceBindingJson: JSON.stringify({
@@ -554,7 +554,8 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             };
         });
         app.addHook("onRequest", async (request: FastifyRequest) => {
-            request.headers["x-test-user-id"] = recipient.id;
+            // The recipient is the default caller; the custodian names itself to manage the audience.
+            if (!request.headers["x-test-user-id"]) request.headers["x-test-user-id"] = recipient.id;
         });
         registerTeamCredentialResourceRoutes(app);
         await app.listen({ host: "127.0.0.1", port: 0 });
@@ -604,9 +605,18 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 sourceMemberKey,
             });
             expect(openedDirect.ok, JSON.stringify(openedDirect)).toBe(true);
-            expect(openedDirect).toMatchObject({
-                admittedResource: { displayName: resource.displayName, teamId: team.id },
+            expect(openedDirect).toHaveProperty("admittedResource", { teamId: team.id });
+            const summary = await app.inject({
+                method: "POST",
+                url: "/v1/teams/credential-resources/get",
+                headers: { "x-test-user-id": custodian.id },
+                payload: { resourceId: resource.id },
             });
+            expect(summary.statusCode, summary.body).toBe(200);
+            expect(summary.json()).toMatchObject({
+                displayName: { content: { t: "plain", v: "Direct Provider credential" }, recipientEnvelope: null },
+            });
+            expect(summary.json().displayName).not.toHaveProperty("legacyPlaintext");
             const attachedRequest = {
                 resourceId: resource.id,
                 consumer: { kind: "execution_run" as const, executionRunId: "attached-run", workerMachineId: worker.id },
