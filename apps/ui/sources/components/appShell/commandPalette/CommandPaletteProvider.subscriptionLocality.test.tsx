@@ -204,56 +204,28 @@ describe('CommandPaletteProvider subscription locality', () => {
         expect(buildCommandPaletteCommandsSpy.mock.calls.at(-1)?.[0]).toMatchObject({ activeSessionId: 'session-b' });
     });
 
-    it('refreshes the open palette with a session that arrives while it is open', async () => {
+    it('leaves visual Session rows to Search without rebuilding commands on arrivals or renames', async () => {
         const { Modal } = await import('@/modal');
         const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
+        const session = { id: 'existing', updatedAt: 2, metadata: { name: 'Existing Session', path: '/tmp/existing' } };
+        await act(async () => { testState.store!.setState({ sessions: { existing: session } }); });
 
         await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
         await act(async () => {
             await testState.keyboardHandlers?.['commandPalette.open']?.();
         });
+        const commands = vi.mocked(Modal.show).mock.lastCall?.[0].props as { commands: Array<{ kind: string }> } | undefined;
+        expect(commands?.commands.some((command) => command.kind === 'recentSession')).toBe(false);
+        const buildsAfterOpen = buildCommandPaletteCommandsSpy.mock.calls.length;
+
         await act(async () => {
             testState.store!.setState({
-                sessions: { late: { id: 'late', updatedAt: 3, metadata: { name: 'Late session', path: '/tmp/late' } } },
+                sessions: {
+                    existing: { ...session, metadata: { ...session.metadata, name: 'Renamed Session' } },
+                    late: { id: 'late', updatedAt: 3, metadata: { name: 'Late Session', path: '/tmp/late' } },
+                },
             });
         });
-
-        const updates = vi.mocked(Modal.update).mock.calls.map((call) => call[1] as { commands?: Array<{ id: string }> });
-        expect(updates.some((props) => props.commands?.some((command) => command.id === 'session-late'))).toBe(true);
-    });
-
-    it('republishes open palette commands only when the Sessions they list change', async () => {
-        const { Modal } = await import('@/modal');
-        const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
-        // Seven Sessions: the palette lists the five most recent. A busy Account streams the newest
-        // one (its activity time moves, it stays first) and touches one outside the five.
-        const sessionsAt = (tick: number, newestName = 'Session 7') => Object.fromEntries(
-            Array.from({ length: 7 }, (_, index) => {
-                const id = `s${index + 1}`;
-                const updatedAt = id === 's7' ? 100 + tick : id === 's1' ? 1 + tick / 100 : index + 1;
-                const name = id === 's7' ? newestName : `Session ${index + 1}`;
-                return [id, { id, updatedAt, metadataVersion: tick, metadata: { name, path: `/tmp/${id}` } }];
-            }),
-        );
-        await act(async () => { testState.store!.setState({ sessions: sessionsAt(0) }); });
-
-        await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
-        await act(async () => {
-            await testState.keyboardHandlers?.['commandPalette.open']?.();
-        });
-        const commandUpdates = () => vi.mocked(Modal.update).mock.calls
-            .map((call) => call[1] as { commands?: Array<{ id: string; title: string }> })
-            .filter((props) => props.commands);
-        const updatesAfterOpen = commandUpdates().length;
-
-        for (let tick = 1; tick <= 5; tick += 1) {
-            await act(async () => { testState.store!.setState({ sessions: sessionsAt(tick) }); });
-        }
-        expect(commandUpdates().length - updatesAfterOpen).toBe(0);
-
-        // A listed Session's title is real content: the open palette shows it.
-        await act(async () => { testState.store!.setState({ sessions: sessionsAt(6, 'Renamed newest') }); });
-        expect(commandUpdates().length - updatesAfterOpen).toBe(1);
-        expect(commandUpdates().at(-1)!.commands!.find((command) => command.id === 'session-s7')?.title).toBe('Renamed newest');
+        expect(buildCommandPaletteCommandsSpy.mock.calls).toHaveLength(buildsAfterOpen);
     });
 });
