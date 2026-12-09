@@ -21,7 +21,7 @@ const configuration = {
 
 describe('Copilot Session MCP registration', () => {
   const nativeBinary = process.env.HAPPIER_COPILOT_NATIVE_PROBE_BINARY;
-  const cases = ['create', 'resume', 'refused', 'no-tools', ...(nativeBinary ? ['native'] : [])];
+  const cases = ['create', 'resume', 'refused', 'no-tools', 'selected-tools', 'empty-tool-selection', ...(nativeBinary ? ['native'] : [])];
   it.each(cases)('owns Session MCP registration and cleanup on %s', async kind => {
     const directory = await mkdtemp(join(tmpdir(), 'copilot-mcp-registration-'));
     const capture = join(directory, 'capture.json');
@@ -64,7 +64,8 @@ describe('Copilot Session MCP registration', () => {
                 await client.connect(new StdioClientTransport({
                   command: server.command, args: server.args, env: { PATH: process.env.PATH, ...server.env },
                 }));
-                tools.push(...(await client.listTools()).tools.map(tool => name + '/' + tool.name));
+                const available = (await client.listTools()).tools.filter(tool => server.tools.includes('*') || server.tools.includes(tool.name));
+                tools.push(...available.map(tool => name + '/' + tool.name));
               }
               writeFileSync(process.env.CAPTURE, JSON.stringify({ configPath, tools,
                 acpServers: request.params.mcpServers, config }));
@@ -83,7 +84,10 @@ describe('Copilot Session MCP registration', () => {
           const result = request.method === 'initialize'
             ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
             : request.method === 'tools/list'
-            ? { tools: [{ name: 'qa_ping', description: 'Fixture ping', inputSchema: { type: 'object' } }] } : {};
+            ? { tools: [
+              { name: 'qa_ping', description: 'Fixture ping', inputSchema: { type: 'object' } },
+              { name: 'qa_other', description: 'Another fixture tool', inputSchema: { type: 'object' } },
+            ] } : {};
           if (process.argv[2]) appendFileSync(process.argv[2], JSON.stringify({ method: request.method, result }) + '\\n');
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
         });
@@ -114,7 +118,13 @@ describe('Copilot Session MCP registration', () => {
         },
         configuration: kind === 'native'
           ? { ...configuration, model: { value: 'qa-fixture', updatedAtMs: 1 } } : configuration,
-        mcpServers: kind === 'no-tools' ? {} : { happier: { command: process.execPath, args: kind === 'native' ? [mcp, journal] : [mcp], env: { QA_CONTEXT: kind } } },
+        mcpServers: kind === 'no-tools' ? {} : { happier: {
+          command: process.execPath,
+          args: kind === 'native' ? [mcp, journal] : [mcp],
+          env: { QA_CONTEXT: kind },
+          ...(kind === 'selected-tools' ? { enabledTools: ['qa_ping'] } : {}),
+          ...(kind === 'empty-tool-selection' ? { enabledTools: [] } : {}),
+        } },
       };
       const request: AgentSessionOpenRequest = kind === 'resume'
         ? { ...base, kind, providerSessionId: 'copilot-native' } : { ...base, kind: 'create' };
@@ -159,7 +169,9 @@ describe('Copilot Session MCP registration', () => {
           expect(observed.configPath).toBeNull();
           return;
         }
-        expect(observed.tools).toContain('happier/qa_ping');
+        const expectedTools = kind === 'empty-tool-selection' ? []
+          : kind === 'selected-tools' ? ['happier/qa_ping'] : ['happier/qa_ping', 'happier/qa_other'];
+        expect(observed.tools).toEqual(expectedTools);
         expect(observed.acpServers ?? []).toEqual([]);
         expect(observed.config.mcpServers.happier.env.QA_CONTEXT).toBe(kind);
         expect(configPath).not.toBe(join(directory, '.copilot', 'mcp-config.json'));

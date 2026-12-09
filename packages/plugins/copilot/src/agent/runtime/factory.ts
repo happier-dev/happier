@@ -77,7 +77,9 @@ async function openCopilot<
       await writeAtomicTextFile({ path: configPath, mode: 0o600, contents: JSON.stringify({
         mcpServers: Object.fromEntries(servers.map(([name, server]) => [name, {
           type: 'local', command: server.command, args: [...(server.args ?? [])],
-          env: { ...server.env }, tools: ['*'],
+          env: { ...server.env },
+          // Copilot reserves '*' for all tools, while enabledTools carries exact names.
+          tools: server.enabledTools?.filter(tool => tool !== '*') ?? ['*'],
         }])),
       }) });
       launchOptions = { ...options, transport: { ...options.transport,
