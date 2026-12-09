@@ -133,8 +133,9 @@ async function nativeTap(target: TestNode) {
     });
 }
 
-function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof settingsDefaults> = {}, structured = false, id = 'm1', pinned = false, text = 'Useful prompt', unsupported = false, thinking = false, hoverProps?: RowActionHoverHost['hoverProps'], openDiscussionSource?: React.ComponentProps<typeof CommittedMessageActions>['openDiscussionSource'], committedMessageId = id, showActions = true) {
+function element(kind: 'user-text' | 'agent-text', overrides: Partial<typeof settingsDefaults> = {}, structured = false, id = 'm1', pinned = false, text = 'Useful prompt', unsupported = false, thinking = false, hoverProps?: RowActionHoverHost['hoverProps'], openDiscussionSource?: React.ComponentProps<typeof CommittedMessageActions>['openDiscussionSource'], committedMessageId = id, showActions = true, realID?: string) {
     const message: UserTextMessage | AgentTextMessage = { kind, id, localId: id, text, createdAt: 1, seq: 5, transcriptBlockIndex: 0,
+        ...(realID ? { realID } : {}),
         ...(kind === 'agent-text' ? { isThinking: thinking } : {}),
         messageActionReference: { v: 1, sessionId: 's1', messageId: committedMessageId, observedRevision: 'r1' } };
     return wrapWithSessionTranscriptSource(<InjectedAuthProvider credentials={credentials}><TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={[id]}>
@@ -701,5 +702,40 @@ describe('Committed row and native menu availability', () => {
         expect(screen.findAllByType(ContextMenu)[0].props.items.some((item: { id: string }) => item.id === 'plugin:acme.preview/preview')).toBe(false);
         await screen.update(row(false, 'recycled'));
         expect(screen.findHostByTestId('plugin-message-action:acme.preview/preview')).toBeNull();
+    });
+});
+
+describe('Committed message reactions', () => {
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    afterEach(async () => {
+        const { clearSessionMessageReactions } = await import('@/sync/api/session/sessionMessageReactions');
+        clearSessionMessageReactions();
+    });
+
+    it('reads and writes reactions under the server message id, never the reducer-local row id', async () => {
+        const { setSessionMessageReactions } = await import('@/sync/api/session/sessionMessageReactions');
+        const { deriveMessageReactionEqualityTokenV1 } = await import('@happier-dev/protocol/expressions/reactionEqualityV1');
+        const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        home.answer(serverId, '/v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: 's1', encryptionMode: 'plain' })) });
+        const reactionsPath = '/v1/sessions/s1/messages/srv-m1/reactions';
+        home.answer(serverId, reactionsPath, { body: { facts: [], wakeStatus: 'removed' } });
+        const equalityToken = deriveMessageReactionEqualityTokenV1({ targetKind: 'session_message', targetId: 'srv-m1', actorId: 'account-a' }, reaction, null);
+        // The transcript page publishes server-loaded reactions under the server row id.
+        setSessionMessageReactions('s1', 'srv-m1', [{ targetKind: 'session_message', targetId: 'srv-m1', actorId: 'account-a', equalityToken, reaction }]);
+
+        const screen = await renderScreen(element('user-text', {}, false, 'local-row-1', false, 'Useful prompt', false, false, undefined, undefined, 'srv-m1', true, 'srv-m1'));
+        const pill = screen.findHostByTestId('session-message-reactions:srv-m1:pill:unicode:👍');
+        expect(pill, 'the server-loaded reaction shows on its row').not.toBeNull();
+        await act(async () => { await pill!.props.onPress(); });
+        expect(home.requests.filter((request) => request.path.includes('/reactions')).map((request) => [request.method, request.path]))
+            .toEqual([['PUT', reactionsPath]]);
+    });
+
+    it('offers no reaction strip for a row the server has not committed', async () => {
+        const { setSessionMessageReactions } = await import('@/sync/api/session/sessionMessageReactions');
+        setSessionMessageReactions('s1', 'local-row-1', [{ targetKind: 'session_message', targetId: 'local-row-1', actorId: 'account-a', equalityToken: 'x', reaction }]);
+        const screen = await renderScreen(element('user-text', {}, false, 'local-row-1'));
+        expect(screen.findHostByTestId('session-message-reactions:local-row-1')).toBeNull();
+        expect(home.requests.filter((request) => request.path.includes('/reactions'))).toEqual([]);
     });
 });

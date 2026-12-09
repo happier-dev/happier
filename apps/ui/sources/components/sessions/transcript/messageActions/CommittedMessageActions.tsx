@@ -28,6 +28,7 @@ import type { RowActionHoverHost } from './rowActionRevealHost';
 import { isTranscriptRowBodyTap, openTranscriptRowTouchActions, toggleTranscriptRowTouchActions, useTranscriptRowNativeTap } from './transcriptRowTouchReveal';
 import { ReadAloudReadinessSubscription } from './ReadAloudReadinessSubscription';
 import { SessionMessageReactionsStrip } from '../reactions/SessionMessageReactionsStrip';
+import { buildMessageRouteId, parseStableSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, registerTranscriptMessageCursorActions, type TranscriptMessageCursorAction } from '../messageCursor/transcriptMessageCursorStore';
 
 type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision'> & Readonly<{
@@ -224,10 +225,12 @@ export function CommittedMessageActions(props: Props) {
     </MessageActionRow>;
     // A Discussion started on this answer (lab T3-D) stays under the answer, ahead of its hover actions.
     const markers = <DiscussionSourceMarkers source={committedMessage} navigate={source.navigate} />;
-    const reactionsStrip = <SessionMessageReactionsStrip
+    // Reactions are server facts keyed by the server row id; the row id is reducer-local.
+    const routeRef = parseStableSessionMessageRouteId(buildMessageRouteId(props.message));
+    const reactionsStrip = routeRef?.kind === 'server' ? <SessionMessageReactionsStrip
         sessionId={props.sessionId}
         serverId={props.serverId ?? source.serverId}
-        messageId={props.message.id}
+        messageId={routeRef.value}
         quote={props.copyText}
         quickReactOpen={quickReactOpen}
         onCloseQuickReact={() => setQuickReactOpen(false)}
@@ -235,7 +238,7 @@ export function CommittedMessageActions(props: Props) {
         onOpenReactPicker={() => setReactPickerOpen(true)}
         onCloseReactPicker={() => setReactPickerOpen(false)}
         reactionAnchorRef={reactionAnchorRef}
-    />;
+    /> : null;
     const contents = <>
         {props.children(<>{markers}{reactionsStrip}{row}</>)}
         {hasNativeMenu ? <ContextMenu
