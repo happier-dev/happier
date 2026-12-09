@@ -27,5 +27,12 @@ export function worktreeVerdict(facts: WorktreeVerdictFacts): StorageCategoryVer
         || !scm || scm.changeCount === undefined || scm.ahead === undefined || scm.upstream === undefined
         || scm.upstreamGone === undefined || scm.mergedIntoDefault === undefined || !scm.headOid) return check;
     const code = scm.mergedIntoDefault ? 'merged_clean' : scm.upstreamGone ? 'branch_gone' : 'clean_pushed';
-    return { verdict: 'safe', reason: { code }, collectable: true };
+    return {
+        verdict: 'safe',
+        reason: {
+            code,
+            ...(mergedByPatchId && code === 'merged_clean' ? { detail: { mergedByPatchId: true } } : {}),
+        },
+        collectable: true,
+    };
 }

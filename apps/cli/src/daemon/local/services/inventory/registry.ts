@@ -200,6 +200,11 @@ export function materialEntry(entry: NormalizedLocalServiceInventoryEntry) {
     return { ...facts, endpoint: endpointFacts };
 }
 
+function materialBackgroundProgram(program: SessionBackgroundProgramV1) {
+    const { uptimeMs: _uptimeMs, ...facts } = program;
+    return facts;
+}
+
 function inventoryFallbackKey(entry: Pick<NormalizedLocalServiceInventoryEntry, 'machineId' | 'address' | 'port' | 'protocol'>): string {
     return `${entry.machineId}:${entry.protocol}:${entry.address.kind}:${entry.address.host}:${entry.port}`;
 }
@@ -304,13 +309,21 @@ export function createLocalServiceInventoryRegistry(
                 return { ...previous, lastSeenAt: entry.lastSeenAt, establishedConnections: entry.establishedConnections,
                     ...(previous.endpoint && entry.endpoint ? { endpoint: { ...previous.endpoint, probedAt: entry.endpoint.probedAt } } : {}) };
             });
-            const changed = replaceOptions?.invalidate === true || entriesChanged
+            const previousBg = snapshot.backgroundPrograms ?? [];
+            const nextBg = nextSnapshot.backgroundPrograms ?? [];
+            const bgChanged = previousBg.length !== nextBg.length
+                || previousBg.some((item, index) => !isDeepStrictEqual(
+                    materialBackgroundProgram(item),
+                    materialBackgroundProgram(nextBg[index]!),
+                ));
+            const changed = replaceOptions?.invalidate === true || entriesChanged || bgChanged
                 || snapshot.machineId !== nextSnapshot.machineId || snapshot.refreshState !== nextSnapshot.refreshState
                 || !isDeepStrictEqual(snapshot.diagnostics, nextSnapshot.diagnostics);
             snapshot = {
                 ...nextSnapshot,
                 generatedAt: changed ? Math.max(nextSnapshot.generatedAt, snapshot.generatedAt + 1) : snapshot.generatedAt,
                 entries,
+                ...(nextBg.length > 0 ? { backgroundPrograms: bgChanged ? nextBg : previousBg } : {}),
                 ...(snapshot.previewChangedAt !== undefined ? { previewChangedAt: snapshot.previewChangedAt } : {}),
             };
             if (changed) publish(createLocalServiceInventorySnapshotEvent(snapshot));

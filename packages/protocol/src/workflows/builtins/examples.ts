@@ -23,7 +23,7 @@ export const WORKFLOW_STARTER_EXAMPLE_KEYS_V1 = [
   'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
   'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
   'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
-  'notify-when-session-blocked', 'triage-session-questions',
+  'notify-when-session-blocked', 'triage-session-questions', 'summarize-arrived-file',
 ] as const;
 export type WorkflowStarterExampleKeyV1 = (typeof WORKFLOW_STARTER_EXAMPLE_KEYS_V1)[number];
 export type WorkflowStarterExampleV1 = Readonly<{
@@ -569,6 +569,91 @@ const checkFirstFlakyTestEvidence = createCheckFirstStarterWorkflowV1({
   agentPrompt: 'Read-only first: examine the supplied flaky test evidence and failure logs, isolate timing or shared-state causes, and propose at most one minimal stabilization round in a draft PR. Never merge automatically.',
 });
 
+const folderFileArrived: PluginUiOpenAutomationEventRequestV1 = {
+  eventRef: { pluginId: 'happier.machine-services', localId: 'folder-file-arrived' },
+  setupInput: {},
+};
+
+const summarizeArrivedFile: WorkflowDefinitionV1 = {
+  version: 1,
+  defaults: { conversation: { kind: 'fresh' } },
+  inputs: [
+    { name: 'filename', valueType: 'string', required: true },
+    { name: 'relativePath', valueType: 'string', required: false },
+    { name: 'sizeBytes', valueType: 'number', required: false },
+  ],
+  blocks: [
+    {
+      ...agent(
+        'classify',
+        'Classify arrived file urgency',
+        'scout',
+        'Classify the arrived file metadata into urgent, normal, or ignore based only on the supplied structured inputs.',
+        [input('filename'), input('relativePath'), input('sizeBytes')],
+        true,
+      ),
+      decisionMode: { kind: 'choice', choices: ['urgent', 'normal', 'ignore'] },
+      result: {
+        kind: 'json',
+        schema: {
+          type: 'object',
+          required: ['value'],
+          additionalProperties: false,
+          properties: {
+            value: { type: 'string', enum: ['urgent', 'normal', 'ignore'] },
+            reason: { type: 'string' },
+          },
+        },
+      },
+    },
+    {
+      kind: 'if',
+      id: 'route',
+      name: 'If the file should be ignored',
+      when: {
+        kind: 'compare',
+        operator: 'eq',
+        left: result('classify', ['value']),
+        right: literal('ignore'),
+      },
+      then: [
+        {
+          kind: 'finish',
+          id: 'finish-ignored',
+          name: 'Ignore arrived file',
+          outcome: 'no_work',
+          summary: literal('Arrived file classified as ignore.'),
+        },
+      ],
+      otherwise: [
+        agent(
+          'summarize',
+          'Summarize the arrived file',
+          'scout',
+          'Summarize the arrived file and highlight any follow-up action needed.',
+          [
+            input('filename'),
+            input('relativePath'),
+            { ...result('classify'), producer: { blockId: 'classify', scope: { kind: 'outer', levels: 1 } } },
+          ],
+          true,
+        ),
+        {
+          kind: 'action',
+          id: 'notify',
+          name: 'Send arrived-file summary',
+          actionId: 'notifications.notify_me',
+          input: {
+            title: literal('Arrived file summary'),
+            message: result('summarize'),
+          },
+        },
+      ],
+    },
+  ],
+  finalOutput: result('classify'),
+};
+
 /** Seeds only: these keys never enter the runtime workflow-reference grammar. */
 export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('ask-once', 'askOnce', askOnce),
@@ -624,6 +709,7 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
     policy: { kind: 'everyMatch' },
     filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] },
   }),
+  example('summarize-arrived-file', 'summarizeArrivedFile', summarizeArrivedFile, folderFileArrived),
 ]);
 
 let cachedBotMemoryUpkeepEnabled: SessionInitialTriggerV1 | undefined;

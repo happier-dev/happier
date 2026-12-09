@@ -7,6 +7,7 @@ import {
   LocalServiceInventoryUpdateEventV1Schema,
   DaemonLocalServiceInventorySnapshotRequestV1Schema,
   LocalServiceInventoryCountResponseV1Schema,
+  projectLocalServiceMachineSummaryV1,
 } from './v1.js';
 
 it('admits a scalar inventory read without changing the ordinary snapshot request', () => {
@@ -171,5 +172,40 @@ describe('LocalServiceInventorySnapshotV1Schema', () => {
 
       expect(result.success).toBe(false);
     }
+  });
+
+  it('carries Session backgroundPrograms in snapshots and counts non-listening background programs in machine summary', () => {
+    const parsed = LocalServiceInventorySnapshotV1Schema.parse({
+      v: 1,
+      machineId: 'machine-a',
+      generatedAt: 4_000,
+      refreshState: 'idle',
+      entries: [],
+      backgroundPrograms: [
+        {
+          id: 'bg:sess-1:term-1:4401',
+          sessionId: 'sess-1',
+          terminalId: 'term-1',
+          workspacePath: '/repo',
+          pid: 4401,
+          ppid: 4400,
+          command: 'node scripts/worker.js',
+          label: 'node worker.js',
+          startedAt: 1_000,
+          uptimeMs: 3_000,
+          status: 'running',
+          ports: [],
+        },
+      ],
+      diagnostics: [],
+    });
+
+    expect(parsed.backgroundPrograms).toHaveLength(1);
+    expect(parsed.backgroundPrograms?.[0]?.pid).toBe(4401);
+    expect(projectLocalServiceMachineSummaryV1(parsed)).toEqual({
+      v: 1,
+      state: 'ready',
+      runningCount: 1,
+    });
   });
 });

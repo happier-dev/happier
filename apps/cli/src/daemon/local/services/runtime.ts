@@ -16,9 +16,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { createLocalServiceInventoryAnnotationsFileStore } from './inventory/annotationsFile';
 import {
     createLocalServiceInventoryRegistry,
+    projectSessionBackgroundPrograms,
+    stopSessionBackgroundProgram,
     type LocalServiceInventoryAnnotationStore,
     type LocalServiceInventoryRegistry,
+    type SessionBackgroundProgramV1,
 } from './inventory/registry';
+import type { ProcessTreeTerminationInput, ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 import { createLocalServiceInventoryRoutes, type LocalServiceInventoryRoutes } from './inventory/routes';
 import {
     createLocalServicePreviewRegistry,
@@ -246,6 +250,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         & Partial<Pick<ReturnType<typeof createManagedServicesOwner>, 'activity' | 'restoreProjectServices'>>;
     resolveSessionWorkspacePaths?: (sessionId: string) => Promise<readonly string[]> | readonly string[];
     hostedWebStaticAssets?: Omit<HostedWebStaticAssetLifecycleOptions, 'registerPreview' | 'unregisterPreview'>;
+    /** Optional process-tree termination seam for tests; defaults to canonical `terminateProcessTree`. */
+    stopBackgroundProgramTree?: (input: ProcessTreeTerminationInput) => Promise<ProcessTreeTerminationResult>;
 }>): LocalServicesDaemonRuntime {
     // User labels and "forget" decisions are the only inventory state a scan cannot rediscover, so
     // they outlive the process (tunnels audit §4.8). Tests inject their own store; a test that
@@ -355,6 +361,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         })
         : null;
 
+    let lastScannedProcesses: ReadonlyMap<number, import('./inventory/provenance').LocalServiceProcessFact> = new Map();
     const runInventoryRefresh = async (
         onNative: (snapshot: NormalizedLocalServiceInventorySnapshot) => void,
     ): Promise<NormalizedLocalServiceInventorySnapshot> => {
@@ -412,6 +419,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         if (result.readProcessFacts) {
             result = { ...result, processes: await result.readProcessFacts() };
         }
+        lastScannedProcesses = result.processes;
         generatedAt = now();
         if (!hasAuthoritativeListenerFacts(result)) {
             const snapshot = nonAuthoritativeInventorySnapshot({
@@ -449,8 +457,28 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             internalProcessPids,
             internalEndpointUrls: params.internalEndpointUrls?.(),
         });
+        let backgroundPrograms: readonly SessionBackgroundProgramV1[] | undefined;
+        if (terminalRegistry.hasActiveSessionTerminals()) {
+            const activeSessionIds = new Set(terminalRegistry.listSessionTerminals().map((record) => record.sessionId));
+            const projected: SessionBackgroundProgramV1[] = [];
+            for (const sessionId of activeSessionIds) {
+                projected.push(
+                    ...projectSessionBackgroundPrograms({
+                        sessionId,
+                        terminalRegistry,
+                        snapshot,
+                        processes: result.processes,
+                        now: generatedAt,
+                    }),
+                );
+            }
+            if (projected.length > 0) {
+                backgroundPrograms = projected;
+            }
+        }
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,
+            ...(backgroundPrograms ? { backgroundPrograms } : {}),
             diagnostics: [...result.diagnostics, ...workspaceDiagnostics],
         };
         onNative(snapshotWithDiagnostics);
@@ -779,6 +807,20 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         terminateEnabled: isTerminateEnabled,
         verifyConfirmationNonce: isLocalServiceActionConfirmationNonceV1,
         terminateDetectedService,
+        stopBackgroundProgram: async ({ request, program }) => {
+            const stopped = await stopSessionBackgroundProgram({
+                sessionId: program.sessionId,
+                pid: program.pid,
+                terminalRegistry,
+                processes: lastScannedProcesses,
+                force: request.force === true,
+                ...(params.stopBackgroundProgramTree ? { terminateTree: params.stopBackgroundProgramTree } : {}),
+            });
+            if (!stopped.ok) {
+                return { status: stopped.reasonCode === 'outside_session_custody' || stopped.reasonCode === 'unsafe_pid' ? 'denied' : 'failed', reasonCode: stopped.reasonCode };
+            }
+            return { status: 'succeeded' };
+        },
     });
     return {
         inventoryRegistry,

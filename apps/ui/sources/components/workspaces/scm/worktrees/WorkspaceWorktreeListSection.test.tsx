@@ -103,4 +103,22 @@ describe('WorkspaceWorktreeListSection', () => {
         expect(screen.tree.findByProps({ testID: 'workspace-worktree-row:/repo' })).toBeTruthy();
         expect(screen.tree.findAllByProps({ testID: 'workspace-worktree-row:/repo/.worktrees/deleted' })).toHaveLength(0);
     });
+
+    it('shows a patch-equivalent merged badge when the worktree owner reports mergedByPatchId', async () => {
+        const onSelectRootPath = vi.fn();
+        const { WorkspaceWorktreeListSection } = await import('./WorkspaceWorktreeListSection');
+
+        const screen = await renderScreen(
+            <WorkspaceWorktreeListSection
+                worktrees={[
+                    { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
+                    { path: '/repo/.worktrees/feature-squash', branch: 'feature/squash', isCurrent: false, mergedByPatchId: true },
+                ]}
+                selectedRootPath="/repo"
+                onSelectRootPath={onSelectRootPath}
+            />,
+        );
+
+        expect(screen.findByTestId('workspace-worktree-merged-patch-id:/repo/.worktrees/feature-squash')).not.toBeNull();
+    });
 });

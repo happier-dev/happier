@@ -2,7 +2,15 @@ import {
     projectLocalServiceMachineSummaryV1,
     type LocalServiceInventorySnapshotDeltaV1,
     type LocalServiceMachineSummaryV1,
+    type SessionBackgroundProgramV1,
 } from '@happier-dev/protocol/local/services/inventory/v1';
+
+const EMPTY_BACKGROUND_PROGRAMS: readonly SessionBackgroundProgramV1[] = Object.freeze([]);
+
+function materialBackgroundProgram(program: SessionBackgroundProgramV1) {
+    const { uptimeMs: _uptimeMs, ...facts } = program;
+    return facts;
+}
 
 export type LocalServiceInventoryRow = Readonly<{
     id: string;
@@ -43,6 +51,7 @@ export type LocalServiceInventorySnapshot = Readonly<{
     previewChangedAt?: number;
     refreshState: 'idle' | 'refreshing' | 'error';
     entries: readonly LocalServiceInventoryRow[];
+    backgroundPrograms?: readonly SessionBackgroundProgramV1[];
     diagnostics: readonly unknown[];
 }>;
 
@@ -70,7 +79,13 @@ export function resolveLocalServiceInventorySnapshotDelta(
     }
     return { v: 1, machineId: delta.machineId, generatedAt: delta.generatedAt,
         ...(delta.previewChangedAt === undefined ? {} : { previewChangedAt: delta.previewChangedAt }),
-        refreshState: delta.refreshState, entries, diagnostics: delta.diagnostics };
+        refreshState: delta.refreshState, entries,
+        ...(delta.backgroundPrograms !== undefined
+            ? { backgroundPrograms: delta.backgroundPrograms }
+            : state.backgroundPrograms && state.backgroundPrograms.length > 0
+                ? { backgroundPrograms: state.backgroundPrograms }
+                : {}),
+        diagnostics: delta.diagnostics };
 }
 
 export type LocalServiceInventoryState = Readonly<{
@@ -81,6 +96,7 @@ export type LocalServiceInventoryState = Readonly<{
     refreshState: 'idle' | 'refreshing' | 'error' | 'unavailable';
     rowIds: readonly string[];
     rowsById: ReadonlyMap<string, LocalServiceInventoryRow>;
+    backgroundPrograms?: readonly SessionBackgroundProgramV1[];
     diagnostics: readonly unknown[];
 }>;
 
@@ -166,6 +182,7 @@ export function createLocalServiceInventoryState(): LocalServiceInventoryState {
         refreshState: 'idle',
         rowIds: [],
         rowsById: new Map(),
+        backgroundPrograms: EMPTY_BACKGROUND_PROGRAMS,
         diagnostics: [],
     };
 }
@@ -259,9 +276,15 @@ export function applyLocalServiceInventorySnapshot(
         || areJsonValuesEqual(state.diagnostics, snapshot.diagnostics)
         ? state.diagnostics
         : snapshot.diagnostics;
+    const previousBg = state.backgroundPrograms ?? EMPTY_BACKGROUND_PROGRAMS;
+    const incomingBg = snapshot.backgroundPrograms ?? EMPTY_BACKGROUND_PROGRAMS;
+    const sameBg = previousBg.length === incomingBg.length && previousBg.every((item, index) => (
+        areJsonValuesEqual(materialBackgroundProgram(item), materialBackgroundProgram(incomingBg[index]!))
+    ));
+    const backgroundPrograms = sameBg ? previousBg : incomingBg;
     if (state.machineId === snapshot.machineId && state.generatedAt === snapshot.generatedAt
         && state.previewChangedAt === snapshot.previewChangedAt
-        && state.refreshState === snapshot.refreshState && sameRows && diagnostics === state.diagnostics) return summaryState;
+        && state.refreshState === snapshot.refreshState && sameRows && sameBg && diagnostics === state.diagnostics) return summaryState;
     if (!sameRows) {
         const previousPresentation = selectLocalServiceInventoryPresentationRows(state);
         const previousById = new Map(previousPresentation.map(row => [row.id, row]));
@@ -281,6 +304,7 @@ export function applyLocalServiceInventorySnapshot(
         refreshState: snapshot.refreshState,
         rowIds: sameIds ? state.rowIds : rowIds,
         rowsById: nextMap,
+        backgroundPrograms,
         diagnostics,
     });
 }

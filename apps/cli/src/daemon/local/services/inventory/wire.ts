@@ -22,6 +22,9 @@ export function projectLocalServiceInventorySnapshotV1(
         ...snapshot,
         previewChangedAt: snapshot.previewChangedAt ?? 0,
         entries: snapshot.entries.map(projectEntry),
+        ...(snapshot.backgroundPrograms && snapshot.backgroundPrograms.length > 0
+            ? { backgroundPrograms: snapshot.backgroundPrograms }
+            : {}),
     });
 }
 
@@ -54,6 +57,9 @@ export function projectLocalServiceInventorySnapshotDeltaV1(
         upserts: upserts.map(projectEntry),
         removedIds,
         ...(sameOrder ? {} : { order: next.entries.map(entry => entry.id) }),
+        ...(next.backgroundPrograms !== undefined || base.backgroundPrograms !== undefined
+            ? { backgroundPrograms: [...(next.backgroundPrograms ?? [])] }
+            : {}),
         diagnostics: next.diagnostics,
     });
 }

@@ -136,6 +136,33 @@ export type LocalServiceInventoryEntryV1 = z.infer<typeof LocalServiceInventoryE
 export const LocalServiceInventoryRefreshStateV1Schema = lazyZodSchema(() => z.enum(['idle', 'refreshing', 'error']));
 export type LocalServiceInventoryRefreshStateV1 = z.infer<typeof LocalServiceInventoryRefreshStateV1Schema>;
 
+export const SessionBackgroundProgramPortV1Schema = lazyZodSchema(() => z.strictObject({
+  port: z.number().check(z.int(), z.minimum(1), z.maximum(65_535)),
+  address: z.string().check(z.trim(), z.minLength(1)),
+  addressLabel: z.string().check(z.trim(), z.minLength(1)),
+  protocol: LocalServiceProtocolV1Schema,
+  inventoryId: z.string().check(z.trim(), z.minLength(1)),
+  previewUrl: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export type SessionBackgroundProgramPortV1 = z.infer<typeof SessionBackgroundProgramPortV1Schema>;
+
+export const SessionBackgroundProgramV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.trim(), z.minLength(1)),
+  sessionId: z.string().check(z.trim(), z.minLength(1)),
+  terminalId: z.string().check(z.trim(), z.minLength(1)),
+  workspacePath: z.string().check(z.trim(), z.minLength(1)),
+  pid: z.number().check(z.int(), z.positive()),
+  ppid: z.optional(z.number().check(z.int(), z.positive())),
+  command: z.string().check(z.trim(), z.minLength(1)),
+  label: z.string().check(z.trim(), z.minLength(1)),
+  startedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  uptimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  status: z.literal('running'),
+  ports: z._default(z.array(SessionBackgroundProgramPortV1Schema), []),
+  previewUrl: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}));
+export type SessionBackgroundProgramV1 = z.infer<typeof SessionBackgroundProgramV1Schema>;
+
 export const LocalServiceInventorySnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   machineId: z.string().check(z.trim(), z.minLength(1)),
@@ -144,6 +171,7 @@ export const LocalServiceInventorySnapshotV1Schema = lazyZodSchema(() => z.stric
   previewChangedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   refreshState: LocalServiceInventoryRefreshStateV1Schema,
   entries: z.array(LocalServiceInventoryEntryV1Schema),
+  backgroundPrograms: z.optional(z.array(SessionBackgroundProgramV1Schema)),
   diagnostics: z._default(z.array(LocalServiceInventoryDiagnosticV1Schema), []),
 }));
 export type LocalServiceInventorySnapshotV1 = z.infer<typeof LocalServiceInventorySnapshotV1Schema>;
@@ -184,6 +212,7 @@ export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   refreshState: string;
   entries: readonly (Parameters<typeof localServiceListenerGroupKey>[0] & Parameters<typeof isLocalServiceInventoryTargetV1>[0]
     & Readonly<{ state: string }>)[];
+  backgroundPrograms?: readonly Readonly<{ id: string; status: string; ports?: readonly unknown[] }>[];
   diagnostics: readonly unknown[];
 }>): LocalServiceMachineSummaryV1 {
   const codes = snapshot.diagnostics.flatMap(diagnostic => diagnostic && typeof diagnostic === 'object'
@@ -193,7 +222,12 @@ export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   if (snapshot.generatedAt === 0) return { v: 1, state: 'unknown' };
   const listeners = new Set(snapshot.entries.filter(entry => entry.state === 'listening' && isLocalServiceInventoryTargetV1(entry))
     .map(localServiceListenerGroupKey));
-  return { v: 1, state: 'ready', runningCount: listeners.size };
+  const nonListeningBackgroundIds = new Set(
+    (snapshot.backgroundPrograms ?? [])
+      .filter(program => program.status === 'running' && (program.ports?.length ?? 0) === 0)
+      .map(program => program.id),
+  );
+  return { v: 1, state: 'ready', runningCount: listeners.size + nonListeningBackgroundIds.size };
 }
 
 export const LocalServiceInventoryCountResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -309,6 +343,7 @@ export const LocalServiceInventorySnapshotDeltaV1Schema = lazyZodSchema(() => z.
   upserts: z.array(LocalServiceInventoryEntryV1Schema),
   removedIds: z.array(z.string().check(z.trim(), z.minLength(1))),
   order: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
+  backgroundPrograms: z.optional(z.array(SessionBackgroundProgramV1Schema)),
   diagnostics: z._default(z.array(LocalServiceInventoryDiagnosticV1Schema), []),
 }));
 export type LocalServiceInventorySnapshotDeltaV1 = z.infer<typeof LocalServiceInventorySnapshotDeltaV1Schema>;

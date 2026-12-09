@@ -14,6 +14,7 @@ import {
     type RestartProjectManagedService,
     type PrepareRestartProjectManagedService,
     type LocalServiceActionExecutionOutcome,
+    type StopSessionBackgroundProgramAction,
 } from './executor';
 import { resolveLocalServiceActionEligibility } from './policy';
 import { selectVisibleMachineProjectServices } from '../launch/machineServiceDisclosure';
@@ -133,13 +134,22 @@ async function resolveActionTarget(input: Readonly<{
         return { kind: 'undo_forget', undoKey: input.request.undoKey };
     }
     if (target.kind === 'inventory_entry') {
-        const entry = input.inventoryRegistry.getSnapshot().entries.find((candidate) => (
+        const snapshot = input.inventoryRegistry.getSnapshot();
+        const entry = snapshot.entries.find((candidate) => (
             candidate.id === target.inventoryEntryId
             && candidate.machineId === input.machineId
         ));
-        return entry
-            ? { kind: 'inventory_entry', entry }
-            : { reasonCode: 'unknown_inventory_entry' };
+        if (entry) {
+            return { kind: 'inventory_entry', entry };
+        }
+        const program = snapshot.backgroundPrograms?.find((candidate) => (
+            candidate.id === target.inventoryEntryId
+            && (!target.sessionId || candidate.sessionId === target.sessionId)
+        ));
+        if (program) {
+            return { kind: 'background_program', program };
+        }
+        return { reasonCode: 'unknown_inventory_entry' };
     }
 
     await input.projectManagedServices?.restoreProjectServices?.();
@@ -169,6 +179,7 @@ export function createLocalServiceActionRoutes(input: Readonly<{
     terminateEnabled?: () => boolean;
     verifyConfirmationNonce?: (request: LocalServiceActionRequestV1) => boolean;
     terminateDetectedService?: TerminateDetectedService;
+    stopBackgroundProgram?: StopSessionBackgroundProgramAction;
     now?: () => number;
 }>): LocalServiceActionRoutes {
     const now = input.now ?? (() => Date.now());
@@ -236,6 +247,7 @@ export function createLocalServiceActionRoutes(input: Readonly<{
             target,
             inventoryRegistry: input.inventoryRegistry,
             terminateDetectedService: input.terminateDetectedService,
+            stopBackgroundProgram: input.stopBackgroundProgram,
             launcherHistory: input.launcherHistory,
             restartManagedService: input.restartManagedService,
             execution,

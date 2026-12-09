@@ -146,4 +146,104 @@ describe('Services inventory admission', () => {
             await runtime.stop();
         }
     });
+
+    it('projects non-listening Session PTY descendants into inventory snapshots on demand, skips when 0 PTYs exist, and stops them through custody-verified actionRoutes', async () => {
+        const machineId = 'machine-bg';
+        const cwd = '/tmp/bg-session-workspace';
+        const terminalRegistry = createTerminalProcessRegistry();
+        const stoppedPids: number[] = [];
+
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId,
+            accountId: 'owner',
+            resolveServerFeaturesSnapshot: () => ({
+                status: 'ready',
+                features: {
+                    features: {
+                        localServices: {
+                            enabled: true,
+                            inventory: { enabled: true },
+                            actions: { enabled: true, terminate: { enabled: true } },
+                        },
+                    },
+                    capabilities: {},
+                },
+            } as unknown as Parameters<typeof createLocalServicesDaemonRuntime>[0]['resolveServerFeaturesSnapshot'] extends (() => infer R) | undefined ? Awaited<R> : never),
+            startLoop: false,
+            now: () => 5_000,
+            terminalRegistry,
+            runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            scan: async () => ({
+                listeners: [],
+                processes: new Map<number, LocalServiceProcessFact>([
+                    [1001, { pid: 1001, ppid: 1, command: 'bash', cwd, processOwnership: 'self' }],
+                    [1002, { pid: 1002, ppid: 1001, processStartTimeMs: 1_000, command: 'node scripts/worker.js', cwd, processOwnership: 'self' }],
+                    [9001, { pid: 9001, ppid: 1, command: 'node unrelated.js', cwd: '/other' }],
+                ]),
+                workspaces: [{ id: 'ws-bg', path: cwd }],
+                diagnostics: [],
+            }),
+            stopBackgroundProgramTree: async (input) => {
+                stoppedPids.push(...input.targets.map((target) => target.pid));
+                return {
+                    status: 'terminated',
+                    outcomes: input.targets.map((target) => ({ pid: target.pid, outcome: 'exited' as const })),
+                };
+            },
+        });
+
+        try {
+            // 0 active Session PTYs -> no background programs projected
+            const idleSnap = await runtime.refreshInventoryNow();
+            expect(idleSnap.backgroundPrograms ?? []).toEqual([]);
+            expect(runtime.getSummary()).toEqual({ v: 1, state: 'ready', runningCount: 0 });
+
+            // Register an active Session PTY and refresh -> non-listening descendant appears in wire snapshot & client store
+            terminalRegistry.registerTerminalProcesses({
+                terminalKey: 'term-bg',
+                terminalId: 'term-run-bg',
+                sessionId: 'sess-bg',
+                workspacePath: cwd,
+                pids: [1001],
+            });
+            const activeSnap = await runtime.refreshInventoryNow();
+            const wireSnap = projectLocalServiceInventorySnapshotV1(activeSnap);
+            expect(wireSnap.backgroundPrograms).toHaveLength(1);
+            expect(wireSnap.backgroundPrograms?.[0]).toMatchObject({
+                sessionId: 'sess-bg',
+                pid: 1002,
+                command: 'node scripts/worker.js',
+                ports: [],
+                status: 'running',
+            });
+            expect(runtime.getSummary()).toEqual({ v: 1, state: 'ready', runningCount: 1 });
+
+            const clientState = applyLocalServiceInventorySnapshot(createLocalServiceInventoryState(), wireSnap);
+            expect(clientState.backgroundPrograms).toHaveLength(1);
+            expect(clientState.backgroundPrograms[0]?.pid).toBe(1002);
+
+            // Custody-verified stop through existing LocalServiceActionRoutes
+            const { createLocalServiceActionConfirmationNonceV1 } = await import('@happier-dev/protocol/local/services/actions/v1');
+            const bgId = wireSnap.backgroundPrograms![0]!.id;
+            const stopRequest = {
+                requestId: 'req-stop-bg-1',
+                action: 'terminate_detected' as const,
+                target: {
+                    kind: 'inventory_entry' as const,
+                    inventoryEntryId: bgId,
+                    machineId,
+                    sessionId: 'sess-bg',
+                },
+                force: false,
+            };
+            const stopResult = await runtime.actionRoutes.execute({
+                ...stopRequest,
+                confirmationNonce: createLocalServiceActionConfirmationNonceV1(stopRequest),
+            });
+            expect(stopResult.status).toBe('succeeded');
+            expect(stoppedPids).toEqual([1002]);
+        } finally {
+            await runtime.stop();
+        }
+    });
 });

@@ -154,6 +154,8 @@ export const ScmWorktreeSchema = lazyZodSchema(() => z.object({
   isPrunable: z.optional(z.boolean()),
   changeCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   lastActivityAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  mergedByPatchId: z.optional(z.boolean()),
+  mergeStatus: z.optional(z.enum(['merged_ancestry', 'merged_patch_id', 'unmerged'])),
 }));
 export type ScmWorktree = z.infer<typeof ScmWorktreeSchema>;
 

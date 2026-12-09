@@ -206,9 +206,62 @@ export type WorkflowRunStepOutput = Readonly<{
     output?: JsonValue;
     /** The result as words: text as written, a value as JSON, or the reason it ended without one. */
     text?: string;
+    /** Recorded invocation lifecycle status from the canonical index fact. */
+    status?: string;
+    /** Preserved typed invocation failure/stop reason from opened progress. */
+    reason?: NonNullable<WorkflowInvocationFact['opened']>['progress']['reason'];
+    /** Preserved token/cost usage from opened progress. */
+    usage?: NonNullable<WorkflowInvocationFact['opened']>['progress']['usage'];
+    /** Recorded wall-clock seconds between invocation creation and last update. */
+    durationSeconds?: number;
+    /** Recorded 1-based attempt number for this occurrence. */
+    attemptNumber?: number;
     failure?: unknown;
     retry: () => void;
 }>;
+
+/**
+ * Pure projection from one opened invocation fact to `WorkflowRunStepOutput`, preserving
+ * recorded duration, token usage, attempt number, and typed failure reason.
+ */
+export function projectWorkflowRunStepOutput(input: Readonly<{
+    runId: string | null;
+    fact: WorkflowInvocationFact | null;
+    pending: boolean;
+    failure: unknown;
+    retry: () => void;
+}>): WorkflowRunStepOutput {
+    const { runId, fact, pending, failure, retry } = input;
+    if (runId === null) return { state: 'none', retry };
+    const progress = fact?.opened !== undefined && fact.opened.index.contentRevision === fact.contentRevision
+        ? fact.opened.progress
+        : null;
+    if (progress !== null) {
+        const text = progress.result === undefined ? progress.reason?.message
+            : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result, null, 2);
+        const createdMs = fact?.createdAt ? Date.parse(fact.createdAt) : Number.NaN;
+        const updatedMs = fact?.updatedAt ? Date.parse(fact.updatedAt) : Number.NaN;
+        const durationSeconds = Number.isFinite(createdMs) && Number.isFinite(updatedMs)
+            ? Math.max(0, (updatedMs - createdMs) / 1000)
+            : undefined;
+        const attemptNumber = typeof fact?.attemptNumber === 'number' && Number.isFinite(fact.attemptNumber)
+            ? fact.attemptNumber
+            : undefined;
+        return {
+            state: 'ready',
+            ...(progress.result === undefined ? {} : { output: progress.result }),
+            ...(text === undefined ? {} : { text }),
+            ...(fact?.status ? { status: fact.status } : {}),
+            ...(progress.reason !== undefined ? { reason: progress.reason } : {}),
+            ...(progress.usage !== undefined ? { usage: progress.usage } : {}),
+            ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+            ...(attemptNumber !== undefined ? { attemptNumber } : {}),
+            retry,
+        };
+    }
+    if (failure !== null) return { state: 'failed', failure, retry };
+    return { state: fact !== null || pending ? 'loading' : 'none', retry };
+}
 
 /**
  * Open one occurrence's output using the editor's shared bodyless invocation history.
@@ -217,22 +270,13 @@ export function useWorkflowRunStepOutput(input: Readonly<{
     runId: string | null; definition: WorkflowDefinitionV1 | null; blockId: string;
     history: WorkflowRunInvocationHistoryRead; invocationId?: string | undefined; lifetime?: ServerAccountScopeLifetime | null | undefined;
 }>): WorkflowRunStepOutput {
-    const { runId } = input;
-    const { history } = input;
+    const { runId, history } = input;
     const fact = useWorkflowStepOccurrenceRead({ ...input, readAttempt: history.attempt, onReadFailure: history.reportFailure });
-    const progress = fact?.opened !== undefined && fact.opened.index.contentRevision === fact.contentRevision ? fact.opened.progress : null;
     const { failure, pending, retry } = history;
-    return React.useMemo((): WorkflowRunStepOutput => {
-        if (runId === null) return { state: 'none', retry };
-        if (progress !== null) {
-            const text = progress.result === undefined ? progress.reason?.message
-                : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result, null, 2);
-            return { state: 'ready', ...(progress.result === undefined ? {} : { output: progress.result }),
-                ...(text === undefined ? {} : { text }), retry };
-        }
-        if (failure !== null) return { state: 'failed', failure, retry };
-        return { state: fact !== null || pending ? 'loading' : 'none', retry };
-    }, [failure, fact, pending, progress, retry, runId]);
+    return React.useMemo(
+        () => projectWorkflowRunStepOutput({ runId, fact, pending, failure, retry }),
+        [failure, fact, pending, retry, runId],
+    );
 }
 
 const EMPTY_PRODUCER_OUTPUTS: ReadonlyMap<string, JsonValue> = new Map();

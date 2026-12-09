@@ -15,11 +15,12 @@ import { installSessionPaneRuntimeTestHarness } from '../../sessionPaneRuntimeTe
 
 const push = vi.fn<(route: unknown) => void>();
 const confirm = vi.hoisted(() => vi.fn(async () => true));
+const alert = vi.hoisted(() => vi.fn());
 installSessionDetailsPanelCommonModuleMocks({
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push } }).module,
 });
 vi.mock('@/modal', async () => (
-    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true, spies: { confirm } }).module
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true, spies: { confirm, alert } }).module
 ));
 vi.mock('@/components/ui/popover', async importOriginal => (
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal)
@@ -30,6 +31,13 @@ vi.mock('socket.io-client', async importOriginal => (
 
 const calls: Array<{ method: string; input: unknown; targetId: string }> = [];
 let sourceRootPath: string | undefined;
+let worktreeInclude:
+    | {
+        copiedPaths: string[];
+        skippedPaths: string[];
+        refusedPaths: Array<{ path: string; reason: 'path_traversal' | 'symlink' | 'copy_failed' }>;
+    }
+    | undefined;
 const branches = [
     { name: 'main', type: 'local' as const, isCurrent: true, upstream: null },
     { name: 'feature/auth', type: 'local' as const, isCurrent: false, upstream: null },
@@ -42,6 +50,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (method === RPC_METHODS.SCM_WORKTREE_CREATE) return {
             success: true, reused: false, worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth',
             ...(sourceRootPath ? { sourceRootPath } : {}),
+            ...(worktreeInclude ? { worktreeInclude } : {}),
         };
         if (method === RPC_METHODS.SCM_WORKTREE_PRUNE || method === RPC_METHODS.SCM_WORKTREE_REMOVE) return { success: true };
         if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: snapshot() };
@@ -73,8 +82,10 @@ function publishSession(path = '/repo', machineAvailable = true) {
 beforeEach(() => {
     calls.length = 0;
     sourceRootPath = undefined;
+    worktreeInclude = undefined;
     push.mockClear();
     confirm.mockClear();
+    alert.mockClear();
     publishSession();
     storage.getState().applySettingsLocal({ scmUncommittedChangesStrategy: 'always_bring',
         featureToggles: { ...storage.getState().settings.featureToggles, 'scm.writeOperations': true } });
@@ -185,5 +196,21 @@ describe('GitBranchButton worktrees', () => {
         expect(ScmWorktreeRemoveRequestSchema.parse(request?.input)).toMatchObject({ cwd: '/repo',
             worktreePath: '/repo/.worktrees/feature-auth', confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN });
         expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('presents .worktreeinclude copied, skipped, and refused entries returned by worktree creation', async () => {
+        worktreeInclude = {
+            copiedPaths: ['.env.local'],
+            skippedPaths: ['.env.example'],
+            refusedPaths: [{ path: '../secret', reason: 'path_traversal' }],
+        };
+        const screen = await openMenu();
+        await screen.pressByTestIdAsync('dropdown-option-worktree_create-current-branch');
+        await assertDraft({ selectedPath: '/repo/.dev/worktree/feature-auth', selectedMachineId: 'machine-1' });
+        expect(alert).toHaveBeenCalledTimes(1);
+        const summaryMessage = String(alert.mock.calls[0]?.[1] ?? '');
+        expect(summaryMessage).toContain('.env.local');
+        expect(summaryMessage).toContain('.env.example');
+        expect(summaryMessage).toContain('../secret');
     });
 });

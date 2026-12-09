@@ -143,7 +143,7 @@ describe('built-in workflow catalog', () => {
       'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
       'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
       'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
-      'notify-when-session-blocked', 'triage-session-questions',
+      'notify-when-session-blocked', 'triage-session-questions', 'summarize-arrived-file',
     ]);
     for (const example of examples) {
       expect(WorkflowDefinitionBaseSchema.safeParse(example.definition).success, example.key).toBe(true);
@@ -417,5 +417,30 @@ describe('workflow starter schedules without a Session', () => {
       expect(workflowStarterRequiresSession(byKey(key))).toBe(true);
       expect(materializeWorkflowStarterExample(byKey(key)).status).toBe('requires_session');
     }
+  });
+
+  it('ships the summarize-arrived-file folder-arrival starter with typed tool-free decisionMode', () => {
+    const starter = byKey('summarize-arrived-file');
+    expect(starter).toBeDefined();
+    expect(starter.eventSeed).toMatchObject({
+      eventRef: {
+        pluginId: 'happier.machine-services',
+        localId: 'folder-file-arrived',
+      },
+      setupInput: {},
+    });
+    expect(validateWorkflowDefinition(starter.definition).issues).toEqual([]);
+    const parsed = WorkflowDefinitionBaseSchema.parse(starter.definition);
+    const blocks = listBlocks(parsed.blocks);
+    const decisionStep = blocks.find(
+      (block) => block.kind === 'step' && block.decisionMode?.kind === 'choice',
+    );
+    expect(decisionStep).toBeDefined();
+    if (decisionStep?.kind !== 'step') throw new Error('Expected decision step');
+    expect(decisionStep.decisionMode).toEqual({
+      kind: 'choice',
+      choices: ['urgent', 'normal', 'ignore'],
+    });
+    expect(blocks.some((block) => block.kind === 'if')).toBe(true);
   });
 });

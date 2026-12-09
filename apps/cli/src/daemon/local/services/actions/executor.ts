@@ -5,15 +5,22 @@ import { logger } from '@/ui/logger';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 
-import type { LocalServiceInventoryRegistry } from '../inventory/registry';
+import type { LocalServiceInventoryRegistry, SessionBackgroundProgramV1 } from '../inventory/registry';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import type { TerminateDetectedService } from './terminate';
 import type { ProjectManagedServiceHandle, WorkspaceProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { LocalServiceLauncherHistoryStore } from '../launch/leaves';
 
 export type ResolvedLocalServiceActionTarget =
-    Readonly<{ kind: 'inventory_entry'; entry: NormalizedLocalServiceInventoryEntry }>
-    | Readonly<{ kind: 'managed_service'; handle: ProjectManagedServiceHandle }>;
+    | Readonly<{ kind: 'inventory_entry'; entry: NormalizedLocalServiceInventoryEntry }>
+    | Readonly<{ kind: 'managed_service'; handle: ProjectManagedServiceHandle }>
+    | Readonly<{ kind: 'background_program'; program: SessionBackgroundProgramV1 }>;
+
+export type StopSessionBackgroundProgramAction = (input: Readonly<{
+    request: LocalServiceActionRequestV1;
+    program: SessionBackgroundProgramV1;
+    now: number;
+}>) => Promise<LocalServiceActionExecutionOutcome>;
 
 export type LocalServiceActionExecutionOutcome =
     | Readonly<{ status: 'succeeded'; undoKey?: string }>
@@ -48,6 +55,7 @@ export async function executeLocalServiceAction(input: Readonly<{
     inventoryRegistry: LocalServiceInventoryRegistry;
     launcherHistory?: LocalServiceLauncherHistoryStore;
     terminateDetectedService?: TerminateDetectedService;
+    stopBackgroundProgram?: StopSessionBackgroundProgramAction;
     restartManagedService?: RestartProjectManagedService;
     execution?: LocalServiceActionExecutionContext;
     now: number;
@@ -91,6 +99,21 @@ export async function executeLocalServiceAction(input: Readonly<{
                 return await input.restartManagedService(input.request, input.target.handle, input.execution);
             return { status: 'denied', reasonCode: input.target.kind === 'managed_service' ? 'managed_service_restart_admission_required' : 'wrong_target_kind' };
         case 'terminate_detected': {
+            if (input.target.kind === 'background_program') {
+                if (!input.stopBackgroundProgram) {
+                    return { status: 'denied', reasonCode: 'terminate_detected_executor_unavailable' };
+                }
+                try {
+                    return await input.stopBackgroundProgram({
+                        request: input.request,
+                        program: input.target.program,
+                        now: input.now,
+                    });
+                } catch (error) {
+                    logger.warnLocalFile('[Local service] Background program termination failed', projectActionFailureCauseV1(error, 'local_service.terminate.execute', { allowUnknownErrorCode: false }));
+                    return { status: 'failed', reasonCode: 'terminate_detected_executor_failed' };
+                }
+            }
             if (input.target.kind !== 'inventory_entry') return { status: 'denied', reasonCode: 'wrong_target_kind' };
             if (!input.terminateDetectedService) {
                 return { status: 'denied', reasonCode: 'terminate_detected_executor_unavailable' };

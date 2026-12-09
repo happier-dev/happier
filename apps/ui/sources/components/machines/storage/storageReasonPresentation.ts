@@ -51,6 +51,9 @@ export function storageEvidenceLabel(code: string): string {
 }
 
 export function storageReasonLabel(reason: StorageReasonV1): string {
+    if (reason.code === 'merged_clean' && reason.detail?.mergedByPatchId === true) {
+        return `${t('machineStorage.reasons.merged_clean')} (patch-id)`;
+    }
     if (reason.code === 'policy_unavailable') return t('machineStorage.reasons.facts_unavailable');
     if (reason.code === 'unsupported') {
         if (reason.detail?.cause === 'main_checkout_lifecycle_unsupported') return t('machineStorage.ownerLimitations.mainCheckout');

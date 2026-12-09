@@ -26,6 +26,7 @@ import {
     GIT_BRANCH_MENU_ITEM_IDS,
 } from '@/components/workspaces/scm/branches/buildWorkspaceScmBranchPopoverItems';
 import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
+import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { WorkspaceScmBranchPopover, type WorkspaceScmBranchPopoverProps } from '@/components/workspaces/scm/branches/WorkspaceScmBranchPopover';
 import {
     hasUncommittedChanges,
@@ -302,6 +303,10 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
             return;
         }
         closeMenu();
+        const includeSummary = formatWorktreeIncludeSummary(response.worktreeInclude);
+        if (includeSummary) {
+            Modal.alert('.worktreeinclude', includeSummary);
+        }
         openNewSessionForDirectory(resolveSessionPathWithinWorktree({
             selectedPath: machineTarget.basePath,
             worktreePath: response.worktreePath,

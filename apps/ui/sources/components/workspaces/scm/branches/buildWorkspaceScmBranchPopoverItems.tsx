@@ -16,6 +16,8 @@ export type RepoWorktreeRow = Readonly<{
     isCurrent?: boolean;
     isMain?: boolean;
     isPrunable?: boolean;
+    mergedByPatchId?: boolean;
+    mergeStatus?: 'merged_ancestry' | 'merged_patch_id' | 'unmerged';
 }>;
 
 /** Item ids the branch popover's owner handles besides `branch:*`, `worktree:*` and the remotes toggle. */

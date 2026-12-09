@@ -192,15 +192,30 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     }, [feeds.inventoryState, feeds.launcherState, sessionId]);
 
     const rowsById = React.useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
+    const effectiveBackgroundPrograms = React.useMemo(() => {
+        const feedPrograms = (feeds.inventoryState.backgroundPrograms ?? [])
+            .filter((program) => program.sessionId === sessionId);
+        if (feedPrograms.length === 0) return backgroundPrograms;
+        if (backgroundPrograms.length === 0) return feedPrograms;
+        const seen = new Set(backgroundPrograms.map((program) => program.id));
+        const merged = [...backgroundPrograms];
+        for (const program of feedPrograms) {
+            if (!seen.has(program.id)) {
+                seen.add(program.id);
+                merged.push(program);
+            }
+        }
+        return merged;
+    }, [backgroundPrograms, feeds.inventoryState.backgroundPrograms, sessionId]);
     const backgroundProgramsById = React.useMemo(
-        () => new Map(backgroundPrograms.map((program) => [program.id, program])),
-        [backgroundPrograms],
+        () => new Map(effectiveBackgroundPrograms.map((program) => [program.id, program])),
+        [effectiveBackgroundPrograms],
     );
     const programs = React.useMemo(() => {
         const serviceItems = rows
             .map(toProgramItem)
             .filter((item): item is SessionRunningProgramItem => item !== null);
-        if (backgroundPrograms.length === 0) {
+        if (effectiveBackgroundPrograms.length === 0) {
             return serviceItems;
         }
         const coveredPids = new Set<number>();
@@ -213,7 +228,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             coveredIds.add(row.target.id);
         }
         const merged = [...serviceItems];
-        for (const bg of backgroundPrograms) {
+        for (const bg of effectiveBackgroundPrograms) {
             const alreadyCovered =
                 coveredPids.has(bg.pid)
                 || coveredIds.has(bg.id)
@@ -223,7 +238,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             }
         }
         return merged;
-    }, [backgroundPrograms, rows]);
+    }, [effectiveBackgroundPrograms, rows]);
 
     const openServiceInBrowser = useServicesOpenInBrowser({
         scopeId: createSessionPaneScopeId(sessionId),

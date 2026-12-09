@@ -387,4 +387,79 @@ describe('SessionHeaderRunningProgramsPill', () => {
             expect.objectContaining({ id: 'bg:sess-1:term-1:7711', pid: 7711 }),
         );
     });
+
+    it('reads non-listening Session backgroundPrograms directly from the inventory feed without prop injection and stops them via the canonical terminate action', async () => {
+        hasRunningMock.mockReturnValue(true);
+        useLiveFeedsMock.mockReturnValueOnce({
+            inventoryState: {
+                summary: { v: 1, state: 'ready', runningCount: 1 },
+                machineId: 'machine-1',
+                generatedAt: 10,
+                refreshState: 'idle',
+                rowIds: [],
+                rowsById: new Map(),
+                backgroundPrograms: [
+                    {
+                        id: 'bg:sess-1:term-1:8822',
+                        sessionId: 'sess-1',
+                        terminalId: 'term-1',
+                        workspacePath: '/repo',
+                        pid: 8822,
+                        command: 'python3 worker.py',
+                        label: 'python3 worker.py',
+                        status: 'running',
+                        ports: [],
+                    },
+                    {
+                        id: 'bg:sess-other:term-2:8899',
+                        sessionId: 'sess-other',
+                        terminalId: 'term-2',
+                        workspacePath: '/other',
+                        pid: 8899,
+                        command: 'python3 foreign.py',
+                        label: 'python3 foreign.py',
+                        status: 'running',
+                        ports: [],
+                    },
+                ],
+                diagnostics: [],
+            },
+            launcherState: null,
+            refresh: vi.fn(),
+            applyLauncherSnapshot: vi.fn(),
+        });
+
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill
+                sessionId="sess-1"
+                serverId="server-1"
+                machineId="machine-1"
+            />,
+        );
+
+        const pill = screen.findByTestId('session-running-programs-pill');
+        expect(pill).not.toBeNull();
+        expect(screen.getTextContent()).toContain('1');
+
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+        });
+
+        expect(screen.getTextContent()).toContain('python3 worker.py');
+        expect(screen.getTextContent()).toContain('PID 8822');
+        expect(screen.getTextContent()).not.toContain('python3 foreign.py');
+
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-program-stop-bg:sess-1:term-1:8822');
+        });
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledTimes(1);
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledWith(
+            expect.objectContaining({
+                id: 'bg:sess-1:term-1:8822',
+                source: 'inventory_entry',
+                sessionId: 'sess-1',
+                pid: 8822,
+            }),
+        );
+    });
 });
