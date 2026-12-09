@@ -60,7 +60,7 @@ test('dev CI producer supplies stable production contract proof, without grantin
   const { readFile } = await import('node:fs/promises');
   const { parse } = await import('yaml');
   const workflow = parse(await readFile(new URL('../../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
-  for (const id of ['release-contracts', 'gate-compiler']) {
+  for (const id of ['release-contracts']) {
   const producer = workflow.jobs[id];
   assert.equal(producer.env.HAPPIER_EMBEDDED_POLICY_ENV, 'production');
   assert.equal(producer.outputs.source_profile, 'stable');

@@ -15,12 +15,19 @@ test('store comparison installs exact unique source snapshots and uses each plat
   const manifest = (runtime, version = '1') => JSON.stringify({ version, happierExpoRuntimeVersion: runtime });
   const normalizer = fs.readFileSync(new URL('../../../apps/ui/fingerprint.config.js', import.meta.url), 'utf8');
   const installs = [];
+  const yarnReady = new Set();
   const fingerprints = [];
   // Only process boundaries for package installation and Expo's installed fingerprint CLI
   // are replaced. Git refs, exact snapshots, profile resolution and runtime comparison stay real.
   const capture = async (command, args, { cwd }) => {
     if (args.some((arg) => arg.endsWith('setup-pnpm.mjs'))) return '';
+    if (command === 'corepack') {
+      assert.deepEqual(args, ['enable', 'yarn']);
+      yarnReady.add(cwd);
+      return '';
+    }
     if (args.includes('install') || args.some((arg) => arg.endsWith('yarn-install-with-retry.sh'))) {
+      if (command === 'bash') assert.ok(yarnReady.has(cwd), 'historical source activates Yarn before installation');
       assert.equal(fs.existsSync(path.join(cwd, 'node_modules')), false);
       fs.mkdirSync(path.join(cwd, 'node_modules'));
       installs.push({ command, args, cwd });

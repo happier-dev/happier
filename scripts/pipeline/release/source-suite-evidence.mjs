@@ -35,7 +35,7 @@ export function projectSourceSuiteReuse(summary, expected) {
   }) ? 'success' : '';
   if (!hotfix) return reuse;
   if (reuse.source_contracts_production !== 'success') {
-    throw new Error('Hotfix requires exact-SHA release-contracts proof for stable production; source suites are never rerun');
+    throw new Error('Hotfix requires exact-SHA release-contracts proof for stable production; source contracts are never rerun');
   }
   // These are the actual platform jobs included in the canonical CI summary.
   const lanes = /** @type {{lanes: {id: string; result: string}[]}} */ (summary).lanes;
@@ -47,7 +47,7 @@ export function projectSourceSuiteReuse(summary, expected) {
   reuse.trust_roots_result = '';
   for (const gate of expected.requiredGates ?? []) {
     if (reuse[`${gate}_result`] !== 'success') {
-      throw new Error(`Hotfix requires exact-SHA ${gate} source proof, unavailable in admitted CI; source suites are never rerun`);
+      throw new Error(`Hotfix requires exact-SHA ${gate} source proof, unavailable in admitted CI`);
     }
   }
   return reuse;

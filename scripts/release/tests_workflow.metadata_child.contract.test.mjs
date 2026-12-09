@@ -73,7 +73,8 @@ test('automatic metadata child keeps artifact gates and only permits the source 
   assert.notEqual(run().status, 0, 'metadata cannot skip packaging');
   needs['gate-build-artifacts'].result = 'success';
   needs['gate-prepare'].outputs.metadata_only = 'false';
-  assert.notEqual(run().status, 0, 'ordinary source cannot skip its compiler');
+  needs['gate-prepare'].outputs.packages = '["ui"]';
+  assert.notEqual(run().status, 0, 'UI source cannot skip its compiler');
   assert.match(workflow.jobs['gate-compiler'].if, /metadata_only/);
   assert.ok(workflow.jobs['gate-prepare'].steps.some((step) => step.run?.includes('release_notes_projection.contract.test.mjs')));
 });

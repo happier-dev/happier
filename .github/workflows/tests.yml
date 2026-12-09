@@ -320,8 +320,8 @@ jobs:
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
-        # The newest earlier push run that started, not github.event.before:
-        # GitHub cancels replaced pending runs, whose commits would go unselected.
+        # Select since the newest earlier successful push run so failed and
+        # replaced pending pushes retain all their unverified work.
         run: node scripts/ci/resolveGateBaseSha.mjs
       - name: Select changed workspaces and their consumers
         id: select
@@ -605,22 +605,12 @@ jobs:
   gate-compiler:
     name: Gate — UI compiler diagnostics
     needs: [gate-prepare]
-    if: ${{ needs.gate-prepare.outputs.metadata_only != 'true' }}
+    if: ${{ needs.gate-prepare.outputs.metadata_only != 'true' && contains(fromJSON(needs.gate-prepare.outputs.packages), 'ui') }}
     runs-on: ubuntu-24.04
-    # Successful compiler plus preparation: 42m33s; more than twice that sample,
-    # plus the 20-minute budget of the ordinary release-contracts lane it also runs.
+    # Successful compiler plus preparation: 42m33s; more than twice that sample.
     timeout-minutes: 110
     permissions:
       contents: read
-    outputs:
-      source_suite: release-contracts
-      # This job runs the complete profile-independent source contract suite.
-      source_profile: stable
-      source_policy: production
-      source_sha: ${{ github.sha }}
-    env:
-      HAPPIER_EMBEDDED_POLICY_ENV: production
-
     steps:
       - name: Require the shared workspace package build
         env:
@@ -660,14 +650,6 @@ jobs:
         run: |
           mkdir -p "$HAPPIER_TYPECHECK_REPORT_DIR"
           pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=ui
-      - name: Run release and workflow contract tests
-        # The same commands as the ordinary release-contracts lane, which v0.3 skips;
-        # they read workflows, release scripts and the prepared workspace packages.
-        if: ${{ !cancelled() && steps.gate-compiler-install.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          pnpm run test:release:contracts
-          node scripts/pipeline/run.mjs release-sync-installers --check
   gate-unit:
     name: Gate — ${{ matrix.package }} tests (${{ matrix.part }}/${{ matrix.parts }})
     needs: [gate-prepare]
@@ -936,7 +918,7 @@ jobs:
         if: matrix.part == 'web'
         run: ./apps/stack/bin/hstack-exec -- node scripts/pipeline/release/build-ui-web-bundle.mjs --channel preview --version 0.0.0-ci.${{ github.run_id }}
       - name: Fetch the exact-base web boot weight
-        # The Gate's selection baseline (PR base, or the newest earlier started push run).
+        # The Gate's selection baseline (PR base, or the newest earlier successful push run).
         # Exact base only: no "latest" fallback, so a missing base shows no deltas.
         if: ${{ matrix.part == 'web' && needs.gate-prepare.outputs.base_sha != '' }}
         continue-on-error: true
@@ -1155,7 +1137,7 @@ jobs:
   gate:
     name: Gate
     if: ${{ always() && !inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')) }}
-    needs: [native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows]
+    needs: [native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows]
     runs-on: ubuntu-24.04
     # Normally terminating aggregate: 6s; twice that sample rounded up.
     timeout-minutes: 1
@@ -1182,7 +1164,8 @@ jobs:
               'self-host-schtasks-e2e': 'run_self_host_schtasks',
             }[id];
             if (preReleaseSelection && needs.ci_plan.outputs[preReleaseSelection] === 'false' && job.result === 'skipped') continue;
-            if (id === 'gate-compiler' && metadataOnly && job.result === 'skipped') continue;
+            if (id === 'gate-compiler' && (metadataOnly || !JSON.parse(needs['gate-prepare'].outputs.packages).includes('ui')) && job.result === 'skipped') continue;
+            if (id === 'release-contracts' && metadataOnly && job.result === 'skipped') continue;
             if (id === 'server-db-contract' && needs['gate-prepare'].outputs.server_db_contract === 'false' && job.result === 'skipped') continue;
             console.error(`::error::${id}: ${job.result}`);
             process.exitCode = 1;
@@ -2416,7 +2399,8 @@ jobs:
         run: pnpm --dir apps/stack run test:integration
 
   release-contracts:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')))) && (!inputs.select_jobs_explicitly || inputs.run_release_contracts) }}
+    needs: [gate-prepare]
+    if: ${{ !cancelled() && (!inputs.select_jobs_explicitly || inputs.run_release_contracts) && (needs.gate-prepare.result == 'skipped' || (needs.gate-prepare.result == 'success' && needs.gate-prepare.outputs.metadata_only != 'true')) }}
     name: Release Contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -2445,6 +2429,7 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
+          prepared-artifact: ${{ needs.gate-prepare.result == 'success' && 'gate-prepared-workspace' || '' }}
 
       - name: Run release contract tests
         run: |

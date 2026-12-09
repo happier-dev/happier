@@ -11,7 +11,7 @@ Releases flow from development to stable:
 
 0.3 (`v0.3`) carries its own copy of this pipeline. [Release port ledger](release-port-ledger.md) records what 0.3 did with each 0.2 `dev` pipeline fix; CI reports 0.2 commits that have no row there on every `v0.3` push, without failing the build.
 
-Source-suite reuse is additive metadata in the existing CI lane summary: the successful suite must match the exact source SHA, validation profile, and embedded policy. Shared source validation consumes that proof and runs each missing selected policy once before publishers consume its result. A standalone publisher without admitted proof runs its source contracts even when `--run-contracts=false`. `HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT=success` is the trusted same-host/reusable-workflow admission result, not a cryptographic proof token; only controlled callers project the validator’s result, and manual dispatch exposes no proof override. Local candidate batches pass the result to later products only after the first immutable publisher succeeds for that same fixed source and channel. Source Binary Smoke currently proves preview policy only; production and missing/mismatched evidence retain Binary Smoke. Signed candidate checks, artifact verification, and publication approvals remain required.
+Source-suite reuse is additive metadata in the existing CI lane summary: the successful suite must match the exact source SHA, validation profile, and embedded policy. Shared source validation consumes that proof and runs each missing selected policy once before publishers consume its result. A standalone publisher without admitted proof runs its source contracts even when `--run-contracts=false`. `HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT=success` is the trusted same-host/reusable-workflow admission result, not a cryptographic proof token; only controlled callers project the validator’s result, and manual dispatch exposes no proof override. Local candidate batches pass the result to later products only after the first immutable publisher succeeds for that same fixed source and channel. Source Binary Smoke currently proves stable production policy; missing or mismatched profile/policy evidence retains Binary Smoke. Signed candidate checks, artifact verification, and publication approvals remain required.
 
 For a child changing only `.github/workflows/release-channel.yml` or flat
 `scripts/release/*.test.mjs` files, shared source validation can reuse its
@@ -428,6 +428,10 @@ Neither local nor hosted timing/heap reports introduce an approval requirement.
 
 ### Public release contract and approval boundary
 
+Known hotfix availability glitch: a hung admission snapshot install holds the
+release concurrency group until cancelled (or the hosted job deadline expires).
+Cancel the hung workflow run and redispatch the release to recover.
+
 The `hotfix` profile uses this same planner and hosted release workflow for a
 stable release. Prepare it through `hmaint` with `--release-profile hotfix`
 and `--hotfix-base-ref <last-stable-component-tag>`. The target analyzer checks
@@ -447,9 +451,14 @@ repeating fixes already present. Prepared intent is replayed unchanged; if hoste
 analysis requires more artifacts, `HOTFIX_SCOPE_CHANGED` requires preparation
 again.
 
+Hotfix push-CI lane selection diffs against the canonical latest stable release
+source, preserving all unreleased hotfix work even after fixes merge into dev.
+
 Hotfix source admission requires successful canonical CI for the exact source
-SHA and applicable source policy; it refuses missing evidence instead of
-rerunning source suites. Artifact signature/hash checks and selected distributed
+SHA and stable production release-contract proof; it refuses missing contract
+evidence instead of rerunning contracts. Risk-selected MySQL, platform-service,
+and trust-root checks run once in shared source validation when admitted CI does
+not already prove them. Artifact signature/hash checks and selected distributed
 binary smoke checks still run. Native store and APK work starts after source
 admission and candidate preparation alongside web/OTA publication, and final
 release status waits for each requested artifact.

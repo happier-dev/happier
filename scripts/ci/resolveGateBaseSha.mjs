@@ -15,9 +15,9 @@ async function ghApiCli(path, projection) {
 
 /**
  * The tree a gate run selects changes against. A pull request diffs against its
- * base. A push diffs against the newest earlier push run of this workflow that
- * started: GitHub cancels a replaced pending run before it creates any job, so
- * `github.event.before` alone would never select the replaced pushes' commits.
+ * base. A push diffs against the newest earlier successful push run of this
+ * workflow, retaining work from failed, in-progress and replaced pending runs.
+ * `github.event.before` alone can skip commits whose checks have never passed.
  * An empty result means "no usable baseline": callers select the whole tree.
  * @param {{repoRoot?: string; eventName: string; pullRequestBaseSha?: string; repository?: string;
  *   branch?: string; runId?: string; headSha: string;
@@ -35,23 +35,21 @@ export async function resolveGateBaseSha({ repoRoot = process.cwd(), eventName, 
   // Keep the 100-run search window without buffering unused run metadata.
   const listing = await ghApi(
     `repos/${repository}/actions/workflows/tests.yml/runs?event=push&branch=${encodeURIComponent(branch)}&per_page=100`,
-    '{workflow_runs: [.workflow_runs[] | {id, head_sha}]}',
+    '{workflow_runs: [.workflow_runs[] | {id, head_sha, conclusion}]}',
   );
   const earlier = (listing.workflow_runs ?? [])
-    .filter(run => Number(run.id) < Number(runId) && commitSha.test(String(run.head_sha)) && run.head_sha !== headSha)
+    .filter(run => run.conclusion === 'success' && Number(run.id) < Number(runId) && commitSha.test(String(run.head_sha)) && run.head_sha !== headSha)
     .sort((a, b) => Number(b.id) - Number(a.id));
   for (const run of earlier) {
-    const jobs = await ghApi(`repos/${repository}/actions/runs/${run.id}/jobs?per_page=1`, '{total_count}');
-    if (!(Number(jobs.total_count) > 0)) continue;
     const present = spawnSync('git', ['cat-file', '-e', `${run.head_sha}^{commit}`], { cwd: repoRoot }).status === 0;
     if (!present) {
       log(`Baseline run ${run.id} commit ${run.head_sha} is not in this clone; selecting the whole tree.`);
       return '';
     }
-    log(`Baseline: run ${run.id} (${run.head_sha}), the newest earlier push run that started.`);
+    log(`Baseline: run ${run.id} (${run.head_sha}), the newest earlier successful push run.`);
     return run.head_sha;
   }
-  log('No earlier started push run in the listing; selecting the whole tree.');
+  log('No earlier successful push run in the listing; selecting the whole tree.');
   return '';
 }
 

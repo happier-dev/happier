@@ -37,27 +37,31 @@ function githubApi({ runs, jobsByRun }) {
   };
 }
 
-test('a push diffs against the newest earlier run that started, so commits of replaced pending runs stay selected', async t => {
+test('a push diffs against the newest earlier successful run, retaining failed and replaced work', async t => {
   const { repoRoot, commit } = await repository(t);
   const started = await commit('started');
+  const failed = await commit('failed-ui');
   const replacedA = await commit('replaced-a');
   const replacedB = await commit('replaced-b');
   const head = await commit('head');
   const { ghApi } = githubApi({
     runs: [
       { id: 40, head_sha: head },
+      { id: 35, head_sha: replacedB, conclusion: null },
       { id: 30, head_sha: replacedB, conclusion: 'cancelled' },
       { id: 20, head_sha: replacedA, conclusion: 'cancelled' },
-      { id: 10, head_sha: started, conclusion: 'failure' },
+      { id: 15, head_sha: failed, conclusion: 'failure' },
+      { id: 10, head_sha: started, conclusion: 'success' },
+      { id: 5, head_sha: replacedA, conclusion: 'success' },
     ],
-    jobsByRun: { 10: 12 },
+    jobsByRun: { 10: 12, 15: 12, 30: 1 },
   });
   const base = await resolveGateBaseSha({ repoRoot, eventName: 'push', repository: 'o/r', branch: 'v0.3',
     runId: '40', headSha: head, ghApi });
   assert.equal(base, started);
 });
 
-test('pull requests keep their merge base and a push without a usable started run selects everything', async t => {
+test('pull requests keep their merge base and a push without a usable successful run selects everything', async t => {
   const { repoRoot, commit } = await repository(t);
   const first = await commit('first');
   const head = await commit('head');
@@ -65,11 +69,11 @@ test('pull requests keep their merge base and a push without a usable started ru
   assert.equal(await resolveGateBaseSha({ repoRoot, eventName: 'pull_request', pullRequestBaseSha: first,
     headSha: head, ghApi }), first);
   assert.deepEqual(requests, []);
-  // No earlier started run (or one whose commit this clone lacks) is not proof
+  // No earlier successful run (or one whose commit this clone lacks) is not proof
   // that nothing changed: the empty base widens selection to the whole tree.
   assert.equal(await resolveGateBaseSha({ repoRoot, eventName: 'push', repository: 'o/r', branch: 'v0.3',
     runId: '40', headSha: head, ghApi }), '');
-  const missing = githubApi({ runs: [{ id: 10, head_sha: 'f'.repeat(40) }], jobsByRun: { 10: 3 } });
+  const missing = githubApi({ runs: [{ id: 10, head_sha: 'f'.repeat(40), conclusion: 'success' }], jobsByRun: { 10: 3 } });
   assert.equal(await resolveGateBaseSha({ repoRoot, eventName: 'push', repository: 'o/r', branch: 'v0.3',
     runId: '40', headSha: head, ghApi: missing.ghApi }), '');
 });

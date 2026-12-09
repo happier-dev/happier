@@ -302,17 +302,8 @@ test('detected and forced server or CLI publication cannot bypass canonical rele
     assert.equal(workflow.jobs.plan.outputs[`publish_${product}_needed`], '${{ fromJSON(inputs.shared_plan_json).publish_' + product + '_needed }}');
   }
 
-  assert.match(planOutputs.publish_server_runtime_needed, /fromJSON\(steps\.request\.outputs\.request_json\)\.force_deploy == true/);
-  assert.match(planOutputs.publish_server_runtime_needed, /steps\.plan\.outputs\.changed_ui == 'true'/);
-  assert.match(planOutputs.publish_server_runtime_needed, /steps\.plan\.outputs\.changed_server == 'true'/);
-  assert.match(planOutputs.publish_server_runtime_needed, /steps\.plan\.outputs\.changed_shared == 'true'/);
-  assert.match(planOutputs.publish_server_runtime_needed, /steps\.bump_plan\.outputs\.publish_server == 'true'/);
-
-  assert.match(planOutputs.publish_cli_binaries_needed, /fromJSON\(steps\.request\.outputs\.request_json\)\.force_deploy == true/);
-  assert.match(planOutputs.publish_cli_binaries_needed, /steps\.plan\.outputs\.changed_cli == 'true'/);
-  assert.match(planOutputs.publish_cli_binaries_needed, /steps\.plan\.outputs\.changed_cli_stack_shared == 'true'/);
-  assert.match(planOutputs.publish_cli_binaries_needed, /steps\.plan\.outputs\.changed_shared == 'true'/);
-  assert.match(planOutputs.publish_cli_binaries_needed, /steps\.bump_plan\.outputs\.publish_cli == 'true'/);
+  assert.match(planOutputs.publish_server_runtime_needed, /steps\.bump_plan\.outputs\.publish_server_runtime == 'true'/);
+  assert.match(planOutputs.publish_cli_binaries_needed, /steps\.bump_plan\.outputs\.publish_cli_binaries == 'true'/);
 
   assert.match(
     workflow.jobs.publish_server_runtime.if,
@@ -705,33 +696,15 @@ test('combined issue advancement selects only a completed channel from its termi
   }
 });
 
-test('canonical planning selects detected, forced and resumed publication while hotfix scope stays explicit', async () => {
+test('canonical planning consumes artifact decisions and adds only admitted resume or rolling publication', async () => {
   const plan = await loadPlanning();
-  const decision = (product, request = {}, facts = {}, environment = 'production') => {
-    const steps = {
-      request: { outputs: { request_json: JSON.stringify({ validation_profile: 'integrated', deploy_targets: '', candidate_run_id: '', force_deploy: false, ...request }) } },
-      resolve_resume: { outputs: facts.resume ?? {} },
-      bump_plan: { outputs: facts.bump ?? {} },
-      plan: { outputs: facts.changed ?? {} },
-    };
-    return evaluate(plan.outputs[`publish_${product}_needed`], { environment }, {}, {}, steps);
-  };
-  for (const [product, kind, component] of [
-    ['server_runtime', 'changed', 'changed_ui'], ['server_runtime', 'changed', 'changed_server'],
-    ['server_runtime', 'changed', 'changed_shared'], ['server_runtime', 'bump', 'publish_server'],
-    ['server_runtime', 'resume', 'server_requested'], ['cli_binaries', 'changed', 'changed_cli'],
-    ['cli_binaries', 'changed', 'changed_cli_stack_shared'], ['cli_binaries', 'changed', 'changed_shared'],
-    ['cli_binaries', 'bump', 'publish_cli'], ['cli_binaries', 'resume', 'cli_requested'],
-  ]) {
+  const decision = (product, facts = {}, environment = 'production') => evaluate(plan.outputs[`publish_${product}_needed`], {environment}, {}, {}, {
+    resolve_resume: {outputs: facts.resume ?? {}}, bump_plan: {outputs: facts.bump ?? {}},
+  });
+  for (const [product, resumed] of [['server_runtime', 'server_requested'], ['cli_binaries', 'cli_requested'], ['runner_binaries', 'runner_requested']]) {
     assert.equal(decision(product), 'false', 'unrequested standard products stay out');
-    assert.equal(decision(product, {}, { [kind]: { [component]: 'true' } }), 'true', `${product}: ${component}`);
+    assert.equal(decision(product, {bump: {[`publish_${product}`]: 'true'}}), 'true');
+    assert.equal(decision(product, {resume: {[resumed]: 'true'}}), 'true');
+    for (const environment of ['dev', 'alpha']) assert.equal(decision(product, {}, environment), 'true');
   }
-  for (const product of ['server_runtime', 'cli_binaries']) {
-    assert.equal(decision(product, { force_deploy: true }), 'true');
-    assert.equal(decision(product, { validation_profile: 'hotfix', force_deploy: true }, { changed: { changed_shared: 'true' } }), 'false',
-      'hotfix publication requires its explicit target even when broader changes or force exist');
-    assert.equal(decision(product, { validation_profile: 'hotfix', deploy_targets: product === 'server_runtime' ? 'server' : 'cli' }), 'true');
-    for (const environment of ['dev', 'alpha']) assert.equal(decision(product, {}, {}, environment), 'true', 'rolling channels retain their admitted product set');
-  }
-  assert.equal(decision('cli_binaries', { candidate_run_id: '123' }), 'true');
 });

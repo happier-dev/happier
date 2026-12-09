@@ -6,6 +6,7 @@ import test from 'node:test';
 import YAML from 'yaml';
 
 import { withoutV03GateSkip } from './testsWorkflowTestkit.mjs';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const root = new URL('../../', import.meta.url);
 
@@ -160,6 +161,14 @@ test('reusable tests callers explicitly select jobs without inheriting caller ev
       ? `\${{ always() && (!inputs.select_jobs_explicitly || inputs.${input}) }}`
       : `\${{ !inputs.select_jobs_explicitly || inputs.${input} }}`;
     const condition = parsed?.jobs?.[job]?.if;
+    if (job === 'release-contracts') {
+      for (const selected of [false, true]) {
+        assert.equal(evaluate(condition.replaceAll('needs.gate-prepare', "needs['gate-prepare']"), {select_jobs_explicitly: true, [input]: selected},
+          {'gate-prepare': {result: 'skipped'}}), selected,
+        'canonical contracts must retain explicit reusable selection');
+      }
+      continue;
+    }
     if (job === 'server-db-contract') {
       // The DB contract also serves the v0.3 Gate when its selection requires it.
       assert.ok(condition.includes(`(!inputs.select_jobs_explicitly || inputs.${input})`), condition);

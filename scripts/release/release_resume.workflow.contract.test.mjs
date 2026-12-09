@@ -239,7 +239,7 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.match(planner.outputs.publish_stack, /steps\.resolve_resume\.outputs\.stack_requested/);
   assert.match(planner.outputs.publish_server_runtime_needed, /steps\.resolve_resume\.outputs\.server_requested/);
   assert.match(planner.outputs.publish_runner_binaries_needed, /steps\.resolve_resume\.outputs\.runner_requested/);
-  assert.match(planner.outputs.publish_runner_binaries_needed, /steps\.plan\.outputs\.changed_runner/);
+  assert.match(planner.outputs.publish_runner_binaries_needed, /steps\.bump_plan\.outputs\.publish_runner_binaries/);
   assert.match(planner.outputs.publish_ui_web_needed, /steps\.resolve_resume\.outputs\.ui_web_requested/);
   // Production planning reruns on resume after main may already equal the candidate.
   const bumpPlanStep = planner.steps.find((step) => step.id === 'bump_plan');

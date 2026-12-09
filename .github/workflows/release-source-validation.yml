@@ -237,9 +237,6 @@ jobs:
           SOURCE_BRANCH: ${{ inputs.source_branch }}
           SOURCE_PROFILE: ${{ inputs.validation_profile }}
           CI_RUN_ID: ${{ inputs.ci_run_id }}
-          RUN_MYSQL: ${{ needs.source_plan.outputs.run_mysql }}
-          RUN_PLATFORM: ${{ needs.source_plan.outputs.run_platform }}
-          RUN_TRUST_ROOTS: ${{ needs.source_plan.outputs.run_trust_roots }}
         run: |
           set -euo pipefail
           args=(
@@ -250,11 +247,6 @@ jobs:
           )
           if [ -n "$CI_RUN_ID" ]; then
             args+=(--run-id "$CI_RUN_ID")
-          fi
-          if [ "$SOURCE_PROFILE" = hotfix ]; then
-            if [ "$RUN_MYSQL" = true ]; then args+=(--require-mysql); fi
-            if [ "$RUN_PLATFORM" = true ]; then args+=(--require-platform); fi
-            if [ "$RUN_TRUST_ROOTS" = true ]; then args+=(--require-trust-roots); fi
           fi
           node scripts/pipeline/release/verify-existing-ci.mjs "${args[@]}" --source-profile "$SOURCE_PROFILE" --github-output "$GITHUB_OUTPUT"
 
@@ -343,7 +335,7 @@ jobs:
   mysql:
     name: Server DB Contract (MySQL 8)
     needs: [source_plan, ci]
-    if: ${{ needs.source_plan.outputs.source_mysql_complete != 'true' && inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_mysql == 'true' }}
+    if: ${{ needs.source_plan.outputs.source_mysql_complete != 'true' && needs.ci.outputs.mysql_result != 'success' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_mysql == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/extended-db-tests.yml
@@ -357,7 +349,7 @@ jobs:
   platform:
     name: Platform service validation
     needs: [source_plan, ci]
-    if: ${{ needs.source_plan.outputs.source_platform_complete != 'true' && inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_platform == 'true' }}
+    if: ${{ needs.source_plan.outputs.source_platform_complete != 'true' && needs.ci.outputs.platform_result != 'success' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_platform == 'true' }}
     permissions:
       contents: read
       pull-requests: read
@@ -399,8 +391,8 @@ jobs:
 
   trust_roots:
     name: Installer and updater trust-root validation
-    needs: source_plan
-    if: ${{ needs.source_plan.outputs.source_trust_roots_complete != 'true' && inputs.validation_profile != 'hotfix' && always() && needs.source_plan.result == 'success' && needs.source_plan.outputs.run_trust_roots == 'true' }}
+    needs: [source_plan, ci]
+    if: ${{ needs.source_plan.outputs.source_trust_roots_complete != 'true' && needs.ci.outputs.trust_roots_result != 'success' && always() && (inputs.validation_profile != 'hotfix' || needs.ci.result == 'success') && needs.source_plan.result == 'success' && needs.source_plan.outputs.run_trust_roots == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -469,9 +461,9 @@ jobs:
               exit 0
             fi
             test "$CI_RESULT" = success
-            MYSQL_RESULT="$CI_MYSQL_RESULT"
-            PLATFORM_RESULT="$CI_PLATFORM_RESULT"
-            TRUST_ROOTS_RESULT="$CI_TRUST_ROOTS_RESULT"
+            MYSQL_RESULT="${CI_MYSQL_RESULT:-$MYSQL_RESULT}"
+            PLATFORM_RESULT="${CI_PLATFORM_RESULT:-$PLATFORM_RESULT}"
+            TRUST_ROOTS_RESULT="${CI_TRUST_ROOTS_RESULT:-$TRUST_ROOTS_RESULT}"
             if [ "$RUN_MYSQL" = true ]; then test "$MYSQL_RESULT" = success; fi
             if [ "$RUN_PLATFORM" = true ]; then test "$PLATFORM_RESULT" = success; fi
             if [ "$RUN_TRUST_ROOTS" = true ]; then test "$TRUST_ROOTS_RESULT" = success; fi

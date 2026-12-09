@@ -168,7 +168,7 @@ concurrency:
 jobs:
   release_preflight:
     name: Admit release inputs, exact source and actor
-    timeout-minutes: 15
+    # Native comparison installs each source snapshot; use the hosted job deadline.
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -274,10 +274,33 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/release-validation/resolve-profile.mjs "$VALIDATION_PROFILE"
+      - name: Set up native comparison package managers
+        if: ${{ inputs.validation_profile == 'hotfix' }}
+        run: |
+          node scripts/ci/setup-pnpm.mjs
+      - name: Locate native comparison pnpm store
+        id: native-pnpm-store
+        if: ${{ inputs.validation_profile == 'hotfix' }}
+        run: echo "pnpm_path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore native comparison pnpm store
+        if: ${{ inputs.validation_profile == 'hotfix' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ steps.native-pnpm-store.outputs.pnpm_path }}
+          key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'patches/**') }}
+          restore-keys: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore historical native comparison Yarn downloads
+        if: ${{ inputs.validation_profile == 'hotfix' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/native-comparison-yarn-cache
+          key: native-comparison-yarn-${{ runner.os }}-${{ runner.arch }}-${{ inputs.authorized_promotion_source_sha }}
+          restore-keys: native-comparison-yarn-${{ runner.os }}-${{ runner.arch }}-
       - name: Validate release dispatch
         id: dispatch
         env:
           GH_TOKEN: ${{ github.token }}
+          YARN_CACHE_FOLDER: ${{ runner.temp }}/native-comparison-yarn-cache
           AUTHORIZED_PROMOTION_SOURCE_SHA: ${{ inputs.authorized_promotion_source_sha }}
           CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
           CANDIDATE_VERSION: ${{ inputs.candidate_version }}
@@ -400,7 +423,7 @@ jobs:
     with:
       source_sha: ${{ needs.prepare_release_candidate.outputs.source_sha || needs.release_preflight.outputs.source_sha }}
       dry_run: ${{ inputs.dry_run }}
-    if: ${{ !cancelled() && (needs.release_preflight.result == 'success' || (needs.prepare_release_candidate.result == 'success' && needs.prepare_release_candidate.outputs.release_needed == 'true')) }}
+    if: ${{ !cancelled() && needs.release_preflight.outputs.validation_profile != 'hotfix' && (needs.release_preflight.result == 'success' || (needs.prepare_release_candidate.result == 'success' && needs.prepare_release_candidate.outputs.release_needed == 'true')) }}
   source_validation:
     name: Validate shared exact source once
     needs:

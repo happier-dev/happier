@@ -113,9 +113,13 @@ export async function verifyCanonicalGateBaseline(expected) {
     const lanes = new Map(summary.lanes.map((lane) => [lane.id, lane]));
     const outputs = lanes.get('gate-prepare')?.outputs;
     if (outputs?.metadata_only !== 'false') throw new Error('Baseline must contain original source gates');
-    for (const id of ['gate-prepare', 'gate-compiler', 'gate-build-artifacts', 'installers-smoke-windows']) {
+    const packages = JSON.parse(outputs.packages);
+    for (const id of ['gate-prepare', 'release-contracts', 'gate-build-artifacts', 'installers-smoke-windows']) {
       if (lanes.get(id)?.result !== 'success') throw new Error(`Baseline ${id} did not succeed`);
     }
+    if (lanes.get('gate-compiler')?.result !== 'success'
+      && !(Array.isArray(packages) && !packages.includes('ui')
+        && lanes.get('gate-compiler')?.result === 'skipped')) throw new Error('Baseline UI compiler did not succeed');
     if (lanes.get('gate-unit')?.result !== 'success' && !(outputs.packages === '[]' && lanes.get('gate-unit')?.result === 'skipped')) throw new Error('Baseline source units did not succeed');
     if (lanes.get('server-db-contract')?.result !== 'success' && !(outputs.server_db_contract === 'false' && lanes.get('server-db-contract')?.result === 'skipped')) throw new Error('Baseline database contract did not succeed');
   } finally { await rm(root, { recursive: true, force: true }); }

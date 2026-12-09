@@ -455,12 +455,11 @@ test('preview release forwards one complete CLI candidate identity and binds it 
     assert.equal(inputs[inputName]?.default, '', `${inputName} must preserve the ordinary fresh-build path`);
   }
   const jobs = workflow('release-channel.yml').jobs;
-  assert.match(
-    workflow('release-channel-plan.yml').jobs.plan.outputs.publish_cli_binaries_needed,
-    /request_json\).candidate_run_id != ''/,
-    'selecting a candidate must not be silently ignored when no CLI diff is detected',
-  );
   const plan = workflow('release-channel-plan.yml').jobs.plan;
+  const bumpPlan = plan.steps.find(step => step.id === 'bump_plan');
+  assert.equal(bumpPlan.env.CANDIDATE_RUN_ID, '${{ fromJSON(steps.request.outputs.request_json).candidate_run_id }}');
+  assert.match(bumpPlan.run, /--candidate-run-id "\$\{CANDIDATE_RUN_ID\}"/);
+  assert.match(plan.outputs.publish_cli_binaries_needed, /steps\.bump_plan\.outputs\.publish_cli_binaries/);
   const inputValidation = parsed.jobs.release_preflight.steps.find((step) => step.name === 'Validate release dispatch');
   assert.ok(inputValidation, 'release input validation step');
   assert.match(inputValidation.run, /validate-release-dispatch\.mjs/);

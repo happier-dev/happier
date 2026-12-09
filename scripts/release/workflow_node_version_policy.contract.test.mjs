@@ -138,6 +138,8 @@ const UNMEASURED_RUNNER_JOBS = new Set([
   'release-source-validation.yml/source_contracts',
   'release-verify.yml/verify_candidate_identity',
   'release.yml/resolve_validation_profile',
+  // Admission installs historical snapshots; use the containing hosted-job deadline.
+  'release.yml/release_preflight',
   'tests.yml/gate-unit',
   'tests.yml/journey-agents',
   'tests.yml/journey-providers',

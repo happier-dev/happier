@@ -104,10 +104,10 @@ jobs:
       publish_plugins: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && '[]' || (steps.select_plugins.outputs.publish_plugins) }}
       publish_sdk: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'false' || (steps.bump_plan.outputs.publish_sdk) }}
       source_sha: ${{ steps.planning_source.outputs.source_sha }}
-      publish_server_runtime_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || (fromJSON(steps.request.outputs.request_json).validation_profile == 'hotfix' && contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',server,')) || (fromJSON(steps.request.outputs.request_json).validation_profile != 'hotfix' && (steps.resolve_resume.outputs.server_requested == 'true' || fromJSON(steps.request.outputs.request_json).force_deploy == true || steps.bump_plan.outputs.publish_server == 'true' || steps.plan.outputs.changed_ui == 'true' || steps.plan.outputs.changed_server == 'true' || steps.plan.outputs.changed_shared == 'true')))) }}
-      publish_cli_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || (fromJSON(steps.request.outputs.request_json).validation_profile == 'hotfix' && contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',cli,')) || (fromJSON(steps.request.outputs.request_json).validation_profile != 'hotfix' && (steps.resolve_resume.outputs.cli_requested == 'true' || fromJSON(steps.request.outputs.request_json).candidate_run_id != '' || fromJSON(steps.request.outputs.request_json).force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true')))) }}
-      publish_homebrew_tap_needed: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || fromJSON(steps.request.outputs.request_json).candidate_run_id != '' || fromJSON(steps.request.outputs.request_json).force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true') }}
-      publish_runner_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.runner_requested == 'true' || fromJSON(steps.request.outputs.request_json).force_deploy == true || steps.plan.outputs.changed_runner == 'true')) }}
+      publish_server_runtime_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true')) }}
+      publish_cli_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
+      publish_homebrew_tap_needed: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
+      publish_runner_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.runner_requested == 'true' || steps.bump_plan.outputs.publish_runner_binaries == 'true')) }}
       publish_ui_web_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true')) }}
       reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
       validation_profile: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
@@ -398,6 +398,10 @@ jobs:
         env:
           ENVIRONMENT: ${{ fromJSON(steps.request.outputs.request_json).environment }}
           BUMP_PRESET: none
+          VALIDATION_PROFILE: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}
+          FORCE_DEPLOY: ${{ fromJSON(steps.request.outputs.request_json).force_deploy }}
+          CHANGED_RUNNER: ${{ steps.plan.outputs.changed_runner }}
+          CANDIDATE_RUN_ID: ${{ fromJSON(steps.request.outputs.request_json).candidate_run_id }}
           BUMP_APP_OVERRIDE: preset
           BUMP_CLI_OVERRIDE: preset
           BUMP_STACK_OVERRIDE: preset
@@ -430,6 +434,10 @@ jobs:
           node scripts/pipeline/run.mjs release-resolve-bump-plan \
             --environment "${ENVIRONMENT}" \
             --bump-preset "${BUMP_PRESET}" \
+            --validation-profile "${VALIDATION_PROFILE}" \
+            --force-deploy "${FORCE_DEPLOY}" \
+            --changed-runner "${CHANGED_RUNNER}" \
+            --candidate-run-id "${CANDIDATE_RUN_ID}" \
             --bump-app-override "${BUMP_APP_OVERRIDE}" \
             --bump-cli-override "${BUMP_CLI_OVERRIDE}" \
             --bump-stack-override "${BUMP_STACK_OVERRIDE}" \
@@ -647,10 +655,10 @@ jobs:
           PLAN_publish_plugins: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && '[]' || (steps.select_plugins.outputs.publish_plugins) }}
           PLAN_publish_sdk: ${{ (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'false' || (steps.bump_plan.outputs.publish_sdk) }}
           PLAN_source_sha: ${{ steps.planning_source.outputs.source_sha }}
-          PLAN_publish_server_runtime_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || (fromJSON(steps.request.outputs.request_json).validation_profile == 'hotfix' && contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',server,')) || (fromJSON(steps.request.outputs.request_json).validation_profile != 'hotfix' && (steps.resolve_resume.outputs.server_requested == 'true' || fromJSON(steps.request.outputs.request_json).force_deploy == true || steps.bump_plan.outputs.publish_server == 'true' || steps.plan.outputs.changed_ui == 'true' || steps.plan.outputs.changed_server == 'true' || steps.plan.outputs.changed_shared == 'true')))) }}
-          PLAN_publish_cli_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || (fromJSON(steps.request.outputs.request_json).validation_profile == 'hotfix' && contains(format(',{0},', fromJSON(steps.request.outputs.request_json).deploy_targets), ',cli,')) || (fromJSON(steps.request.outputs.request_json).validation_profile != 'hotfix' && (steps.resolve_resume.outputs.cli_requested == 'true' || fromJSON(steps.request.outputs.request_json).candidate_run_id != '' || fromJSON(steps.request.outputs.request_json).force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true')))) }}
-          PLAN_publish_homebrew_tap_needed: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || fromJSON(steps.request.outputs.request_json).candidate_run_id != '' || fromJSON(steps.request.outputs.request_json).force_deploy == true || steps.bump_plan.outputs.publish_cli == 'true' || steps.plan.outputs.changed_cli == 'true' || steps.plan.outputs.changed_cli_stack_shared == 'true' || steps.plan.outputs.changed_shared == 'true') }}
-          PLAN_publish_runner_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.runner_requested == 'true' || fromJSON(steps.request.outputs.request_json).force_deploy == true || steps.plan.outputs.changed_runner == 'true')) }}
+          PLAN_publish_server_runtime_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.server_requested == 'true' || steps.bump_plan.outputs.publish_server_runtime == 'true')) }}
+          PLAN_publish_cli_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true')) }}
+          PLAN_publish_homebrew_tap_needed: ${{ fromJSON(steps.request.outputs.request_json).environment == 'production' && vars.HOMEBREW_TAP_REPO_NAME != '' && (steps.resolve_resume.outputs.cli_requested == 'true' || steps.bump_plan.outputs.publish_cli_binaries == 'true') }}
+          PLAN_publish_runner_binaries_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.runner_requested == 'true' || steps.bump_plan.outputs.publish_runner_binaries == 'true')) }}
           PLAN_publish_ui_web_needed: ${{ format('{0}', (inputs.environment == 'dev' || inputs.environment == 'alpha') && 'true' || (steps.resolve_resume.outputs.ui_web_requested == 'true' || steps.bump_plan.outputs.publish_ui_web == 'true')) }}
           PLAN_reuse_ui_web_version: ${{ steps.ui_web_candidate.outputs.reuse_version }}
           PLAN_validation_profile: ${{ fromJSON(steps.request.outputs.request_json).validation_profile }}

@@ -101,6 +101,7 @@ test('metadata child reuses only a complete source baseline and keeps runtime/de
     { id: 'gate-unit', result: 'success' }, { id: 'gate-compiler', result: 'success' },
     { id: 'gate-build-artifacts', result: 'success' }, { id: 'server-db-contract', result: 'skipped' },
     { id: 'installers-smoke-windows', result: 'success' },
+    { id: 'release-contracts', result: 'success' },
   ] };
   let response = summary;
   let available = true;
@@ -116,6 +117,13 @@ test('metadata child reuses only a complete source baseline and keeps runtime/de
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const input = { repoRoot: root, repository: 'happier-dev/happier', sourceBranch: 'v0.3', baseSha, sourceSha };
   assert.deepEqual(await resolveReleaseMetadataCi(input), { metadataOnly: true, baseSha, baseRunId: '42' });
+  response = {...summary, lanes: summary.lanes.map(lane => lane.id === 'gate-prepare'
+    ? {...lane, outputs: {...lane.outputs, packages: '["server"]'}}
+    : lane.id === 'gate-compiler' ? {...lane, result: 'skipped'} : lane)};
+  assert.equal((await resolveReleaseMetadataCi(input)).metadataOnly, true, 'non-UI baseline has no UI compiler obligation');
+  response = {...summary, lanes: summary.lanes.filter(lane => lane.id !== 'release-contracts')};
+  assert.equal((await resolveReleaseMetadataCi(input)).metadataOnly, false, 'baseline must contain the separate contracts gate');
+  response = summary;
   const bin = join(root, 'bin');
   await mkdir(bin);
   await writeFile(join(bin, 'gh'), '#!/usr/bin/env node\n' + `const fs = require('node:fs'); const args = process.argv.slice(2);\nif (args[0] === 'api') console.log(JSON.stringify(args[1].includes('workflows') ? { workflow_runs: [${JSON.stringify(run)}] } : ${JSON.stringify(run)}));\nelse fs.writeFileSync(args[args.indexOf('--dir') + 1] + '/ci-summary.json', ${JSON.stringify(JSON.stringify(summary))});\n`);

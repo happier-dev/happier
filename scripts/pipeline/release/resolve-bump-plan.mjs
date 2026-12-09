@@ -102,6 +102,10 @@ function main() {
   const { values } = parseArgs({
     options: {
       environment: { type: 'string' },
+      'validation-profile': { type: 'string', default: 'integrated' },
+      'force-deploy': { type: 'string', default: 'false' },
+      'changed-runner': { type: 'string', default: 'false' },
+      'candidate-run-id': { type: 'string', default: '' },
       'bump-preset': { type: 'string' },
       'bump-app-override': { type: 'string', default: 'preset' },
       'bump-cli-override': { type: 'string', default: 'preset' },
@@ -213,6 +217,15 @@ function main() {
   const changedPluginSdk = versionedPluginSdkChanged ?? (changedPluginSdkRaw || changedShared);
   const changedSdk = versionedSdkChanged ?? changedSdkRaw;
 
+  // Publication consumes admitted targets; force cannot add an excluded product.
+  const forceDeploy = parseBoolString(values['force-deploy'], '--force-deploy');
+  const hotfix = values['validation-profile'] === 'hotfix';
+  const publishCliBinaries = publishCli || (!hotfix && String(values['candidate-run-id']).trim() !== '');
+  const publishServerRuntime = publishServer || (deployTargets.includes('server') && (hotfix || changedServer || forceDeploy));
+  // Runner has no standalone dispatch target. Stable hotfix scope does not add it.
+  const publishRunnerBinaries = !hotfix
+    && (forceDeploy || parseBoolString(values['changed-runner'], '--changed-runner'));
+
   const bumpApp = shouldBumpComponent(changedApp, resolveOverride(bumpAppOverride, bumpPreset));
   const bumpCli = shouldBumpComponent(changedCli, resolveOverride(bumpCliOverride, bumpPreset));
   const bumpStack = shouldBumpComponent(changedStack, resolveOverride(bumpStackOverride, bumpPreset));
@@ -304,6 +317,9 @@ function main() {
   const shouldBump = [bumpApp, bumpCli, bumpStack, bumpServer, bumpWebsite, bumpPluginSdk, bumpSdk].some((v) => v !== 'none');
 
   const result = {
+    publish_cli_binaries: publishCliBinaries,
+    publish_server_runtime: publishServerRuntime,
+    publish_runner_binaries: publishRunnerBinaries,
     publish_ui_web: publishUiWeb,
     publish_cli: publishCli,
     publish_stack: publishStack,
@@ -321,6 +337,9 @@ function main() {
   };
 
   writeGithubOutput(String(values['github-output'] ?? '').trim(), {
+    publish_cli_binaries: String(publishCliBinaries),
+    publish_server_runtime: String(publishServerRuntime),
+    publish_runner_binaries: String(publishRunnerBinaries),
     publish_ui_web: publishUiWeb ? 'true' : 'false',
     publish_cli: publishCli ? 'true' : 'false',
     publish_stack: publishStack ? 'true' : 'false',
