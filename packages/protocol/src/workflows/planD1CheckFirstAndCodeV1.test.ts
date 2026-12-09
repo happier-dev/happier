@@ -23,6 +23,7 @@ import {
   updateWorkflowBlock,
   type WorkflowDefinitionDraftV1,
 } from './workflowDefinitionEditV1.js';
+import { deriveWorkflowAcceptedPermissionCeilingV1 } from './workflowDefinitionV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { collectWorkflowLeavesV1, deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
 import {
@@ -455,5 +456,23 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       expect(String(actionableResult[c.dataField] ?? '').length, `${c.key} ${c.dataField}`).toBeGreaterThan(0);
       expect(actionableResult.fingerprint, `${c.key} distinct fingerprint`).not.toBe(healthyResult.fingerprint);
     }
+  });
+
+  it('D1-R8: derives command-equivalent default permission ceiling when a Workflow contains kind: code blocks', () => {
+    const codeOnly = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [
+        {
+          kind: 'code',
+          id: 'check',
+          code: 'return { outcome: "no_work" };',
+          timeoutMs: 10_000,
+          input: [],
+        },
+      ],
+    });
+    expect(deriveWorkflowAcceptedPermissionCeilingV1(codeOnly)).toBe('default');
   });
 });

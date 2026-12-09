@@ -6,6 +6,7 @@ import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automation
 import type { Prisma } from '@prisma/client';
 
 import {
+    decodeScheduleTriggerPolicyEnvelopeV1,
     evaluateWorkflowTriggerPreflightV1,
     resolveWorkflowOverlapAdmissionV1,
     type WorkflowActiveRunSnapshotV1,
@@ -215,6 +216,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         select: {
             id: true, automationId: true, revision: true, scheduleKind: true,
             scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
+            definitionEnvelope: true,
             automation: { select: { accountId: true, scopeSessionId: true } },
         },
     })))).flat();
@@ -238,9 +240,12 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             evidence: { v: 1, kind: "schedule", scheduledFor },
         });
         const oneOpen = hasOneOpenScheduleOccurrence(trigger.automation.scopeSessionId);
-        if (candidate.preflightFilter) {
+        const persistedPolicy = decodeScheduleTriggerPolicyEnvelopeV1(trigger.definitionEnvelope);
+        const effectivePreflightFilter = candidate.preflightFilter ?? persistedPolicy.preflightFilter;
+        const effectiveOverlapPolicy = candidate.overlapPolicy ?? persistedPolicy.overlapPolicy;
+        if (effectivePreflightFilter) {
             const preflight = evaluateWorkflowTriggerPreflightV1({
-                preflightFilter: candidate.preflightFilter,
+                preflightFilter: effectivePreflightFilter,
                 eventFacts: candidate.eventFacts ?? {
                     triggerId,
                     automationId: trigger.automationId,
@@ -255,7 +260,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             scheduledFor,
             occurrenceKey,
             oneOpen,
-            overlapPolicy: candidate.overlapPolicy,
+            overlapPolicy: effectiveOverlapPolicy,
         }];
     });
     if (matched.length === 0) return [];

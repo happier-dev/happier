@@ -13,12 +13,12 @@ import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecy
 export {
     evaluateWorkflowTriggerPreflightV1,
     resolveWorkflowOverlapAdmissionV1,
-    WorkflowObservationFingerprintLedgerV1,
+    encodeScheduleTriggerPolicyEnvelopeV1,
+    decodeScheduleTriggerPolicyEnvelopeV1,
     type WorkflowTriggerPreflightResultV1,
     type WorkflowOverlapAdmissionResultV1,
     type WorkflowActiveRunSnapshotV1,
-    type WorkflowObservationFingerprintKeyV1,
-    type WorkflowObservationFingerprintClaimResultV1,
+    type ScheduleTriggerPolicyV1,
 } from './workflowPreflightAndDedupe';
 import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';

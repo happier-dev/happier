@@ -317,4 +317,21 @@ describe('runWorkflowCodeStep', () => {
       'mcp.linear.search_issues',
     ]);
   });
+
+  it('D1-R7: launches the shipped SEA-compatible absolute .cjs worker script instead of inline -e', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+    const result = await runWorkflowCodeStep({
+      code: 'return { outcome: "continue", data: { argv1: process.argv[1] || null, execArgv: process.execArgv } };',
+      placement: 'machine',
+      connection,
+      timeoutMs: 10_000,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error);
+    const data = result.output.data as { argv1: string | null; execArgv: string[] };
+    expect(typeof data.argv1).toBe('string');
+    expect(data.argv1).toMatch(/workflow_code_step_worker\.cjs$/);
+    expect(data.execArgv).not.toContain('-e');
+  });
 });

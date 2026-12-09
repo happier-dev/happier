@@ -422,13 +422,22 @@ export function deriveWorkflowAcceptedPermissionCeilingV1(
     const pending: WorkflowBlock[] = [...program.blocks];
     while (pending.length > 0) {
       const block = pending.pop()!;
-      if (block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow') {
+      if (block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code') {
         const ordinal = resolvePermissionPrivilegeOrdinal(
-          resolveWorkflowStepSelectionV1({ defaults: program.defaults, step: block.execution }).selection.permissionMode
-            ?? (block.kind === 'step' ? 'default' : 'read-only'),
+          block.kind === 'code'
+            ? (program.defaults.permissionMode ?? 'default')
+            : (resolveWorkflowStepSelectionV1({ defaults: program.defaults, step: block.execution }).selection.permissionMode
+              ?? (block.kind === 'step' ? 'default' : 'read-only')),
         );
         if (ordinal === null) throw new TypeError('Workflow step permission mode is invalid');
         maximumOrdinal = Math.max(maximumOrdinal, ordinal);
+        continue;
+      }
+      if (block.kind === 'group') {
+        for (const child of block.body) pending.push(child);
+        if (block.always) {
+          for (const child of block.always) pending.push(child);
+        }
         continue;
       }
       if (block.kind === 'parallel') {

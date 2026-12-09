@@ -1,7 +1,10 @@
-import crypto from 'node:crypto';
-import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
+import {
+    AutomationEventFilterV1Schema,
+    type AutomationEventFilterV1,
+} from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { evaluateAutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventV1';
 import {
+    AutomationOverlapPolicyV1Schema,
     resolveDefaultAutomationOverlapPolicyV1,
     type AutomationOverlapPolicyV1,
 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -134,115 +137,59 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
     };
 }
 
-export type WorkflowObservationFingerprintKeyV1 = Readonly<{
-    automationId: string;
-    workflowRevision: number;
+export type ScheduleTriggerPolicyV1 = Readonly<{
+    preflightFilter?: AutomationEventFilterV1;
+    overlapPolicy?: AutomationOverlapPolicyV1;
 }>;
 
-export type WorkflowObservationFingerprintClaimResultV1 =
-    | Readonly<{ action: 'run'; claimToken: string; bypassedDedupe: boolean }>
-    | Readonly<{
-        action: 'skip';
-        state: 'skipped';
-        skippedReason: Extract<WorkflowSkippedReasonV1, 'unchanged'>;
-    }>;
-
-interface FingerprintSlot {
-    lastCommittedFingerprint: string | null;
-    inFlightClaims: Map<string, string>;
+/**
+ * Encodes optional authored schedule `preflightFilter` and `overlapPolicy` into the
+ * trigger's existing `definitionEnvelope` column. Returns `null` when neither field is
+ * configured so ordinary schedules retain a null envelope.
+ */
+export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
+    preflightFilter?: AutomationEventFilterV1 | null;
+    overlapPolicy?: AutomationOverlapPolicyV1 | null;
+}>): string | null {
+    const preflightFilter = policy.preflightFilter ?? undefined;
+    const overlapPolicy = policy.overlapPolicy ?? undefined;
+    if (preflightFilter === undefined && overlapPolicy === undefined) {
+        return null;
+    }
+    return JSON.stringify({
+        v: 1,
+        ...(preflightFilter !== undefined ? { preflightFilter } : {}),
+        ...(overlapPolicy !== undefined ? { overlapPolicy } : {}),
+    });
 }
 
 /**
- * Atomic `(workflowRevision, observationFingerprint)` compare-and-claim owner.
- *
- * Tracks both in-flight claimed fingerprints and committed fingerprints so two
- * concurrent claims for the same fingerprint cannot both be granted before the
- * first commits or releases. Commits the fingerprint ONLY after the chosen
- * terminal or accepted handoff so rejected approvals or failed repairs leave
- * the fingerprint uncommitted and retryable. `"Run again anyway"`
- * (`bypassDedupe: true`) overrides dedupe on demand without clobbering active
- * in-flight claim tokens.
+ * Decodes persisted schedule `preflightFilter` and `overlapPolicy` from
+ * `AutomationTrigger.definitionEnvelope`. Invalid or absent envelopes return `{}`.
  */
-export class WorkflowObservationFingerprintLedgerV1 {
-    private readonly slots = new Map<string, FingerprintSlot>();
-
-    private slotKey(key: WorkflowObservationFingerprintKeyV1): string {
-        return `${key.automationId}::rev:${key.workflowRevision}`;
+export function decodeScheduleTriggerPolicyEnvelopeV1(
+    raw: string | null | undefined,
+): ScheduleTriggerPolicyV1 {
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+        return {};
     }
-
-    private hasInFlightFingerprint(slot: FingerprintSlot, fingerprint: string): boolean {
-        for (const claimed of slot.inFlightClaims.values()) {
-            if (claimed === fingerprint) return true;
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+            return {};
         }
-        return false;
-    }
-
-    compareAndClaim(params: Readonly<{
-        key: WorkflowObservationFingerprintKeyV1;
-        fingerprint: string;
-        bypassDedupe?: boolean;
-    }>): WorkflowObservationFingerprintClaimResultV1 {
-        const storageKey = this.slotKey(params.key);
-        let slot = this.slots.get(storageKey);
-        if (!slot) {
-            slot = {
-                lastCommittedFingerprint: null,
-                inFlightClaims: new Map<string, string>(),
-            };
-            this.slots.set(storageKey, slot);
-        }
-
-        if (
-            !params.bypassDedupe
-            && (
-                slot.lastCommittedFingerprint === params.fingerprint
-                || this.hasInFlightFingerprint(slot, params.fingerprint)
-            )
-        ) {
-            return {
-                action: 'skip',
-                state: 'skipped',
-                skippedReason: 'unchanged',
-            };
-        }
-
-        const claimToken = crypto.randomUUID();
-        slot.inFlightClaims.set(claimToken, params.fingerprint);
+        const record = parsed as Record<string, unknown>;
+        const preflightParsed = record.preflightFilter !== undefined
+            ? AutomationEventFilterV1Schema.safeParse(record.preflightFilter)
+            : null;
+        const overlapParsed = record.overlapPolicy !== undefined
+            ? AutomationOverlapPolicyV1Schema.safeParse(record.overlapPolicy)
+            : null;
         return {
-            action: 'run',
-            claimToken,
-            bypassedDedupe: params.bypassDedupe === true,
+            ...(preflightParsed?.success ? { preflightFilter: preflightParsed.data } : {}),
+            ...(overlapParsed?.success ? { overlapPolicy: overlapParsed.data } : {}),
         };
-    }
-
-    commitAfterAcceptedHandoff(params: Readonly<{
-        key: WorkflowObservationFingerprintKeyV1;
-        claimToken: string;
-    }>): boolean {
-        const storageKey = this.slotKey(params.key);
-        const slot = this.slots.get(storageKey);
-        if (!slot) return false;
-        const fingerprint = slot.inFlightClaims.get(params.claimToken);
-        if (fingerprint === undefined) return false;
-        slot.inFlightClaims.delete(params.claimToken);
-        slot.lastCommittedFingerprint = fingerprint;
-        return true;
-    }
-
-    releaseUncommitted(params: Readonly<{
-        key: WorkflowObservationFingerprintKeyV1;
-        claimToken: string;
-    }>): boolean {
-        const storageKey = this.slotKey(params.key);
-        const slot = this.slots.get(storageKey);
-        if (!slot || !slot.inFlightClaims.has(params.claimToken)) {
-            return false;
-        }
-        slot.inFlightClaims.delete(params.claimToken);
-        return true;
-    }
-
-    readCommittedFingerprint(key: WorkflowObservationFingerprintKeyV1): string | null {
-        return this.slots.get(this.slotKey(key))?.lastCommittedFingerprint ?? null;
+    } catch {
+        return {};
     }
 }

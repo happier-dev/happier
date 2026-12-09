@@ -3005,6 +3005,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
       ...(params.execution.action ? { action: params.execution.action } : {}),
+      codeModePlacement: 'machine',
       onReviewEntered: async ({ runId }) => await onReviewEntered({ runId }),
       ...(accepted.resultDelivery?.kind === 'originating_discussion' ? { resolveDiscussionReplyParent: async ({ runId, invocation }) => {
         const destination = accepted.resultDelivery!;
@@ -3131,6 +3132,36 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }),
     });
     claim.registerReviewHoldRefresh?.(coordinator.refreshReviewHolds);
+    const workflowRevision = accepted.source.kind === 'saved' ? accepted.source.revision : undefined;
+    let previousObservationFingerprint: Readonly<{ fingerprint: string; workflowRevision?: number }> | undefined;
+    if (accepted.definition.observationFingerprint !== undefined && claim.lastSucceededRun) {
+      try {
+        const previous = claim.lastSucceededRun;
+        const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({
+          operation: 'run-key.census', runId: previous.runId,
+        }, claim.signal ? { signal: claim.signal } : {}));
+        const key = resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census });
+        if (key.kind === 'available' && census.runId === previous.runId && census.ownerAccountId === params.accountId) {
+          const opened = openWorkflowCheckpointStoredEnvelopeV1({
+            ...openMode(key.encryption),
+            binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: previous.runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(previous.checkpointEnvelope),
+          });
+          if (opened.kind === 'available' && opened.content.observationFingerprint) {
+            previousObservationFingerprint = {
+              fingerprint: opened.content.observationFingerprint,
+              ...(opened.content.observationFingerprintRevision !== undefined
+                ? { workflowRevision: opened.content.observationFingerprintRevision }
+                : {}),
+            };
+          }
+        }
+      } catch {
+        claim.signal?.throwIfAborted();
+        // Unreadable historical checkpoint never suppresses a fresh observation.
+      }
+    }
+    const bypassObservationDedupe = claim.automationCause?.kind === 'manual';
     const runCoordinator = async () => {
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claim.runId,
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
@@ -3152,6 +3183,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(initial.run.origin.kind === 'automation' && initial.run.origin.cause
             ? { automationCause: initial.run.origin.cause } : {}),
           ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
+          ...(previousObservationFingerprint ? { previousObservationFingerprint } : {}),
+          ...(workflowRevision !== undefined ? { workflowRevision } : {}),
+          ...(bypassObservationDedupe ? { bypassObservationDedupe: true } : {}),
           ...(claim.signal ? { signal: claim.signal } : {}) }));
       } catch (error) {
         if (initial.run.hasCleanup === true && classifyWorkflowAbort(claim.signal) === 'cancelled') {
@@ -3330,10 +3364,25 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? await durableStore.readFinalReviewFingerprint(new Set(accepted.materializedLeaves
           ?.filter((leaf) => leaf.kind === 'action' && leaf.actionId === 'review.start').map((leaf) => leaf.blockId)))
         : undefined;
-      const { endFingerprint: _priorFingerprint, ...closingCheckpoint } = durableStore.checkpoint;
+      const {
+        endFingerprint: _priorFingerprint,
+        observationFingerprint: _priorObsFingerprint,
+        observationFingerprintRevision: _priorObsRevision,
+        ...closingCheckpoint
+      } = durableStore.checkpoint;
+      const committedObservationFingerprint = result.state === 'succeeded' ? result.observationFingerprint : undefined;
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
-        checkpoint: { ...closingCheckpoint, ...(endFingerprint === undefined ? {} : { endFingerprint }) },
+        checkpoint: {
+          ...closingCheckpoint,
+          ...(endFingerprint === undefined ? {} : { endFingerprint }),
+          ...(committedObservationFingerprint === undefined
+            ? {}
+            : {
+                observationFingerprint: committedObservationFingerprint,
+                ...(workflowRevision !== undefined ? { observationFingerprintRevision: workflowRevision } : {}),
+              }),
+        },
       }));
       const resultEnvelope = result.finalResult
         ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({

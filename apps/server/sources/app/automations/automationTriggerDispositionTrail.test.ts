@@ -4,6 +4,7 @@ import {
     AutomationTriggerIdSchema,
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
 } from "@happier-dev/protocol";
+import { projectTriageEntryAutomationSubjectV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 import type { Tx } from "@/storage/inTx";
 
 const admissionTestState = vi.hoisted(() => ({
@@ -799,5 +800,145 @@ describe("bounded 5-state trigger disposition trail", () => {
 
         const overlapTrail = readTriggerDispositionTrailV1({ triggerId: triggerOverlapId, canDecryptContent: true });
         expect(overlapTrail.entries.some((e) => e.disposition === "no_matching_event" && e.reasonCode === "overlap_coalesced")).toBe(true);
+    });
+
+    it("D1-R9: applies default per-subject coalescing when pluginEvent trigger omits overlapPolicy", async () => {
+        const accountId = "acct-d1-r9-default";
+        const automationId = "auto-d1-r9-default";
+        const triggerId = AutomationTriggerIdSchema.parse("trig_d1r9default111111111");
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse("44444444-4444-4444-8444-444444444444");
+        const now = Date.now();
+        const createdAt = new Date(now - 60_000);
+
+        const triggerRow = {
+            id: triggerId,
+            automationId,
+            kind: "pluginEvent",
+            enabled: true,
+            revision: 1,
+            createdAt,
+            deletedAt: null,
+            eventPluginId: "com.happier.disposition-live-test",
+            eventLocalId: "issue-opened",
+            sourceSelectorId,
+            sourceContractVersion: 1,
+            observationTransport: "checkpointedPull",
+            webhookEndpointId: null,
+            observationStartsAt: createdAt,
+            watcherMachineId: "machine-1",
+            watcherMachineInstallationId: "install-1",
+            watcherPluginId: "com.happier.disposition-live-test",
+            watcherMaterializationId: "mat-1",
+            scheduleKind: null,
+            subjectKind: "pr",
+            subjectKey: "pr:42",
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: "plain",
+                binding: {
+                    v: 1,
+                    automationId,
+                    triggerId,
+                    triggerRevision: 1,
+                    triggerKind: "pluginEvent",
+                    eventRef: { pluginId: "com.happier.disposition-live-test", localId: "issue-opened" },
+                    sourceSelectorId,
+                },
+                definition: {
+                    v: 1,
+                    sourceInstanceId: "src-d1-r9-1",
+                    sourceConfig: {},
+                    displayLabel: "D1 R9 default overlap source",
+                    filter: null,
+                    maximumObservationAgeMs: 60_000,
+                    // overlapPolicy intentionally omitted -> must default to queue_all per-subject coalescing
+                } as never,
+            })),
+            automation: {
+                id: automationId,
+                enabled: true,
+                deletedAt: null,
+                scopeSessionId: null,
+            },
+        };
+
+        const entryRef = {
+            source: { pluginId: "com.happier.disposition-live-test", localId: "github-forge" },
+            kindId: "pull-request",
+            collisionScope: "github:42",
+            entryId: "17",
+        };
+        const projectedSubject = projectTriageEntryAutomationSubjectV1("srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", entryRef);
+
+        admissionTestState.admitRunsResult = [];
+        let runFindCount = 0;
+        admissionTestState.currentTx = {
+            $queryRaw: async () => [{ statement_timeout: "0" }],
+            $executeRawUnsafe: async () => 0,
+            $queryRawUnsafe: async () => [],
+            account: { findUnique: async () => ({ encryptionMode: "plain" }) },
+            automationRun: {
+                findMany: async () => {
+                    runFindCount += 1;
+                    if (runFindCount === 1) return [];
+                    return [{ id: "run-active-pr42", triggerId, subjectKey: projectedSubject.subjectKey }];
+                },
+            },
+            automationEventCatalogState: {
+                findUnique: async () => ({ eventSourceDefinitionsRevision: 1n }),
+            },
+            automationTrigger: {
+                findMany: async () => [triggerRow],
+            },
+        } as unknown as Tx;
+
+        const caller = {
+            pluginId: "com.happier.disposition-live-test",
+            machineId: "machine-1",
+            machineInstallationId: "install-1",
+            materializationId: "mat-1",
+            occurrenceId: "occ-d1-r9-same-subject",
+            sourceCustody: {
+                kind: "managed" as const,
+                immutableGenerationId: "gen-1",
+                installSource: "archive" as const,
+            },
+        };
+
+        const response = await admitAutomationEventV1({
+            accountId,
+            caller,
+            request: {
+                v: 1,
+                caller: {
+                    pluginId: caller.pluginId,
+                    occurrenceId: caller.occurrenceId,
+                    sourceCustody: caller.sourceCustody,
+                    materialization: {
+                        pluginId: caller.pluginId,
+                        machineId: caller.machineId,
+                        materializationId: caller.materializationId,
+                    },
+                },
+                hostEvidence: {
+                    v: 1,
+                    t: "plain",
+                    accountCurrentness: { mode: "plain", version: 1, contentKeyFingerprint: null },
+                },
+                input: {
+                    eventRef: { pluginId: "com.happier.disposition-live-test", localId: "issue-opened" },
+                    occurrenceId: "occ-d1-r9-same-subject",
+                    occurredAt: now - 1_000,
+                    observationReceivedAt: now,
+                    payload: { reviewTarget: { entryRef } },
+                    definitions: [
+                        { automationId, triggerId, triggerRevision: 1, sourceSelectorId },
+                    ],
+                },
+            },
+        });
+
+        expect(response.results).toEqual([
+            { kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true },
+        ]);
     });
 });

@@ -952,6 +952,10 @@ export const WorkflowCheckpointEnvelopeV1Schema = lazyZodSchema(() => z.strictOb
   kind: z.literal('happier.workflow-checkpoint.v1'),
   /** Final panel's agreed reviewed tree, present only on succeeded review Runs. */
   endFingerprint: z.optional(z.string().check(z.minLength(1))),
+  /** Committed observation fingerprint from the last accepted handoff (succeeded Run). */
+  observationFingerprint: z.optional(z.string().check(z.minLength(1))),
+  /** Workflow definition revision that committed `observationFingerprint`. */
+  observationFingerprintRevision: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
   rootRecordId: WorkflowInvocationRecordIdSchema,
   nextSequence: WorkflowDecimalV1Schema,
   frontier: z.strictObject({

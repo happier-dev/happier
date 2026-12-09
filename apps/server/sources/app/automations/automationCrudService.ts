@@ -16,6 +16,7 @@ import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationI
 import type { Prisma } from "@prisma/client";
 
 import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/workflowRunMachineRouting';
+import { encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { db } from "@/storage/db";
@@ -994,7 +995,12 @@ function automationTriggerInputMatches(params: Readonly<{
         const schedule = resolveTriggerDefinitionScheduleDbFields(
             requested.trigger.schedule,
         );
-        return hasSameAutomationScheduleFields(existing, schedule);
+        const requestedPolicyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
+            preflightFilter: requested.trigger.preflightFilter,
+            overlapPolicy: requested.trigger.overlapPolicy,
+        });
+        return hasSameAutomationScheduleFields(existing, schedule)
+            && (existing.definitionEnvelope ?? null) === requestedPolicyEnvelope;
     }
     if (requested.trigger.kind === "sessionLifecycle") {
         const { enabled: _enabled, ...definition } = requested.trigger;
@@ -4540,14 +4546,20 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
 
     if (params.input.kind === "schedule") {
         const schedule = resolveTriggerDefinitionScheduleDbFields(params.input.schedule);
+        const policyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
+            preflightFilter: params.input.preflightFilter,
+            overlapPolicy: params.input.overlapPolicy,
+        });
         const unchangedSchedule = params.existing?.kind === "schedule"
-            && hasSameAutomationScheduleFields(params.existing, schedule);
+            && hasSameAutomationScheduleFields(params.existing, schedule)
+            && (params.existing.definitionEnvelope ?? null) === policyEnvelope;
         return {
             isEvent: false,
             data: {
                 ...common,
                 kind: "schedule",
                 ...schedule,
+                definitionEnvelope: policyEnvelope,
                 remainingOccurrences: schedule.scheduleKind === "once"
                     ? unchangedSchedule ? params.existing?.remainingOccurrences ?? 1 : 1
                     : null,
