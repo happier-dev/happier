@@ -96,6 +96,26 @@ describe('External Sessions Browse: activity-ordered pages without a candidate i
         expect(listCandidates).not.toHaveBeenCalled();
     });
 
+    it('serves the native page and continuation when its optional checkpoints cannot be written', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-candidate-activity-checkpoint-unavailable-'));
+        roots.push(root);
+        const indexParent = join(root, 'external-sessions');
+        await mkdir(indexParent);
+        await writeFile(join(indexParent, 'candidate-indexes'), 'unavailable checkpoint directory');
+        const { listCandidates } = createActivitySource(Array.from({ length: 4 }, (_, index) => ({
+            remoteSessionId: `session-${index}`,
+            updatedAtMs: 4 - index,
+            linkData: { projectId: 'project' },
+        })));
+
+        const first = await query(root, listCandidates);
+        expect(first.candidates.map((candidate) => candidate.remoteSessionId)).toEqual(['session-0', 'session-1', 'session-2']);
+        expect(first.nextCursor).toBe('after:3');
+        const next = await query(root, listCandidates, first.nextCursor ?? undefined);
+        expect(next.candidates.map((candidate) => candidate.remoteSessionId)).toEqual(['session-3']);
+        expect(next.nextCursor).toBeNull();
+    });
+
     it('hydrates the selected unsearched page only and keeps checkpoints private', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-candidate-activity-hydrate-'));
         roots.push(root);

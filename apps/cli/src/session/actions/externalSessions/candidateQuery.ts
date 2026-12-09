@@ -18,6 +18,8 @@ import { isManagedSessionDirectoryPath } from '@/session/creation/managedSession
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
+import { logExternalSessionsInternalError } from './responseErrors';
+
 /**
  * External Sessions Browse, host side.
  *
@@ -587,14 +589,20 @@ export async function executeExternalSessionCandidateQuery(params: ExternalSessi
         throw error;
     }
     params.signal?.throwIfAborted();
-    await recordCandidateRowStates({
-        paths,
-        keys,
-        candidates: page.candidates,
-        known,
-        ...(params.readRetainedIndexIdentities ? { readRetainedIndexIdentities: params.readRetainedIndexIdentities } : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-    });
+    try {
+        await recordCandidateRowStates({
+            paths,
+            keys,
+            candidates: page.candidates,
+            known,
+            ...(params.readRetainedIndexIdentities ? { readRetainedIndexIdentities: params.readRetainedIndexIdentities } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+        });
+    } catch (error) {
+        params.signal?.throwIfAborted();
+        // Checkpoints only avoid future head reads. The Agent's page is already authoritative.
+        logExternalSessionsInternalError('external_session.candidate_checkpoint_write', error);
+    }
     const unsearched = !params.searchTerm && params.searchTarget !== 'content';
     const selected = unsearched && params.hydrateCandidates
         ? await hydrateSelectedPage(page, params.hydrateCandidates)
