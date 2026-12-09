@@ -1,5 +1,4 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { openAdmittedManagedMachinePresetRecipientProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import {
   MACHINE_PRESET_TEAM_KEY_PENDING,
   selectAdmittedMachinePresetReadProjectionV1,
@@ -55,18 +54,16 @@ export async function openCliMachinePresetsForRequester(
     return params.presets.map(preset => unavailable(presetId(preset), 'permission_denied'));
   }
   try {
-    return await createManagedPresetHydrator({ credentials, serverUrl: params.serverUrl }).withE2eeAccountKey(account =>
-      params.presets.map<ManagedMachinePresetOpenedContentV1>(preset => {
+    return await createManagedPresetHydrator({ credentials, serverUrl: params.serverUrl }).withE2eePresetRecipientOpener((requesterAccountId, open) =>
+      Promise.all(params.presets.map(async (preset): Promise<ManagedMachinePresetOpenedContentV1> => {
         const id = presetId(preset);
         if (!mayOpen(preset)) return unavailable(id, 'permission_denied');
         const projection = 'machine' in preset ? preset.presetContent
-          : selectAdmittedMachinePresetReadProjectionV1(preset, account.accountId);
+          : selectAdmittedMachinePresetReadProjectionV1(preset, requesterAccountId);
         if (projection === MACHINE_PRESET_TEAM_KEY_PENDING) return unavailable(id, projection);
-        const content = openAdmittedManagedMachinePresetRecipientProjectionV1({
-          presetId: id, mode: 'e2ee', projection, ...account,
-        });
+        const content = await open(id, projection);
         return content ? { kind: 'opened', presetId: id, content } : unavailable(id, 'credential_unavailable');
-      }), params.signal, 'open');
+      })), params.signal);
   } catch (error) {
     params.signal?.throwIfAborted();
     if (!(error instanceof ManagedMachineControllerError) || error.code !== 'credential_unavailable') throw error;

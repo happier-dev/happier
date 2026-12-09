@@ -1,3 +1,4 @@
+import type { CliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
@@ -25,7 +26,8 @@ const readSelectionMock = vi.hoisted(() => vi.fn(async () => ({
   serverIdentityId: 'srv_account_service',
   canonicalServerUrl: 'https://accounts.example.test',
 })));
-const readCredentialMock = vi.hoisted(() => vi.fn(async () => ({ token: 'account-service-token' })));
+const readCredentialMock = vi.hoisted(() => vi.fn(async (): Promise<CliAccountServiceRestrictedCredential | null> =>
+  ({ token: 'account-service-token' })));
 
 const descriptor = {
   v: 1 as const,
@@ -400,7 +402,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
   });
 
   it('names the selected sign-in service when this CLI is not signed in to it', async () => {
-    readCredentialMock.mockResolvedValueOnce(null as never);
+    readCredentialMock.mockResolvedValueOnce(null);
 
     await expect(linkCliHomeToAccountService({
       homeServerIdentityId: descriptor.homeServerIdentityId,

@@ -195,7 +195,7 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
                 currentness, credentials: stored, signal: params.options.signal,
             }).catch(() => { throw new ManagedMachineControllerError('credential_unavailable'); });
         }
-        const cryptoSnapshot = !pqcWriterActivationEnabled && currentness.mode === 'e2ee' && stored.encryption
+        const cryptoSnapshot = !pqcWriterActivationEnabled && currentness.mode === 'e2ee' && stored.encryption && stored.encryption.type !== 'rotatedContent'
             ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: stored.encryption,
                 ...(stored.encryption.type === 'dataKey' ? { dataKeyPublicKey: stored.encryption.publicKey } : {}),
             }) : null;
@@ -287,10 +287,11 @@ export async function readBootstrapCredentialValue(params: BootstrapCredentialCu
         await resolveCliAccountContentStorageForIdentity({ currentness: admitted, credentials, signal })
             .catch(() => { throw new ManagedMachineControllerError('credential_unavailable'); });
     } else {
-        const cryptoSnapshot = credentials.encryption ? createAccountScopedCryptoMaterialSnapshotV1({
-            accountEncryptionMode: 'e2ee', material: credentials.encryption,
-            ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}),
-        }) : null;
+        const cryptoSnapshot = credentials.encryption && credentials.encryption.type !== 'rotatedContent'
+            ? createAccountScopedCryptoMaterialSnapshotV1({
+                accountEncryptionMode: 'e2ee', material: credentials.encryption,
+                ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}),
+            }) : null;
         const contentKeyFingerprint = cryptoSnapshot
             ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(cryptoSnapshot.contentPublicKeyFingerprint) : null;
         if (cryptoSnapshot?.material.type === 'dataKey') cryptoSnapshot.material.machineKey.fill(0);

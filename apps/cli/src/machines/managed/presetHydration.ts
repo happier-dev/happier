@@ -21,6 +21,7 @@ import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetStoredContentV
     type ManagedMachinePresetPreparedWriteV1,
     type ManagedMachinePresetContentV1, type ManagedMachinePresetNativeControlResultV1,
     type ManagedMachinePresetStoredContentCarrierV1, type ManagedMachinePresetStoredContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ManagedMachinePresetRecipientProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentCarrierV1';
 import { ManagedConfigurationFactsV1Schema, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
 import { AcquireResultV1Schema, ProviderObservationV1Schema, projectManagedOpaquePresetObservationV1,
@@ -135,7 +136,8 @@ function samePreset(left: NonNullable<ManagedOpaquePresetMachineV1['preset']>, r
 }
 
 function accountKeySnapshot(credentials: StoredCredentials) {
-    if (!credentials.encryption || credentials.accountE2eeCustody === 'historical') return null;
+    if (!credentials.encryption || credentials.encryption.type === 'rotatedContent'
+        || credentials.accountE2eeCustody === 'historical') return null;
     try {
         const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: credentials.encryption,
             ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}) });
@@ -317,6 +319,19 @@ export function createManagedPresetHydrator(input: Readonly<{
         signal?.throwIfAborted();
         const census = ManagedMachinePresetRecipientCensusResultV1Schema.safeParse(response.data);
         return response.status === 200 && census.success ? census.data : null;
+    }
+
+    async function withE2eePresetRecipientOpener<T>(read: (accountId: string, open: (
+        presetId: string, projection: ManagedMachinePresetRecipientProjectionV1,
+    ) => Promise<ManagedMachinePresetContentV1 | null>) => Promise<T>, signal?: AbortSignal): Promise<T> {
+        return await withVerifiedAccount('e2ee', 'open', signal, account => read(account.accountId, async (presetId, projection) => {
+            if (account.openDataKey) {
+                return await openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection, openDataKey: account.openDataKey });
+            }
+            return account.accountKey ? openAdmittedManagedMachinePresetRecipientProjectionV1({
+                presetId, mode: 'e2ee', projection, accountId: account.accountId, accountKey: account.accountKey,
+            }) : null;
+        }));
     }
 
     /** Run one opaque rewrite while the existing E2EE custody boundary holds its ephemeral Account key. */
@@ -664,7 +679,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         return projectManagedEnrollmentCorrelationV1(structural(machine), correlation);
     }
 
-    return { open, openSnapshot, withPresetDefinition, openRecipientProjection, openRead, withE2eeAccountKey, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
+    return { open, openSnapshot, withPresetDefinition, openRecipientProjection, openRead, withE2eePresetRecipientOpener, withE2eeAccountKey, openE2eeDataKey, readRecipientCensus, normalize, prepareAdmissionAcquire, prepareResize, preparePresetContentReport, prepareBoundSetupReport, prepareControllerReport, prepareResizeReport,
         preparePresetAcquireContent, replacePreparation, rememberReviewedFacts, readReviewedFacts, readSetupDefinition, readPresetDefinition, isOpaque, structural, projectEnrollmentCorrelation };
 }
 

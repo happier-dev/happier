@@ -6,6 +6,11 @@ import {
   encodeBase64,
   type ActionExecutorContext,
 } from '@happier-dev/protocol';
+import { enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import type { AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -125,6 +130,59 @@ describe('openCliMachinePresetsForRequester', () => {
     expect(opened).toMatchObject([
       { kind: 'opened', presetId: 'own-preset', content: { name: 'Private' } },
     ]);
+  });
+
+  it.runIf(pqcWriterActivationEnabled)('opens a preset for the Session requester with current rotated custody', async () => {
+    const homeId = 'srv_12345678901234567890123456789012';
+    const accountId = 'owner';
+    const token = tokenFor(accountId);
+    const recoverySecret = new Uint8Array(32).fill(84);
+    const randomBytes = (length: number) => new Uint8Array(length).fill(85);
+    const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
+    const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
+    const proof: { value?: AccountPqEnrollmentV1 } = {};
+    await enrollAccountFromRecoverySecretV1({
+      ...facts, recoverySecret, randomBytes,
+      credentialIsCurrent: async () => true,
+      mutate: async request => {
+        if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+        const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+        proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+        return { status: 'enrolled', enrollment: proof.value };
+      },
+    });
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    secretKey.fill(0);
+    app.get('/v1/account/encryption/currentness', async () => AccountEncryptionCurrentnessResponseSchema.parse({
+      mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, updatedAt: 1,
+      contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(86)),
+      rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+      accountScopedWriteV2At: 1,
+    }));
+    const presetId = 'rotated-preset';
+    const sealed = await sealManagedMachinePresetContentV1({
+      presetId, homeId, mode: 'e2ee', randomBytes,
+      content: { v: 1, name: 'Current private preset', launch: {
+        provider: { pluginId: 'happier.machine.lima', localId: 'lima' },
+        schemaVersion: 1, name: 'gpu', choices: {},
+      } },
+      recipientCensus: [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, username: 'owner', avatarUrl: null },
+        readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+        signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk, envelopeStatus: 'missing',
+      })],
+    });
+    const preset = ManagedMachinePresetV1Schema.parse({
+      id: presetId, homeId, revision: 1, owner: { kind: 'account', accountId },
+      contentEncryptionMode: 'e2ee', content: sealed.content, recipients: sealed.recipients,
+      controller: { machineId: 'host-a', installationId: 'installation-a' },
+    });
+    await expect(openCliMachinePresetsForRequester({
+      presets: [preset], context: externalContext(accountId), token,
+      credentials: { token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: randomBytes(32) } },
+      serverUrl: 'http://account.test',
+    })).resolves.toMatchObject([{ kind: 'opened', presetId, content: { name: 'Current private preset' } }]);
   });
 
   it('keeps the preset sealed when the external execution runs for another person', async () => {
