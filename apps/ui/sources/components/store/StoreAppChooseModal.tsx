@@ -107,17 +107,22 @@ function StoreAppChooseBody(
     () => directory.rows.filter((row): row is Row => row.item !== undefined),
     [directory.rows],
   );
-  const groups = React.useMemo(
-    () =>
-      directory.groups
-        .map((group) => ({
-          key: group.key,
-          title: group.title,
-          itemKeys: rows.filter((row) => row.group === group.key).map(keyOf),
-        }))
-        .filter((group) => group.itemKeys.length > 0),
-    [directory.groups, rows],
-  );
+  const groups = React.useMemo(() => {
+    const keysByGroup = new Map<string, string[]>();
+    for (const row of rows) {
+      const bucket = keysByGroup.get(row.group);
+      if (bucket) bucket.push(keyOf(row));
+      else keysByGroup.set(row.group, [keyOf(row)]);
+    }
+    const result: Array<{ key: string; title: string; itemKeys: string[] }> = [];
+    for (const group of directory.groups) {
+      const itemKeys = keysByGroup.get(group.key);
+      if (itemKeys && itemKeys.length > 0) {
+        result.push({ key: group.key, title: group.title, itemKeys });
+      }
+    }
+    return result;
+  }, [directory.groups, rows]);
   const anatomy = React.useMemo(
     () =>
       buildCapabilityCollectionAnatomy<Row>({

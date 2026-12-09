@@ -65,13 +65,73 @@ export function resolveSessionReminderPresetRule(rule: SessionReminderPresetRule
     return resolved.getTime();
 }
 
+const MAX_CACHED_REMINDER_LOCALES = 32;
+let cachedReminderDtfCtor: typeof Intl.DateTimeFormat | undefined;
+const reminderTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
+const reminderWeekdayFormatCache = new Map<string, Intl.DateTimeFormat>();
+const reminderResolvedLocaleCache = new Map<string, string>();
+
+function normalizeReminderLocalesKey(locales: Intl.LocalesArgument | undefined): string {
+    if (locales === undefined) return '';
+    if (typeof locales === 'string') return locales;
+    if (Array.isArray(locales)) return locales.map((item) => String(item)).join(',');
+    return String(locales);
+}
+
+function ensureReminderDateTimeFormatCache(): typeof Intl.DateTimeFormat {
+    const Ctor = Intl.DateTimeFormat;
+    if (cachedReminderDtfCtor !== Ctor) {
+        reminderTimeFormatCache.clear();
+        reminderWeekdayFormatCache.clear();
+        reminderResolvedLocaleCache.clear();
+        cachedReminderDtfCtor = Ctor;
+    }
+    return Ctor;
+}
+
+function getReminderTimeFormat(locales: Intl.LocalesArgument | undefined): Intl.DateTimeFormat {
+    const Ctor = ensureReminderDateTimeFormatCache();
+    const key = normalizeReminderLocalesKey(locales);
+    let formatter = reminderTimeFormatCache.get(key);
+    if (!formatter) {
+        formatter = new Ctor(locales, { hour: 'numeric', minute: '2-digit' });
+        if (reminderTimeFormatCache.size >= MAX_CACHED_REMINDER_LOCALES) reminderTimeFormatCache.clear();
+        reminderTimeFormatCache.set(key, formatter);
+    }
+    return formatter;
+}
+
+function getReminderWeekdayFormat(locales: Intl.LocalesArgument | undefined): Intl.DateTimeFormat {
+    const Ctor = ensureReminderDateTimeFormatCache();
+    const key = normalizeReminderLocalesKey(locales);
+    let formatter = reminderWeekdayFormatCache.get(key);
+    if (!formatter) {
+        formatter = new Ctor(locales, { weekday: 'long' });
+        if (reminderWeekdayFormatCache.size >= MAX_CACHED_REMINDER_LOCALES) reminderWeekdayFormatCache.clear();
+        reminderWeekdayFormatCache.set(key, formatter);
+    }
+    return formatter;
+}
+
+function getReminderResolvedLocale(locales: Intl.LocalesArgument | undefined): string {
+    const Ctor = ensureReminderDateTimeFormatCache();
+    const key = normalizeReminderLocalesKey(locales);
+    let resolved = reminderResolvedLocaleCache.get(key);
+    if (resolved === undefined) {
+        resolved = new Ctor(locales).resolvedOptions().locale;
+        if (reminderResolvedLocaleCache.size >= MAX_CACHED_REMINDER_LOCALES) reminderResolvedLocaleCache.clear();
+        reminderResolvedLocaleCache.set(key, resolved);
+    }
+    return resolved;
+}
+
 export function formatSessionReminderPresetRuleLabel(
     rule: SessionReminderPresetRule,
     nowMs = Date.now(),
     locales?: Intl.LocalesArgument,
 ): string {
     const resolved = new Date(resolveSessionReminderPresetRule(rule, nowMs));
-    const time = new Intl.DateTimeFormat(locales, { hour: 'numeric', minute: '2-digit' }).format(resolved);
+    const time = getReminderTimeFormat(locales).format(resolved);
     if (rule.kind === 'relative_day' && rule.daysAhead === 1) {
         const relative = formatRelativeTimeOrAbsolute(resolved.getTime(), 1, 'day', locales);
         return `${relative.charAt(0).toLocaleUpperCase() + relative.slice(1)} · ${time}`;
@@ -80,10 +140,10 @@ export function formatSessionReminderPresetRuleLabel(
         const relative = formatRelativeTimeOrAbsolute(resolved.getTime(), rule.daysAhead, 'day', locales);
         return `${relative.charAt(0).toLocaleUpperCase() + relative.slice(1)} · ${time}`;
     }
-    const weekday = new Intl.DateTimeFormat(locales, { weekday: 'long' }).format(resolved);
+    const weekday = getReminderWeekdayFormat(locales).format(resolved);
     if (rule.kind === 'next_weekday') return `${weekday} · ${time}`;
     const weeksAhead = rule.weeksAhead ?? 1;
-    const locale = new Intl.DateTimeFormat(locales).resolvedOptions().locale;
+    const locale = getReminderResolvedLocale(locales);
     if (locale.toLowerCase().startsWith('en')) {
         return weeksAhead === 1
             ? `Next ${weekday} · ${time}`

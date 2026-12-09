@@ -1,5 +1,5 @@
 import { getPreferredLanguage, t } from '@/text';
-import { joinList } from '@/utils/text/joinList';
+import { getConjunctionListFormat, joinList } from '@/utils/text/joinList';
 
 /** "Claude, Codex and OpenCode" in the reader's language (or `locale`). */
 export function formatAgentNameList(names: readonly string[], locale?: string): string {
@@ -26,12 +26,17 @@ export function formatAgentNameListParts(names: readonly string[], locale: strin
     const tokens = names.map((_, index) => `\u0001${index}\u0001`);
     let parts: readonly Readonly<{ type: string; value: string }>[];
     try {
-        parts = new Intl.ListFormat(locale, { type: 'conjunction', style: 'long' }).formatToParts(tokens);
+        parts = getConjunctionListFormat(locale).formatToParts(tokens);
     } catch {
         parts = tokens.flatMap((value, index) => index === 0 ? [{ type: 'element', value }] : [{ type: 'literal', value: ', ' }, { type: 'element', value }]);
     }
     return parts.map((part) => {
-        const index = part.type === 'element' ? tokens.indexOf(part.value) : -1;
-        return index >= 0 ? { kind: 'name' as const, index } : { kind: 'literal' as const, text: part.value };
+        if (part.type === 'element' && part.value.startsWith('\u0001') && part.value.endsWith('\u0001')) {
+            const index = Number(part.value.slice(1, -1));
+            if (Number.isInteger(index) && index >= 0 && index < names.length) {
+                return { kind: 'name' as const, index };
+            }
+        }
+        return { kind: 'literal' as const, text: part.value };
     });
 }

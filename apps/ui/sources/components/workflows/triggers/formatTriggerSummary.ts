@@ -125,14 +125,33 @@ export type TriggerSummarySource =
 
 const MINUTE_MS = 60_000;
 
+const MAX_CACHED_WEEKDAY_FORMATS = 32;
+let cachedWeekdayDtfCtor: typeof Intl.DateTimeFormat | undefined;
+const utcWeekdayFormatCache = new Map<string, Intl.DateTimeFormat>();
+
+function getUtcWeekdayFormat(locale: string): Intl.DateTimeFormat {
+    const Ctor = Intl.DateTimeFormat;
+    if (cachedWeekdayDtfCtor !== Ctor) {
+        utcWeekdayFormatCache.clear();
+        cachedWeekdayDtfCtor = Ctor;
+    }
+    let formatter = utcWeekdayFormatCache.get(locale);
+    if (!formatter) {
+        formatter = new Ctor(locale, { weekday: 'long', timeZone: 'UTC' });
+        if (utcWeekdayFormatCache.size >= MAX_CACHED_WEEKDAY_FORMATS) utcWeekdayFormatCache.clear();
+        utcWeekdayFormatCache.set(locale, formatter);
+    }
+    return formatter;
+}
+
 /** The weekday's name in the person's language (cron day 0 is Sunday). */
 export function weekdayName(day: number): string {
     // 2023-01-01 was a Sunday; formatting in UTC keeps the day stable in every time zone.
     const date = new Date(Date.UTC(2023, 0, 1 + day));
     try {
-        return new Intl.DateTimeFormat(getPreferredLanguage(), { weekday: 'long', timeZone: 'UTC' }).format(date);
+        return getUtcWeekdayFormat(getPreferredLanguage()).format(date);
     } catch {
-        return new Intl.DateTimeFormat('en', { weekday: 'long', timeZone: 'UTC' }).format(date);
+        return getUtcWeekdayFormat('en').format(date);
     }
 }
 

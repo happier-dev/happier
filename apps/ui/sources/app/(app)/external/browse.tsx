@@ -35,7 +35,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
 }>) {
     const router = useRouter();
     const navigation = useNavigation();
-    const profile = useProfile();
+    const connectedServicesV2 = useProfile((profile) => profile.connectedServicesV2, ['connectedServicesV2']);
     const routeScope = props.routeScope;
     const scoped = routeScope.kind !== 'unscoped';
     const resolvedScope = routeScope.kind === 'scoped' ? routeScope.scope : null;
@@ -79,7 +79,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
             serverId: serverId ?? null,
             providerId: agentId,
             machineId,
-            profile,
+            profile: { connectedServicesV2 },
             agentSettings: settings,
             labelsByKey: getConnectedMetadataCatalog(accountScope).labelsByKey,
             projection,
@@ -92,7 +92,7 @@ const ExternalSessionsBrowseRouteContent = React.memo(function ExternalSessionsB
             source,
         };
     }, [
-        profile,
+        connectedServicesV2,
         projection,
         resolvedScope,
         settings,

@@ -43,8 +43,7 @@ function SessionRemotePermissionGrantsBody() {
     );
     const sessionHydrated = isSessionRouteHydrationAvailable(routeHydrationState);
     const session = useSession(sessionId);
-    const profile = useProfile();
-    const currentUserId = typeof profile?.id === 'string' ? profile.id : null;
+    const currentUserId = useProfile((profile) => (typeof profile?.id === 'string' ? profile.id : null), ['id']);
     const resolvedServerId = React.useMemo(() => {
         const routeServerId = String(routeScope.serverId ?? '').trim();
         if (routeServerId) return routeServerId;

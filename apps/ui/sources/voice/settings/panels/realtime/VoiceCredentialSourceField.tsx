@@ -49,18 +49,17 @@ type SourceRow = Readonly<{
 }>;
 
 const NONE_SELECTION = Object.freeze({ kind: 'none' as const });
+const EMPTY_CONNECTED_ACCOUNTS = Object.freeze([]) as readonly NonNullable<ReturnType<typeof useProfile>['connectedAccountsV4']>[number][];
+const EMPTY_CONNECTED_ACCOUNT_GROUPS = Object.freeze([]) as readonly NonNullable<ReturnType<typeof useProfile>['connectedAccountGroupsV4']>[number][];
+
+function serviceKey(service: PluginContributionIdentityV1): string {
+  return `${service.pluginId}\u0000${service.localId}`;
+}
 
 export type VoiceCredentialSourceFieldStatus = Readonly<{
   selection: VoiceCredentialSourceSelection;
   usable: boolean;
 }>;
-
-function sameService(
-  left: PluginContributionIdentityV1,
-  right: PluginContributionIdentityV1,
-): boolean {
-  return left.pluginId === right.pluginId && left.localId === right.localId;
-}
 
 function targetId(target: QualifiedConnectedAccountPurposeBindingTargetV1): string {
   return target.kind === 'account'
@@ -91,7 +90,8 @@ export function VoiceCredentialSourceField(props: Readonly<{
   const purposes = useConnectedAccountCatalog('purposes', expectedSettingsScope);
   const connectedPurposes = purposes.status === 'ready' && !purposes.stale ? purposes.value : null;
   const savedSecretCatalog = useSavedSecretCatalog();
-  const profile = useProfile();
+  const connectedAccountsV4 = useProfile((profile) => profile.connectedAccountsV4, ['connectedAccountsV4']);
+  const connectedAccountGroupsV4 = useProfile((profile) => profile.connectedAccountGroupsV4, ['connectedAccountGroupsV4']);
   const { present } = useConnectedAccountIdentityPrivacy();
   const projectedConnectedServicesRegistry = useProjectedConnectedServicesRegistry();
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
@@ -165,9 +165,11 @@ export function VoiceCredentialSourceField(props: Readonly<{
         usable: selectedSavedSecret?.status === 'ready',
       });
     }
-    for (const account of profile.connectedAccountsV4 ?? []) {
-      const source = connectedSources.find((candidate) => sameService(candidate.service, account.ref.service));
-      if (!source) continue;
+    const accounts = connectedAccountsV4 ?? EMPTY_CONNECTED_ACCOUNTS;
+    const groups = connectedAccountGroupsV4 ?? EMPTY_CONNECTED_ACCOUNT_GROUPS;
+    const connectedServiceKeys = new Set(connectedSources.map((candidate) => serviceKey(candidate.service)));
+    for (const account of accounts) {
+      if (!connectedServiceKeys.has(serviceKey(account.ref.service))) continue;
       const target = Object.freeze({
         kind: 'account' as const,
         account: account.ref,
@@ -175,15 +177,15 @@ export function VoiceCredentialSourceField(props: Readonly<{
       const usable = resolveVoiceConnectedAccountTargetEligibility({
         target,
         declaredServices,
-        accounts: profile.connectedAccountsV4 ?? [],
-        groups: profile.connectedAccountGroupsV4 ?? [],
+        accounts,
+        groups,
         resolveAuthentication: getConnectedAccountAuthentication,
       }) === 'usable';
       const presentation = presentQualifiedConnectedAccountTarget({
         target,
         presentIdentity: present,
-        accounts: profile.connectedAccountsV4 ?? [],
-        groups: profile.connectedAccountGroupsV4 ?? [],
+        accounts,
+        groups,
         labelsByKey,
         serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(
           projectedConnectedServicesRegistry,
@@ -204,9 +206,8 @@ export function VoiceCredentialSourceField(props: Readonly<{
         usable,
       });
     }
-    for (const group of profile.connectedAccountGroupsV4 ?? []) {
-      const source = connectedSources.find((candidate) => sameService(candidate.service, group.ref.service));
-      if (!source) continue;
+    for (const group of groups) {
+      if (!connectedServiceKeys.has(serviceKey(group.ref.service))) continue;
       const target = Object.freeze({
         kind: 'group' as const,
         service: group.ref.service,
@@ -215,15 +216,15 @@ export function VoiceCredentialSourceField(props: Readonly<{
       const usable = resolveVoiceConnectedAccountTargetEligibility({
         target,
         declaredServices,
-        accounts: profile.connectedAccountsV4 ?? [],
-        groups: profile.connectedAccountGroupsV4 ?? [],
+        accounts,
+        groups,
         resolveAuthentication: getConnectedAccountAuthentication,
       }) === 'usable';
       const presentation = presentQualifiedConnectedAccountTarget({
         target,
         presentIdentity: present,
-        accounts: profile.connectedAccountsV4 ?? [],
-        groups: profile.connectedAccountGroupsV4 ?? [],
+        accounts,
+        groups,
         labelsByKey,
         serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(
           projectedConnectedServicesRegistry,
@@ -261,8 +262,8 @@ export function VoiceCredentialSourceField(props: Readonly<{
     connectedSources,
     declaredServices,
     localizePluginText,
-    profile.connectedAccountGroupsV4,
-    profile.connectedAccountsV4,
+    connectedAccountGroupsV4,
+    connectedAccountsV4,
     present,
     projectedConnectedServicesRegistry,
     props.credentials.sources,

@@ -72,8 +72,16 @@ export type SessionCapabilitiesModelInput = Readonly<{
     change?: SessionCapabilityApplyChange | null; machineOnline?: boolean | null; machineName?: string; turnSettled?: boolean;
 }>;
 
+let cachedCompactNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+let cachedCompactNumberFormat: Intl.NumberFormat | null = null;
+
 function formatTokenCount(value: number): string {
-    return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value).toLowerCase();
+    const Ctor = Intl.NumberFormat;
+    if (cachedCompactNumberFormatCtor !== Ctor || !cachedCompactNumberFormat) {
+        cachedCompactNumberFormatCtor = Ctor;
+        cachedCompactNumberFormat = new Ctor(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+    }
+    return cachedCompactNumberFormat.format(value).toLowerCase();
 }
 
 export type SessionCapabilitiesChipSummary = Readonly<{
@@ -156,6 +164,9 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
     for (const policy of input.bulk?.policyPreviews ?? []) {
         if (!policyItems.has(policy)) policyItems.set(policy, new Map([...policy.skills.items, ...policy.mcp.items].map(item => [`${item.kind}:${item.id}`, item])));
     }
+    const maskedSkillIds = plan?.items.length
+        ? new Set(plan.items.filter(fact => fact.state === 'masked_by_native').map(fact => fact.skillId))
+        : null;
     for (const item of [...input.view?.skills.items ?? [], ...input.view?.mcp.items ?? []]) {
         const rules = input.rules(item.kind, item.id);
         const override = input.selection ? readSessionCapabilityOverrideV1(input.selection, item.kind, item.id)
@@ -174,7 +185,7 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
         }, 0);
         const mixed = onIn !== undefined && onIn > 0 && onIn < input.bulk!.selections.length;
         const timing = input.view?.applyTiming[item.kind === 'mcp_server' ? 'mcp' : 'skills'];
-        const masked = item.kind === 'skill' && plan?.items.some(fact => fact.skillId === item.id && fact.state === 'masked_by_native') === true;
+        const masked = item.kind === 'skill' && (maskedSkillIds?.has(item.id) ?? false);
         const readOnlyReason = input.readOnly || (input.bulk?.policyPreviews && !item.selectable) ? 'viewer'
             : masked ? 'masked' : timing?.t === 'new_sessions_only' ? 'new_sessions_only' : null;
         if (!mixed && !selected && override !== 'off') {

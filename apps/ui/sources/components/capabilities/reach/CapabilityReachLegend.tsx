@@ -13,11 +13,26 @@ import { t } from '@/text';
  * When an offline machine was last known, in the short form the legend's narrow line can hold whole: the clock time
  * today, the date otherwise ("Offline · last known 09:12").
  */
+let cachedReachDtfCtor: typeof Intl.DateTimeFormat | undefined;
+let cachedReachSameDayFormat: Intl.DateTimeFormat | null = null;
+let cachedReachOtherDayFormat: Intl.DateTimeFormat | null = null;
+
+function getLastKnownFormat(sameDay: boolean): Intl.DateTimeFormat {
+  const Ctor = Intl.DateTimeFormat;
+  if (cachedReachDtfCtor !== Ctor) {
+    cachedReachDtfCtor = Ctor;
+    cachedReachSameDayFormat = null;
+    cachedReachOtherDayFormat = null;
+  }
+  if (sameDay) {
+    return (cachedReachSameDayFormat ??= new Ctor(undefined, { hour: '2-digit', minute: '2-digit' }));
+  }
+  return (cachedReachOtherDayFormat ??= new Ctor(undefined, { month: 'short', day: 'numeric' }));
+}
+
 function formatLastKnown(ms: number, now: number = Date.now()): string {
   const sameDay = new Date(ms).toDateString() === new Date(now).toDateString();
-  return new Intl.DateTimeFormat(undefined, sameDay
-    ? { hour: '2-digit', minute: '2-digit' }
-    : { month: 'short', day: 'numeric' }).format(ms);
+  return getLastKnownFormat(sameDay).format(ms);
 }
 
 export type CapabilityReachLegendRow = Readonly<{

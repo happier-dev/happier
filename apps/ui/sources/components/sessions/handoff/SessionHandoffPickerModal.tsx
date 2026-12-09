@@ -48,8 +48,8 @@ import {
     resolveSessionHandoffStartReadiness,
 } from '@/sync/domains/sessionHandoff/resolveSessionHandoffStartReadiness';
 import {
-    useMachineListByServerId,
-    useMachineListStatusByServerId,
+    useMachineListForServer,
+    useMachineListStatusForServer,
     useMachineRecordValues,
     useScopedSessionHandoffRecency,
     useSession,
@@ -70,7 +70,7 @@ import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { normalizeLocalPathForComparison } from '@/utils/path/resolvePathRelativeToRoot';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
-import { getServerProfileLegacyServerIds } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileLegacyServerIds } from '@/sync/domains/server/serverProfiles';
 
 import type { SessionHandoffPickerResult } from './openSessionHandoffPicker';
 import { WorkspaceActivationContentPolicyFields, WorkspaceActivationDestinationFields, WorkspaceActivationModeField } from '@/components/workspaces/activation/WorkspaceActivationEditor';
@@ -157,10 +157,21 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     } = useScopedSessionHandoffRecency(serverId, selectedMachineId);
     const sessionRecord = useSession(sessionId);
     const sessionRenderable = useSessionListRenderable(sessionId);
-    const machineListByServerId = useMachineListByServerId();
-    const machineListStatusByServerId = useMachineListStatusByServerId();
-    const activeServerMachines = useMachineRecordValues() ?? [];
+    const normalizedServerId = normalizeId(serverId);
     const activeServer = useActiveServerSnapshot();
+    const activeServerId = normalizeId(activeServer.serverId);
+    const serverIdAliases = React.useMemo(
+        () => (normalizedServerId ? getServerProfileLegacyServerIds(normalizedServerId) : []),
+        [normalizedServerId],
+    );
+    const targetsActiveServer = React.useMemo(() => {
+        if (!normalizedServerId || !activeServerId) return false;
+        if (normalizedServerId === activeServerId || serverIdAliases.includes(activeServerId)) return true;
+        return areServerProfileIdentifiersEquivalent(normalizedServerId, activeServerId);
+    }, [activeServerId, normalizedServerId, serverIdAliases]);
+    const scopedMachines = useMachineListForServer(normalizedServerId, normalizedServerId.length > 0);
+    const scopedMachineStatus = useMachineListStatusForServer(normalizedServerId);
+    const activeServerMachines = useMachineRecordValues(targetsActiveServer);
     const [favoriteMachineIds, toggleFavoriteMachineId] = useMachineFavorites('first');
     const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
     const [sessionHandoffDefaultsRaw] = useSettingMutable('sessionHandoffDefaultsV1');
@@ -174,17 +185,16 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const [openDirectTargetModeMenu, setOpenDirectTargetModeMenu] = React.useState(false);
 
     const allServerMachines = React.useMemo(() => {
-        const sid = normalizeId(serverId);
-        if (!sid) return [];
+        if (!normalizedServerId) return [];
         return [...(resolveServerScopedMachines({
-            serverId: sid,
-            serverIdAliases: getServerProfileLegacyServerIds(sid),
-            activeServerId: normalizeId(activeServer.serverId),
+            serverId: normalizedServerId,
+            serverIdAliases,
+            activeServerId,
             activeMachines: activeServerMachines,
-            machineListByServerId,
-            machineListStatusByServerId,
+            machineListByServerId: { [normalizedServerId]: scopedMachines },
+            machineListStatusByServerId: { [normalizedServerId]: scopedMachineStatus },
         }) ?? [])];
-    }, [activeServer.serverId, activeServerMachines, machineListByServerId, machineListStatusByServerId, serverId]);
+    }, [activeServerId, activeServerMachines, normalizedServerId, scopedMachineStatus, scopedMachines, serverIdAliases]);
     const currentSessionMetadata = React.useMemo(() => {
         if (sessionRecord) return readSessionOwnerMetadataView(sessionRecord);
         if (readSessionMetadataLayoutVersion(sessionRenderable?.metadataLayoutVersion) !== 0) return null;
