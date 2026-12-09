@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use russh::client::{self, Config, Handler};
-use russh::keys::PublicKey;
+use russh::keys::PublicKeyOrCertificate;
 use tokio::time::{timeout, Duration};
 
 use crate::error::NativeSshError;
@@ -36,41 +36,36 @@ impl ClientHandler {
 impl Handler for ClientHandler {
     type Error = russh::Error;
 
-    fn check_server_key(
+    async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
-    ) -> impl std::future::Future<Output = Result<bool, Self::Error>> + Send {
-        let request = Arc::clone(&self.request);
-        let prompter = Arc::clone(&self.prompter);
-        let observed_prompt = Arc::clone(&self.observed_prompt);
-        let fingerprint = public_key_fingerprint_sha256(server_public_key);
-        let initially_trusted =
-            verify_host_key_decision(&request.host_key_verification, &fingerprint);
-        let prompt = build_prompt(&request, server_public_key);
-        async move {
-            if initially_trusted {
-                return Ok(true);
-            }
-            if !matches!(
-                request.host_key_verification,
-                crate::types::NativeSshHostKeyVerification::Prompt
-            ) {
-                if let Some(existing) =
-                    expected_host_key_fingerprint(&request.host_key_verification)
-                {
-                    if let Ok(mut observed) = observed_prompt.lock() {
-                        *observed =
-                            Some(build_changed_prompt(&request, server_public_key, existing));
-                    }
-                }
-                return Ok(false);
-            }
-            if let Ok(mut observed) = observed_prompt.lock() {
-                *observed = Some(prompt.clone());
-            }
-            let response = prompter.prompt(prompt);
-            Ok(verify_host_key_decision(&response, &fingerprint))
+        host_identity: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let PublicKeyOrCertificate::PublicKey { key, .. } = host_identity else {
+            // Happier pins raw host keys. Certificate authority trust is not configured.
+            return Ok(false);
+        };
+        let request = &self.request;
+        let fingerprint = public_key_fingerprint_sha256(key);
+        if verify_host_key_decision(&request.host_key_verification, &fingerprint) {
+            return Ok(true);
         }
+        if !matches!(
+            request.host_key_verification,
+            crate::types::NativeSshHostKeyVerification::Prompt
+        ) {
+            if let Some(existing) = expected_host_key_fingerprint(&request.host_key_verification) {
+                if let Ok(mut observed) = self.observed_prompt.lock() {
+                    *observed = Some(build_changed_prompt(request, key, existing));
+                }
+            }
+            return Ok(false);
+        }
+        let prompt = build_prompt(request, key);
+        if let Ok(mut observed) = self.observed_prompt.lock() {
+            *observed = Some(prompt.clone());
+        }
+        let response = self.prompter.prompt(prompt);
+        Ok(verify_host_key_decision(&response, &fingerprint))
     }
 }
 
