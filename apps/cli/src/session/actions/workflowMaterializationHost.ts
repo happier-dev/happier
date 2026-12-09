@@ -1,3 +1,6 @@
+import { z } from 'zod/mini';
+import { SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { SessionAgentStartAllowListsV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
@@ -80,6 +83,81 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
   });
 }
 
+type LaunchSettings = Pick<AccountSettings,
+  'sessionAgentSpawnPolicyV1' | 'workDepthLimit' | 'sessionAgentStartAllowListsV1'>;
+
+function requireCompleteSettingsObject<T extends z.ZodMiniObject>(schema: T) {
+  // A sealed launch projection carries every fact. Stored Account settings can still use their defaults.
+  return z.pipe(z.record(z.string(), z.unknown()).check(z.refine(value =>
+    Object.keys(schema.shape).every(key => Object.hasOwn(value, key)))), schema);
+}
+
+export const WorkflowMaterializationLaunchFactsSchema = z.strictObject({
+  policy: requireCompleteSettingsObject(SessionAgentSpawnPolicyV1StrictSchema),
+  workDepthLimit: z.number().check(z.int(), z.nonnegative()),
+  allowLists: requireCompleteSettingsObject(SessionAgentStartAllowListsV1StrictSchema),
+});
+export type WorkflowMaterializationLaunchFacts = z.infer<typeof WorkflowMaterializationLaunchFactsSchema>;
+
+export function projectWorkflowMaterializationLaunchFacts(settings: LaunchSettings): WorkflowMaterializationLaunchFacts {
+  return { policy: settings.sessionAgentSpawnPolicyV1, workDepthLimit: settings.workDepthLimit,
+    allowLists: settings.sessionAgentStartAllowListsV1 };
+}
+
+export async function readWorkflowMaterializationAccountSettings(input: Readonly<{
+  credentials: StoredCredentials;
+  operation?: SavedSecretOperationContextV1;
+  signal?: AbortSignal;
+  minSettingsVersion?: number | null;
+  forceSettingsRefresh?: boolean;
+}>) {
+  const { credentials, operation, signal } = input;
+  signal?.throwIfAborted();
+  const [
+    { isDeepStrictEqual },
+    { normalizeAccountSettingsVersionHint },
+    { refreshAccountSettingsForMinimumVersion },
+    { resolveAccountSettingsScopeKeyForToken },
+    { getActiveAccountSettingsSnapshot },
+    { deriveSettingsSecretsReadKeysForCredentials },
+  ] = await Promise.all([
+    import('node:util'),
+    import('@/settings/accountSettings/accountSettingsVersion'),
+    import('@/settings/accountSettings/refreshAccountSettingsForMinimumVersion'),
+    import('@/settings/accountSettings/accountSettingsScopeKey'),
+    import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
+    import('@/settings/secrets/settingsSecretsKey'),
+  ]);
+  const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+  if (operation && (operation.credentials.token !== credentials.token || !await operation.isCurrent())) {
+    throw workflowMaterializationSourceUnavailable();
+  }
+  const current = await (async () => {
+    if (operation) return operation.readSnapshot();
+    const active = getActiveAccountSettingsSnapshot();
+    const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(credentials);
+    const minSettingsVersion = normalizeAccountSettingsVersionHint(input.minSettingsVersion);
+    const forceRefresh = input.forceSettingsRefresh === true
+      || !active
+      || active.source === 'none'
+      || active.scopeKey !== scopeKey
+      || !isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys);
+    try {
+      return await refreshAccountSettingsForMinimumVersion({
+        credentials, mode: 'blocking', honorAccountSettingsModeEnv: false,
+        ...(minSettingsVersion !== null ? { minSettingsVersion } : {}),
+        ...(forceRefresh ? { forceRefresh: true } : {}),
+      });
+    } catch {
+      signal?.throwIfAborted();
+      throw workflowMaterializationSourceUnavailable();
+    }
+  })();
+  signal?.throwIfAborted();
+  if (!current || current.source === 'none' || current.scopeKey !== scopeKey) throw workflowMaterializationSourceUnavailable();
+  return { scopeKey, current };
+}
+
 /** Shared opened Account sources for direct, trigger and definition admissions. */
 export function createCredentialedWorkflowMaterializationHostV1(params: Omit<WorkflowMaterializationHostDeps,
   'readRoleSelection' | 'readLaunchProfile'> & Readonly<{
@@ -90,63 +168,27 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
   savedSecretOperationContext?: SavedSecretOperationContextV1;
 }>) {
   const artifactStore = createCredentialedAccountArtifactStore(params.credentials);
-  return async (target: MachineTarget): Promise<Materialization & Readonly<{ agentStartPolicySnapshot: {
-    policy: AccountSettings['sessionAgentSpawnPolicyV1']; workDepthLimit: AccountSettings['workDepthLimit'];
-    allowLists: AccountSettings['sessionAgentStartAllowListsV1'];
-  } }>> => {
+  return async (target: MachineTarget): Promise<Materialization & Readonly<{
+    agentStartPolicySnapshot: WorkflowMaterializationLaunchFacts;
+  }>> => {
     const resolve = async () => {
       target.signal?.throwIfAborted();
       const operation = params.savedSecretOperationContext;
       const [
-        { isDeepStrictEqual },
         { readAccountIdFromToken },
-        { normalizeAccountSettingsVersionHint },
-        { refreshAccountSettingsForMinimumVersion },
-        { resolveAccountSettingsScopeKeyForToken },
         { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot },
-        { deriveSettingsSecretsReadKeysForCredentials },
         { createRoleSourceReader },
         { runWithServerHttpBaseUrl },
       ] = await Promise.all([
-        import('node:util'),
         import('@/cloud/decodeJwtPayload'),
-        import('@/settings/accountSettings/accountSettingsVersion'),
-        import('@/settings/accountSettings/refreshAccountSettingsForMinimumVersion'),
-        import('@/settings/accountSettings/accountSettingsScopeKey'),
         import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
-        import('@/settings/secrets/settingsSecretsKey'),
         import('@/session/roles/roleSources'),
         import('@/api/client/serverHttpBaseUrl'),
       ]);
-      const scopeKey = resolveAccountSettingsScopeKeyForToken(params.credentials.token);
-      if (operation && (operation.credentials.token !== params.credentials.token || !await operation.isCurrent())) {
-        throw workflowMaterializationSourceUnavailable();
-      }
-      const current = await (async () => {
-        if (operation) return operation.readSnapshot();
-        const active = getActiveAccountSettingsSnapshot();
-        const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
-        const minSettingsVersion = normalizeAccountSettingsVersionHint(target.minSettingsVersion);
-        const forceRefresh = target.forceSettingsRefresh === true
-          || !active
-          || active.source === 'none'
-          || active.scopeKey !== scopeKey
-          || !isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys);
-        try {
-          return await refreshAccountSettingsForMinimumVersion({
-            credentials: params.credentials,
-            mode: 'blocking',
-            honorAccountSettingsModeEnv: false,
-            ...(minSettingsVersion !== null ? { minSettingsVersion } : {}),
-            ...(forceRefresh ? { forceRefresh: true } : {}),
-          });
-        } catch {
-          target.signal?.throwIfAborted();
-          throw workflowMaterializationSourceUnavailable();
-        }
-      })();
-      target.signal?.throwIfAborted();
-      if (!current || current.source === 'none' || current.scopeKey !== scopeKey) throw workflowMaterializationSourceUnavailable();
+      const { scopeKey, current } = await readWorkflowMaterializationAccountSettings({
+        credentials: params.credentials, operation, signal: target.signal,
+        minSettingsVersion: target.minSettingsVersion, forceSettingsRefresh: target.forceSettingsRefresh,
+      });
       const roleAccount = { credentials: params.credentials,
         scopeKey, operationContext: operation,
         lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), ...(target.signal ? { signal: target.signal } : {}) };
@@ -208,8 +250,7 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
         readLaunchProfile: (profileId) => params.serverHttpBaseUrl
           ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => readLaunchProfile(profileId)) : readLaunchProfile(profileId),
       })(target);
-      return { ...materialization, agentStartPolicySnapshot: { policy: current.settings.sessionAgentSpawnPolicyV1,
-        workDepthLimit: current.settings.workDepthLimit, allowLists: current.settings.sessionAgentStartAllowListsV1 } };
+      return { ...materialization, agentStartPolicySnapshot: projectWorkflowMaterializationLaunchFacts(current.settings) };
     };
     const { runWithServerHttpBaseUrl } = await import("@/api/client/serverHttpBaseUrl");
     return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, resolve) : resolve());

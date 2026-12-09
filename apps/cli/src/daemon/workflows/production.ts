@@ -20,7 +20,6 @@ import {
   type SessionOriginSourceKindV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
-import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -45,7 +44,6 @@ import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnve
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -61,6 +59,7 @@ import { createWorkflowInteractionCapacityError } from '@/agent/permissions/inte
 import { runWithWorkspaceSourceDemand } from '@/workspaces/source/workspaceSource';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
 import { readWorkflowRunStorageFailure } from './workflowRunStorageClient';
+import { openAutomationStoredContent } from './openAutomationStoredContent';
 import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectResultV1Schema,
   type WorkflowDiscussionRoundBindingV1, type WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
 
@@ -172,37 +171,6 @@ export function projectWorkflowTerminalCustodySettlement(
 ): 'settled' | undefined {
   if (resultState === 'paused' || resultState === 'interrupted' || resultState === 'waiting_for_review') return undefined;
   return 'settled';
-}
-
-function parseAutomationStoredEnvelope(serialized: string) {
-  let value: unknown;
-  try {
-    value = JSON.parse(serialized);
-  } catch {
-    return null;
-  }
-  const parsed = AutomationStoredContentEnvelopeV1ReadSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-function openAutomationStoredContent(params: Readonly<{
-  serialized: string;
-  kind: 'automation_template_payload' | 'automation_trigger_evidence';
-  encryption: AvailableAutomationAccountEncryptionV1;
-}>): unknown | null {
-  const envelope = parseAutomationStoredEnvelope(params.serialized);
-  if (!envelope) return null;
-  if (params.encryption.witness.mode === 'plain') return envelope.t === 'plain' ? envelope.v : null;
-  if (envelope.t !== 'encrypted' || !isAvailableE2eeAutomationAccountEncryptionV1(params.encryption)) return null;
-  try {
-    return openAccountScopedBlobCiphertext({
-      kind: params.kind,
-      material: params.encryption.material.material,
-      ciphertext: envelope.c,
-    })?.value ?? null;
-  } catch {
-    return null;
-  }
 }
 
 function asRecord(value: unknown): Readonly<Record<string, unknown>> {
