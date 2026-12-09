@@ -188,9 +188,22 @@ function selectSchemaRows(protocol, keys, readSource) {
   };
   const visitType = node => {
     if (ts.isTypeReferenceNode(node) && node.typeName.getText(source(actionPath)) === 'CanonicalActionSchemaDefinition' && node.typeArguments?.length >= 3) {
-      const [id, input, output, surface] = node.typeArguments;
-      for (const key of keys) {
-        if (ts.isLiteralTypeNode(id) && id.literal.text !== key) continue;
+      const [rawId, input, output, surface] = node.typeArguments;
+      let id = rawId;
+      while (ts.isParenthesizedTypeNode(id)) id = id.type;
+      let targetId;
+      if (ts.isLiteralTypeNode(id)) {
+        if (!ts.isStringLiteral(id.literal)) throw Error(`Unsupported CanonicalActionSchemaDefinition id: ${id.getText(source(actionPath))}`);
+        targetId = id.literal.text;
+      } else if (ts.isTypeQueryNode(id)) {
+        const evaluated = ts.isIdentifier(id.exprName) ? catalogReader.evaluate(actionPath, id.exprName) : undefined;
+        if (typeof evaluated !== 'string') throw Error(`Unresolved CanonicalActionSchemaDefinition id: ${id.getText(source(actionPath))}`);
+        targetId = evaluated;
+      } else if (!ts.isIndexedAccessTypeNode(input) && !ts.isIndexedAccessTypeNode(output)) {
+        throw Error(`Unresolved non-literal CanonicalActionSchemaDefinition id: ${id.getText(source(actionPath))}`);
+      }
+      const matchedKeys = targetId === undefined ? keys : keys.includes(targetId) ? [targetId] : [];
+      for (const key of matchedKeys) {
         let inputRow = query(actionPath, input, key);
         const outputRow = query(actionPath, output, key);
         if (!inputRow || !outputRow) continue;
