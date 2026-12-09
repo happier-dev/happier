@@ -13,8 +13,12 @@ let voiceSessionRuntimeLoadPromise: Promise<VoiceSessionRuntimeComponent> | null
 function loadVoiceSessionRuntime(): Promise<VoiceSessionRuntimeComponent> {
     if (cachedVoiceSessionRuntime) return Promise.resolve(cachedVoiceSessionRuntime);
     if (!voiceSessionRuntimeLoadPromise) {
-        voiceSessionRuntimeLoadPromise = import('./VoiceSessionRuntime')
-            .then((module) => {
+        voiceSessionRuntimeLoadPromise = Promise.all([
+            import('./VoiceSessionRuntime'),
+            import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort'),
+        ])
+            .then(([module, toolPortModule]) => {
+                module.primeCreateCurrentUiContextVoiceToolPort(toolPortModule.createCurrentUiContextVoiceToolPort);
                 cachedVoiceSessionRuntime = module.VoiceSessionRuntime;
                 return module.VoiceSessionRuntime;
             })

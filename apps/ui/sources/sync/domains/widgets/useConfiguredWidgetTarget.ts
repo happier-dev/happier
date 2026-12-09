@@ -71,6 +71,212 @@ const WIDGET_INACTIVE_RESOLUTION: ConfiguredWidgetTargetResolution = Object.free
     reasonCode: 'widget_inactive',
 });
 
+const staticAppBuiltinByDescriptor = new WeakMap<WidgetCandidate, boolean>();
+
+/**
+ * Builtin widgets whose immutable descriptor declares only app-level inputs
+ * (no session/workspace target, no connected-account viewer bindings/options,
+ * and no plugin-defined input types) skip session, workspace, profile, catalog,
+ * and recording-visibility hooks while executing the exact same canonical binder.
+ */
+export function isStaticAppBuiltinWidgetDescriptor(descriptor: WidgetCandidate): boolean {
+    const cached = staticAppBuiltinByDescriptor.get(descriptor);
+    if (cached !== undefined) return cached;
+    let eligible = descriptor.target === 'app'
+        && descriptor.authoredDefinition === undefined
+        && readCachedWidgetInputTarget(descriptor).kind === 'app'
+        && (descriptor.connectedAccountPurposeBindings?.length ?? 0) === 0;
+    if (eligible && descriptor.inputs?.fields) {
+        for (const field of descriptor.inputs.fields) {
+            if (field.connectedAccountOptions === true
+                || (field.inputType !== undefined && 'pluginId' in field.inputType)) {
+                eligible = false;
+                break;
+            }
+        }
+    }
+    staticAppBuiltinByDescriptor.set(descriptor, eligible);
+    return eligible;
+}
+
+const NOOP_READ_SESSION: Parameters<typeof resolveConfiguredWidgetTarget>[0]['readSession'] = () => ({
+    status: 'unavailable',
+    reasonCode: 'widget_session_unavailable',
+});
+
+export type AppBuiltinOptionReadsStateLookup = ReturnType<typeof useInputFieldOptions>['state'];
+export type AppBuiltinDynamicOptionBridgeProps = Readonly<{
+    requests: Parameters<typeof useInputFieldOptions>[0]['requests'];
+    refreshKey: string;
+    serverId: string;
+    machineId: string | null;
+    pluginUiProjection: PluginUiProjectionCurrentness['pluginUiProjection'];
+    accountLifetime: PluginUiProjectionCurrentness['accountLifetime'];
+    retentionOwner: WidgetInstanceV1;
+    onStateChange: (state: AppBuiltinOptionReadsStateLookup) => void;
+}>;
+
+export function AppBuiltinDynamicOptionsBridge(props: AppBuiltinDynamicOptionBridgeProps): null {
+    const optionReads = useInputFieldOptions({
+        enabled: true,
+        serverId: props.serverId,
+        machineId: props.machineId,
+        pluginUiProjection: props.pluginUiProjection,
+        accountLifetime: props.accountLifetime,
+        retentionOwner: props.retentionOwner,
+        refreshKey: props.refreshKey,
+        requests: props.requests,
+    });
+    const onStateChange = props.onStateChange;
+    React.useLayoutEffect(() => {
+        onStateChange(optionReads.state);
+    }, [onStateChange, optionReads.state]);
+    return null;
+}
+
+/** Narrow hook path for app-targeted builtin widgets (e.g. all 31 Usage settings widgets). */
+export function useConfiguredAppBuiltinWidgetTarget(
+    input: ConfiguredWidgetTargetOptions,
+    optionReadsState?: AppBuiltinOptionReadsStateLookup,
+): Readonly<{
+    resolution: ConfiguredWidgetTargetResolution;
+    optionRequests: Parameters<typeof useInputFieldOptions>[0]['requests'];
+    refreshKey: string;
+}> {
+    const enabled = input.enabled !== false;
+    const viewer = useActiveServerAccountScope();
+    const inheritedInstance = React.useMemo(
+        () => inheritWidgetGroupViewerBindingsV1(input.instance, input.groupBindings, input.descriptor.inputs?.fields ?? EMPTY_WIDGET_INPUT_FIELDS),
+        [input.instance, input.groupBindings, input.descriptor.inputs?.fields],
+    );
+    const providedContext = React.useMemo(
+        () => !input.groupBindings
+            ? input.providedContext
+            : composeWidgetGroupContextV1({ providedContext: input.providedContext, groupBindings: input.groupBindings }),
+        [input.providedContext, input.groupBindings],
+    );
+    const bound = React.useMemo(() => {
+        if (!enabled) return EMPTY_BOUND_UNAVAILABLE;
+        return resolveConfiguredWidgetInputs({
+            instance: inheritedInstance,
+            descriptor: input.descriptor,
+            providedContext,
+            viewerValues: EMPTY_DRAFT_INPUT,
+        });
+    }, [enabled, inheritedInstance, input.descriptor, providedContext]);
+    const fields = React.useMemo(
+        () => enabled && bound.status === 'ready'
+            ? resolveEffectiveInputFields({ inputHints: input.descriptor.inputs }, bound.input, { includeHidden: true })
+            : EMPTY_EFFECTIVE_INPUT_FIELDS,
+        [enabled, bound, input.descriptor.inputs],
+    );
+    const currentViewer = !!viewer && (input.appRuntime.accountLifetime?.isCurrent() ?? true)
+        && areServerProfileIdentifiersEquivalent(input.scope.serverId, viewer.serverId)
+        && (input.scope.accountId === viewer.accountId || areServerAccountScopesEqual(viewer, input.admittedViewer));
+    const currentDefinition = isSameWidgetDefinitionV1(inheritedInstance.definition, widgetCandidateDefinitionV1(input.descriptor));
+    const draftInput = bound.status === 'ready' ? bound.input : EMPTY_DRAFT_INPUT;
+    const consumer = React.useMemo(
+        () => ({ kind: 'widget' as const, surface: input.scope, definition: inheritedInstance.definition }),
+        [input.scope, inheritedInstance.definition],
+    );
+    const optionReadsDemanded = enabled && currentViewer && currentDefinition && bound.status === 'ready';
+    const optionRequests = React.useMemo(
+        () => optionReadsDemanded
+            ? fields.filter(field => readInputFieldOptionsConstraint(field, undefined,
+                inheritedInstance.bindings[field.path]?.kind === 'viewer', {
+                    contextBound: inheritedInstance.bindings[field.path]?.kind === 'context',
+                    value: readInputPath(draftInput, field.path) as JsonValue | undefined,
+                }).kind === 'dynamic').map(field => ({
+                    field,
+                    consumer,
+                    draftInput,
+                    ...(readInputPath(draftInput, field.path) !== undefined
+                        ? { values: readInputFieldSelectedValues(field, readInputPath(draftInput, field.path) as JsonValue) } : {}),
+                }))
+            : EMPTY_OPTION_REQUESTS,
+        [optionReadsDemanded, fields, inheritedInstance.bindings, draftInput, consumer],
+    );
+    const hasOptionRequests = optionRequests.length > 0;
+    const refreshKey = React.useMemo(
+        () => optionReadsDemanded && hasOptionRequests ? JSON.stringify([input.descriptor.inputs, fields.map(() => undefined)]) : '',
+        [optionReadsDemanded, hasOptionRequests, input.descriptor.inputs, fields],
+    );
+
+    const resolution = React.useMemo<ConfiguredWidgetTargetResolution>(() => {
+        if (!enabled) return WIDGET_INACTIVE_RESOLUTION;
+        let facts: ConfiguredWidgetTargetResolution;
+        if (!currentViewer) {
+            facts = { status: 'denied', reasonCode: 'widget_viewer_scope_mismatch' };
+        } else if (!currentDefinition) {
+            facts = { status: 'unavailable', reasonCode: 'widget_type_unavailable' };
+        } else {
+            let validationFailure: ConfiguredWidgetTargetResolution | null = null;
+            if (bound.status === 'ready') {
+                for (const field of fields) {
+                    const value = readInputPath(draftInput, field.path);
+                    if (value === undefined) continue;
+                    const refuse = (validation: Exclude<ReturnType<typeof validateInputFieldValue>, { status: 'valid' }>): ConfiguredWidgetTargetResolution => {
+                        const reasonCode = validation.reasonCode === 'input_type_option_invalid' ? 'widget_input_option_unavailable' : validation.reasonCode;
+                        return { status: validation.status, reasonCode, fields: [{ path: field.path, status: validation.status, reasonCode }] };
+                    };
+                    const schema = validateInputFieldSchema({ field, value: value as JsonValue, type: undefined });
+                    if (schema.status !== 'valid') { validationFailure = refuse(schema); break; }
+                    const contextBound = inheritedInstance.bindings[field.path]?.kind === 'context';
+                    const constraint = readInputFieldOptionsConstraint(field, undefined, inheritedInstance.bindings[field.path]?.kind === 'viewer', { contextBound, value: value as JsonValue });
+                    const state = constraint.kind === 'dynamic' && optionReadsState
+                        ? optionReadsState(field, { consumer, draftInput, values: readInputFieldSelectedValues(field, value as JsonValue) })
+                        : undefined;
+                    const options: readonly InputOption[] | undefined = state?.status === 'ready' ? state.options : undefined;
+                    const admitted = validateInputFieldValue({
+                        field,
+                        value: value as JsonValue,
+                        type: undefined,
+                        options,
+                        storedValue: true,
+                        viewerPurpose: inheritedInstance.bindings[field.path]?.kind === 'viewer',
+                        contextBound,
+                    });
+                    if (admitted.status !== 'valid') { validationFailure = refuse(admitted); break; }
+                }
+            }
+            facts = validationFailure ?? resolveConfiguredWidgetTarget({
+                scope: input.scope,
+                definition: inheritedInstance.definition,
+                targetKind: input.descriptor.target,
+                resolvedInput: bound,
+                projectContext: input.projectContext,
+                repairContext: { instance: inheritedInstance, descriptor: input.descriptor },
+                descriptor: input.descriptor,
+                providedContext: input.providedContext,
+                workspaceRefs: undefined,
+                appRuntime: input.appRuntime,
+                readSession: NOOP_READ_SESSION,
+            });
+        }
+        return withWidgetInputRepairOutcome(facts, { instance: inheritedInstance, descriptor: input.descriptor });
+    }, [
+        enabled,
+        currentViewer,
+        currentDefinition,
+        bound,
+        fields,
+        draftInput,
+        consumer,
+        optionReadsState,
+        inheritedInstance,
+        input.descriptor,
+        input.scope,
+        input.projectContext,
+        input.providedContext,
+        input.appRuntime,
+    ]);
+
+    return React.useMemo(
+        () => ({ resolution, optionRequests, refreshKey }),
+        [resolution, optionRequests, refreshKey],
+    );
+}
+
 export function useConfiguredWidgetTarget(input: ConfiguredWidgetTargetOptions): ConfiguredWidgetTargetResolution {
     const isSessionVisible = useSessionRecordingVisibility(input.enabled !== false);
     const retentionOwner = input.instance;
@@ -143,10 +349,12 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
     // A render-cache miss is not absence. Reuse the exact Session's route owner
     // without waking its transcript; denied cached targets are not hydrated.
     const hydrationAddress = requested && (!selectedSession || selectedCanRead) ? requested : null;
-    const selectedHydration = useHydrateSession(hydrationAddress?.sessionId ?? '', 'widgets.target.hydrate', {
-        serverId: hydrationAddress?.serverId ?? input.scope.serverId,
-        hydrateMessages: false,
-    });
+    const hydrateServerId = hydrationAddress?.serverId ?? input.scope.serverId;
+    const hydrateOptions = React.useMemo(
+        () => ({ serverId: hydrateServerId, hydrateMessages: false as const }),
+        [hydrateServerId],
+    );
+    const selectedHydration = useHydrateSession(hydrationAddress?.sessionId ?? '', 'widgets.target.hydrate', hydrateOptions);
     const selectedRuntime = useSessionPluginRuntime({ address: !builtin && selectedCanRead ? requested : null });
     const reference = input.instance.definition;
     const installed = targetDeclaration.kind === 'session' && !builtin && requested && (!authored || authored.body.kind === 'installed')

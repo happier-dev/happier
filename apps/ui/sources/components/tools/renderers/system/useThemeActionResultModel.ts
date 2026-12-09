@@ -14,7 +14,6 @@ import type { ThemeActionCardPresentation, TranscriptThemeTry } from '@/componen
 import type { ThemeActionResultViewProps, ThemeResultOperation, ThemeResultOption, ThemeResultPhase, ThemeResultTheme } from '@/components/tools/renderers/system/themeActionResultViewTypes';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { usePreparedThemeCss } from '@/theme/css/usePreparedThemeCss';
-import { getThemeCssWebOnlyRules } from '@/theme/css/prepareThemeCss';
 import { resolveCustomThemeSourceLabel } from '@/components/settings/appearance/themeProfiles/themeProfilePresetOptions';
 import { t } from '@/text';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -100,7 +99,7 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
     const surfaceStyles = preview?.document ? preparedCss.prepared?.[preview.mode] : undefined;
     const webOnlyRules = React.useMemo(() => {
         const prepared = preparedCss.prepared;
-        return revealWebOnly && prepared ? getThemeCssWebOnlyRules(prepared)
+        return revealWebOnly && prepared ? prepared.detailedCoverage.rules.filter(rule => !rule.native)
             .map(rule => prepared.source.slice(rule.range.start, rule.range.end)) : undefined;
     }, [revealWebOnly, preparedCss.prepared]);
     const onRevealWebOnly = React.useCallback(() => setRevealedCssSource(cssSource), [cssSource]);

@@ -32,29 +32,68 @@ export type BrowserIrohHostCapabilities = Readonly<{
     hasSharedWorker: boolean;
 }>;
 
+const IS_TEST_HARNESS = typeof process !== 'undefined'
+    && typeof process.env === 'object'
+    && process.env !== null
+    && Boolean(process.env.VITEST || process.env.JEST_WORKER_ID);
+
+const ELIGIBLE_DECISION: BrowserIrohHostDecision = Object.freeze({ eligible: true });
+const NOT_WEB_DECISION: BrowserIrohHostDecision = Object.freeze({ eligible: false, reason: 'not_web' });
+const DESKTOP_HOST_DECISION: BrowserIrohHostDecision = Object.freeze({ eligible: false, reason: 'desktop_host' });
+const SHARED_WORKER_UNSUPPORTED_DECISION: BrowserIrohHostDecision = Object.freeze({ eligible: false, reason: 'shared_worker_unsupported' });
+const CAPABILITIES_WITH_SHARED_WORKER: BrowserIrohHostCapabilities = Object.freeze({ hasSharedWorker: true });
+const CAPABILITIES_WITHOUT_SHARED_WORKER: BrowserIrohHostCapabilities = Object.freeze({ hasSharedWorker: false });
+
+let immutableCapabilitiesCacheActive = !IS_TEST_HARNESS;
+let cachedCapabilities: BrowserIrohHostCapabilities | null = null;
+
+export function resetBrowserIrohHostCapabilitiesCacheForTests(): void {
+    cachedCapabilities = null;
+}
+
+export function withImmutableBrowserIrohCapabilitiesCacheForTests<T>(run: () => T): T {
+    const previous = immutableCapabilitiesCacheActive;
+    cachedCapabilities = null;
+    immutableCapabilitiesCacheActive = true;
+    try {
+        return run();
+    } finally {
+        cachedCapabilities = null;
+        immutableCapabilitiesCacheActive = previous;
+    }
+}
+
 export function readBrowserIrohHostCapabilities(): BrowserIrohHostCapabilities {
+    if (immutableCapabilitiesCacheActive && cachedCapabilities !== null) {
+        return cachedCapabilities;
+    }
     const scope = globalThis as Record<string, unknown>;
-    return {
-        hasSharedWorker: typeof scope.SharedWorker === 'function',
-    };
+    const capabilities = typeof scope.SharedWorker === 'function'
+        ? CAPABILITIES_WITH_SHARED_WORKER
+        : CAPABILITIES_WITHOUT_SHARED_WORKER;
+    if (immutableCapabilitiesCacheActive) {
+        cachedCapabilities = capabilities;
+    }
+    return capabilities;
 }
 
 export function resolveBrowserIrohHostDecision(
-    capabilities: BrowserIrohHostCapabilities = readBrowserIrohHostCapabilities(),
+    capabilities?: BrowserIrohHostCapabilities,
 ): BrowserIrohHostDecision {
     if (Platform.OS !== 'web') {
-        return { eligible: false, reason: 'not_web' };
+        return NOT_WEB_DECISION;
     }
     if (desktopHostKind() !== null) {
-        return { eligible: false, reason: 'desktop_host' };
+        return DESKTOP_HOST_DECISION;
     }
     // A single endpoint per live browser worker is the contract, not an
     // aspiration: without SharedWorker there is no place to share one endpoint
     // across tabs, so the carrier is unavailable rather than silently per-tab.
-    if (!capabilities.hasSharedWorker) {
-        return { eligible: false, reason: 'shared_worker_unsupported' };
+    const resolvedCapabilities = capabilities ?? readBrowserIrohHostCapabilities();
+    if (!resolvedCapabilities.hasSharedWorker) {
+        return SHARED_WORKER_UNSUPPORTED_DECISION;
     }
-    return { eligible: true };
+    return ELIGIBLE_DECISION;
 }
 
 export function isBrowserIrohHost(capabilities?: BrowserIrohHostCapabilities): boolean {

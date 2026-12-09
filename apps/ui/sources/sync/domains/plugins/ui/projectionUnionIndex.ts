@@ -189,14 +189,110 @@ export function prepareSinglePluginSlice(
     return Object.freeze({ model: nextSliceModel, entries: retained });
 }
 
+const EMPTY_PLUGIN_FAMILY_GROUP: ReadonlyMap<string, Readonly<Record<string, unknown>>> = new Map();
+const preparedIndexByModel = new WeakMap<PluginUiProjectionModel, PublishedProjectionPluginIndex>();
+const declarationFamilyByPluginCache = new WeakMap<Readonly<Record<string, unknown>>, ReadonlyMap<string, Readonly<Record<string, unknown>>>>();
+const installedPackagesByPluginCache = new WeakMap<Readonly<Record<string, unknown>>, ReadonlyMap<string, Readonly<Record<string, unknown>>>>();
+
+function readFamilyGroupCache(key: UnionMapKey): WeakMap<Readonly<Record<string, unknown>>, ReadonlyMap<string, Readonly<Record<string, unknown>>>> {
+    return key === 'installedPackagesById' ? installedPackagesByPluginCache : declarationFamilyByPluginCache;
+}
+
+function readGroupedFamilyEntries(
+    key: UnionMapKey,
+    sourceMap: Readonly<Record<string, unknown>> | undefined,
+): Readonly<{ grouped: ReadonlyMap<string, Readonly<Record<string, unknown>>>; immutable: boolean }> {
+    if (isCanonicalEmptyFamily(key, sourceMap)) {
+        return { grouped: EMPTY_PLUGIN_FAMILY_GROUP, immutable: true };
+    }
+    const map = sourceMap!;
+    const cache = readFamilyGroupCache(key);
+    const mapFrozen = Object.isFrozen(map);
+    if (mapFrozen) {
+        const cached = cache.get(map);
+        if (cached) return { grouped: cached, immutable: true };
+    }
+    const grouped = new Map<string, Record<string, unknown>>();
+    let allEntriesFrozen = mapFrozen;
+    for (const entryId in map) {
+        if (!Object.hasOwn(map, entryId)) continue;
+        const entry = map[entryId];
+        if (allEntriesFrozen && entry !== null && typeof entry === 'object' && !Object.isFrozen(entry)) {
+            allEntriesFrozen = false;
+        }
+        const id = entryPluginId(key, entryId, entry);
+        if (!id) continue;
+        let pluginMap = grouped.get(id);
+        if (!pluginMap) {
+            pluginMap = {};
+            grouped.set(id, pluginMap);
+        }
+        // Ordinary assignment has the same descriptor on a fresh dictionary;
+        // __proto__ alone needs an own data property instead of its legacy setter.
+        if (entryId === '__proto__') Object.defineProperty(pluginMap, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
+        else pluginMap[entryId] = entry;
+    }
+    for (const pluginMap of grouped.values()) {
+        Object.freeze(pluginMap);
+    }
+    if (allEntriesFrozen) {
+        cache.set(map, grouped);
+    }
+    return { grouped, immutable: allEntriesFrozen };
+}
+
+function areSlicesStructurallyEqual(previousSlice: PublishedPluginSlice, candidateSlice: PublishedPluginSlice): boolean {
+    if (previousSlice === candidateSlice) return true;
+    const prevModel = previousSlice.model;
+    const nextModel = candidateSlice.model;
+    for (let i = 0; i < UNION_MAP_KEYS.length; i += 1) {
+        const key = UNION_MAP_KEYS[i]!;
+        const prevMap = (prevModel[key] ?? EMPTY_UNION_FAMILY) as Readonly<Record<string, unknown>>;
+        const nextMap = (nextModel[key] ?? EMPTY_UNION_FAMILY) as Readonly<Record<string, unknown>>;
+        if (prevMap === nextMap) continue;
+        const nextKeys = Object.keys(nextMap);
+        if (!areFamilyMapsEqual(key, prevMap, nextMap, nextKeys)) return false;
+    }
+    return true;
+}
+
 /** Index raw dictionary replacements once; stable families and plugin slices pass through. */
 export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, previous?: PublishedProjectionPluginIndex | null,
     previousModel?: PluginUiProjectionModel | null): PublishedProjectionPluginIndex {
+    if (previous && previousModel === model) return previous;
+    const published = readPublishedProjectionPluginIndex(model);
+    if (!previous) {
+        if (published) return published;
+        const cached = preparedIndexByModel.get(model);
+        if (cached) return cached;
+    } else {
+        const cached = published ?? preparedIndexByModel.get(model);
+        if (cached) {
+            if (cached === previous) return previous;
+            const cachedIds = Object.keys(cached.slices);
+            let allRetained = cachedIds.length === Object.keys(previous.slices).length;
+            const slices: Record<string, PublishedPluginSlice> = {};
+            Object.setPrototypeOf(slices, null);
+            for (let i = 0; i < cachedIds.length; i += 1) {
+                const id = cachedIds[i]!;
+                const nextSlice = cached.slices[id]!;
+                const oldSlice = previous.slices[id];
+                if (oldSlice && areSlicesStructurallyEqual(oldSlice, nextSlice)) {
+                    slices[id] = oldSlice;
+                } else {
+                    slices[id] = nextSlice;
+                    allRetained = false;
+                }
+            }
+            return allRetained ? previous : Object.freeze({ slices: Object.freeze(slices) });
+        }
+    }
     const changedFamilies: UnionMapKey[] = [];
     for (let i = 0; i < UNION_MAP_KEYS.length; i += 1) {
         const key = UNION_MAP_KEYS[i]!;
         if (!previousModel || model[key] !== previousModel[key]) changedFamilies.push(key);
     }
+    if (previous && previousModel && changedFamilies.length === 0) return previous;
     const changedPluginIds = previous && previousModel ? new Set<string>() : null;
     if (changedPluginIds && previousModel) {
         for (let i = 0; i < changedFamilies.length; i += 1) {
@@ -226,33 +322,31 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
         }
         if (changedPluginIds.size === 0) return previous!;
     }
-    const groups = new Map<string, Partial<Record<UnionMapKey, Record<string, unknown>>>>();
+    const groups = new Map<string, Partial<Record<UnionMapKey, Readonly<Record<string, unknown>>>>>();
     if (changedPluginIds) {
         for (const id of changedPluginIds) groups.set(id, {});
     }
+    let allFamiliesImmutable = Object.isFrozen(model) && changedFamilies.length === UNION_MAP_KEYS.length;
     for (let i = 0; i < changedFamilies.length; i += 1) {
         const key = changedFamilies[i]!;
         const sourceMap = (model[key] ?? EMPTY_UNION_FAMILY) as Readonly<Record<string, unknown>>;
         if (isCanonicalEmptyFamily(key, sourceMap)) continue;
-        for (const entryId in sourceMap) {
-            if (!Object.hasOwn(sourceMap, entryId)) continue;
-            const entry = sourceMap[entryId];
-            const id = entryPluginId(key, entryId, entry);
-            if (!id || (changedPluginIds && !changedPluginIds.has(id))) continue;
-            let group = groups.get(id);
-            if (!group) {
-                group = {};
-                groups.set(id, group);
+        const { grouped, immutable } = readGroupedFamilyEntries(key, sourceMap);
+        if (!immutable) allFamiliesImmutable = false;
+        if (changedPluginIds) {
+            for (const id of changedPluginIds) {
+                const pluginMap = grouped.get(id);
+                if (pluginMap) groups.get(id)![key] = pluginMap;
             }
-            let map = group[key];
-            if (!map) {
-                map = {};
-                group[key] = map;
+        } else {
+            for (const [id, pluginMap] of grouped) {
+                let group = groups.get(id);
+                if (!group) {
+                    group = {};
+                    groups.set(id, group);
+                }
+                group[key] = pluginMap;
             }
-            // Ordinary assignment has the same descriptor on a fresh dictionary;
-            // __proto__ alone needs an own data property instead of its legacy setter.
-            if (entryId === '__proto__') Object.defineProperty(map, entryId, { value: entry, enumerable: true, configurable: true, writable: true });
-            else map[entryId] = entry;
         }
     }
     const slices: Record<string, PublishedPluginSlice> = changedPluginIds && previous ? { ...previous.slices } : {};
@@ -272,7 +366,7 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
             if (map === previousMap) continue;
             const keys = supplied ? Object.keys(map) : [];
             if (!areFamilyMapsEqual(key, previousMap, map as Readonly<Record<string, unknown>>, keys)) {
-                maps[key] = supplied ? Object.freeze(map) : map;
+                maps[key] = map;
                 changed = true;
             }
         }
@@ -303,11 +397,21 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
             ? previousEntries : (entries.length === 0 ? EMPTY_DECLARATION_ENTRIES : Object.freeze(entries));
         slices[id] = Object.freeze({ model: sliceModel, entries: retained });
     }
+    let result: PublishedProjectionPluginIndex;
     if (previous) {
         const ids = Object.keys(slices);
-        if (ids.length === Object.keys(previous.slices).length && ids.every(id => slices[id] === previous.slices[id])) return previous;
+        result = ids.length === Object.keys(previous.slices).length && ids.every(id => slices[id] === previous.slices[id])
+            ? previous : Object.freeze({ slices: Object.freeze(slices) });
+    } else {
+        result = Object.freeze({ slices: Object.freeze(slices) });
     }
-    return Object.freeze({ slices: Object.freeze(slices) });
+    if (Object.isFrozen(model) && (allFamiliesImmutable || UNION_MAP_KEYS.every(key => {
+        const map = model[key] as Readonly<Record<string, unknown>> | undefined;
+        return isCanonicalEmptyFamily(key, map) || (Object.isFrozen(map) && readFamilyGroupCache(key).has(map!));
+    }))) {
+        preparedIndexByModel.set(model, result);
+    }
+    return result;
 }
 
 const singleModelSliceKeys = new WeakMap<PluginUiProjectionModel, ReadonlyMap<UnionMapKey, ReadonlySet<string>>>();

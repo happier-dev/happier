@@ -11,7 +11,13 @@ import { isMachineSelectableForFleet } from '@/sync/domains/machines/administrat
 import { createUiClientActionReverseHandler } from '@/sync/ops/actions/clientActionReverseDispatch';
 import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, currentUiContextReadClientRpcMethod, isCurrentUiContextClientRpcMethod,
     sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { createCurrentUiContributedActionRpcHandler } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+let currentUiContextVoiceToolPortModulePromise: Promise<typeof import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort')> | null = null;
+function loadCurrentUiContextVoiceToolPortModule(): Promise<typeof import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort')> {
+    return (currentUiContextVoiceToolPortModulePromise ??= import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort').catch((error) => {
+        currentUiContextVoiceToolPortModulePromise = null;
+        throw error;
+    }));
+}
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
@@ -81,13 +87,16 @@ function useMachineClientActionBindings({
                     && (!sessionScoped || Boolean(requestedSessionId && (sessionReader.current?.() === requestedSessionId
                         || readSessionUiSocketMembership(serverId, accountId).includes(requestedSessionId)))) };
                 const handler = method === RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE
-                    ? createCurrentUiContributedActionRpcHandler({
-                        ...binding, machineId, readProjection: readCurrentAppShellPluginUiProjection,
-                        execute: async (...args) => {
-                            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-                            return await createDefaultActionExecutor().execute(...args);
-                        },
-                    })
+                    ? async (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
+                        const { createCurrentUiContributedActionRpcHandler } = await loadCurrentUiContextVoiceToolPortModule();
+                        return await createCurrentUiContributedActionRpcHandler({
+                            ...binding, machineId, readProjection: readCurrentAppShellPluginUiProjection,
+                            execute: async (...args) => {
+                                const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+                                return await createDefaultActionExecutor().execute(...args);
+                            },
+                        })(params, context);
+                    }
                     : createUiClientActionReverseHandler({ ...binding, machineId });
                 const unregister = apiSocket.registerMachineScopedRpcHandler(machineId, method, handler, { settleInFlight: true });
                 registered.set(method, () => { mounted = false; unregister(); });

@@ -2,7 +2,7 @@ import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugin
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readPrecomputedDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
-import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import {
     computePluginUiArtifactSha256DigestV1,
@@ -35,20 +35,24 @@ export type EnsureActivePluginAccountCollectionContractInput = Readonly<{
 }> & (Readonly<{ ref: PluginCollectionContractRefV1; collectionId?: never }>
     | Readonly<{ ref?: never; collectionId: string }>);
 
-const normalizedContractsByManifest = new WeakMap<object, ReturnType<typeof normalizePluginAccountCollectionContractsV1>>();
+type AccountCollectionContribution = Parameters<typeof normalizePluginAccountCollectionContractV1>[0]['contribution'];
+const normalizedContractByManifest = new WeakMap<object, Map<string, ReturnType<typeof normalizePluginAccountCollectionContractV1>>>();
 const digestClaimBodyByManifest = new WeakMap<object, Promise<string>>();
 
-function readNormalizedManifestContracts(
+function readNormalizedManifestContract(
     pluginId: string,
-    manifest: Readonly<{ contributes: Readonly<{ accountCollections: Parameters<typeof normalizePluginAccountCollectionContractsV1>[0]['contributions'] }> }>,
-): ReturnType<typeof normalizePluginAccountCollectionContractsV1> {
-    const cached = normalizedContractsByManifest.get(manifest);
+    manifest: object,
+    contribution: AccountCollectionContribution,
+): ReturnType<typeof normalizePluginAccountCollectionContractV1> {
+    let byId = normalizedContractByManifest.get(manifest);
+    if (!byId) {
+        byId = new Map();
+        normalizedContractByManifest.set(manifest, byId);
+    }
+    const cached = byId.get(contribution.id);
     if (cached) return cached;
-    const normalized = normalizePluginAccountCollectionContractsV1({
-        pluginId,
-        contributions: manifest.contributes.accountCollections,
-    });
-    normalizedContractsByManifest.set(manifest, normalized);
+    const normalized = normalizePluginAccountCollectionContractV1({ pluginId, contribution });
+    byId.set(contribution.id, normalized);
     return normalized;
 }
 
@@ -108,10 +112,15 @@ export function createPluginAccountCollectionContractBootstrap(
         if (!current(input)) return false;
         if (selected.kind !== 'available' || selected.release !== null || selected.sourceCustody.kind !== 'bundled_first_party'
             || selected.sourceCustody.packagedRuntime.kind !== 'source_declaration') return false;
-        const contracts = readNormalizedManifestContracts(input.pluginId, selected.manifest);
-        if (!contracts.some(ref => ref.collectionId === (input.ref?.collectionId ?? input.collectionId)
-            && (!input.ref || (ref.schemaVersion === input.ref.schemaVersion
-                && ref.contractDigest === input.ref.contractDigest && ref.pluginId === input.ref.pluginId)))) return false;
+        const targetCollectionId = input.ref?.collectionId ?? input.collectionId!;
+        if (input.ref && input.ref.pluginId !== input.pluginId) return false;
+        const contribution = selected.manifest.contributes.accountCollections.find(candidate => candidate.id === targetCollectionId);
+        if (!contribution) return false;
+        if (input.ref) {
+            if (contribution.schemaVersion !== input.ref.schemaVersion) return false;
+            const normalized = readNormalizedManifestContract(input.pluginId, selected.manifest, contribution);
+            if (normalized.contractDigest !== input.ref.contractDigest || normalized.pluginId !== input.ref.pluginId) return false;
+        }
         const key = `${input.accountLifetime.scope.serverId}\0${input.accountLifetime.scope.accountId}\0${input.pluginId}\0${selected.custodyId}`;
         const incumbent = pending.get(key);
         let operation = incumbent?.lifetime === input.accountLifetime ? incumbent.promise : undefined;

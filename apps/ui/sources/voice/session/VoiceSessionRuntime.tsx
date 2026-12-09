@@ -44,7 +44,110 @@ import {
 } from './voiceCredentialAuthorityRefs';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
-import { useCurrentUiContextVoiceToolPort } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+import type { CurrentUiContextVoiceToolPort } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { createAppShellClientActionAdmissionSource, useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+
+type CreateCurrentUiContextVoiceToolPort = typeof import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort')['createCurrentUiContextVoiceToolPort'];
+let cachedCreateCurrentUiContextVoiceToolPort: CreateCurrentUiContextVoiceToolPort | null = null;
+let createCurrentUiContextVoiceToolPortPromise: Promise<CreateCurrentUiContextVoiceToolPort> | null = null;
+
+export function primeCreateCurrentUiContextVoiceToolPort(factory: CreateCurrentUiContextVoiceToolPort): void {
+  cachedCreateCurrentUiContextVoiceToolPort = factory;
+}
+
+function loadCreateCurrentUiContextVoiceToolPort(): Promise<CreateCurrentUiContextVoiceToolPort> {
+  if (cachedCreateCurrentUiContextVoiceToolPort) {
+    return Promise.resolve(cachedCreateCurrentUiContextVoiceToolPort);
+  }
+  return (createCurrentUiContextVoiceToolPortPromise ??= import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort')
+    .then((module) => {
+      cachedCreateCurrentUiContextVoiceToolPort = module.createCurrentUiContextVoiceToolPort;
+      return module.createCurrentUiContextVoiceToolPort;
+    })
+    .catch((error) => {
+      createCurrentUiContextVoiceToolPortPromise = null;
+      throw error;
+    }));
+}
+
+function useLazyCurrentUiContextVoiceToolPort(): CurrentUiContextVoiceToolPort | null {
+  const reader = useOptionalCurrentUiContextReader();
+  const commandBridge = useCurrentUiContextCommandBridge();
+  const appShellProjection = useAppShellPluginUiProjectionSubscription();
+  const navigationBinding = usePluginSurfaceDestinationNavigationBinding();
+  const navigationBindingRef = React.useRef(navigationBinding);
+  navigationBindingRef.current = navigationBinding;
+
+  React.useEffect(() => {
+    if (!reader || cachedCreateCurrentUiContextVoiceToolPort) return;
+    void loadCreateCurrentUiContextVoiceToolPort().catch(() => {});
+  }, [reader]);
+
+  return React.useMemo<CurrentUiContextVoiceToolPort | null>(() => {
+    if (!reader) return null;
+    let resolvedPort: CurrentUiContextVoiceToolPort | null = null;
+    const buildPort = (factory: CreateCurrentUiContextVoiceToolPort): CurrentUiContextVoiceToolPort => {
+      if (!resolvedPort) {
+        resolvedPort = factory({
+          reader,
+          commandBridge,
+          invocationSurface: 'voice',
+          readProjection: () => appShellProjection.getSnapshot().pluginUiProjection,
+          clientExecutableAdmission: createAppShellClientActionAdmissionSource(appShellProjection),
+          readNavigationBinding: () => navigationBindingRef.current,
+        });
+      }
+      return resolvedPort;
+    };
+    const getPortSync = (): CurrentUiContextVoiceToolPort | null =>
+      cachedCreateCurrentUiContextVoiceToolPort ? buildPort(cachedCreateCurrentUiContextVoiceToolPort) : null;
+    const getPortAsync = async (): Promise<CurrentUiContextVoiceToolPort> =>
+      buildPort(await loadCreateCurrentUiContextVoiceToolPort());
+
+    return Object.freeze({
+      ...reader,
+      commandBridge,
+      invokeVoiceDictation: async (request) => {
+        const port = await getPortAsync();
+        return port.invokeVoiceDictation
+          ? port.invokeVoiceDictation(request)
+          : { ok: true as const, result: { status: 'unavailable' as const, code: 'dictation_field_unmounted' as const } };
+      },
+      invokeAccountHomeContinuation: async (request) => {
+        const port = await getPortAsync();
+        return port.invokeAccountHomeContinuation
+          ? port.invokeAccountHomeContinuation(request)
+          : { ok: false as const, errorCode: 'action_account_scope_changed', error: 'current_account_continuation_unavailable' };
+      },
+      listCurrentContributedActionDefinitions: (selection, exact) =>
+        getPortSync()?.listCurrentContributedActionDefinitions?.(selection, exact) ?? [],
+      readCurrentContributedActionSchemas: async (id, signal) => {
+        const port = await getPortAsync();
+        return port.readCurrentContributedActionSchemas ? port.readCurrentContributedActionSchemas(id, signal) : null;
+      },
+      invokeCurrentUiCommand: async (input) => {
+        const port = await getPortAsync();
+        return port.invokeCurrentUiCommand
+          ? port.invokeCurrentUiCommand(input)
+          : { ok: false as const, code: 'unavailable' as const };
+      },
+      invokeAction: async (input) => {
+        const port = await getPortAsync();
+        return port.invokeAction
+          ? port.invokeAction(input)
+          : { ok: false as const, code: 'unavailable' as const };
+      },
+      observeAction: async (input) => {
+        const port = await getPortAsync();
+        if (!port.observeAction) throw new Error('current_ui_observe_action_unavailable');
+        return port.observeAction(input);
+      },
+    });
+  }, [reader, commandBridge, appShellProjection]);
+}
 import { useForegroundVoiceTextTurnQaBridge } from '@/dev/testkit/harness/useForegroundVoiceTextTurnQaBridge';
 import { resolveAccountVoiceCredentialSourceSelection } from '@/voice/credentials/accountVoiceCredential';
 import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
@@ -76,7 +179,7 @@ const VOICE_PROFILE_KEYS = ['connectedServicesV2', 'connectedServiceCredentialRe
 const localDeviceLabel = resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS });
 
 export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): React.ReactElement | null {
-  const currentUiContext = useCurrentUiContextVoiceToolPort();
+  const currentUiContext = useLazyCurrentUiContextVoiceToolPort();
   useForegroundVoiceTextTurnQaBridge();
   const voice = useSetting('voice') as any;
   const canonicalVoiceSettings = useSetting('voiceSettingsV1');

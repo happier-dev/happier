@@ -14,7 +14,13 @@ import { DeclarativeWidgetDocument } from '@/components/widgets/DeclarativeWidge
 import { WidgetMachineNoticeBoundary } from './WidgetMachineNotice';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import type { WidgetPresentation } from '@/sync/domains/plugins/ui/widgetContract';
-import { useConfiguredWidgetTarget } from '@/sync/domains/widgets/useConfiguredWidgetTarget';
+import {
+    AppBuiltinDynamicOptionsBridge,
+    isStaticAppBuiltinWidgetDescriptor,
+    useConfiguredAppBuiltinWidgetTarget,
+    useConfiguredWidgetTarget,
+    type AppBuiltinOptionReadsStateLookup,
+} from '@/sync/domains/widgets/useConfiguredWidgetTarget';
 import type { WidgetInputRepairOutcome } from '@/sync/domains/widgets/widgetBinding';
 import { useWidgetDefinition, type MountedWidgetDefinitionV1 } from '@/sync/domains/widgets/useWidgetDefinition';
 import { useWidgetInstanceDescriptor } from './useWidgetInstanceDescriptor';
@@ -64,6 +70,36 @@ export type WidgetSurfaceProps = Readonly<{
     onDefinitionRead?: (state: MountedWidgetDefinitionV1['state']) => void;
     testID: string;
 }>;
+
+function StaticAppBuiltinInstanceBody(props: WidgetSurfaceProps & Readonly<{ descriptor: WidgetCandidate }>): React.ReactElement {
+    const [optionReadsState, setOptionReadsState] = React.useState<AppBuiltinOptionReadsStateLookup | undefined>(undefined);
+    const handleOptionStateChange = React.useCallback((nextState: AppBuiltinOptionReadsStateLookup) => {
+        setOptionReadsState(() => nextState);
+    }, []);
+    const { resolution, optionRequests, refreshKey } = useConfiguredAppBuiltinWidgetTarget(props, optionReadsState);
+    useReportBindingDemand(resolution.status);
+    const optionsBridge = optionRequests.length > 0
+        ? <AppBuiltinDynamicOptionsBridge
+            requests={optionRequests}
+            refreshKey={refreshKey}
+            serverId={props.scope.serverId}
+            machineId={props.appRuntime.machineId}
+            pluginUiProjection={props.appRuntime.pluginUiProjection}
+            accountLifetime={props.appRuntime.accountLifetime}
+            retentionOwner={props.instance}
+            onStateChange={handleOptionStateChange}
+        />
+        : null;
+    const definition = props.instance.definition;
+    if (definition.kind === 'builtin') {
+        if (resolution.status !== 'ready') return <>{optionsBridge}<ConfiguredWidgetRefusal resolution={resolution} testID={props.testID} onRepairInputs={props.onRepairInputs} onManagePlugin={props.onManagePlugin} /></>;
+        if (props.reference !== undefined) return <>{optionsBridge}{props.reference}</>;
+        const descriptor = readBuiltinWidgetDescriptorV1(definition);
+        if (descriptor) return <>{optionsBridge}<BuiltinWidgetBody id={descriptor.definition.id} target={resolution.target}
+            input={resolution.input} serverId={props.scope.serverId} testID={props.testID} /></>;
+    }
+    return <>{optionsBridge}<UnavailableInstalledWidget unresolved={{ state: 'unavailable', reasonCode: 'widget_type_unavailable' }} testID={props.testID} /></>;
+}
 
 function InstalledInstanceBody(props: WidgetSurfaceProps & Readonly<{ descriptor: WidgetCandidate }>): React.ReactElement {
     const resolution = useConfiguredWidgetTarget(props);
@@ -197,7 +233,11 @@ function WidgetSurfaceBody(props: WidgetSurfaceProps): React.ReactElement {
     const builtin = props.instance.definition.kind === 'builtin';
     const current = props.isCurrent?.() !== false;
     const pending = !current && props.isReadPending?.() === true;
-    const nativeBody = builtin && props.descriptor ? <InstalledInstanceBody {...props} descriptor={props.descriptor} /> : null;
+    const nativeBody = builtin && props.descriptor
+        ? (isStaticAppBuiltinWidgetDescriptor(props.descriptor)
+            ? <StaticAppBuiltinInstanceBody {...props} descriptor={props.descriptor} />
+            : <InstalledInstanceBody {...props} descriptor={props.descriptor} />)
+        : null;
     // Preserve the committed subtree, including its Resource subscription and
     // admitted input, while the containing layout is reread. This is mounted
     // presentation continuity, not admission for a new body or target.

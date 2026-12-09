@@ -35,6 +35,7 @@ import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machi
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
+import { forwardPrecomputedDeclarationFields } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
 import { samePluginUiMaterializationFacts, normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginMachineMaterializations } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
@@ -746,10 +747,20 @@ function snapshotDeepDeclaration<T>(value: T): T {
     return value;
 }
 
-/** Build-owned bundled graphs already have detached ownership; preserve their identity. */
+/** Build-owned bundled graphs already have detached ownership; preserve their identity without reading deferred getters. */
 function freezeDeepDeclaration<T>(value: T): T {
     if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-        for (const child of Object.values(value)) freezeDeepDeclaration(child);
+        if (Array.isArray(value)) {
+            for (let i = 0; i < value.length; i += 1) freezeDeepDeclaration(value[i]);
+        } else {
+            const keys = Object.keys(value);
+            for (let i = 0; i < keys.length; i += 1) {
+                const descriptor = Object.getOwnPropertyDescriptor(value, keys[i]!);
+                if (descriptor && descriptor.get === undefined) {
+                    freezeDeepDeclaration(descriptor.value);
+                }
+            }
+        }
         Object.freeze(value);
     }
     return value;
@@ -1554,6 +1565,9 @@ function readCurrentHostBundle(
     pluginId: string,
 ): PreparedBundledUiDeclaration | null {
     if (!readCurrentNonPortableUiSnapshot(state, scope, pluginId)) return null;
+    if (hostBundledUi.length === 0) return null;
+    const indexed = state!.bundledUiByPluginId.get(pluginId);
+    if (indexed) return indexed.length === 1 ? indexed[0]! : null;
     const bundles = hostBundledUi.filter(candidate => candidate.pluginId === pluginId);
     return bundles.length === 1 ? bundles[0]! : null;
 }
@@ -1582,7 +1596,12 @@ function prepareBundledUiDeclarations(bundles: readonly PluginHostBundledUiDecla
         // Executable point parsers are acquired only by their demand-time reader.
         const contributes = sourceManifest ? preparePluginContributionPointDeclarationsV1(sourceManifest.contributes) : null;
         const manifest = sourceManifest && contributes && contributes !== sourceManifest.contributes
-            ? freezeDeepDeclaration({ ...sourceManifest, contributes }) : sourceManifest;
+            ? (() => {
+                const next = { ...sourceManifest, contributes };
+                forwardPrecomputedDeclarationFields(sourceManifest, next);
+                return freezeDeepDeclaration(next);
+            })()
+            : sourceManifest;
         const artifactGraphs = declaration.artifactGraphs ?? Object.freeze([]);
         const accountActionArtifactGraphs = distinctAccountActionArtifactGraphs(artifactGraphs);
         const accountExecution = manifest ? createPluginAccountBundledSelectionV1({ packageName: declaration.packageName, manifest }) : null;
@@ -2140,6 +2159,65 @@ function deriveDeclarationAvailabilityObservations(state: AvailabilityProjection
     return changed ? Object.freeze({ ...previous, all: Object.freeze({}), byPluginId }) : previous;
 }
 
+const unclockedMaterializationCache = new WeakMap<PluginMachineMaterializationV1, Omit<PluginMachineMaterializationV1, 'observedAt'>>();
+const unstampedIntentReadCache = new WeakMap<
+    PluginAccountAvailabilityIntentReadProjection,
+    Readonly<{ pluginId: string; response: Omit<PluginAccountAvailabilityIntentReadProjection['response'], 'availabilityCursor'> }>
+>();
+
+function unclockMaterializationRow(row: PluginMachineMaterializationV1): Omit<PluginMachineMaterializationV1, 'observedAt'> {
+    if (Object.isFrozen(row)) {
+        const cached = unclockedMaterializationCache.get(row);
+        if (cached) return cached;
+        const { observedAt: _observedAt, ...facts } = row;
+        const frozen = Object.freeze(facts);
+        unclockedMaterializationCache.set(row, frozen);
+        return frozen;
+    }
+    const { observedAt: _observedAt, ...facts } = row;
+    return facts;
+}
+
+function unstampIntentReadRow(row: PluginAccountAvailabilityIntentReadProjection): Readonly<{
+    pluginId: string;
+    response: Omit<PluginAccountAvailabilityIntentReadProjection['response'], 'availabilityCursor'>;
+}> {
+    if (Object.isFrozen(row)) {
+        const cached = unstampedIntentReadCache.get(row);
+        if (cached) return cached;
+        const { response: { availabilityCursor: _cursor, ...response }, ...rest } = row;
+        const frozen = Object.freeze({ ...rest, response: Object.freeze(response) });
+        unstampedIntentReadCache.set(row, frozen);
+        return frozen;
+    }
+    const { response: { availabilityCursor: _cursor, ...response }, ...rest } = row;
+    return Object.freeze({ ...rest, response: Object.freeze(response) });
+}
+
+function sameArrayElementsFast(left: readonly unknown[], right: readonly unknown[]): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (left[i] !== right[i]) return false;
+    }
+    return true;
+}
+
+function sameMachineMaterializationsFast(
+    left: AvailabilityObservation['value']['machineMaterializations'],
+    right: AvailabilityObservation['value']['machineMaterializations'],
+): boolean {
+    if (left === right) return true;
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const a = left[i]!;
+        const b = right[i]!;
+        if (a === b) continue;
+        if (a.machineIndex !== b.machineIndex || !sameArrayElementsFast(a.materializations, b.materializations)) return false;
+    }
+    return true;
+}
+
 function deriveAvailabilityObservations(state: AvailabilityProjectionState,
     accountSelections: AvailabilityAccountUiProjection['selections'], installed: PluginAccountInstalledPluginsAdmission,
     previous?: AvailabilityObservations,
@@ -2204,11 +2282,11 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
         if (!sameAccountDeclarationRows(left.accountDeclarations, right.accountDeclarations)) {
             if (!sameStrictJsonValue(left.accountDeclarations, right.accountDeclarations)) return false;
         }
-        if (left.machines !== right.machines && !sameStrictJsonValue(left.machines, right.machines)) return false;
-        if (left.releases !== right.releases && !sameStrictJsonValue(left.releases, right.releases)) return false;
-        if (left.intentReads !== right.intentReads && !sameStrictJsonValue(left.intentReads, right.intentReads)) return false;
-        if (left.materializations !== right.materializations && !sameStrictJsonValue(left.materializations, right.materializations)) return false;
-        if (left.machineMaterializations !== right.machineMaterializations && !sameStrictJsonValue(left.machineMaterializations, right.machineMaterializations)) return false;
+        if (!sameArrayElementsFast(left.machines, right.machines) && !sameStrictJsonValue(left.machines, right.machines)) return false;
+        if (!sameArrayElementsFast(left.releases, right.releases) && !sameStrictJsonValue(left.releases, right.releases)) return false;
+        if (!sameArrayElementsFast(left.intentReads, right.intentReads) && !sameStrictJsonValue(left.intentReads, right.intentReads)) return false;
+        if (!sameArrayElementsFast(left.materializations, right.materializations) && !sameStrictJsonValue(left.materializations, right.materializations)) return false;
+        if (!sameMachineMaterializationsFast(left.machineMaterializations, right.machineMaterializations) && !sameStrictJsonValue(left.machineMaterializations, right.machineMaterializations)) return false;
         return true;
     };
     const observe = (value: AvailabilityObservation['value'], prior?: AvailabilityObservation): AvailabilityObservation =>
@@ -2217,12 +2295,11 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
     // its own rows and contributors targeting it (observation time is a clock,
     // not a fact). Unrelated peer plugins' rows and clocks never wake it.
     const unclocked = (rows: readonly PluginMachineMaterializationV1[] | undefined) =>
-        Object.freeze((rows ?? []).map(({ observedAt: _observedAt, ...facts }) => facts));
+        Object.freeze((rows ?? []).map(unclockMaterializationRow));
     // Every intent read is stamped with the Account-wide cursor it was read at. That stamp advances
     // for all plugins whenever anything in the Account changes, so it is a clock, not a plugin fact.
     const unstamped = (rows: readonly PluginAccountAvailabilityIntentReadProjection[] | undefined) =>
-        Object.freeze((rows ?? []).map(({ response: { availabilityCursor: _cursor, ...response }, ...row }) =>
-            Object.freeze({ ...row, response: Object.freeze(response) })));
+        Object.freeze((rows ?? []).map(unstampIntentReadRow));
     // Every plugin observes the same ordered Machine census. Only Machines
     // with that plugin's rows supply a plugin-specific observation.
     const machines = retainAvailabilityRows(previous?.empty.value.machines,
@@ -2261,11 +2338,58 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
     return Object.freeze({ all: unchanged ? previous.all : Object.freeze({}), empty, byPluginId });
 }
 
+function sameAccountExecutionSelectionEntry(
+    left: AvailabilityAccountUiProjection['selections'][number] | undefined,
+    right: AvailabilityAccountUiProjection['selections'][number] | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    if (left.manifest !== right.manifest || left.custodyId !== right.custodyId || left.release !== right.release) {
+        return false;
+    }
+    return left.sourceCustody === right.sourceCustody || pluginSourceCustodyV1Equal(left.sourceCustody, right.sourceCustody);
+}
+
+function mergeScopedBundlesCanonicalOrder(
+    hostBundledUi: readonly PreparedBundledUiDeclaration[],
+    previousBundles: readonly PreparedBundledUiDeclaration[],
+    scopedPluginIds: ReadonlySet<string>,
+    scopedBundles: readonly PreparedBundledUiDeclaration[],
+): readonly PreparedBundledUiDeclaration[] {
+    const activeByPluginId = new Map<string, PreparedBundledUiDeclaration>();
+    for (const bundle of previousBundles) {
+        if (!scopedPluginIds.has(bundle.pluginId)) activeByPluginId.set(bundle.pluginId, bundle);
+    }
+    for (const bundle of scopedBundles) activeByPluginId.set(bundle.pluginId, bundle);
+    const merged: PreparedBundledUiDeclaration[] = [];
+    for (const bundle of hostBundledUi) {
+        const current = activeByPluginId.get(bundle.pluginId);
+        if (current) {
+            merged.push(current);
+            activeByPluginId.delete(bundle.pluginId);
+        }
+    }
+    for (const remaining of activeByPluginId.values()) merged.push(remaining);
+    return merged;
+}
+
+function mergeScopedSelectionsCanonicalOrder(
+    previousSelections: AvailabilityAccountUiProjection['selections'],
+    scopedPluginIds: ReadonlySet<string>,
+    scopedSelections: AvailabilityAccountUiProjection['selections'],
+): AvailabilityAccountUiProjection['selections'] {
+    return [
+        ...previousSelections.filter(selected => !scopedPluginIds.has(selected.manifest.id)),
+        ...scopedSelections,
+    ].sort((left, right) => left.manifest.id < right.manifest.id ? -1 : left.manifest.id > right.manifest.id ? 1 : 0);
+}
+
 function deriveAccountUiProjection(input: Readonly<{
     scope: ServerAccountScope;
     hostBundledUi: readonly PreparedBundledUiDeclaration[];
-}>, state: AvailabilityProjectionState, previous?: AvailabilityAccountUiProjection, pluginIds?: string | ReadonlySet<string>): AvailabilityAccountUiProjection {
-    const scopedPluginIds: ReadonlySet<string> | undefined = pluginIds === undefined
+}>, state: AvailabilityProjectionState, previous?: AvailabilityAccountUiProjection, pluginIds?: string | ReadonlySet<string>,
+    previousState?: AvailabilityProjectionState): AvailabilityAccountUiProjection {
+    let scopedPluginIds: ReadonlySet<string> | undefined = pluginIds === undefined
         ? undefined
         : typeof pluginIds === 'string' ? new Set([pluginIds]) : pluginIds;
     // Declaration fulfillment already names the changed input. Keep census admission
@@ -2273,35 +2397,80 @@ function deriveAccountUiProjection(input: Readonly<{
     const candidates = scopedPluginIds === undefined
         ? input.hostBundledUi
         : [...scopedPluginIds].flatMap(id => state.bundledUiByPluginId.get(id) ?? []);
-    const bundles = candidates.filter(bundle => readCurrentHostBundle(state, input.scope, candidates, bundle.pluginId));
-    const selections = scopedPluginIds === undefined
+    const fullBundles = candidates.filter(bundle => readCurrentHostBundle(state, input.scope, candidates, bundle.pluginId));
+    const fullSelections = scopedPluginIds === undefined
         ? readAccountExecutionSelections(state, input.scope, input.hostBundledUi, true)
         : [...scopedPluginIds].sort().flatMap(id => {
             const selected = readAccountExecutionSelection(state, input.scope, id, true);
             return selected.kind === 'available' ? [selected] : [];
         });
-    const sameSelectionsFast = (left: AvailabilityAccountUiProjection['selections'] | undefined,
-        right: AvailabilityAccountUiProjection['selections']): boolean => {
-        if (left === right) return true;
-        if (!left || left.length !== right.length) return false;
-        for (let i = 0; i < right.length; i += 1) {
-            const a = left[i]!;
-            const b = right[i]!;
-            if (a === b) continue;
-            if (a.manifest !== b.manifest || a.custodyId !== b.custodyId || a.release !== b.release) {
-                return sameStrictJsonValue(left, right);
-            }
-            if (a.sourceCustody !== b.sourceCustody && !pluginSourceCustodyV1Equal(a.sourceCustody, b.sourceCustody)) {
-                return sameStrictJsonValue(left, right);
+    let bundles = fullBundles;
+    let selections = fullSelections;
+    let allSelectionsForAgents = fullSelections;
+    if (scopedPluginIds === undefined && previous) {
+        const prevBundlesById = new Map<string, PreparedBundledUiDeclaration>();
+        for (const bundle of previous.bundles) prevBundlesById.set(bundle.pluginId, bundle);
+        const nextBundlesById = new Map<string, PreparedBundledUiDeclaration>();
+        for (const bundle of fullBundles) nextBundlesById.set(bundle.pluginId, bundle);
+        const prevSelectionsById = new Map<string, AvailabilityAccountUiProjection['selections'][number]>();
+        for (const selected of previous.selections) prevSelectionsById.set(selected.manifest.id, selected);
+        const nextSelectionsById = new Map<string, AvailabilityAccountUiProjection['selections'][number]>();
+        for (const selected of fullSelections) nextSelectionsById.set(selected.manifest.id, selected);
+
+        const changedIds = new Set<string>();
+        for (const id of prevBundlesById.keys()) {
+            if (prevBundlesById.get(id) !== nextBundlesById.get(id)) changedIds.add(id);
+        }
+        for (const id of nextBundlesById.keys()) {
+            if (prevBundlesById.get(id) !== nextBundlesById.get(id)) changedIds.add(id);
+        }
+        for (const id of prevSelectionsById.keys()) {
+            if (!sameAccountExecutionSelectionEntry(prevSelectionsById.get(id), nextSelectionsById.get(id))) changedIds.add(id);
+        }
+        for (const id of nextSelectionsById.keys()) {
+            if (!sameAccountExecutionSelectionEntry(prevSelectionsById.get(id), nextSelectionsById.get(id))) changedIds.add(id);
+        }
+        if (previousState) {
+            for (const selected of fullSelections) {
+                const id = selected.manifest.id;
+                if (changedIds.has(id)) continue;
+                if (previousState.intentReadsByPluginId.get(id) === state.intentReadsByPluginId.get(id)) continue;
+                const actionsList = selected.manifest.contributes.actions;
+                if (!actionsList?.some(action => action.execution.target !== 'daemon')) continue;
+                if (!selected.manifest.hostAccess.required.some(request => request.capability === 'storage.account')) continue;
+                const prevKv = readCurrentAccountKvCapabilityAdmission(previousState, input.scope, { pluginId: id }, input.hostBundledUi);
+                const nextKv = readCurrentAccountKvCapabilityAdmission(state, input.scope, { pluginId: id }, input.hostBundledUi);
+                if (prevKv.kind !== nextKv.kind) changedIds.add(id);
             }
         }
-        return true;
-    };
-    if (scopedPluginIds === undefined
-        && previous?.bundles?.length === bundles.length
-        && bundles.every((bundle, index) => bundle === previous?.bundles![index])
-        && sameSelectionsFast(previous?.selections, selections)) {
-        return { bundles, selections, model: previous?.model ?? null };
+        if (changedIds.size === 0) {
+            return { bundles: previous.bundles, selections: previous.selections, model: previous.model };
+        }
+        if (previous.model !== null) {
+            let agentsChanged = false;
+            for (const id of changedIds) {
+                const prevAgents = prevSelectionsById.get(id)?.manifest.contributes.agents;
+                const nextAgents = nextSelectionsById.get(id)?.manifest.contributes.agents;
+                if (prevAgents !== nextAgents) {
+                    agentsChanged = true;
+                    break;
+                }
+            }
+            if (agentsChanged) {
+                for (const selected of fullSelections) {
+                    if ((selected.manifest.contributes.connectedAccountDescriptors?.length ?? 0) > 0) {
+                        changedIds.add(selected.manifest.id);
+                    }
+                }
+            }
+            const totalIds = new Set<string>([...nextBundlesById.keys(), ...nextSelectionsById.keys()]);
+            if (changedIds.size < totalIds.size) {
+                scopedPluginIds = changedIds;
+                bundles = fullBundles.filter(bundle => changedIds.has(bundle.pluginId));
+                selections = fullSelections.filter(selected => changedIds.has(selected.manifest.id));
+                allSelectionsForAgents = fullSelections;
+            }
+        }
     }
     const bundlesByPluginId = new Map<string, PreparedBundledUiDeclaration>();
     for (const bundle of bundles) {
@@ -2353,7 +2522,7 @@ function deriveAccountUiProjection(input: Readonly<{
     }> | undefined;
     const readAccountAgents = () => {
         if (!cachedAccountAgents) {
-            cachedAccountAgents = selections.flatMap(({ manifest }) => (manifest.contributes.agents ?? []).map(agent => ({
+            cachedAccountAgents = allSelectionsForAgents.flatMap(({ manifest }) => (manifest.contributes.agents ?? []).map(agent => ({
                 identity: { pluginId: manifest.id, localId: agent.id }, title: resolvePluginLocalizedStringV2Text(agent.title),
                 providerRequirements: agent.providerRequirements,
                 connectedAccounts: agent.connectedAccounts?.map(purpose => ({
@@ -2381,9 +2550,19 @@ function deriveAccountUiProjection(input: Readonly<{
         const graphs = !selected.release
             ? (candidatesByPluginId.get(manifest.id)?.accountActionArtifactGraphs ?? [])
             : accountActionArtifactGraphs(selected, candidates);
+        let reactNativeGraphsByArtifactId: Map<string, Extract<PluginUiArtifactsManifestEntryV2, { tier: 'reactNative' }>[]> | undefined;
         const projectAccountArtifact = (contributionId: string, executable: Readonly<{ artifactId: string; exportName: string }>) => {
-            const matching = graphs.filter(graph => graph.tier === 'reactNative' && graph.artifactId === executable.artifactId
-                && graph.executable.exports.includes(executable.exportName));
+            if (!reactNativeGraphsByArtifactId) {
+                reactNativeGraphsByArtifactId = new Map();
+                for (const graph of graphs) {
+                    if (graph.tier !== 'reactNative') continue;
+                    const list = reactNativeGraphsByArtifactId.get(graph.artifactId);
+                    if (list) list.push(graph);
+                    else reactNativeGraphsByArtifactId.set(graph.artifactId, [graph]);
+                }
+            }
+            const byArtifact = reactNativeGraphsByArtifactId.get(executable.artifactId);
+            const matching = byArtifact ? byArtifact.filter(graph => graph.executable.exports.includes(executable.exportName)) : [];
             const graph = matching.length === 1 ? matching[0] : undefined;
             const compatible = graph !== undefined && graph.tier === 'reactNative' && isPluginUiExecutableArtifactHostCompatibleV1(graph);
             if (graph) {
@@ -2563,8 +2742,8 @@ function deriveAccountUiProjection(input: Readonly<{
     const prepared = retained ? preparePluginUiProjectionOrigins(retained) : null;
     if (scopedPluginIds !== undefined && previous) {
         return {
-            bundles: [...previous.bundles.filter(bundle => !scopedPluginIds.has(bundle.pluginId)), ...bundles],
-            selections: [...previous.selections.filter(selected => !scopedPluginIds.has(selected.manifest.id)), ...selections],
+            bundles: pluginIds === undefined ? fullBundles : mergeScopedBundlesCanonicalOrder(input.hostBundledUi, previous.bundles, scopedPluginIds, bundles),
+            selections: pluginIds === undefined ? fullSelections : mergeScopedSelectionsCanonicalOrder(previous.selections, scopedPluginIds, selections),
             model: replaceAccountUiDeclarationSlice(previous.model, prepared, scopedPluginIds),
         };
     }
@@ -3007,7 +3186,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         // Machine facts and the census cursor publish independently of Account UI declarations.
         const accountUi = derived && sameCoverage && sameIntentReads && sameRetirements && state!.bundledUiByPluginId === bundledUiByPluginId
             ? derived.accountUi
-            : deriveAccountUiProjection({ scope: nextState.scope, hostBundledUi }, nextState, sameScope ? derived?.accountUi : undefined);
+            : deriveAccountUiProjection({ scope: nextState.scope, hostBundledUi }, nextState, sameScope ? derived?.accountUi : undefined, undefined, sameScope ? state! : undefined);
         const nextProjection = {
             materializations: admitted,
             installed: readInstalledPluginsAdmission(nextState, nextState.scope, admitted,

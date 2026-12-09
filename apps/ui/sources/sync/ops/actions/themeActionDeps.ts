@@ -7,7 +7,13 @@ import { mergeThemeProfileDocumentEdit, type PersonalThemeCss, type ThemeProfile
 import { importThemeProfileFromJson, exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
 import { createShareThemePlugin } from '@/theme/profiles/shareThemePlugin';
 import type { BoundThemeRegistryLifecycle } from '@/registries/themeRegistryInstall';
-import { prepareThemeProfileCssAsync } from '@/theme/css/prepareThemeCss';
+let prepareThemeCssModulePromise: Promise<typeof import('@/theme/css/prepareThemeCss')> | null = null;
+function loadPrepareThemeCssModule(): Promise<typeof import('@/theme/css/prepareThemeCss')> {
+    return (prepareThemeCssModulePromise ??= import('@/theme/css/prepareThemeCss').catch((error) => {
+        prepareThemeCssModulePromise = null;
+        throw error;
+    }));
+}
 
 import type { ThemeTryOnOrigin, ThemeTryOnOwner } from '@/theme/profiles/themeTryOn';
 import type { ThemeSurfacePaintDescriptor } from '@happier-dev/plugin-ui';
@@ -55,7 +61,7 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                             summary, metadata: payload.listing, provenance: acquired.provenance },
                             faces: payload.themes.map(face => face.document),
                             coverage: await Promise.all(payload.themes.map(async face => ({ faceId: face.key,
-                                coverage: (await prepareThemeProfileCssAsync(face.document.profile)).coverage }))) };
+                                coverage: (await (await loadPrepareThemeCssModule()).prepareThemeProfileCssAsync(face.document.profile)).coverage }))) };
                     }
                     case THEME_ACTION_IDS.install:
                         return lifecycle.install(request.input);
@@ -84,7 +90,7 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                     if ((include.includes('coverage') || includeSurfaceMap) && !runtime) return clientActionUnavailable(request.actionId);
                     const document = include.includes('document') || include.includes('coverage') || includeSurfaceMap ? await library.get(ref) : undefined;
                     if (document === null) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
-                    if (include.includes('coverage') && document) await prepareThemeProfileCssAsync(document.profile);
+                    if (include.includes('coverage') && document) await (await loadPrepareThemeCssModule()).prepareThemeProfileCssAsync(document.profile);
                     const surfaceMap = includeSurfaceMap ? runtime?.surfaceMap?.(document!, entry.mode) : undefined;
                     if (includeSurfaceMap && !surfaceMap?.length) return clientActionUnavailable(request.actionId);
                     return { entry,
@@ -116,7 +122,7 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                         return { previewRef: preview.previewRef, coverage: { total: 0, native: 0, webOnly: 0, affectedSurfaces: [], hides: [] },
                             compatibility: { status: 'supported', unsupportedPaths: [] } };
                     }
-                    await prepareThemeProfileCssAsync(document.profile);
+                    await (await loadPrepareThemeCssModule()).prepareThemeProfileCssAsync(document.profile);
                     const source = document.profile.source;
                     const reference: ThemeReference = source?.kind === 'plugin' ? { kind: 'plugin',
                         pluginId: source.pluginId, contributionId: source.contributionId }
