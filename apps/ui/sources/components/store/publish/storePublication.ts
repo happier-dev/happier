@@ -1,6 +1,7 @@
 import type {
   CommunityIndexPublishInputV1,
   RegistryItemPayloadV1,
+  Wave2CommunityArtifactKindV1,
 } from '@happier-dev/protocol/registries';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
@@ -12,7 +13,7 @@ import { t } from '@/text';
  * The exact public payload from the kind owner, with its inventory of omitted content when available.
  */
 export type StorePublication = Readonly<{
-  registryKind: 'designTemplate' | 'designSystem' | 'workflow' | 'asset';
+  registryKind: 'designTemplate' | 'designSystem' | 'workflow' | 'asset' | 'theme' | Wave2CommunityArtifactKindV1;
   payload: RegistryItemPayloadV1 & Readonly<{ version: string }>;
   removed?: readonly Readonly<{ label: string; detail: string }>[];
 }>;

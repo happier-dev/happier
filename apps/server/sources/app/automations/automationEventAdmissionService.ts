@@ -143,6 +143,7 @@ type Candidate = Readonly<{
     triggerEvidenceEnvelope: string;
     executionTriggerEvidenceEnvelope: string;
     overlapPolicy?: AutomationOverlapPolicyV1;
+    terminalSkippedReason?: "no_work";
 }>;
 
 type EncryptedCandidate = Readonly<{
@@ -281,7 +282,9 @@ function occurrenceResult(
 ): AutomationEventAdmitItemResultV1 {
     return run.errorCode === "bot_paused"
         ? skipped("bot_paused")
-        : { kind, runId: run.id, checkpointSafe: true };
+        : run.errorCode === "no_work"
+            ? skipped("filtered")
+            : { kind, runId: run.id, checkpointSafe: true };
 }
 
 function refresh(reason: "definitionStale" | "observationTargetChanged"):
@@ -2250,20 +2253,20 @@ export async function admitAutomationEventV1(
                 assignGroupResult(results, group, skipped("filtered"));
                 continue;
             }
+            let preflightSkippedReason: "no_work" | undefined;
             if (triggerDefinition.data.preflightFilter) {
                 const preflight = evaluateWorkflowTriggerPreflightV1({
                     preflightFilter: triggerDefinition.data.preflightFilter,
                     eventFacts: input.payload as Readonly<Record<string, unknown>>,
                 });
                 if (!preflight.admit) {
-                    assignGroupResult(
-                        results,
-                        group,
-                        preflight.skippedReason === "source_unavailable"
-                            ? blocked("temporarilyUnavailable")
-                            : skipped("filtered"),
-                    );
-                    continue;
+                    if (preflight.skippedReason === "source_unavailable") {
+                        assignGroupResult(results, group, blocked("temporarilyUnavailable"));
+                        continue;
+                    }
+                    // D1-C05 / FD1-1: preflight-filtered events settle an observable skipped/no_work
+                    // Run through canonical admission with 0 workspace/sandbox acquisitions.
+                    preflightSkippedReason = "no_work";
                 }
             }
 
@@ -2295,13 +2298,14 @@ export async function admitAutomationEventV1(
                 ...(triggerDefinition.data.overlapPolicy !== undefined
                     ? { overlapPolicy: triggerDefinition.data.overlapPolicy }
                     : {}),
+                ...(preflightSkippedReason ? { terminalSkippedReason: preflightSkippedReason } : {}),
             });
         }
 
         const groupsByKey = new Map(groups.map((group) => [group.key, group]));
         const overlapTriggerIds = [...new Set(
             candidates
-                .filter((candidate) => candidate.overlapPolicy !== "allow_concurrent")
+                .filter((candidate) => !candidate.terminalSkippedReason && candidate.overlapPolicy !== "allow_concurrent")
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
@@ -2328,6 +2332,10 @@ export async function admitAutomationEventV1(
         }
         const admissibleCandidates: Candidate[] = [];
         for (const candidate of candidates) {
+            if (candidate.terminalSkippedReason) {
+                admissibleCandidates.push(candidate);
+                continue;
+            }
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
                 overlapPolicy: candidate.overlapPolicy,
@@ -2383,6 +2391,7 @@ export async function admitAutomationEventV1(
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 executionTriggerEvidenceEnvelope: candidate.executionTriggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
+                ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
             })),
         });
         for (const [index, candidate] of admissibleCandidates.entries()) {

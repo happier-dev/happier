@@ -6,6 +6,7 @@ import {
     formatCodeStepPlacementDisclosure,
 } from './stepIo/WorkflowStepIoCodeTab';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
+import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 
 describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run history)', () => {
     it('compiles Check first sugar into ordinary Code -> If -> Finish(no_work) / Agent blocks that validate cleanly', () => {
@@ -76,5 +77,30 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'source_unavailable',
         })).toBe('Source unavailable · check connection');
+    });
+
+    it('derives honest sandbox vs machine placement from canonical workflow sessionPlacement (D1-C06)', () => {
+        expect(isWorkflowSandboxSessionPlacement(undefined)).toBe(false);
+        expect(isWorkflowSandboxSessionPlacement({ kind: 'in_place' })).toBe(false);
+        expect(isWorkflowSandboxSessionPlacement({
+            kind: 'machine',
+            target: { serverId: 'srv-1', machineId: 'm-1' },
+        })).toBe(false);
+        expect(isWorkflowSandboxSessionPlacement({
+            kind: 'preset',
+            homeId: 'srv-1',
+            presetId: 'preset-dev',
+        })).toBe(true);
+        expect(isWorkflowSandboxSessionPlacement({
+            kind: 'machine',
+            target: { serverId: 'srv-1', machineId: 'm-1' },
+            configuredSandbox: {
+                kind: 'sandbox',
+                configuredSandboxId: 'dev',
+                lifecycle: 'shared-kept',
+                provisioner: { pluginId: 'example.sandbox', localId: 'local' },
+                presetId: 'dev',
+            },
+        })).toBe(true);
     });
 });

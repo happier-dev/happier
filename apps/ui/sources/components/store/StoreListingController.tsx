@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
-import type { RegistryItemV1 } from '@happier-dev/protocol/registries';
+import { isWave2CommunityArtifactKindV1, type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { formatHappierCapabilityCount } from '@happier-dev/plugin-ui/presentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
@@ -46,6 +46,7 @@ type RegistryListingState = Readonly<{
 
 /** Every reviewable frozen copy is adoptable, except a Workflow published before the bundled Store format. */
 function isAdoptableStoreArtifact(payload: RegistryItemV1['payload']) {
+    if (isWave2CommunityArtifactKindV1(payload.kind)) return true;
     return isStoreArtifactPayload(payload) && (payload.kind !== 'workflow' || 'format' in payload);
 }
 
@@ -103,13 +104,13 @@ export type StoreListingState =
     | (Readonly<{ kind: 'skill' }> & StoreSkillListingState)
     | (Readonly<{ kind: 'agent' }> & StoreAgentListingState)
     | (Readonly<{ kind: 'plugin' }> & StorePluginListingState)
-    | (Readonly<{ kind: 'browserExtension' | 'designTemplate' | 'designSystem' | 'asset' | 'workflow' }> & RegistryListingState)
+    | (Readonly<{ kind: 'browserExtension' | 'designTemplate' | 'designSystem' | 'asset' | 'workflow' | Wave2CommunityArtifactKindV1 }> & RegistryListingState)
     | (Readonly<{ kind: 'starter' }> & StoreStarterListingState)
     | Readonly<{ kind: 'continuation'; href: string }>
     | Readonly<{ kind: 'unavailable' }>;
 
 function StoreArtifactListing({ kind, reference, children }: Readonly<{
-    kind: 'designTemplate' | 'designSystem' | 'asset' | 'workflow';
+    kind: 'designTemplate' | 'designSystem' | 'asset' | 'workflow' | Wave2CommunityArtifactKindV1;
     reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>;
     children: (state: RegistryListingState) => React.ReactNode;
 }>): React.ReactNode {
@@ -141,7 +142,12 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                 const adoption = await import('./community/adoptStoreItem');
                 const itemId = payload.kind === 'workflow'
                     ? await adoption.adoptStoreWorkflow(source, lifetime)
-                    : await adoption.adoptStoreDesign(payload.kind, source, lifetime);
+                    : isWave2CommunityArtifactKindV1(payload.kind)
+                        ? await adoption.adoptStoreWave2Artifact(payload.kind, source, lifetime)
+                        : payload.kind === 'designTemplate' || payload.kind === 'designSystem'
+                            ? await adoption.adoptStoreDesign(payload.kind, source, lifetime)
+                            : null;
+                if (!itemId) return null;
                 adoption.recordStoreUse(reportScope, source);
                 return { itemId, then: 'stay' as const };
             } },
@@ -179,7 +185,16 @@ export function StoreListingController(props: Readonly<{
         case 'designTemplate':
         case 'designSystem':
         case 'workflow':
-        case 'asset': return <StoreArtifactListing key={key} kind={kind} reference={reference}>
+        case 'asset':
+        case 'botTemplate':
+        case 'prompt':
+        case 'promptBundle':
+        case 'role':
+        case 'launchProfile':
+        case 'board':
+        case 'widget':
+        case 'approvalProfile':
+        case 'projectSetup': return <StoreArtifactListing key={key} kind={kind} reference={reference}>
             {state => children({ kind, ...state })}</StoreArtifactListing>;
         case 'starter': return <StoreStarterListing key={key} reference={reference}>
             {state => children({ kind: 'starter', ...state })}</StoreStarterListing>;

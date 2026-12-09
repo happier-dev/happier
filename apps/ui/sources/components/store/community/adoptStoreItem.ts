@@ -1,12 +1,13 @@
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, materializeRegistryWorkflowV1,
-  type RegistryItemPointerV1 } from '@happier-dev/protocol/registries';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1, materializeRegistryWorkflowV1,
+  type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { HappyError } from '@/utils/errors/errors';
@@ -73,6 +74,47 @@ export async function adoptStoreDesign(
     throw new HappyError('The Design copy was not confirmed.', false, { code: 'invalid_action_result' });
   }
   return result.artifactId;
+}
+
+export async function adoptStoreWave2Artifact(
+  kind: Wave2CommunityArtifactKindV1,
+  source: RegistryItemPointerV1,
+  recipient: ServerAccountScopeLifetime,
+): Promise<string> {
+  const actionId = 'registries.items.read';
+  const result = await scopedHomeActionExecutor(recipient.scope)(actionId, { kind, ...source },
+    { surface: 'ui', authority: 'present_user' });
+  requireActionSuccess(result, actionId);
+  const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
+  const publication = item.payload;
+  if (!isWave2CommunityArtifactKindV1(publication.kind) || publication.kind !== kind || publication.version !== source.version) {
+    throw new HappyError('The pinned Store item is unavailable.', false, { code: 'listing_unavailable' });
+  }
+  const { publishedAs: _publishedAs, storeCopy: _storeCopy, ...cleanHeader } = publication.header;
+  const nextHeader: Record<string, unknown> = {
+    ...cleanHeader,
+    kind: publication.artifactKind,
+    storeCopy: {
+      lineage: {
+        source,
+        baseContentHash: hashRegistryCopyContentV1({ header: cleanHeader, body: publication.body }),
+      },
+    },
+  };
+  const account = await captureLazyActionAccountContext(recipient.scope.serverId, undefined, undefined, recipient.scope);
+  try {
+    const created = await account.createArtifactDocument({
+      artifactId: randomUUID(),
+      header: nextHeader,
+      body: publication.body,
+    });
+    if (!created.ok) {
+      throw new HappyError('The Store copy was not confirmed.', false, { code: 'invalid_action_result' });
+    }
+    return created.artifactId;
+  } finally {
+    account.dispose();
+  }
 }
 
 export function recordStoreUse(indexScope: ServerAccountScope | null, source: RegistryItemPointerV1): void {

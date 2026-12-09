@@ -141,6 +141,8 @@ export type AutomationRunAdmissionRequest = Readonly<{
     replyHandoff?: AutomationRunReplyHandoffAdmission;
     /** Host-authenticated PR correspondence, revalidated after the existing scoped lock. */
     scopedConversationTrigger?: AutomationConversationScopedTriggerRefV1 | Omit<AutomationConversationScopedTriggerRefV1, 'pullRequest'>;
+    /** Pre-admission quiet settlement (e.g. declarative preflight filter -> skipped/no_work with 0 acquisitions). */
+    terminalSkippedReason?: "no_work" | "overlap_coalesced";
 }>;
 
 /** Material Action requests and admitted PR feedback retain each queued occurrence. */
@@ -331,7 +333,7 @@ type PreparedAutomationRunAdmission = Readonly<{
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
     presetTarget?: AdmittedManagedPresetTarget;
-    terminal: { state: "skipped"; errorCode: "bot_paused" }
+    terminal: { state: "skipped"; errorCode: "bot_paused" | "no_work" | "overlap_coalesced" }
         | { state: "missed"; errorCode: "machine_offline" | "machine_presence_at_due_unavailable" }
         | { state: "failed"; errorCode: "data_view_revision_invalidated" }
         | null;
@@ -584,7 +586,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
     // make the already-admitted Run claimable. An empty post-policy snapshot
     // is permanently unclaimable unless an admitted preset target will acquire
     // a sandbox for this Run.
-    if (!cloud && !botPaused && admissionAutomation.assignments.length === 0) {
+    const terminalSkippedReason = params.request.terminalSkippedReason;
+    if (!cloud && !botPaused && !terminalSkippedReason && admissionAutomation.assignments.length === 0) {
         if (usePresetTarget) {
             if (admittedPreset === undefined) {
                 return { kind: "ineligible", reason: params.presetPlacement?.kind === 'unavailable'
@@ -639,6 +642,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             automation: admissionAutomation,
             ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset } : {}),
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
+                : terminalSkippedReason ? { state: "skipped", errorCode: terminalSkippedReason }
                 : cloudPlacementRefusal === 'data_view_revision_invalidated' ? { state: "failed", errorCode: cloudPlacementRefusal }
                 : missedReason !== null && params.request.runTargetMachineId === undefined ? { state: "missed", errorCode: missedReason }
                 : null,

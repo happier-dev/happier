@@ -885,6 +885,24 @@ async function readWorkflowExecutionSourceInTx(tx: Tx, input: Readonly<{
     return source;
 }
 
+/** SEC D14: replay destination audience must not expand beyond the source Run's admitted recipients. */
+function assertReplayDestinationSubsetOfSourceRecipients(
+    sourceKeyCensus: WorkflowRunRecipientCensusResponseV1,
+    destinationAccountIds: readonly string[],
+): void {
+    if (sourceKeyCensus.encryptionMode !== "e2ee") return;
+    const sourceRecipientIds = new Set(
+        sourceKeyCensus.recipients
+            .filter(recipient => recipient.recipientContentPublicKeyFingerprint !== null)
+            .map(recipient => recipient.recipientAccountId),
+    );
+    for (const recipientAccountId of destinationAccountIds) {
+        if (!sourceRecipientIds.has(recipientAccountId)) {
+            throw new WorkflowRunAccessError("run_access_denied");
+        }
+    }
+}
+
 /** Source read and destination use are checked together under the Run admission lock. */
 export async function admitWorkflowRunExecutionInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; runId: string; encryptionMode: "plain" | "e2ee";
@@ -895,10 +913,12 @@ export async function admitWorkflowRunExecutionInTx(tx: Tx, input: Readonly<{
     const { executionAdmission } = input;
     const source = executionAdmission.kind === "replay" ? executionAdmission : executionAdmission.seed;
     let sourceAccess: WorkflowRunAccess | undefined;
+    let sourceKeyCensus: WorkflowRunRecipientCensusResponseV1 | undefined;
     if (source) {
         const { run, access } = await readWorkflowExecutionSourceInTx(tx, { ...input, seededFromRunId: source.seededFromRunId });
         sourceAccess = access;
         const keyCensus = await projectKeysInTx(tx, { actorAccountId: input.actorAccountId, runId: source.seededFromRunId }, run, access);
+        sourceKeyCensus = keyCensus;
         if (keyCensus.encryptionMode === "e2ee") {
             if (!keyCensus.callerDataEncryptionKey) throw new WorkflowRunAccessError("waiting_for_keys");
             if (input.encryptionMode !== "e2ee") throw new WorkflowRunAccessError("run_access_denied");
@@ -908,7 +928,16 @@ export async function admitWorkflowRunExecutionInTx(tx: Tx, input: Readonly<{
         });
         if (!attempt) throw new WorkflowRunAccessError("invalid_input");
     }
-    return admitWorkflowExecutionDestinationInTx(tx, input, sourceAccess);
+    const visibleTeamId = await admitWorkflowExecutionDestinationInTx(tx, input, sourceAccess);
+    if (sourceKeyCensus && executionAdmission.kind === "replay") {
+        const destinationAudience = await audienceFromFactsInTx(tx, {
+            accountId: input.actorAccountId,
+            sourceArtifactId: input.sourceArtifactId,
+            visibleTeamId,
+        });
+        assertReplayDestinationSubsetOfSourceRecipients(sourceKeyCensus, destinationAudience);
+    }
+    return visibleTeamId;
 }
 
 /** Before first sealing, the starter can census the chosen saved-source audience. */
@@ -920,11 +949,17 @@ export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: Workflow
     if (row && row.workflowAcceptedSnapshotEnvelope !== null) return readWorkflowRunKeyProjectionInTx(tx, input);
     if (row && row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("run_not_found");
     const sourceArtifactId = input.sourceArtifactId ?? null;
-    const sourceAccess = !row && input.executionAdmission?.kind === "replay"
-        ? (await readWorkflowExecutionSourceInTx(tx, { ...input, sourceArtifactId, seededFromRunId: input.executionAdmission.seededFromRunId })).access
+    const replaySource = !row && input.executionAdmission?.kind === "replay"
+        ? await readWorkflowExecutionSourceInTx(tx, { ...input, sourceArtifactId, seededFromRunId: input.executionAdmission.seededFromRunId })
         : undefined;
+    const sourceKeyCensus = replaySource && input.executionAdmission?.kind === "replay"
+        ? await projectKeysInTx(tx, { actorAccountId: input.actorAccountId, runId: input.executionAdmission.seededFromRunId }, replaySource.run, replaySource.access)
+        : undefined;
+    if (sourceKeyCensus?.encryptionMode === "e2ee" && !sourceKeyCensus.callerDataEncryptionKey) {
+        throw new WorkflowRunAccessError("waiting_for_keys");
+    }
     const visibleTeamId = !row && input.executionAdmission
-        ? await admitWorkflowExecutionDestinationInTx(tx, { ...input, sourceArtifactId, executionAdmission: input.executionAdmission }, sourceAccess)
+        ? await admitWorkflowExecutionDestinationInTx(tx, { ...input, sourceArtifactId, executionAdmission: input.executionAdmission }, replaySource?.access)
         : await resolveWorkflowRunAdmissionVisibilityInTx(tx, { actorAccountId: input.actorAccountId, sourceArtifactId,
             visibleTeamId: input.visibleTeamId, authentication: input.authentication,
             consentFor: row ? readWorkflowRunConsentFor(row) : null });
@@ -932,6 +967,12 @@ export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: Workflow
     if (!account) throw new WorkflowRunAccessError("run_not_found");
     const facts = { accountId: input.actorAccountId, sourceArtifactId, visibleTeamId };
     const census = await projectKeysInTx(tx, input, facts, { ownerAccountId: input.actorAccountId, level: "owner", visibleTeamId });
+    if (sourceKeyCensus) {
+        assertReplayDestinationSubsetOfSourceRecipients(
+            sourceKeyCensus,
+            census.recipients.map(recipient => recipient.recipientAccountId),
+        );
+    }
     if (!pqcWriterActivationEnabled || census.encryptionMode !== "e2ee") return census;
     const recipient = await readAccountSealRecipientInTx(tx, input.actorAccountId);
     if (recipient.kind === "legacy") return census;

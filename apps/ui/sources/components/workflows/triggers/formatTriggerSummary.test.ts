@@ -298,4 +298,40 @@ describe('formatTriggerSetSentence', () => {
         expect(sentence).toBe(formatTriggerSetSentence([turnEnds, sessionStarts]));
         expect(sentence).not.toBe(formatTriggerSetSentence([turnEnds]));
     });
+
+    it('includes the selected attentionKind filter in saved Needs-you summaries while preserving unfiltered labels (D3-C5)', () => {
+        const base = { kind: 'sessionLifecycle' as const, events: ['userActionRequired' as const] };
+        const unfiltered = formatTriggerSummary(base);
+        expect(unfiltered).toBe('workflows.triggers.kind.needsYou');
+
+        expect(formatTriggerSummary({
+            ...base,
+            filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] },
+        })).toBe('workflows.triggers.kind.needsYou · Asks a question');
+
+        expect(formatTriggerSummary({
+            ...base,
+            filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'approval' }] },
+        })).toBe('workflows.triggers.kind.needsYou · Requests permission');
+
+        expect(formatTriggerSummary({
+            ...base,
+            filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }] },
+        })).toBe('workflows.triggers.kind.needsYou · Is blocked');
+
+        // Full sessionLifecycle context includes the attentionKind label between event and policy.
+        expect(formatTriggerSummary({
+            ...base,
+            policy: { kind: 'everyMatch' },
+            filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }] },
+        }, { sessionLifecycle: { sourceName: 'Backend Session' } })).toBe(
+            'automations.pluralEditor.lifecycleEvent.userActionRequired · Is blocked · automations.pluralEditor.lifecyclePolicy.everyMatch · Backend Session',
+        );
+        expect(formatTriggerSummary({
+            ...base,
+            policy: { kind: 'everyMatch' },
+        }, { sessionLifecycle: { sourceName: 'Backend Session' } })).toBe(
+            'automations.pluralEditor.lifecycleEvent.userActionRequired · automations.pluralEditor.lifecyclePolicy.everyMatch · Backend Session',
+        );
+    });
 });

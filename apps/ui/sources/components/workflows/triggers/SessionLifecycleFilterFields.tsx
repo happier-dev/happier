@@ -18,12 +18,7 @@ import {
     type SessionNumericThresholdField,
 } from './sessionTriggerForm';
 
-const ATTENTION_KIND_LABELS: Readonly<Record<SessionAttentionFilterOption, string>> = {
-    any: 'Any',
-    decision: 'Asks a question',
-    approval: 'Requests permission',
-    blocked: 'Is blocked',
-};
+import { SESSION_ATTENTION_KIND_LABELS } from './formatTriggerSummary';
 
 type ThresholdPreset = Readonly<{
     field: SessionNumericThresholdField;
@@ -153,7 +148,7 @@ export function SessionLifecycleFilterFields(props: Readonly<{
                                     emphasis={isSelected ? 'medium' : 'regular'}
                                     style={isSelected ? styles.attentionChipLabelSelected : styles.attentionChipLabel}
                                 >
-                                    {ATTENTION_KIND_LABELS[option]}
+                                    {SESSION_ATTENTION_KIND_LABELS[option]}
                                 </Text>
                             </HappierPressable>
                         );

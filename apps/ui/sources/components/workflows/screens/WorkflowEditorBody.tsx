@@ -64,7 +64,11 @@ import { WorkflowSentenceView } from '../sentence/WorkflowSentenceView';
 import { WorkflowWhenItRunsCard } from '../editor/WorkflowWhenItRunsCard';
 import { NO_DISCLOSURE, resolveWorkflowInspectorGroupExpanded } from '../editor/workflowInspectorGroup';
 import { formatWorkflowSummaryLine } from '../presentation/workflowSummaryLine';
-import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import {
+    isWorkflowProjectTarget,
+    isWorkflowSandboxSessionPlacement,
+    type WorkflowAuthoringTarget,
+} from '@/sync/domains/workflows/workflowProjectTarget';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import {
@@ -1340,6 +1344,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     blockId={settingsPopover.blockId}
                     onChange={onChange}
                     editable={documentEditable}
+                    placement={props.projectTarget && isWorkflowProjectTarget(props.projectTarget)
+                        && isWorkflowSandboxSessionPlacement(props.projectTarget.sessionPlacement)
+                        ? 'sandbox'
+                        : 'machine'}
+                    machineLabel={props.machineName}
                     testIDPrefix={`${testIDPrefix}-step-io`}
                 />
             ) : null}

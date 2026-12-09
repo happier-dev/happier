@@ -42,6 +42,15 @@ export function isWorkflowProjectTarget(target: WorkflowAuthoringTarget): target
     return typeof target.directory === 'string';
 }
 
+/** True when the accepted/authored project placement targets a managed or configured Sandbox rather than direct Machine execution. */
+export function isWorkflowSandboxSessionPlacement(
+    placement: WorkflowProjectTargetV1['sessionPlacement'] | undefined,
+): boolean {
+    if (!placement) return false;
+    return placement.kind === 'preset'
+        || (placement.kind === 'machine' && placement.configuredSandbox !== undefined);
+}
+
 export function workflowProjectTargetFromCheckout(checkout: WorkspaceRefV1): WorkflowProjectTargetV1 {
     return {
         machineId: resolveWorkspaceSyncExecutionMachineIdV1(checkout),

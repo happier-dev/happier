@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
+import type { Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -23,7 +24,7 @@ import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import type { StoreKind } from './storeKinds';
 
 /** Each kind's glyph for Store navigation, Discover kind tiles and non-plugin items without artwork. */
-type StoreMarkKind = StoreKind | 'designTemplate' | 'workflow';
+type StoreMarkKind = StoreKind | 'designTemplate' | 'workflow' | Wave2CommunityArtifactKindV1;
 
 export const STORE_KIND_GLYPHS: Readonly<Record<StoreMarkKind | 'bot', IconName>> =
   {
@@ -43,6 +44,15 @@ export const STORE_KIND_GLYPHS: Readonly<Record<StoreMarkKind | 'bot', IconName>
     software: 'desktop',
     starter: 'folder-plus',
     bot: BOTS_GLYPH,
+    botTemplate: BOTS_GLYPH,
+    prompt: 'file-text',
+    promptBundle: 'folders',
+    role: 'user-circle',
+    launchProfile: 'rocket-launch',
+    board: 'kanban',
+    widget: 'squares-four',
+    approvalProfile: 'shield-check',
+    projectSetup: 'folder-plus',
   };
 
 /** A glyph stands at 20 in a mark column (S10 §5.2), smaller only where the column is. */

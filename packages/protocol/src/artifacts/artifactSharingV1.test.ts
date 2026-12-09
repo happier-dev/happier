@@ -61,6 +61,52 @@ describe('Document sharing kind owner', () => {
       publicLinkAllowed: false, peopleSharingAllowed: true, addressedReadAllowed: true, bodyPreviewAllowed: false });
   });
 
+  it('admits approved Wave 2 Store Artifact kinds while keeping personal/excluded kinds non-publishable (B-C1)', async () => {
+    const { RegistryItemV1Schema, WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 } = await import('../registries/index.js');
+    const {
+      APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+      PROMPT_BUNDLE_ARTIFACT_KIND_V2,
+      PROMPT_DOC_ARTIFACT_KIND_V2,
+      THEME_PROFILE_ARTIFACT_KIND_V1,
+    } = await import('./artifactKindV1.js');
+    const { roleArtifactSharingAdapterV1 } = await import('../prompts/roles/roleArtifactSharingV1.js');
+    const { launchProfileArtifactSharingAdapterV1 } = await import('../launchProfiles/launchProfileArtifactV1.js');
+    const { botTemplateArtifactSharingAdapterV1 } = await import('../bots/templates/botTemplateArtifactSharingV1.js');
+    const { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } = await import('../widgets/widgetDefinitionArtifactV1.js');
+    const { HOME_HUB_ARTIFACT_KIND_V1 } = await import('../home/homeHubArtifactV1.js');
+    const { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } = await import('../widgets/widgetLayoutFragmentArtifactV1.js');
+    const { MEMORY_DOC_ARTIFACT_KIND_V1 } = await import('../prompts/library/memoryDocV1.js');
+    const { workBoardArtifactSharingAdapterV1 } = await import('./artifactSharingV1.js');
+    const wave2ArtifactKinds = [
+      [roleArtifactSharingAdapterV1.kind, 'role'],
+      [launchProfileArtifactSharingAdapterV1.kind, 'launchProfile'],
+      [PROMPT_DOC_ARTIFACT_KIND_V2, 'prompt'],
+      [PROMPT_BUNDLE_ARTIFACT_KIND_V2, 'promptBundle'],
+      [workBoardArtifactSharingAdapterV1.kind, 'board'],
+      [WIDGET_DEFINITION_ARTIFACT_KIND_V1, 'widget'],
+      [APPROVAL_PROFILE_ARTIFACT_KIND_V1, 'approvalProfile'],
+      [botTemplateArtifactSharingAdapterV1.kind, 'botTemplate'],
+      [THEME_PROFILE_ARTIFACT_KIND_V1, 'theme'],
+      [PROJECT_SETUP_ARTIFACT_KIND_V1, 'projectSetup'],
+    ] as const;
+    for (const [artifactKind, registryKind] of wave2ArtifactKinds) {
+      expect(getArtifactKindPolicyV1(artifactKind)).toMatchObject({ registryKind, storePublishAllowed: true });
+      expect(isStorePublishAllowedRegistryKindV1(registryKind)).toBe(true);
+    }
+    expect(getArtifactKindPolicyV1(HOME_HUB_ARTIFACT_KIND_V1)).toMatchObject({ storePublishAllowed: false });
+    expect(getArtifactKindPolicyV1(WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1)).toMatchObject({ storePublishAllowed: false });
+    expect(getArtifactKindPolicyV1(MEMORY_DOC_ARTIFACT_KIND_V1)).toMatchObject({ storePublishAllowed: false });
+
+    for (const kind of WAVE2_COMMUNITY_ARTIFACT_KINDS_V1) {
+      const parsed = RegistryItemV1Schema.safeParse({
+        summary: { sourceId: 'happier-community', kind, itemId: `sample-${kind}`, title: `Sample ${kind}`, version: '1' },
+        payload: { kind, version: '1', artifactKind: roleArtifactSharingAdapterV1.kind, header: { v: 1, title: 'Sample' }, body: '{}' },
+        fetchedAt: 1,
+      });
+      expect(parsed.success, `Wave 2 kind ${kind} should parse cleanly`).toBe(true);
+    }
+  });
+
   it('assigns every registered or bundled Artifact kind an explicit sharing policy', () => {
     const directory = new URL('../../../../apps/cli/assets/bundled-plugin-manifests/', import.meta.url);
     const manifests = readdirSync(directory).filter(name => name.endsWith('.json'));

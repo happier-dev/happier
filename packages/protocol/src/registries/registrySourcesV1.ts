@@ -14,7 +14,19 @@ export const RegistryFormatV1Schema = lazyZodSchema(() => z.enum([
 export type RegistryFormatV1 = z.infer<typeof RegistryFormatV1Schema>;
 
 const LEGACY_CATALOG_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'browserExtension', 'theme', 'pet'] as const;
-const COMMUNITY_ARTIFACT_KINDS_V1 = ['designSystem', 'designTemplate', 'workflow', 'asset'] as const;
+export const WAVE2_COMMUNITY_ARTIFACT_KINDS_V1 = [
+  'botTemplate', 'prompt', 'promptBundle', 'role', 'launchProfile',
+  'board', 'widget', 'approvalProfile', 'projectSetup',
+] as const;
+export type Wave2CommunityArtifactKindV1 = (typeof WAVE2_COMMUNITY_ARTIFACT_KINDS_V1)[number];
+const WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1: ReadonlySet<string> = new Set(WAVE2_COMMUNITY_ARTIFACT_KINDS_V1);
+export function isWave2CommunityArtifactKindV1(kind: string): kind is Wave2CommunityArtifactKindV1 {
+  return WAVE2_COMMUNITY_ARTIFACT_KIND_SET_V1.has(kind);
+}
+const COMMUNITY_ARTIFACT_KINDS_V1 = [
+  'designSystem', 'designTemplate', 'workflow', 'asset',
+  ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
+] as const;
 export const REGISTRY_KINDS_V1 = [...LEGACY_CATALOG_KINDS_V1, 'starter', ...COMMUNITY_ARTIFACT_KINDS_V1] as const;
 export const RegistryKindV1Schema = lazyZodSchema(() => z.enum(REGISTRY_KINDS_V1));
 export type RegistryKindV1 = z.infer<typeof RegistryKindV1Schema>;

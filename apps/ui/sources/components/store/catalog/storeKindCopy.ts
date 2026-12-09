@@ -1,5 +1,18 @@
+import type { Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { t } from '@/text';
 import type { StoreKind } from './storeKinds';
+
+const WAVE2_KIND_WORDS: Readonly<Record<Wave2CommunityArtifactKindV1, string>> = {
+    botTemplate: 'Bot template',
+    prompt: 'Prompt',
+    promptBundle: 'Prompt bundle',
+    role: 'Role',
+    launchProfile: 'Launch profile',
+    board: 'Board',
+    widget: 'Widget',
+    approvalProfile: 'Approval profile',
+    projectSetup: 'Project setup',
+};
 
 /** Plural section copy used by directories, Discover and filters. */
 export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; description: string; search: string }> {
@@ -22,7 +35,8 @@ export function kindCopy(kind: StoreKind | 'bot'): Readonly<{ title: string; des
 }
 
 /** The kind of an individual listing, such as “MCP server”. */
-export function storeKindWord(kind: StoreKind | 'designTemplate' | 'workflow'): string {
+export function storeKindWord(kind: StoreKind | 'designTemplate' | 'workflow' | Wave2CommunityArtifactKindV1): string {
+    if (kind in WAVE2_KIND_WORDS) return WAVE2_KIND_WORDS[kind as Wave2CommunityArtifactKindV1];
     if (kind === 'designTemplate' || kind === 'workflow') return t(`capabilities.store.community.mine.kinds.${kind}`);
     if (kind === 'theme') return t('settingsAppearance.theme');
     if (kind === 'pet') return t('settingsPets.store.kicker');

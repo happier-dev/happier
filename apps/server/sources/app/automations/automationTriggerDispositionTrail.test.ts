@@ -759,6 +759,13 @@ describe("bounded 5-state trigger disposition trail", () => {
             },
         };
 
+        admissionTestState.admitRunsResult = [
+            { kind: "admitted", run: { id: "run-preflight-skipped", errorCode: "no_work" } },
+        ];
+        const { admitAutomationRunsTx } = await import("./automationRunAdmissionService");
+        const admitRunsMock = vi.mocked(admitAutomationRunsTx);
+        admitRunsMock.mockClear();
+
         const response = await admitAutomationEventV1({
             accountId,
             caller,
@@ -793,11 +800,20 @@ describe("bounded 5-state trigger disposition trail", () => {
             },
         });
 
+        expect(admitRunsMock).toHaveBeenCalledTimes(1);
+        expect(admitRunsMock.mock.calls[0]?.[0]?.admissions).toEqual([
+            expect.objectContaining({
+                automationId,
+                terminalSkippedReason: "no_work",
+            }),
+        ]);
         expect(response.results).toEqual([
             { kind: "skipped", reason: "filtered", checkpointSafe: true },
             { kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true },
         ]);
 
+        const filterTrail = readTriggerDispositionTrailV1({ triggerId: triggerPreflightId, canDecryptContent: true });
+        expect(filterTrail.entries.some((e) => e.disposition === "filter_rejected" && e.reasonCode === "filtered")).toBe(true);
         const overlapTrail = readTriggerDispositionTrailV1({ triggerId: triggerOverlapId, canDecryptContent: true });
         expect(overlapTrail.entries.some((e) => e.disposition === "no_matching_event" && e.reasonCode === "overlap_coalesced")).toBe(true);
     });

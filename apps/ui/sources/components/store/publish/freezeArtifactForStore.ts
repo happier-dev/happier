@@ -1,7 +1,8 @@
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { decodeRegistryAssetPackBodyV1, freezeRegistryWorkflowV1, freezeStoreWorkflowAutomationV1,
-  StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
+  isWave2CommunityArtifactKindV1, StorePublishedAsV1Schema, type StorePublishedAsV1, type StoreWorkflowAutomationV1 } from '@happier-dev/protocol/registries';
+import { parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema,
   WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -131,6 +132,32 @@ export async function freezeArtifactForStore(
         payload = registryKind === 'designTemplate' ? { kind: registryKind, version, contentBase64 }
           : { kind: registryKind, state: 'published', version, contentBase64 };
       }
+    } else if (registryKind === 'theme') {
+      if (typeof body !== 'string') return null;
+      let parsedBody: unknown;
+      try { parsedBody = JSON.parse(body); } catch { return null; }
+      const themeResult = parseThemeProfileDocument(parsedBody);
+      if (!themeResult.ok) return null;
+      const mode = themeResult.document.profile.assetAppearance === 'light' ? 'light' as const : 'dark' as const;
+      const label = artifact.title?.trim() || 'Theme';
+      payload = {
+        kind: 'theme',
+        state: 'ready',
+        version,
+        listing: { includes: [{ key: 'default', label, mode }] },
+        themes: [{ key: 'default', label, mode, document: themeResult.document }],
+        ref: { kind: 'version', version },
+      };
+    } else if (registryKind && isWave2CommunityArtifactKindV1(registryKind)) {
+      if (typeof body !== 'string' || typeof header.kind !== 'string') return null;
+      const { publishedAs: _publishedAs, storeCopy: _storeCopy, ...cleanHeader } = header;
+      payload = {
+        kind: registryKind,
+        version,
+        artifactKind: header.kind,
+        header: cleanHeader,
+        body,
+      };
     } else {
       return null;
     }

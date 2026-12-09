@@ -1,4 +1,13 @@
-import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1, type AutomationSessionLifecycleEvent, type AutomationSessionLifecyclePolicy, type AutomationSessionLifecyclePolicySnapshot, type AutomationSessionLifecycleSubjectV1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import {
+    AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
+    AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
+    type AutomationSessionLifecycleAttentionKind,
+    type AutomationSessionLifecycleEvent,
+    type AutomationSessionLifecyclePolicy,
+    type AutomationSessionLifecyclePolicySnapshot,
+    type AutomationSessionLifecycleSubjectV1,
+} from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import type { AutomationRunLifecycleTrigger } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
 import { readServiceCheckDefinitions, serviceCheckTitle } from '@/components/projects/deployments/serviceCheckPresentation';
@@ -119,9 +128,33 @@ export type TriggerSummarySource =
     | Readonly<{
         kind: 'sessionLifecycle';
         events: readonly AutomationSessionLifecycleEvent[];
+        filter?: AutomationEventFilterV1;
         policy?: AutomationSessionLifecyclePolicy | AutomationSessionLifecyclePolicySnapshot;
     }>
     | Pick<AutomationRunLifecycleTrigger, 'kind' | 'condition'>;
+
+export const SESSION_ATTENTION_KIND_LABELS: Readonly<Record<'any' | AutomationSessionLifecycleAttentionKind, string>> = {
+    any: 'Any',
+    decision: 'Asks a question',
+    approval: 'Requests permission',
+    blocked: 'Is blocked',
+};
+
+function readSummaryAttentionKindFilter(
+    filter: AutomationEventFilterV1 | undefined,
+): AutomationSessionLifecycleAttentionKind | null {
+    const clause = filter?.all.find(
+        (candidate) => candidate.field === '/attentionKind' && candidate.op === 'eq',
+    );
+    if (!clause || clause.op !== 'eq' || typeof clause.value !== 'string') return null;
+    const properties = (AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 as Readonly<{
+        properties?: Readonly<Record<string, Readonly<{ enum?: readonly string[] }>>>;
+    }>).properties;
+    const enumValues = properties?.attentionKind?.enum ?? [];
+    return enumValues.includes(clause.value)
+        ? (clause.value as AutomationSessionLifecycleAttentionKind)
+        : null;
+}
 
 const MINUTE_MS = 60_000;
 
@@ -394,14 +427,20 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
         }
         case 'sessionLifecycle': {
             const { policy } = trigger;
+            const attentionKind = trigger.events.includes('userActionRequired')
+                ? readSummaryAttentionKindFilter(trigger.filter)
+                : null;
+            const attentionLabel = attentionKind ? SESSION_ATTENTION_KIND_LABELS[attentionKind] : null;
             if (!context?.sessionLifecycle || !policy) {
-                return t(`workflows.triggers.kind.${readSessionLifecycleKind(trigger.events)}`);
+                const base = t(`workflows.triggers.kind.${readSessionLifecycleKind(trigger.events)}`);
+                return attentionLabel ? `${base} · ${attentionLabel}` : base;
             }
             const events = trigger.events.map(event => t(`automations.pluralEditor.lifecycleEvent.${event}`));
             const label = t(`automations.pluralEditor.lifecyclePolicy.${policy.kind}`);
             const { sourceName } = context.sessionLifecycle;
             return [
                 ...events,
+                ...(attentionLabel ? [attentionLabel] : []),
                 label,
                 ...(policy.kind === 'nextMatches' ? [policy.count] : []),
                 ...(sourceName !== undefined ? [sourceName?.trim() || t('automations.detail.trigger.sourceSession')] : []),

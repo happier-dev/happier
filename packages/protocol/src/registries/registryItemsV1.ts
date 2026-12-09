@@ -5,7 +5,12 @@ import { RegistryAppMappingV1Schema } from './registryAppMappingV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { RegistryProvenanceV1Schema } from './registryProvenanceV1.js';
-import { RegistryKindV1Schema, RegistryPackageContentPathV1Schema } from './registrySourcesV1.js';
+import {
+  isWave2CommunityArtifactKindV1,
+  RegistryKindV1Schema,
+  RegistryPackageContentPathV1Schema,
+  WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
+} from './registrySourcesV1.js';
 import { MarketplaceIndexEntryV1Schema, MarketplaceIndexSourceSnapshotV1Schema } from '../marketplace/marketplaceIndexV1.js';
 import { PinnedArchivePlatformSchema } from '../installables/sourceKind.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -214,6 +219,13 @@ export const RegistryItemPayloadV1Schema = lazyZodSchema(() => z.union([z.discri
     /** Informational upstream manifest facts; acquired package consent remains the browser owner's review. */
     listing: z.optional(RegistryBrowserExtensionListingV1Schema) }),
   z.strictObject({ kind: z.literal('starter'), starter: RegistryStarterV1Schema, ref: RegistryContentRefV1Schema }),
+  ...WAVE2_COMMUNITY_ARTIFACT_KINDS_V1.map((kind) => z.strictObject({
+    kind: z.literal(kind),
+    version: z.string().check(z.minLength(1)),
+    artifactKind: z.string().check(z.minLength(1)),
+    header: z.record(z.string(), z.unknown()),
+    body: z.string(),
+  })),
   ]),
   RegistryWorkflowPublicationV1Schema,
   z.strictObject({ kind: z.literal('plugin'), listing: MarketplaceIndexEntryV1Schema,
@@ -235,7 +247,7 @@ export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
       : item.payload.ref.kind === 'packageContent' ? item.payload.ref.pluginVersion : item.payload.ref.digest
     : item.payload.kind === 'pet' ? undefined
     : item.payload.kind === 'theme' || item.payload.kind === 'asset' || item.payload.kind === 'designTemplate'
-      || item.payload.kind === 'workflow' ? item.payload.version
+      || item.payload.kind === 'workflow' || isWave2CommunityArtifactKindV1(item.payload.kind) ? item.payload.version
     : item.payload.kind === 'designSystem' ? item.payload.state === 'published' ? item.payload.version : item.payload.ref.commit
     : item.payload.kind === 'agent' ? item.payload.agent.version
       : item.payload.kind === 'mcpServer' ? item.payload.server.version

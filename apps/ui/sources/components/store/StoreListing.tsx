@@ -423,6 +423,15 @@ function ListingContent(
     case 'designSystem':
     case 'workflow':
     case 'asset':
+    case 'botTemplate':
+    case 'prompt':
+    case 'promptBundle':
+    case 'role':
+    case 'launchProfile':
+    case 'board':
+    case 'widget':
+    case 'approvalProfile':
+    case 'projectSetup':
     case 'browserExtension':
       if (state.item) return <CapabilityListingDetail config={state.config} item={state.item}
         onClose={props.onClose} pushed={props.pushed} />;
