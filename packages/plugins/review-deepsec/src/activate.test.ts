@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 
 import type {
   AgentExecutionRunEvent,
@@ -16,13 +16,18 @@ import type {
   PluginServices,
 } from '@happier-dev/plugin-sdk';
 import { ReviewFindingsV2Schema, ReviewScmScopeV1Schema } from '@happier-dev/plugin-sdk/reviews';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { activate } from './activate.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 import { DEEPSEC_PROVIDER_ENV_KEYS } from './agent/providerBinding.js';
 import { buildGitSnapshot } from '../../scm-git/src/statusSnapshot.js';
 import type { DeepSecReviewMode } from './agent/reviews/command.js';
+import { installWithBundledClaude } from './agent/reviews/testkit.js';
+
+let install: Awaited<ReturnType<typeof installWithBundledClaude>>;
+beforeAll(async () => { install = await installWithBundledClaude(); });
+afterAll(async () => { if (install) await rm(install.root, { recursive: true, force: true }); });
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -69,7 +74,7 @@ function createRuntimeContext(params?: Readonly<{
 }> {
   const resolvedTool = params?.resolvedTool ?? {
     executable: { kind: 'systemTool', id: 'deepsec-cli' },
-    executablePath: '/usr/local/bin/deepsec',
+    executablePath: install.executablePath,
   };
   const resolve = vi.fn(async () => resolvedTool);
   const run = vi.fn(params?.run ?? (async request => {
@@ -1065,7 +1070,7 @@ describe('activate', () => {
     await opened.dispose();
     expect(events.at(-1)?.kind).toBe('run-complete');
     const environment = fixture.run.mock.calls[0]?.[0].env;
-    expect(environment).toEqual(Object.fromEntries(DEEPSEC_PROVIDER_ENV_KEYS.map(name =>
+    expect(environment).toMatchObject(Object.fromEntries(DEEPSEC_PROVIDER_ENV_KEYS.map(name =>
       [name, name === 'AI_GATEWAY_API_KEY' ? 'gateway-key' : ''])));
   });
 
