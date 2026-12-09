@@ -7,6 +7,7 @@ import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process
 import {
   normalizePublicReleaseRingLabel,
   resolvePublicReleaseRingIdForLabel,
+  type PublicReleaseRingId,
   type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
 
@@ -17,8 +18,8 @@ export interface CommandExecutionResult {
 }
 
 export function normalizeBootstrapChannel(raw: unknown): Readonly<{
-  commandChannel: 'stable' | 'preview' | 'dev';
-  releaseChannel: 'stable' | 'preview' | 'publicdev';
+  commandChannel: PublicReleaseRingLabel;
+  releaseChannel: PublicReleaseRingId;
 }> {
   const label = normalizePublicReleaseRingLabel(raw);
   const commandChannel: PublicReleaseRingLabel = label || 'stable';
