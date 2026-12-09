@@ -105,6 +105,25 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it('settles project deletion when Supabase DELETE 200 settles asynchronously from GET 200 to 404', async () => {
+    let getCount = 0;
+    const h = await host(request => {
+      if (request.method === 'DELETE') return { id: 1, ref: project.ref, name: project.name };
+      getCount += 1;
+      return getCount < 3 ? { ...project, status: 'REMOVING' } : { message: 'not found' };
+    }, undefined, request => request.method === 'DELETE' ? 200 : getCount < 2 ? 200 : 404);
+    try {
+      expect(await h.kit.invokeAction('projects-delete', linked)).toMatchObject({ v: 1, state: 'succeeded', providerResourceAbsent: true });
+      expect(h.requests.map(request => [request.method, request.url])).toEqual([
+        ['DELETE', 'https://api.supabase.com/v1/projects/parent-ref'],
+        ['GET', 'https://api.supabase.com/v1/projects/parent-ref'],
+        ['GET', 'https://api.supabase.com/v1/projects/parent-ref'],
+        ['GET', 'https://api.supabase.com/v1/projects/parent-ref'],
+      ]);
+      expect(h.saved).toEqual([]);
+    } finally { await h.kit.dispose(); }
+  });
+
   it.each(['server failure', 'timeout', 'observation denied'] as const)('retains the project deletion cause when absence is unproven: %s', async kind => {
     const h = await host(request => {
       if (request.method === 'DELETE' && kind === 'timeout') throw new PluginError({ code: 'timeout', message: 'private token' });

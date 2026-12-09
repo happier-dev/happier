@@ -262,14 +262,40 @@ function projectAbsent() {
   return { v: 1 as const, state: 'succeeded' as const, observedAtMs: Date.now(), providerResourceAbsent: true as const };
 }
 const projectNotFound = (error: unknown) => isPluginError(error) && object(error.details) && error.details.httpStatus === 404;
-async function observeProject(input: Scope, context: Context, priorWriteFailure?: unknown) {
+const PROJECT_DELETE_ABSENCE_DELAYS_MS = [250, 500, 1_000, 1_500, 2_000] as const;
+
+function waitForAbsenceCheck(delayMs: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, delayMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function observeProject(
+  input: Scope,
+  context: Context,
+  priorWriteFailure?: unknown,
+  retryAfterCleanDelete = false,
+) {
   const path = `/v1/projects/${encode(input.providerIdentity!.providerResourceId)}`;
   let failure = priorWriteFailure;
-  if (!context.signal.aborted) {
+  const maxAttempts = retryAfterCleanDelete && priorWriteFailure === undefined
+    ? PROJECT_DELETE_ABSENCE_DELAYS_MS.length + 1 : 1;
+  for (let attempt = 0; attempt < maxAttempts && !context.signal.aborted; attempt += 1) {
+    if (attempt > 0 && !await waitForAbsenceCheck(PROJECT_DELETE_ABSENCE_DELAYS_MS[attempt - 1]!, context.signal)) break;
     try { await request(context, path); }
     catch (error) {
       if (projectNotFound(error)) return projectAbsent();
       failure ??= error;
+      break;
     }
   }
   throw new PluginError({ code: 'outcome_unknown',
@@ -284,7 +310,7 @@ async function deleteProject(input: Scope, context: Context) {
     if (!isPluginError(error) || error.code !== 'outcome_unknown') throw error;
     writeFailure = error;
   }
-  return observeProject(input, context, writeFailure);
+  return observeProject(input, context, writeFailure, writeFailure === undefined);
 }
 
 export async function run<K extends Operation>(operation: K, value: JsonValue, context: Context): Promise<JsonValue> {
