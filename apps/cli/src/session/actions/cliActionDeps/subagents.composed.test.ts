@@ -29,7 +29,7 @@ function resultRow(id: string, seq: number) {
     } } };
 }
 
-function useHome(historySize: number, readable = true) {
+function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' | 'mcp' = 'agent') {
     const requests: URL[] = [];
     let headlineHandle = 'remote';
     const readRecord = () => createSessionRecordFixture({ id: parent, encryptionMode: 'plain', metadata: JSON.stringify({
@@ -69,7 +69,7 @@ function useHome(historySize: number, readable = true) {
         mode: 'plain', ctx: null, token: credentials.token, credentials, sessionId: 'cli-global', serverHttpBaseUrl: base,
     }));
     const execute = (id: typeof list.id, input: unknown) => runWithServerHttpBaseUrl(base,
-        () => executor.execute(id, input, { surface: 'agent', authority: 'account_automation', defaultSessionId: parent }));
+        () => executor.execute(id, input, { surface, authority: 'account_automation', defaultSessionId: parent }));
     const query = async (beforeSeq?: number) => {
         const response = await execute(list.id, beforeSeq === undefined ? {} : { beforeSeq });
         expect(response).toMatchObject({ ok: true });
@@ -119,8 +119,20 @@ describe('Session child Action reads', () => {
         });
     });
 
-    it('refuses both reads without disclosing any child when the parent is unavailable', async () => {
-        const { execute, requests } = useHome(100, false);
+    it.each(['cli', 'mcp'] as const)('reads the same parent-scoped child transcript from the %s surface', async surface => {
+        const { execute, query } = useHome(100, true, surface);
+        const { rows } = await query();
+        const child = rows.find(row => row.operand.toolId === 'local');
+        expect(child).toBeDefined();
+        if (!child) throw new Error('Expected the transcript child in the roster');
+        expect(await execute(get.id, child.operand)).toMatchObject({
+            ok: true,
+            result: { id: 'subagent_sidechain:local', detail: { sidechainId: 'local', messages: [{ text: 'activity from local' }] } },
+        });
+    });
+
+    it.each(['agent', 'cli', 'mcp'] as const)('refuses both %s reads without disclosing any child when the parent is unavailable', async surface => {
+        const { execute, requests } = useHome(100, false, surface);
         const refusal = { ok: false, errorCode: 'session_not_found' };
         expect(await execute(list.id, {})).toMatchObject(refusal);
         expect(await execute(get.id, { sessionId: parent, entryId: 'subagent_sidechain:retained', toolId: 'retained', beforeSeq: 90 })).toMatchObject(refusal);

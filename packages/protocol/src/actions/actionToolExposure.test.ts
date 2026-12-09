@@ -570,6 +570,12 @@ describe('actionToolExposure', () => {
     }
     expect(isActionDiscoverableOnToolSurface(getActionSpec(SESSION_SUBAGENTS_LIST_ACTION_ID), 'agent')).toBe(true);
     expect(isActionDiscoverableOnToolSurface(getActionSpec(SESSION_SUBAGENTS_GET_ACTION_ID), 'agent')).toBe(true);
+    for (const actionId of [SESSION_SUBAGENTS_LIST_ACTION_ID, SESSION_SUBAGENTS_GET_ACTION_ID]) {
+      const spec = getActionSpec(actionId);
+      expect(spec.surfaces.cli).toBe(true);
+      expect(isActionDiscoverableOnToolSurface(spec, 'mcp')).toBe(true);
+      expect(isActionExecutableFromStandaloneMcp(spec)).toBe(true);
+    }
 
     for (const actionId of ['subagents.plan.start', 'subagents.delegate.start', 'voice_agent.start'] as const) {
       expect(getActionSpec(actionId).surfaces).toEqual(expect.objectContaining({
