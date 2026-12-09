@@ -1,6 +1,6 @@
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { decodeBase64, encodeBase64 as encodeBase64Bytes } from "privacy-kit";
 import {
@@ -28,6 +28,17 @@ import {
     readMembershipSessionDataKeyEnvelopePage,
     type MembershipSessionDataKeyEnvelopeSubject,
 } from "./membershipSessionDataKeyEnvelopeService";
+
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { applySessionDataKeyEnvelopes, readSessionDataKeyEnvelopePage } from "./sessionDataKeyEnvelopeService";
+import { publishAccountEncryptionCurrentnessAfterTx } from "@/app/encryption/accountEncryptionCurrentness";
+import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+
+const writerSelection = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
+    get pqcWriterActivationEnabled() { return writerSelection.enabled; },
+}));
 
 /**
  * Membership-history Session-key preparation against a real database.
@@ -314,6 +325,86 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             envelope: new Uint8Array(stored.encryptedDataKey),
             recipientSecretKeyOrSeed: target.keys.contentSecretKey,
         })).toEqual(dataKey);
+    });
+
+    it("wakes Session fanout for a rotated Account and repairs both fanout pages with the admitted fingerprint", async () => {
+        const { manager, target, team, subject } = await history();
+        const direct = await grantedSession(team, manager);
+        const historical = await grantedSession(team, manager);
+        writerSelection.enabled = true;
+        try {
+            const shareChanges = () => db.accountChange.findMany({
+                where: { accountId: manager.id, kind: "share", entityId: { in: [direct.sessionId, historical.sessionId] } },
+                orderBy: { entityId: "asc" },
+                select: { entityId: true, cursor: true },
+            });
+            let previousFingerprint = "";
+            const rotated = await createRotatedE2eeAccount({
+                existingAccountId: target.id, seed: 70,
+                beforeRotation: async (accountId, retainedContentPublicKey) => {
+                    const { recipient: previous } = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)!;
+                    previousFingerprint = previous.bindingFingerprint;
+                    const oldWrap = await sealAccountRecipientDataKey({
+                        purpose: "session", dataKey: direct.dataKey, recipient: { kind: "other", recipient: previous },
+                        randomBytes: tweetnacl.randomBytes,
+                    });
+                    await db.sessionDataKeyEnvelope.createMany({ data: [{
+                        sessionId: direct.sessionId, recipientAccountId: accountId,
+                        encryptedDataKey: Buffer.from(decodeBase64(oldWrap.encryptedDataKey)),
+                        recipientContentPublicKeyFingerprint: previousFingerprint,
+                    }, {
+                        sessionId: historical.sessionId, recipientAccountId: accountId,
+                        encryptedDataKey: Buffer.from(seal(historical.dataKey, retainedContentPublicKey)),
+                    }] });
+                },
+            });
+            const { recipient } = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [target.id]))).get(target.id)!;
+            expect(recipient.bindingFingerprint).not.toBe(previousFingerprint);
+            const directPage = () => readSessionDataKeyEnvelopePage({
+                sessionId: direct.sessionId, actorAccountId: manager.id, authentication, query: { state: "owed", limit: 24 },
+            });
+            expect(await directPage()).toMatchObject({ ok: true, page: { items: [
+                { recipientAccountId: target.id, envelopeState: "invalid" },
+            ] } });
+            expect(readyPage(await readPage(manager.id, subject)).items.map(item => item.sessionId).sort())
+                .toEqual([direct.sessionId, historical.sessionId].sort());
+            const previousCursors = new Map((await shareChanges()).map(change => [change.entityId, change.cursor]));
+            await inTx(tx => publishAccountEncryptionCurrentnessAfterTx(tx, target.id));
+            await expect.poll(async () => (await shareChanges()).filter(change =>
+                change.cursor > (previousCursors.get(change.entityId) ?? 0),
+            ).map(change => change.entityId)).toEqual([direct.sessionId, historical.sessionId].sort());
+
+            const [directWrap, historyWrap] = await Promise.all([direct, historical].map(({ dataKey }) =>
+                sealAccountRecipientDataKey({ purpose: "session", dataKey, recipient: { kind: "other", recipient }, randomBytes: tweetnacl.randomBytes })));
+            const stale = { ...directWrap!, recipientContentPublicKeyFingerprint: previousFingerprint };
+            const applyDirect = (entry: typeof stale) => applySessionDataKeyEnvelopes({
+                sessionId: direct.sessionId, actorAccountId: manager.id, authentication, entries: [entry],
+            });
+            expect(await applyDirect(stale)).toEqual({ ok: false, error: "recipient_changed" });
+            expect(await applyDirect(directWrap!)).toEqual({ ok: true, appliedCount: 1 });
+            const { recipientAccountId: _targetId, ...envelope } = historyWrap!;
+            const applyHistory = (fingerprint: string) => applyMembershipSessionDataKeyEnvelopes({
+                actorAccountId: manager.id, authentication, subject,
+                request: { recipientAccountId: target.id, entries: [{
+                    sessionId: historical.sessionId, ...envelope, recipientContentPublicKeyFingerprint: fingerprint,
+                }] },
+            });
+            expect(await applyHistory(previousFingerprint)).toEqual({ ok: false, error: "recipient_changed" });
+            expect(await applyHistory(envelope.recipientContentPublicKeyFingerprint)).toEqual({ ok: true, appliedCount: 1 });
+            expect(await directPage()).toMatchObject({ ok: true, page: { items: [] } });
+            expect(readyPage(await readPage(manager.id, subject)).items).toEqual([]);
+
+            for (const { sessionId, dataKey } of [direct, historical]) {
+                const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
+                    sessionId_recipientAccountId: { sessionId, recipientAccountId: target.id },
+                } });
+                expect(stored).toMatchObject({ recipientContentPublicKeyFingerprint: recipient.bindingFingerprint });
+                expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(stored.encryptedDataKey),
+                    purpose: "session", recipient: rotated.currentRecipient, kem: await loadXWingDraft11() })).toEqual(dataKey);
+            }
+        } finally {
+            writerSelection.enabled = false;
+        }
     });
 
     it("atomically refuses a predecessor history page that would replace a protected OTHER tuple", async () => {

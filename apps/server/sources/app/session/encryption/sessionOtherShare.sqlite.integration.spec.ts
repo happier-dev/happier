@@ -194,6 +194,7 @@ describe("protected Session share", () => {
             const forbidden = await post("list", prepareBody, recipient.id);
             expect(forbidden.statusCode, forbidden.body).toBe(403);
             const stored = await readStoredEnvelope();
+            expect(stored.recipientContentPublicKeyFingerprint).toBe(other.recipientContentPublicKeyFingerprint);
             expect(openEncryptedDataKeyEnvelopeV1({
                 envelope: stored.encryptedDataKey, recipient: xWingRecipient, kem, purpose: "session",
             })).toEqual(dataKey);
@@ -577,6 +578,11 @@ describe("protected Session share", () => {
             await expect(applySessionDataKeyEnvelopes({
                 actorAccountId: owner.id, sessionId: predecessorSession.id, authentication: createPresentUserSessionAccessAuthentication(),
                 entries: [{ recipientAccountId: recipient.id, encryptedDataKey: newPredecessorEnvelope }],
+            })).resolves.toEqual({ ok: false, error: "invalid_request" });
+            await expect(applySessionDataKeyEnvelopes({
+                actorAccountId: owner.id, sessionId: predecessorSession.id, authentication: createPresentUserSessionAccessAuthentication(),
+                entries: [{ recipientAccountId: recipient.id, encryptedDataKey: other.encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: other.recipientContentPublicKeyFingerprint }],
             })).resolves.toEqual({ ok: false, error: "recipient_changed" });
             expect(await inTx(tx => readSessionDataKeyEnvelopeInTx(tx, {
                 sessionId: predecessorSession.id, recipientAccountId: recipient.id,
@@ -599,8 +605,9 @@ describe("protected Session share", () => {
                 expectedMachineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machineOwnerEnvelope),
                 expectedCallerDataEncryptionKey: encodeBase64(machineOwnerEnvelope),
                 expectedMetadataVersion: machine.metadataVersion, expectedDaemonStateVersion: machine.daemonStateVersion,
-                recipientKeyEnvelopes: [{ recipientAccountId: recipient.id, encryptedDataKey: encodeRecipientKey(legacyContentPublicKey),
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(legacyContentPublicKey) }],
+                recipientKeyEnvelopes: [prepareVerifiedOtherResourceRecipientEnvelopeV1({
+                    recipient: recipientProjection, dataKey, kem, purpose: "machine", randomBytes,
+                })],
             }))).resolves.toEqual({ kind: "refused", code: "recipient_binding_changed" });
             expect(await db.machineKeyEnvelope.count({ where: { machineId: machine.id } })).toBe(0);
 
@@ -700,8 +707,11 @@ describe("protected Session share", () => {
                 recipientContentPublicKeyFingerprint: newEnvelope.recipientContentPublicKeyFingerprint,
             } });
             expect(freshAfterRotation.statusCode, freshAfterRotation.body).toBe(200);
+            const updated = await readStoredEnvelope();
+            expect(updated.recipientContentPublicKeyFingerprint).toBe(newEnvelope.recipientContentPublicKeyFingerprint);
+            expect(updated.recipientContentPublicKeyFingerprint).not.toBe(stored.recipientContentPublicKeyFingerprint);
             expect(openEncryptedDataKeyEnvelopeV1({
-                envelope: (await readStoredEnvelope()).encryptedDataKey, recipient: rotatedRecipient, kem, purpose: "session",
+                envelope: updated.encryptedDataKey, recipient: rotatedRecipient, kem, purpose: "session",
             })).toEqual(dataKey);
         });
     });

@@ -5,6 +5,12 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { decodeBase64, encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes } from './sessionCreationInitialAccess';
 
@@ -84,15 +90,19 @@ describe('Session envelope scope refusal', () => {
 });
 
 describe('Session creation recipient pass key binding', () => {
-  afterEach(() => { vi.restoreAllMocks(); });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
   const member = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
   const owedPage = { status: 'required', summary: { prepared: 1, pending: 0, invalid: 0, recipientKeyUnavailable: 0 }, nextCursor: null,
     items: [{ recipientAccountId: 'member', envelopeState: 'missing', contentKey: { status: 'available',
       accountSigningPublicKey: Buffer.from(member.signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(member.content.publicKey),
       contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
         accountSigningSecretKey: member.signing.secretKey, contentPublicKey: member.content.publicKey })) } }] };
-  const runPass = (session: ReturnType<typeof returnedRow>) => {
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: owedPage });
+  const runPass = (session: ReturnType<typeof returnedRow>, currentRecipient?: ResourceCurrentAccountRecipientV1) => {
+    const page = currentRecipient ? { ...owedPage, items: owedPage.items.map(item => ({ ...item, currentRecipient })) } : owedPage;
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: page });
     const sealed: string[] = [];
     vi.spyOn(axios, 'patch').mockImplementation(async (_url: string, body: unknown) => {
       sealed.push(...(body as { entries: Array<{ encryptedDataKey: string }> }).entries.map(entry => entry.encryptedDataKey));
@@ -100,14 +110,44 @@ describe('Session creation recipient pass key binding', () => {
     });
     const result = prepareSessionInitialAccessDataKeyEnvelopes({ fields: { primaryTeamId: 'team-1' }, sessionId: 'created',
       sessionEncryptionMode: 'e2ee', credentials, session, token: 'token', serverHttpBaseUrl: 'http://envelopes.test' });
-    return { result, sealed: () => sealed.map(envelope => openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(envelope), recipientSecretKeyOrSeed: member.content.secretKey })) };
+    return { result, sealed };
   };
 
   it('seals the returned Session key that opens its shared metadata to the Team member', async () => {
-    const pass = runPass(returnedRow(sessionKey, encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1 }))));
+    const session = returnedRow(sessionKey, encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1 })));
+    if (!pqcWriterActivationEnabled) {
+      const pass = runPass(session);
+      await pass.result;
+      expect(pass.sealed.map(envelope => openEncryptedDataKeyEnvelopeV1({
+        envelope: decodeBase64(envelope), recipientSecretKeyOrSeed: member.content.secretKey,
+      }))).toEqual([sessionKey]);
+      return;
+    }
+
+    const recipient = await createXWingDraft11Recipient(getRandomBytes(32));
+    const signingSeed = getRandomBytes(32);
+    const incumbent = deriveEd25519KeyPair(getRandomBytes(32));
+    const binding = { v: 1 as const, homeId: 'srv_home', accountId: 'member', predecessorInstallations: [],
+      ed25519Pk: encodeBase64(incumbent.publicKey, 'base64url'),
+      mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
+      xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url') };
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {},
+      capabilities: { serverIdentity: { serverIdentityId: binding.homeId } },
+    })));
+    const pass = runPass(session, {
+      recipientEd25519Pk: binding.ed25519Pk,
+      signedXWingRecipient: { binding,
+        incumbentSignature: encodeBase64(signEd25519Message(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey), 'base64url'),
+        possessionSignature: encodeBase64(await signAccountMlDsa65(
+          createAccountPqPossessionSigningInput(binding), signingSeed, getRandomBytes,
+        ), 'base64url'),
+      },
+    });
     await pass.result;
-    expect(pass.sealed()).toEqual([sessionKey]);
+    const kem = await loadXWingDraft11();
+    expect(pass.sealed.map(envelope => openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(envelope), recipient, kem, purpose: 'session',
+    }))).toEqual([sessionKey]);
   });
 
   const foreignResourceKey = new Uint8Array(32).fill(0x5a);
@@ -121,6 +161,6 @@ describe('Session creation recipient pass key binding', () => {
   ])('seals no key when the create response carries %s', async (_case, session) => {
     const pass = runPass(session);
     await expect(pass.result).rejects.toMatchObject({ code: 'session_data_key_unavailable' });
-    expect(pass.sealed()).toEqual([]);
+    expect(pass.sealed).toEqual([]);
   });
 });

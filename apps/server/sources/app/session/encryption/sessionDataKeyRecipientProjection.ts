@@ -1,3 +1,5 @@
+import type { CurrentAccountResourceRecipient } from "@/app/encryption/accountContentKeyAdmission";
+import type { ResourceCurrentAccountRecipientV1 } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
 import { encodeBase64 } from "privacy-kit";
 import { type SessionDataKeyRecipientContentKeyV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 
@@ -47,4 +49,11 @@ export function projectRecipientContentKey(
         get contentPublicKey() { return encodeBase64(readiness.binding.contentPublicKey); },
         get contentPublicKeySignature() { return encodeBase64(readiness.binding.contentPublicKeySignature); },
     };
+}
+
+
+export function projectSessionCurrentRecipient(
+    recipient: CurrentAccountResourceRecipient,
+): ResourceCurrentAccountRecipientV1 {
+    return { signedXWingRecipient: recipient.signedXWingRecipient, recipientEd25519Pk: recipient.recipientEd25519Pk };
 }

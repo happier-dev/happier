@@ -13,7 +13,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
     hasProtectedSessionOwnerEnvelopeInTx,
-    readSessionDataKeyEnvelopeInTx,
+    readStoredSessionDataKeyEnvelopeInTx,
     writeNewbornSessionDataKeyEnvelopesInTx,
     writeSessionDataKeyEnvelopeInTx,
 } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
@@ -983,6 +983,8 @@ export async function putSessionAccessGrantInTx(
     }
 
     let storedEnvelope: Uint8Array | null = null;
+    let storedRecipientFingerprint: string | null = null;
+    let recipientContentPublicKeyFingerprint: string | undefined;
     let envelopeToWrite: Uint8Array | null = null;
     let suiteToWrite: "other" | undefined;
     if (subject.kind !== "account") {
@@ -997,10 +999,12 @@ export async function putSessionAccessGrantInTx(
             return { ok: false, error: "data_key_not_required" };
         }
     } else {
-        storedEnvelope = await readSessionDataKeyEnvelopeInTx(tx, {
+        const storedTuple = await readStoredSessionDataKeyEnvelopeInTx(tx, {
             sessionId: params.sessionId,
             recipientAccountId: subject.accountId,
         });
+        storedEnvelope = storedTuple?.encryptedDataKey ?? null;
+        storedRecipientFingerprint = storedTuple?.recipientContentPublicKeyFingerprint ?? null;
         const protectedOwner = pqcWriterActivationEnabled && await hasProtectedSessionOwnerEnvelopeInTx(tx, {
             sessionId: params.sessionId, ownerAccountId: session.accountId,
         });
@@ -1028,9 +1032,11 @@ export async function putSessionAccessGrantInTx(
         if (envelopeAdmission.outcome === "write") {
             envelopeToWrite = decodeBase64(envelopeAdmission.encryptedDataKey);
             suiteToWrite = envelopeAdmission.suite;
+            recipientContentPublicKeyFingerprint = envelopeAdmission.recipientContentPublicKeyFingerprint;
         }
     }
-    const envelopeChanges = envelopeToWrite !== null && !sameEncryptedDataKey(storedEnvelope, envelopeToWrite);
+    const envelopeChanges = envelopeToWrite !== null && (!sameEncryptedDataKey(storedEnvelope, envelopeToWrite)
+        || (recipientContentPublicKeyFingerprint ?? null) !== storedRecipientFingerprint);
     const valueChanges = stored === null
         || stored.accessLevel !== value.accessLevel
         || stored.canApprovePermissions !== value.canApprovePermissions
@@ -1084,7 +1090,7 @@ export async function putSessionAccessGrantInTx(
                 sessionId: params.sessionId,
                 recipientAccountId: subject.accountId,
                 encryptedDataKey: envelopeToWrite,
-                ...(suiteToWrite === undefined ? {} : { suite: suiteToWrite }),
+                ...(suiteToWrite === undefined ? {} : { suite: suiteToWrite, recipientContentPublicKeyFingerprint }),
                 // The transition effects below publish this recipient's change,
                 // including when only the envelope moved.
                 markRecipientChanged: false,

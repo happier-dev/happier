@@ -2,6 +2,8 @@ import { decodeBase64 } from "privacy-kit";
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { SessionRecipientEnvelopeInputV1Schema, type SessionDataKeyEnvelopeErrorCodeV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import type { Tx } from "@/storage/inTx";
+import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 
 import type {
     AccountRecipientEnvelopeReadiness,
@@ -19,7 +21,8 @@ import type {
  */
 export type DirectSessionRecipientEnvelopeAdmission =
     | Readonly<{ outcome: "not_required" }>
-    | Readonly<{ outcome: "write"; encryptedDataKey: string; suite?: "other" }>
+    | Readonly<{ outcome: "write"; encryptedDataKey: string; suite?: undefined; recipientContentPublicKeyFingerprint?: undefined }>
+    | Readonly<{ outcome: "write"; encryptedDataKey: string; suite: "other"; recipientContentPublicKeyFingerprint: string }>
     | Readonly<{ outcome: "reuse_existing" }>
     | Readonly<{ outcome: "grant_without_envelope"; reason: AccountRecipientEnvelopeUnavailableReason }>
     | Readonly<{ outcome: "rejected"; error: DirectSessionRecipientEnvelopeError }>;
@@ -68,8 +71,7 @@ export function admitDirectSessionRecipientEnvelope(
     }
 
     if (!supplied) {
-        // A stored recipient tuple carries no binding revision. A protected regrant must
-        // carry a freshly prepared wrap so it cannot silently reuse a pre-rotation slot.
+        // Protected regrants require a fresh wrap even when a stored tuple exists.
         if (params.verifiedOtherRecipientFingerprint !== undefined) {
             return { outcome: "rejected", error: params.verifiedOtherRecipientFingerprint === null
                 ? "recipient_key_unavailable" : "recipient_envelope_required" };
@@ -93,7 +95,8 @@ export function admitDirectSessionRecipientEnvelope(
         if (currentFingerprint !== parsed.data.recipientContentPublicKeyFingerprint) {
             return { outcome: "rejected", error: "recipient_changed" };
         }
-        return { outcome: "write", encryptedDataKey, suite: "other" };
+        return { outcome: "write", encryptedDataKey, suite: "other",
+            recipientContentPublicKeyFingerprint: currentFingerprint };
     }
     if (tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG || params.verifiedOtherRecipientFingerprint !== undefined) {
         return { outcome: "rejected", error: "invalid_request" };
@@ -102,4 +105,25 @@ export function admitDirectSessionRecipientEnvelope(
         return { outcome: "rejected", error: "recipient_key_unavailable" };
     }
     return { outcome: "write", encryptedDataKey };
+}
+
+
+/** Both bounded fanout routes recheck the same signed Account recipient under their publication locks. */
+export async function readSessionFanoutRecipientRejectionInTx(tx: Tx, entries: readonly Readonly<{
+    recipientAccountId: string; encryptedDataKey: Uint8Array; recipientContentPublicKeyFingerprint?: string;
+}>[]): Promise<"invalid_request" | "recipient_changed" | "recipient_key_unavailable" | null> {
+    const accounts = await readExplicitResourceRecipientAccountsInTx(tx, entries.map(entry => entry.recipientAccountId));
+    const recipientsById = new Map(accounts.map(account => [account.id, account]));
+    for (const entry of entries) {
+        if (!entry.recipientContentPublicKeyFingerprint) return "invalid_request";
+        const rejection = readResourceRecipientEnvelopeRejectionV1({ recipientsById, envelopes: [{
+            accountId: entry.recipientAccountId,
+            encryptedDataKey: entry.encryptedDataKey,
+            recipientContentPublicKeyFingerprint: entry.recipientContentPublicKeyFingerprint,
+        }] });
+        if (rejection === "key_unavailable") return "recipient_key_unavailable";
+        if (rejection === "fingerprint_mismatch" || rejection === "unknown_recipient") return "recipient_changed";
+        if (rejection) return "invalid_request";
+    }
+    return null;
 }

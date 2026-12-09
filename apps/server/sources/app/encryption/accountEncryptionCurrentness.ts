@@ -2,6 +2,7 @@ import { AccountEncryptionCurrentnessResponseSchema, type AccountEncryptionCurre
 
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 
 import { deriveAccountEncryptionCurrentnessFromRow } from './accountContentKeyAdmission';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from './accountEncryptionTransition';
@@ -98,7 +99,9 @@ export async function publishAccountEncryptionCurrentnessAfterTx(tx: Tx, account
         afterTx(publicationTx, () => {
             eventRouter.emitUpdate({ userId: accountId, payload, recipientFilter: { type: 'user-scoped-only' } });
             eventRouter.emitUpdate({ userId: accountId, payload, recipientFilter: { type: 'user-machine-scoped-only' } });
-            if (currentness?.recipientEnvelopeReadiness?.status === 'available') {
+            if (pqcWriterActivationEnabled
+                ? currentness?.pqEnrollmentAvailable === true
+                : currentness?.recipientEnvelopeReadiness?.status === 'available') {
                 void import('@/app/session/encryption/sessionDataKeyEnvelopeService')
                     .then(({ publishSessionRecipientReadinessWake }) => publishSessionRecipientReadinessWake(accountId))
                     .catch(() => log({ module: 'session-recipient-envelopes', level: 'warn' }, 'Could not publish Session recipient readiness wake'));

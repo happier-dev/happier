@@ -1,12 +1,14 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { prepareSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { prepareSessionDataKeyEnvelopeItemV1, sealSessionDataKeyEnvelopeItemV1, type PreparedSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass, type SessionDataKeyPreparationProgress } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import type { PatchSessionDataKeyEnvelopesResultV1, PatchSessionDataKeyEnvelopesV1, SessionDataKeyEnvelopeItemV1, SessionDataKeyEnvelopePageV1, SessionDataKeyEnvelopeSummaryV1, SessionDataKeyRecipientUnavailableReasonV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { isCapturedEncryptionGenerationScopeCurrent } from './encryption';
 
 import { SESSION_DATA_KEY_SEAL_CHUNK_SIZE } from './directShareEncryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { mapCryptoBatchWithYield } from './cryptoBatchYield';
+import { mapAsyncCryptoBatchWithYield, mapCryptoBatchWithYield } from './cryptoBatchYield';
 import type {
     EncryptionGenerationScope,
     EncryptionGenerationScopeAuthority,
@@ -223,29 +225,31 @@ export async function prepareCurrentSessionDataKeyEnvelopes(
             const failedItemKeys: string[] = [];
             // Verification is asymmetric crypto too. Keep it in the same measured cooperative
             // chunk as sealing, including pages whose bindings all fail verification.
-            const prepared = await mapCryptoBatchWithYield(
-                items,
-                (item) => {
-                    const classified = prepareSessionDataKeyEnvelopeItemV1({ item, sessionDataKey, randomBytes: getRandomBytes });
-                    if (classified.kind === 'setup_required') {
-                        failedItemKeys.push(item.recipientAccountId);
-                        recipientsNeedingSetup.push({ recipientAccountId: item.recipientAccountId, reason: classified.reason });
-                        return null;
-                    }
-                    if (classified.kind === 'invalid_binding') {
-                        failedItemKeys.push(item.recipientAccountId);
-                        invalidBindingRecipients.push(item.recipientAccountId);
-                        return null;
-                    }
-                    return classified.entry;
-                },
-                {
-                    chunkSize: params.sealChunkSize ?? SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
-                    ...(params.yieldBetweenChunks === undefined
-                        ? {}
-                        : { yieldBetweenChunks: params.yieldBetweenChunks }),
-                },
-            );
+            const notePreparation = (item: SessionDataKeyEnvelopeItemV1, classified: PreparedSessionDataKeyEnvelopeItemV1) => {
+                if (classified.kind === 'setup_required') {
+                    failedItemKeys.push(item.recipientAccountId);
+                    recipientsNeedingSetup.push({ recipientAccountId: item.recipientAccountId, reason: classified.reason });
+                    return null;
+                }
+                if (classified.kind === 'invalid_binding') {
+                    failedItemKeys.push(item.recipientAccountId);
+                    invalidBindingRecipients.push(item.recipientAccountId);
+                    return null;
+                }
+                return classified.entry;
+            };
+            const batchOptions = {
+                chunkSize: params.sealChunkSize ?? SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
+                ...(params.yieldBetweenChunks === undefined ? {} : { yieldBetweenChunks: params.yieldBetweenChunks }),
+            };
+            const homeId = pqcWriterActivationEnabled ? resolvePortableServerIdentityForRoutingId(scope.session.serverId) : null;
+            const prepared = pqcWriterActivationEnabled
+                ? await mapAsyncCryptoBatchWithYield(items, async item => notePreparation(item, await sealSessionDataKeyEnvelopeItemV1({
+                    item, sessionDataKey, homeId: homeId ?? undefined, randomBytes: getRandomBytes,
+                })), { ...batchOptions, isCurrent: isScopeCurrent })
+                : await mapCryptoBatchWithYield(items, item => notePreparation(item, prepareSessionDataKeyEnvelopeItemV1({
+                    item, sessionDataKey, randomBytes: getRandomBytes,
+                })), batchOptions);
             const entries = prepared.filter((entry) => entry !== null);
             return { entries, failedItemKeys };
         },

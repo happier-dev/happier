@@ -9327,7 +9327,13 @@ the membership history horizon, removal and recipient readiness keep their owner
 offline daemon catches up from its cursor. When an existing Team or Group recipient's
 Account publishes a ready binding, the Session envelope owner finds the collective
 grants that already reach that Account and publishes the same `share` wake for
-Sessions that owe it an envelope. This runs after the Account commit. Delivery is
+Sessions that owe it an envelope. With current-recipient writes enabled, the Session
+tuple records `recipientContentPublicKeyFingerprint` for the verified X-Wing binding.
+A recovery rotation keeps the classical Account content key and changes the signed
+X-Wing binding. The post-commit wake, the per-Session collection and membership history
+all treat a tuple for an earlier binding as repair work. Each protected fanout commits
+the canonical X-Wing envelope and current fingerprint together under the Account and
+Session fence. Delivery is
 best effort and never holds the daemon cursor. A refused or failed pass leaves the
 recipient `key_pending`, which a manager can resolve from the access editor or member sheet.
 

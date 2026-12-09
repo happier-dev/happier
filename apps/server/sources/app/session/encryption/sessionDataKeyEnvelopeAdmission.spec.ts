@@ -56,7 +56,7 @@ describe("admitDirectSessionRecipientEnvelope", () => {
         const base = { sessionEncryptionMode: "e2ee", hasExistingEnvelope: false } as const;
         const input = { v: 1, encryptedDataKey, recipientContentPublicKeyFingerprint: fingerprint };
         expect(admitDirectSessionRecipientEnvelope({ ...base, input, verifiedOtherRecipientFingerprint: fingerprint }))
-            .toEqual({ outcome: "write", encryptedDataKey, suite: "other" });
+            .toEqual({ outcome: "write", encryptedDataKey, suite: "other", recipientContentPublicKeyFingerprint: fingerprint });
         expect(admitDirectSessionRecipientEnvelope({ ...base, input, verifiedOtherRecipientFingerprint: nextFingerprint }))
             .toEqual({ outcome: "rejected", error: "recipient_changed" });
         expect(admitDirectSessionRecipientEnvelope({ ...base, input, recipientReadiness: ready }))

@@ -1,3 +1,5 @@
+import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { hexToBytes } from '@noble/hashes/utils.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { verifyAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
@@ -55,4 +57,26 @@ export function prepareSessionDataKeyEnvelopeItemV1(params: Readonly<{
   return prepareResourceDataKeyEnvelopeItemV1({
     item: params.item, resourceDataKey: params.sessionDataKey, randomBytes: params.randomBytes,
   });
+}
+
+
+/** Resolve the page's signed Account recipient against the independently captured Home. */
+export async function sealSessionDataKeyEnvelopeItemV1(params: Readonly<{
+  item: SessionDataKeyEnvelopeItemV1;
+  sessionDataKey: Uint8Array;
+  homeId?: string;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<PreparedSessionDataKeyEnvelopeItemV1> {
+  if (!pqcWriterActivationEnabled) return prepareSessionDataKeyEnvelopeItemV1(params);
+  const { item, homeId, sessionDataKey, randomBytes } = params;
+  if (!item.currentRecipient) return { kind: 'setup_required',
+    reason: item.contentKey.status === 'unavailable' ? item.contentKey.reason : 'encryption_setup_required' };
+  if (!homeId) return { kind: 'invalid_binding' };
+  const recipient = await resolveVerifiedResourceRecipientV1({
+    ...item.currentRecipient, homeId, accountId: item.recipientAccountId,
+  });
+  if (!recipient) return { kind: 'invalid_binding' };
+  return { kind: 'prepared', entry: await sealAccountRecipientDataKey({
+    purpose: 'session', dataKey: sessionDataKey, recipient: { kind: 'other', recipient }, randomBytes,
+  }) };
 }

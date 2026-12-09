@@ -6,7 +6,9 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryp
 import { PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopesV1Schema, SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { prepareSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { sealSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import type { PatchSessionDataKeyEnvelopesV1, SessionDataKeyEnvelopeItemV1, SessionDataKeyPreparationPassResult, OperationUpdateRequiredV1, SessionAccessErrorCodeV1, SessionInitialAccessDraftV1, SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol';
 import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
@@ -77,6 +79,7 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
 }>): Promise<SessionDataKeyPreparationPassResult> {
   const url = `${params.serverHttpBaseUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/data-key/envelopes`;
   let openedKey: Promise<Uint8Array | null> | null = null;
+  let home: Promise<string | null | undefined> | undefined;
   const options = {
     headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
     timeout: configuration.sessionControlHttpTimeoutMs,
@@ -101,11 +104,17 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
     prepareEntries: async items => {
       const key = await (openedKey ??= Promise.resolve(params.resolveSessionDataKey()));
       if (!key) return { entries: [], failedItemKeys: items.map(item => item.recipientAccountId) };
+      const homeId = pqcWriterActivationEnabled && items.some(item => item.currentRecipient)
+        ? await (home ??= fetchServerFeaturesSnapshot({ serverUrl: params.serverHttpBaseUrl, signal: params.signal })
+          .then(readServerIdentityIdFromFeaturesSnapshot)) : undefined;
       const entries: Array<PatchSessionDataKeyEnvelopesV1['entries'][number]> = [];
       const failedItemKeys: string[] = [];
       for (const item of items) {
         params.signal?.throwIfAborted();
-        const prepared = prepareSessionDataKeyEnvelopeItemV1({ item, sessionDataKey: key, randomBytes: getRandomBytes });
+        if (params.isScopeCurrent?.() === false) break;
+        const prepared = await sealSessionDataKeyEnvelopeItemV1({
+          item, sessionDataKey: key, homeId: homeId ?? undefined, randomBytes: getRandomBytes,
+        });
         if (prepared.kind === 'prepared') entries.push(prepared.entry);
         else failedItemKeys.push(item.recipientAccountId);
         // The daemon stays steerable during fan-out; paging is not a crypto slice.

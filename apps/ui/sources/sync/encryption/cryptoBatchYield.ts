@@ -58,3 +58,23 @@ export async function mapCryptoBatchWithYield<T, R>(
     }
     return results;
 }
+
+/** Releases the JS thread between chunks even when each crypto call already returns a promise. */
+export async function mapAsyncCryptoBatchWithYield<T, R>(
+    items: readonly T[],
+    mapItem: (item: T, index: number) => Promise<R>,
+    options: MapCryptoBatchWithYieldOptions & Readonly<{ isCurrent: () => boolean }>,
+): Promise<R[]> {
+    const chunkSize = normalizeChunkSize(options.chunkSize);
+    const yieldBetweenChunks = options.yieldBetweenChunks ?? yieldToEventLoop;
+    const results: R[] = [];
+    for (const [index, item] of items.entries()) {
+        if (!options.isCurrent()) break;
+        if (index > 0 && index % chunkSize === 0) {
+            await yieldBetweenChunks();
+            if (!options.isCurrent()) break;
+        }
+        results.push(await mapItem(item, index));
+    }
+    return results;
+}

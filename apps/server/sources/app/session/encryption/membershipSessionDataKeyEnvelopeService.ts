@@ -1,5 +1,5 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { isLegacyEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import type { Prisma } from "@prisma/client";
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { decodeMembershipSessionDataKeyEnvelopeCursorV1, encodeMembershipSessionDataKeyEnvelopeCursorV1, MembershipSessionDataKeyEnvelopeErrorCodeV1Schema, MembershipSessionDataKeyEnvelopeErrorV1Schema, PatchMembershipSessionDataKeyEnvelopesV1Schema, type MembershipSessionDataKeyEnvelopeExceptionsV1, type MembershipSessionDataKeyEnvelopeItemV1, type MembershipSessionDataKeyEnvelopeErrorCodeV1, type MembershipSessionDataKeyEnvelopePageQueryV1, type MembershipSessionDataKeyEnvelopePageV1 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
@@ -8,6 +8,8 @@ import {
     type TeamErrorCodeV1,
 } from "@happier-dev/protocol/teams";
 
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow, readClassicalRecipientForEnvelopeWriteInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { buildMembershipHistorySessionAccessWhereInTx } from "@/app/session/access/sessionAccessWhere";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -18,11 +20,16 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import {
+    isSessionDataKeyEnvelopePageEntryValid,
     isStructurallyValidSessionDataKeyEnvelope,
-    writePredecessorSessionDataKeyEnvelopePageInTx,
+    projectStoredSessionRecipientEnvelope,
+    STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
+    writeSessionDataKeyEnvelopePageInTx,
+    type StoredSessionRecipientEnvelope,
 } from "./sessionDataKeyEnvelopePersistence";
 import {
     projectRecipientContentKey,
+    projectSessionCurrentRecipient,
     RECIPIENT_READINESS_SELECT,
 } from "./sessionDataKeyRecipientProjection";
 
@@ -242,7 +249,7 @@ type ScannedSession = Readonly<{
     id: string;
     accountId: string;
     caller: Uint8Array | null;
-    target: Uint8Array | null;
+    target: StoredSessionRecipientEnvelope | null;
 }>;
 
 async function readSessionChunk(tx: Tx, input: Readonly<{
@@ -265,16 +272,13 @@ async function readSessionChunk(tx: Tx, input: Readonly<{
             sessionId: { in: sessionIds },
             recipientAccountId: { in: [input.actorAccountId, input.recipientAccountId] },
         },
-        select: { sessionId: true, recipientAccountId: true, encryptedDataKey: true },
+        select: { sessionId: true, recipientAccountId: true, ...STORED_SESSION_RECIPIENT_ENVELOPE_SELECT },
     });
-    const stored = new Map<string, Uint8Array>();
-    for (const row of envelopes) {
-        stored.set(`${row.sessionId}\u0000${row.recipientAccountId}`, new Uint8Array(row.encryptedDataKey));
-    }
+    const stored = new Map(envelopes.map(row => [`${row.sessionId}\u0000${row.recipientAccountId}`, row]));
     return sessions.map(session => ({
         id: session.id,
         accountId: session.accountId,
-        caller: stored.get(`${session.id}\u0000${input.actorAccountId}`) ?? null,
+        caller: stored.get(`${session.id}\u0000${input.actorAccountId}`)?.encryptedDataKey ?? null,
         target: stored.get(`${session.id}\u0000${input.recipientAccountId}`) ?? null,
     }));
 }
@@ -337,17 +341,24 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
             select: RECIPIENT_READINESS_SELECT,
         });
         if (!recipient) return { ok: false, error: "account_not_found" };
-        const contentKey = projectRecipientContentKey(
-            recipient,
-            deriveAccountRecipientEnvelopeReadinessFromRow(recipient),
-        );
-        if (contentKey.status !== "available") {
+        const currentRecipient = pqcWriterActivationEnabled
+            ? (await readCurrentAccountResourceRecipientsInTx(tx, [subject.recipientAccountId])).get(subject.recipientAccountId)
+            : undefined;
+        const predecessor = projectRecipientContentKey(recipient, deriveAccountRecipientEnvelopeReadinessFromRow(recipient));
+        const contentKey = pqcWriterActivationEnabled && !currentRecipient && predecessor.status === "available"
+            ? { status: "unavailable" as const, reason: "encryption_setup_required" as const } : predecessor;
+        if (contentKey.status !== "available" && !currentRecipient) {
             return { ok: true, page: {
                 status: "recipient_unavailable",
                 recipientAccountId: subject.recipientAccountId,
                 contentKey,
             } };
         }
+        const historyWhere: Prisma.SessionWhereInput = currentRecipient
+            ? { AND: [subject.where, { accountId: { not: subject.recipientAccountId } }] }
+            : subject.where;
+        const targetEnvelopeState = (envelope: StoredSessionRecipientEnvelope | null) =>
+            projectStoredSessionRecipientEnvelope(envelope, currentRecipient?.recipient.bindingFingerprint);
 
         const items: MembershipSessionDataKeyEnvelopeItemV1[] = [];
         let nextCursor: string | null = null;
@@ -358,7 +369,7 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
 
         for (;;) {
             const chunk = await readSessionChunk(tx, {
-                where: subject.where,
+                where: historyWhere,
                 actorAccountId: input.actorAccountId,
                 recipientAccountId: subject.recipientAccountId,
                 afterSessionId,
@@ -370,7 +381,7 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
                 // target tuple are actionable work. Caller exceptions are counted
                 // by the separate set-oriented aggregate below, not here.
                 if (!isStructurallyValid(session.caller)) continue;
-                if (isStructurallyValid(session.target)) continue;
+                if (targetEnvelopeState(session.target) === "prepared") continue;
 
                 if (items.length < input.query.limit) {
                     // The caller's own current envelope travels with the item so
@@ -414,7 +425,7 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
         let exceptions: MembershipSessionDataKeyEnvelopeExceptionsV1 | null = null;
         if (cursorSessionId === null) {
             const e2eeAuthorized: Prisma.SessionWhereInput = {
-                AND: [subject.where, { encryptionMode: "e2ee" }],
+                AND: [historyWhere, { encryptionMode: "e2ee" }],
             };
             const targetEnvelopeMissing: Prisma.SessionWhereInput = {
                 dataKeyEnvelopes: { none: { recipientAccountId: subject.recipientAccountId } },
@@ -471,13 +482,11 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
                 },
                 select: {
                     sessionId: true,
-                    encryptedDataKey: true,
+                    ...STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
                     session: { select: { accountId: true } },
                 },
             });
-            const invalidTargets = presentTargetEnvelopes.filter(row => (
-                !isStructurallyValid(new Uint8Array(row.encryptedDataKey))
-            ));
+            const invalidTargets = presentTargetEnvelopes.filter(row => targetEnvelopeState(row) === "invalid");
             if (invalidTargets.length > 0) {
                 const invalidTargetSessionIds = [...new Set(invalidTargets.map(row => row.sessionId))];
                 const callerRows: Array<{ sessionId: string; encryptedDataKey: Uint8Array }> = [];
@@ -522,6 +531,7 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
             status: "ready",
             recipientAccountId: subject.recipientAccountId,
             contentKey,
+            ...(currentRecipient ? { currentRecipient: projectSessionCurrentRecipient(currentRecipient) } : {}),
             items,
             exceptions,
             nextCursor,
@@ -529,7 +539,7 @@ export async function readMembershipSessionDataKeyEnvelopePage(input: Readonly<{
     });
 }
 
-type ValidatedEntry = Readonly<{ sessionId: string; encryptedDataKey: Uint8Array }>;
+type ValidatedEntry = Readonly<{ sessionId: string; encryptedDataKey: Uint8Array; recipientContentPublicKeyFingerprint?: string }>;
 
 /**
  * Parses the whole bounded request before the transaction opens.
@@ -555,8 +565,9 @@ function validateRequest(request: unknown): Readonly<{
         } catch {
             return null;
         }
-        if (!isLegacyEncryptedDataKeyEnvelopeV1(envelope)) return null;
-        entries.push({ sessionId: entry.sessionId, encryptedDataKey: envelope });
+        const validated = { ...entry, encryptedDataKey: envelope };
+        if (!isSessionDataKeyEnvelopePageEntryValid(validated)) return null;
+        entries.push(validated);
     }
     return { recipientAccountId: parsed.data.recipientAccountId, entries };
 }
@@ -566,10 +577,8 @@ function validateRequest(request: unknown): Readonly<{
  *
  * Every recheck runs before the first write, so one lost membership, one
  * withdrawn Session or one malformed entry leaves the collection exactly as it
- * was rather than half prepared. A structurally valid predecessor tuple may
- * be overwritten: `Prepare again` produces legitimately different ciphertext for
- * the same data key, and last-write-wins is what makes repair work without a
- * revision, digest or receipt.
+ * was rather than half prepared. A fresh wrap can replace an older tuple.
+ * Protected writes revalidate the Account's signed binding under the same fence.
  */
 export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
     actorAccountId: string;
@@ -599,10 +608,15 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
             return { ok: false, error: "recipient_changed" };
         }
 
-        const recipient = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.recipientAccountId);
-        if (!recipient) return { ok: false, error: "recipient_changed" };
-        if (recipient.status !== "available") {
-            return { ok: false, error: "recipient_key_unavailable" };
+        if (pqcWriterActivationEnabled) {
+            const error = await readSessionFanoutRecipientRejectionInTx(tx, validated.entries.map(entry => ({
+                ...entry, recipientAccountId: subject.recipientAccountId,
+            })));
+            if (error) return { ok: false, error };
+        } else {
+            const recipient = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.recipientAccountId);
+            if (!recipient) return { ok: false, error: "recipient_changed" };
+            if (recipient.status !== "available") return { ok: false, error: "recipient_key_unavailable" };
         }
 
         const authorized: Array<{ id: string; accountId: string }> = [];
@@ -635,7 +649,7 @@ export async function applyMembershipSessionDataKeyEnvelopes(input: Readonly<{
             }
         }
 
-        return await writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+        return await writeSessionDataKeyEnvelopePageInTx(tx, {
             recipientAccountId: subject.recipientAccountId,
             sessions: authorized,
             entries: validated.entries,

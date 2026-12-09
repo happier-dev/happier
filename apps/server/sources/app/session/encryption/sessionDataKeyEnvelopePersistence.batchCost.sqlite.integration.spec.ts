@@ -15,7 +15,7 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
-import { writePredecessorSessionDataKeyEnvelopePageInTx } from './sessionDataKeyEnvelopePersistence';
+import { writeSessionDataKeyEnvelopePageInTx } from './sessionDataKeyEnvelopePersistence';
 
 function countTableVerb(
     summary: NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>['summary']>,
@@ -122,7 +122,7 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
         }));
 
         const { result, summary } = await captureSqlTelemetry(() =>
-            inTx((tx) => writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+            inTx((tx) => writeSessionDataKeyEnvelopePageInTx(tx, {
                 sessionId: session.id,
                 ownerAccountId: owner.id,
                 entries,
@@ -160,7 +160,7 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
         expect(changes).toHaveLength(16);
     });
 
-    it('batches 16 sessions for one recipient in O(1) SQL via writePredecessorSessionDataKeyEnvelopePageInTx', async () => {
+    it('batches 16 sessions for one recipient in O(1) SQL via writeSessionDataKeyEnvelopePageInTx', async () => {
         const owner = await createE2eeAccount();
         const recipient = await createE2eeAccount();
         const dataKey = tweetnacl.randomBytes(32);
@@ -185,7 +185,7 @@ describe('Session data-key envelope batch write, cloud-copy removal & public-sha
         });
 
         const { result, summary } = await captureSqlTelemetry(() =>
-            inTx((tx) => writePredecessorSessionDataKeyEnvelopePageInTx(tx, {
+            inTx((tx) => writeSessionDataKeyEnvelopePageInTx(tx, {
                 recipientAccountId: recipient.id,
                 sessions,
                 entries: sessions.map((s) => ({

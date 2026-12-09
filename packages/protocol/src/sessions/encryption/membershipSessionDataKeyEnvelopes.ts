@@ -2,6 +2,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { ResourceCurrentAccountRecipientV1Schema } from '../../teams/resourceGrantAccessV1.js';
+import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { TeamErrorCodeV1Schema } from '../../teams/errors.js';
 import { SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
 import {
@@ -145,14 +147,17 @@ export const MembershipSessionDataKeyEnvelopePageV1Schema = z.discriminatedUnion
   z.strictObject({
     status: z.literal('ready'),
     recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
-    contentKey: lazyZodSchema(() => SessionDataKeyRecipientContentKeyV1Schema.check(z.refine((contentKey) => contentKey.status === 'available', { message: 'A ready page requires the verified recipient binding' }))),
+    contentKey: SessionDataKeyRecipientContentKeyV1Schema,
+    currentRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
     items: z.array(MembershipSessionDataKeyEnvelopeItemV1Schema).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1), z.refine(hasUniqueSessionIds, { message: 'Duplicate session ids' })),
     // Cursorless discovery and the cursorless final recheck carry the
     // authoritative aggregate. Continuations omit it so paging work never
     // reparses the entire authorized history merely to advance one page.
     exceptions: z.nullable(MembershipSessionDataKeyEnvelopeExceptionsV1Schema),
     nextCursor: z.nullable(MembershipSessionDataKeyEnvelopeCursorSchema),
-  }),
+  }).check(z.refine(page => page.currentRecipient !== undefined || page.contentKey.status === 'available', {
+    message: 'A ready page requires the verified recipient binding',
+  })),
 ]);
 export type MembershipSessionDataKeyEnvelopePageV1 =
   Readonly<z.infer<typeof MembershipSessionDataKeyEnvelopePageV1Schema>>;
@@ -168,6 +173,7 @@ export const PatchMembershipSessionDataKeyEnvelopesV1Schema = z.strictObject({
   entries: z.array(z.strictObject({
     sessionId: MembershipHistorySessionIdV1Schema,
     encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,
+    recipientContentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
   })).check(z.minLength(1), z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1), z.refine(hasUniqueSessionIds, { message: 'Duplicate session ids' })),
 });
 export type PatchMembershipSessionDataKeyEnvelopesV1 =

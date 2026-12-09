@@ -21,6 +21,7 @@ import {
   type EncryptedDataKeyEnvelopeTag,
 } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
+import { ResourceCurrentAccountRecipientV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
 
 /**
@@ -202,6 +203,7 @@ export const SessionDataKeyEnvelopeItemV1Schema = lazyZodSchema(() => z.strictOb
   recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
   envelopeState: SessionDataKeyEnvelopeStateV1Schema,
   contentKey: SessionDataKeyRecipientContentKeyV1Schema,
+  currentRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
 }));
 export type SessionDataKeyEnvelopeItemV1 = Readonly<z.infer<typeof SessionDataKeyEnvelopeItemV1Schema>>;
 
@@ -237,9 +239,9 @@ export type SessionDataKeyEnvelopeSummaryBucketV1 = keyof SessionDataKeyEnvelope
  * stored bytes is never a claim that the recipient can open them.
  */
 export function classifySessionDataKeyEnvelopeItemV1(
-  item: Pick<SessionDataKeyEnvelopeItemV1, 'envelopeState' | 'contentKey'>,
+  item: Pick<SessionDataKeyEnvelopeItemV1, 'envelopeState' | 'contentKey' | 'currentRecipient'>,
 ): SessionDataKeyEnvelopeSummaryBucketV1 {
-  if (item.contentKey.status === 'unavailable') return 'recipientKeyUnavailable';
+  if (item.contentKey.status === 'unavailable' && !item.currentRecipient) return 'recipientKeyUnavailable';
   switch (item.envelopeState) {
     case 'prepared': return 'prepared';
     case 'missing': return 'pending';
@@ -252,10 +254,16 @@ const SessionOtherRecipientEnvelopeFieldsV1Schema = lazyZodSchema(() => z.strict
   recipientContentPublicKeyFingerprint: ContentPublicKeyFingerprintSchema,
 }));
 
-export const PatchSessionDataKeyEnvelopeEntryV1Schema = lazyZodSchema(() => z.strictObject({
-  recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
-  encryptedDataKey: SessionLegacyDataKeyEnvelopeBytesV1Schema,
-}));
+export const PatchSessionDataKeyEnvelopeEntryV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
+    encryptedDataKey: SessionLegacyDataKeyEnvelopeBytesV1Schema,
+  }),
+  z.strictObject({
+    recipientAccountId: SessionDataKeyEnvelopeRecipientAccountIdV1Schema,
+    ...SessionOtherRecipientEnvelopeFieldsV1Schema.shape,
+  }),
+]));
 export type PatchSessionDataKeyEnvelopeEntryV1 = Readonly<
   z.infer<typeof PatchSessionDataKeyEnvelopeEntryV1Schema>
 >;

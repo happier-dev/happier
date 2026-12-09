@@ -2174,6 +2174,9 @@ model SessionDataKeyEnvelope {
     recipientAccountId String
     encryptedDataKey   Bytes
 
+    /// The signed Account recipient fingerprint on protected non-owner envelopes.
+    recipientContentPublicKeyFingerprint String?
+
     session          Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
     recipientAccount Account @relation(fields: [recipientAccountId], references: [id], onDelete: Cascade)
 

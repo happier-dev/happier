@@ -1,3 +1,7 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { TeamMembershipHistoryPreparationResultV1 } from '@happier-dev/protocol/teams/membershipHistoryPreparationV1';
 import type { MembershipSessionDataKeyEnvelopeExceptionsV1, MembershipSessionDataKeyEnvelopeItemV1, MembershipSessionDataKeyEnvelopePageV1, PatchMembershipSessionDataKeyEnvelopesResultV1, PatchMembershipSessionDataKeyEnvelopesV1 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
@@ -7,7 +11,7 @@ import {
     verifyRecipientContentPublicKeyBinding,
     SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
 } from './directShareEncryption';
-import { mapCryptoBatchWithYield } from './cryptoBatchYield';
+import { mapAsyncCryptoBatchWithYield, mapCryptoBatchWithYield } from './cryptoBatchYield';
 import { isSessionKeyBoundToServedMetadata } from './readTransferableSessionDataKey';
 import type { EncryptionGenerationScopeAuthority, EncryptionScopeInput } from './encryption';
 import { isDataKeyOpeningCancelled } from './dataKeyOpenings';
@@ -112,7 +116,8 @@ type StopReason = Readonly<{
     recipientUnavailableReason?: RecipientUnavailableReason;
 }>;
 
-type VerifiedTargetBinding = Readonly<{ contentPublicKeyB64: string }>;
+type VerifiedLegacyTargetBinding = Readonly<{ kind: 'legacy'; contentPublicKeyB64: string }>;
+type VerifiedTargetBinding = VerifiedLegacyTargetBinding | Readonly<{ kind: 'current'; recipient: VerifiedOtherResourceRecipientV1 }>;
 
 /**
  * Verifies the page's target binding through the one canonical recipient-binding verifier, which
@@ -122,14 +127,14 @@ type VerifiedTargetBinding = Readonly<{ contentPublicKeyB64: string }>;
  */
 function verifyTargetBinding(
     contentKey: Extract<MembershipSessionDataKeyEnvelopePageV1, { status: 'ready' }>['contentKey'],
-): VerifiedTargetBinding | null {
+): VerifiedLegacyTargetBinding | null {
     if (contentKey.status !== 'available') return null;
     const verified = verifyRecipientContentPublicKeyBinding({
         signingPublicKeyHex: contentKey.accountSigningPublicKey,
         contentPublicKeyB64: contentKey.contentPublicKey,
         contentPublicKeySigB64: contentKey.contentPublicKeySignature,
     });
-    return verified ? { contentPublicKeyB64: contentKey.contentPublicKey } : null;
+    return verified ? { kind: 'legacy', contentPublicKeyB64: contentKey.contentPublicKey } : null;
 }
 
 export async function prepareMembershipHistorySessionDataKeyEnvelopes(
@@ -172,7 +177,17 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                 return { items: [], nextCursor: null };
             }
             // The target binding is verified once per page, not once per Session.
-            const verified = verifyTargetBinding(page.contentKey);
+            let verified: VerifiedTargetBinding | null;
+            if (pqcWriterActivationEnabled) {
+                const homeId = resolvePortableServerIdentityForRoutingId(scope.serverId);
+                const recipient = homeId && page.currentRecipient ? await resolveVerifiedResourceRecipientV1({
+                    ...page.currentRecipient, homeId, accountId: scope.recipientAccountId,
+                }) : null;
+                if (!isScopeCurrent()) return { items: [], nextCursor: null };
+                verified = recipient ? { kind: 'current', recipient } : null;
+            } else {
+                verified = verifyTargetBinding(page.contentKey);
+            }
             if (!verified) {
                 stop.reason = { status: 'invalid_recipient_binding' };
                 return { items: [], nextCursor: null };
@@ -226,6 +241,20 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                 sealable.push({ sessionId: item.sessionId, dataKey });
             }
 
+            const batchOptions = {
+                chunkSize: params.sealChunkSize ?? SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
+                ...(params.yieldBetweenChunks === undefined ? {} : { yieldBetweenChunks: params.yieldBetweenChunks }),
+            };
+            if (targetBinding.kind === 'current') {
+                const entries = await mapAsyncCryptoBatchWithYield(sealable, async candidate => {
+                    const { recipientAccountId: _recipient, ...entry } = await sealAccountRecipientDataKey({
+                        purpose: 'session', dataKey: candidate.dataKey, randomBytes: getRandomBytes,
+                        recipient: { kind: 'other', recipient: targetBinding.recipient },
+                    });
+                    return { ...entry, sessionId: candidate.sessionId };
+                }, { ...batchOptions, isCurrent: isScopeCurrent });
+                return { entries, failedItemKeys };
+            }
             const entries = await mapCryptoBatchWithYield(
                 sealable,
                 (candidate) => ({
@@ -235,12 +264,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                         targetBinding.contentPublicKeyB64,
                     ),
                 }),
-                {
-                    chunkSize: params.sealChunkSize ?? SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
-                    ...(params.yieldBetweenChunks === undefined
-                        ? {}
-                        : { yieldBetweenChunks: params.yieldBetweenChunks }),
-                },
+                batchOptions,
             );
             return { entries, failedItemKeys };
         },

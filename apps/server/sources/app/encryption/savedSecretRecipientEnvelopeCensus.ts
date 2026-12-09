@@ -309,6 +309,15 @@ export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientA
         : null;
 }
 
+/** Exact stored or submitted envelope comparison against an already admitted binding. */
+export function readResourceRecipientEnvelopeBindingRejectionV1(
+    envelope: Readonly<{ encryptedDataKey: Uint8Array; recipientContentPublicKeyFingerprint: string | null }>,
+    binding: NonNullable<ReturnType<typeof readResourceRecipientEnvelopeBinding>>,
+): "fingerprint_mismatch" | "malformed_envelope" | null {
+    if (binding.fingerprint !== envelope.recipientContentPublicKeyFingerprint) return "fingerprint_mismatch";
+    return readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === binding.tag ? null : "malformed_envelope";
+}
+
 /** One owner-level answer to whether one submitted envelope is current and structurally valid. */
 export function readResourceRecipientEnvelopeRejectionV1(
     input: Readonly<{
@@ -323,8 +332,8 @@ export function readResourceRecipientEnvelopeRejectionV1(
         if (!recipient) return "unknown_recipient";
         const exactBinding = readResourceRecipientEnvelopeBinding(recipient);
         if (!exactBinding) return "key_unavailable";
-        if (exactBinding.fingerprint !== envelope.recipientContentPublicKeyFingerprint) return "fingerprint_mismatch";
-        if (readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== exactBinding.tag) return "malformed_envelope";
+        const rejection = readResourceRecipientEnvelopeBindingRejectionV1(envelope, exactBinding);
+        if (rejection) return rejection;
     }
     return null;
 }

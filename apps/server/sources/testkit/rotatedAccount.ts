@@ -34,7 +34,11 @@ const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
  * persisted exactly as the rotation commit stores it. Requires the PQC writer
  * switch to be on in the calling test.
  */
-export async function createRotatedE2eeAccount(options: Readonly<{ seed?: number; existingAccountId?: string }> = {}): Promise<RotatedE2eeAccountFixture> {
+export async function createRotatedE2eeAccount(options: Readonly<{
+    seed?: number;
+    existingAccountId?: string;
+    beforeRotation?: (accountId: string, retainedContentPublicKey: Uint8Array) => Promise<void>;
+}> = {}): Promise<RotatedE2eeAccountFixture> {
     const seed = options.seed ?? 17;
     const recoverySecret = new Uint8Array(32).fill(seed);
     const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
@@ -65,6 +69,7 @@ export async function createRotatedE2eeAccount(options: Readonly<{ seed?: number
         possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes)),
     }));
     if (enrolled.status !== "enrolled") throw new Error("Expected the outgoing Account binding");
+    await options.beforeRotation?.(account.id, retiredContent.publicKey);
 
     const rotatedSecret = new Uint8Array(32).fill((seed + 12) % 256);
     const rotatedRoot = deriveAccountContentRootV2(rotatedSecret);
