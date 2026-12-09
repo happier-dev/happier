@@ -283,4 +283,15 @@ describe('Git demanded entry history', () => {
         ] });
         expect(renamed).not.toBe(original);
     });
+    it('coalesces HEAD and shallow-path probes into one git rev-parse spawn on the happy path', async () => {
+        const oid = await commit('one.txt', 'first');
+        const services = createRealGitScmBackendRuntimeServices();
+        const calls: string[][] = [];
+        const response = await runWithGitScmCommandRunner(input => {
+            calls.push([...input.args]);
+            return 'stdoutConsumer' in input ? services.runCommandStreaming!(input) : services.runCommand(input);
+        }, () => reads.gitHistoryEntries({ context: context(), request: { cwd: root, folder: '', paths: ['one.txt'] } }));
+        expect(response).toMatchObject({ success: true, headOid: oid, entries: [{ path: 'one.txt', kind: 'commit', commit: { oid } }] });
+        expect(calls.length).toBeLessThanOrEqual(2);
+    });
 });

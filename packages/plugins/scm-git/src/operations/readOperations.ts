@@ -160,6 +160,7 @@ export async function gitBlameFile(input: {
 }
 
 const GIT_LOG_FIELDS_PER_ENTRY = 7;
+const FULL_HEX_OID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 /** --raw -z frames a diff metadata token followed by one literal filename.
  * --no-renames keeps this pair grammar and explicitly does not follow old names.
@@ -251,13 +252,16 @@ export async function gitHistoryEntries(input: {
     const cwd = context.detection.rootPath ?? context.cwd;
     const signal = input.signal;
     const command = (args: string[]) => runScmCommand({ bin: 'git', cwd, args, signal });
-    const head = await command(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
-    const headOid = head.success ? head.stdout.trim() : null;
-    if (!head.success) {
+    const head = await command(['rev-parse', '--git-path', 'shallow', 'HEAD^{commit}']);
+    const headLines = head.success ? head.stdout.replace(/\r?\n$/u, '').split(/\r?\n/u) : [];
+    const shallowGitPath = headLines.length >= 2 ? headLines.slice(0, -1).join('\n') : null;
+    const headOidCandidate = headLines.length >= 2 ? headLines.at(-1)!.trim() : null;
+    const headOid = headOidCandidate && FULL_HEX_OID_PATTERN.test(headOidCandidate) ? headOidCandidate : null;
+    if (!head.success || !shallowGitPath || !headOid) {
         // A missing symbolic branch is unborn. A missing/damaged detached object,
         // a failed probe or cancellation is not evidence of an empty history.
         if (signal?.aborted) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_CANCELLED };
-        if (head.exitCode !== 1 || head.timedOut || head.outputLimitExceeded) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: head.stderr };
+        if ((head.exitCode !== 1 && head.exitCode !== 128) || head.timedOut || head.outputLimitExceeded) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: head.stderr };
         const symbolic = await command(['symbolic-ref', '--quiet', 'HEAD']);
         if (!symbolic.success) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: symbolic.stderr };
         const branch = await command(['show-ref', '--verify', '--quiet', symbolic.stdout.trim()]);
@@ -289,27 +293,30 @@ export async function gitHistoryEntries(input: {
             historyFolder = relative(physicalRoot, physicalFolder).split(sep).join('/');
         } catch { return unavailable('history_folder_unavailable'); }
     }
-    const demanded = await Promise.all(request.paths.map(async path => {
-        const historyPath = historyFolder === request.folder ? path : `${historyFolder}${path.slice(request.folder.length)}`;
-        const absolutePath = resolve(cwd, historyPath);
-        context.assertFilesystemPathAuthorized?.(absolutePath);
-        try { return { path, historyPath, directory: historyPath === '' || (await files.lstat(absolutePath)).isDirectory() }; }
-        catch (error) {
-            if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return { path, historyPath, directory: false };
-            throw error;
+    const readShallow = async (): Promise<Set<string> | null> => {
+        try {
+            const gitPath = shallowGitPath.trim();
+            const file = isAbsolute(gitPath) ? files.commandPaths?.fromCommandPath(gitPath) ?? gitPath : resolve(cwd, gitPath);
+            return new Set(Buffer.from(await files.readFile(file)).toString('utf8').split('\n').filter(Boolean));
+        } catch (error) {
+            if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return new Set();
+            return null;
         }
-    }));
-    const shallowPath = await command(['rev-parse', '--git-path', 'shallow']);
-    if (!shallowPath.success) return unavailable('history_probe_failed');
-    let shallow: Set<string>;
-    try {
-        const gitPath = shallowPath.stdout.trim();
-        const file = isAbsolute(gitPath) ? files.commandPaths?.fromCommandPath(gitPath) ?? gitPath : resolve(cwd, gitPath);
-        shallow = new Set(Buffer.from(await files.readFile(file)).toString('utf8').split('\n').filter(Boolean));
-    } catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') shallow = new Set();
-        else return unavailable('history_probe_failed');
-    }
+    };
+    const [demanded, shallow] = await Promise.all([
+        Promise.all(request.paths.map(async path => {
+            const historyPath = historyFolder === request.folder ? path : `${historyFolder}${path.slice(request.folder.length)}`;
+            const absolutePath = resolve(cwd, historyPath);
+            context.assertFilesystemPathAuthorized?.(absolutePath);
+            try { return { path, historyPath, directory: historyPath === '' || (await files.lstat(absolutePath)).isDirectory() }; }
+            catch (error) {
+                if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return { path, historyPath, directory: false };
+                throw error;
+            }
+        })),
+        readShallow(),
+    ]);
+    if (shallow === null) return unavailable('history_probe_failed');
     const reader = createEntryHistoryReader(demanded, shallow);
     let invalidOutput = false;
     const history = await runScmCommand({ bin: 'git', cwd, signal, args: [
@@ -479,18 +486,22 @@ export async function gitDiffCommit(input: {
 }): Promise<ScmDiffCommitResponse> {
     const { context, request } = input;
     if (request.beforeTreeOid !== undefined) {
-        const trees = [request.beforeTreeOid, request.commit];
-        if (trees.some((tree) => !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree))) {
+        const sameTree = request.beforeTreeOid === request.commit;
+        const trees = sameTree ? [request.beforeTreeOid] : [request.beforeTreeOid, request.commit];
+        if (trees.some((tree) => !FULL_HEX_OID_PATTERN.test(tree))) {
             return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, error: 'Tree comparison requires immutable tree OIDs' };
         }
-        const types = await Promise.all(trees.map((tree) => runScmCommand({ bin: 'git', cwd: context.cwd,
-            args: ['cat-file', '-t', tree], timeoutMs: 15_000 })));
-        for (const type of types) {
-            if (!type.success || type.stdout.trim() !== 'tree') {
-                return { success: false,
-                    errorCode: type.timedOut || type.outputLimitExceeded ? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED : SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
-                    error: type.stderr || 'Recorded tree comparison endpoint is unavailable or is not a tree' };
-            }
+        const types = await runScmCommand({ bin: 'git', cwd: context.cwd,
+            args: ['cat-file', '--batch-check=%(objecttype)'],
+            stdin: `${trees.join('\n')}\n`, timeoutMs: 15_000 });
+        const typeLines = types.success ? types.stdout.trim().split(/\r?\n/u) : [];
+        if (!types.success || typeLines.length !== trees.length || typeLines.some((line) => line !== 'tree')) {
+            return { success: false,
+                errorCode: types.timedOut || types.outputLimitExceeded ? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED : SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
+                error: types.stderr || 'Recorded tree comparison endpoint is unavailable or is not a tree' };
+        }
+        if (sameTree) {
+            return { success: true, beforeTreeOid: request.beforeTreeOid, afterTreeOid: request.commit, diff: '', files: [] };
         }
         const result = await runScmCommand({ bin: 'git', cwd: context.cwd,
             args: ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--raw', '--no-abbrev', '-z',
@@ -640,35 +651,61 @@ export async function gitLogList(input: {
                 : result.outputLimitExceeded ? SCM_OPERATION_ERROR_CODES.COMMAND_OUTPUT_LIMIT_EXCEEDED
                 : result.timedOut ? SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
             error: result.stderr || 'Exact revision range history is unavailable' });
-        const endpoints = await Promise.all([range.baseOid, range.headOid].map(oid =>
-            command(['rev-parse', '--verify', '--end-of-options', `${oid}^{commit}`])));
-        for (const [index, endpoint] of endpoints.entries()) {
-            if (!endpoint.success || endpoint.stdout.trim() !== [range.baseOid, range.headOid][index]) return failure(endpoint);
+        if (!FULL_HEX_OID_PATTERN.test(range.baseOid) || !FULL_HEX_OID_PATTERN.test(range.headOid)) {
+            return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: 'Exact revision range history is unavailable' };
         }
-        const shallow = await command(['rev-parse', '--is-shallow-repository']);
-        if (!shallow.success || !['true', 'false'].includes(shallow.stdout.trim())) return failure(shallow);
-        const historyComplete = shallow.stdout.trim() === 'false';
-        let graphRelation: 'equal' | 'forward' | 'diverged' | undefined;
-        let totalCount: number | undefined;
-        if (historyComplete) {
-            const count = await command(['rev-list', '--count', `${range.baseOid}..${range.headOid}`, '--']);
-            if (!count.success) return failure(count);
-            totalCount = Number(count.stdout.trim());
-            if (!/^\d+$/u.test(count.stdout.trim()) || !Number.isSafeInteger(totalCount) || totalCount < 0) {
-                return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: 'Invalid exact revision range count' };
-            }
-            if (range.baseOid === range.headOid) graphRelation = 'equal';
-            else {
-                const ancestry = await command(['merge-base', '--is-ancestor', range.baseOid, range.headOid]);
-                if (ancestry.success) graphRelation = 'forward';
-                else if (ancestry.exitCode === 1 && !ancestry.timedOut && !ancestry.outputLimitExceeded && !input.signal?.aborted) graphRelation = 'diverged';
-                else return failure(ancestry);
-            }
+        const sameEndpoint = range.baseOid === range.headOid;
+        const probe = await command(sameEndpoint
+            ? ['rev-parse', '--is-shallow-repository', `${range.baseOid}^{commit}`]
+            : ['rev-parse', '--is-shallow-repository', `${range.baseOid}^{commit}`, `${range.headOid}^{commit}`]);
+        const probeLines = probe.success ? probe.stdout.trim().split(/\r?\n/u) : [];
+        if (
+            !probe.success
+            || probeLines.length !== (sameEndpoint ? 2 : 3)
+            || (probeLines[0] !== 'true' && probeLines[0] !== 'false')
+            || probeLines[1] !== range.baseOid
+            || (!sameEndpoint && probeLines[2] !== range.headOid)
+        ) {
+            return failure(probe);
+        }
+        const historyComplete = probeLines[0] === 'false';
+        if (sameEndpoint) {
+            return {
+                success: true,
+                entries: [],
+                revisionRange: {
+                    ...range,
+                    ...(selector ? { headRef: selector.headRef } : {}),
+                    historyComplete,
+                    ...(historyComplete ? { graphRelation: 'equal' as const, totalCount: 0 } : {}),
+                },
+            };
         }
         // One lookahead uses the existing page size and distinguishes an exhausted
         // exact range from a full page; HEAD and mutable branch refs never participate.
-        const log = await command(['log', `--max-count=${limit + 1}`, `--skip=${skip}`,
-            '--pretty=format:%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%b%x00', `${range.baseOid}..${range.headOid}`, '--']);
+        // Run count+ancestry (`rev-list --left-right --count`) concurrently with `log`.
+        const [log, relation] = await Promise.all([
+            command(['log', `--max-count=${limit + 1}`, `--skip=${skip}`,
+                '--pretty=format:%H%x00%h%x00%an%x00%ae%x00%at%x00%s%x00%b%x00', `${range.baseOid}..${range.headOid}`, '--']),
+            historyComplete
+                ? command(['rev-list', '--left-right', '--count', `${range.baseOid}...${range.headOid}`, '--'])
+                : Promise.resolve(null),
+        ]);
+        let graphRelation: 'equal' | 'forward' | 'diverged' | undefined;
+        let totalCount: number | undefined;
+        if (relation !== null) {
+            if (!relation.success) return failure(relation);
+            const countsMatch = /^(\d+)\s+(\d+)$/u.exec(relation.stdout.trim());
+            if (!countsMatch) {
+                return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: 'Invalid exact revision range count' };
+            }
+            const leftCount = Number(countsMatch[1]);
+            totalCount = Number(countsMatch[2]);
+            if (!Number.isSafeInteger(leftCount) || leftCount < 0 || !Number.isSafeInteger(totalCount) || totalCount < 0) {
+                return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: 'Invalid exact revision range count' };
+            }
+            graphRelation = leftCount === 0 ? 'forward' : 'diverged';
+        }
         if (!log.success) return failure(log);
         const entries = parseGitLogEntries(log.stdout);
         // A truncated or malformed frame cannot establish full-range coverage.
