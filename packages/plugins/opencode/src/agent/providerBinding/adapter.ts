@@ -227,9 +227,9 @@ async function materializeOpenCodeProviderBindingV1(
               variants: Object.fromEntries(effortValues.map(effort => [effort, { reasoningEffort: effort }])),
             } : {}),
             ...(temperature != null ? { temperature: true } : {}),
-            // OpenCode requires context alongside output. Zero is its existing
-            // unknown-context default for these custom, uncatalogued models.
-            ...(maxTokens != null ? { limit: { context: 0, output: maxTokens } } : {}),
+            // Older OpenCode versions require context alongside output and use
+            // zero when the model's context window is unknown.
+            ...(maxTokens != null ? { limit: { context: model.contextWindowTokens ?? 0, output: maxTokens } } : {}),
           },
         },
       },

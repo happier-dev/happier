@@ -93,15 +93,20 @@ describe('OpenCode provider-binding adapter V1', () => {
 
   it('materializes selected-model generation settings at the native consumed fields', async () => {
     const input = materializeInput();
+    const model = { ...input.binding.selection.model, contextWindowTokens: 1_048_576 };
     const output = await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
       ...input,
-      binding: { ...input.binding, modelSettings: { temperature: 0, maxTokens: 2048 } },
+      binding: {
+        ...input.binding,
+        selection: { ...input.binding.selection, model },
+        modelSettings: { temperature: 0, maxTokens: 2048 },
+      },
     });
     const key = input.prepared.adapterBindingKey!;
     expect(inlineConfig(output)).toMatchObject({
       agent: { build: { temperature: 0 }, plan: { temperature: 0 } },
       provider: { [key]: { models: { 'vendor/model': {
-        name: 'Vendor model', temperature: true, limit: { context: 0, output: 2048 },
+        name: 'Vendor model', temperature: true, limit: { context: 1_048_576, output: 2048 },
       } } } },
     });
   });
