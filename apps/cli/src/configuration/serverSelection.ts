@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
-import { projectServerProfileObservation, readSavedProfileObservations } from '@/server/serverProfileObservationsFile';
+import { projectServerProfileObservation, readSavedProfileObservations, resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
 import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 
 type PersistedServerProfile = Readonly<{
@@ -40,23 +41,10 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
       if (!value || typeof value !== 'object') continue;
       const sid = sanitizeServerIdForFilesystem(String(value.id ?? id), '');
       const server = projectServerProfileObservation(observations?.[sid], value);
-      const serverUrlRaw = normalizeUrl(server?.serverUrl);
-      const legacyPublicServerUrl = normalizeUrl(server?.publicServerUrl);
-      const localServerUrlRaw = normalizeUrl(server?.localServerUrl);
-      const webappUrl = normalizeUrl(server?.webappUrl);
-      if (!sid || !serverUrlRaw || !webappUrl) continue;
-
-      const serverUrl =
-        legacyPublicServerUrl && legacyPublicServerUrl !== serverUrlRaw
-          ? legacyPublicServerUrl
-          : serverUrlRaw;
-
-      const localServerUrl =
-        localServerUrlRaw
-          ? localServerUrlRaw
-          : (legacyPublicServerUrl && legacyPublicServerUrl !== serverUrlRaw && isLocalishServerUrl(serverUrlRaw)
-            ? serverUrlRaw
-            : '');
+      const webappUrl = normalizeUrl(server.webappUrl);
+      const homeConnectionDescriptor = HomeConnectionDescriptorV1Schema.safeParse(server.homeConnectionDescriptor);
+      const { serverUrl, localServerUrl } = resolveObservedServerProfileUrls(server, homeConnectionDescriptor.data, normalizeUrl);
+      if (!sid || !serverUrl || !webappUrl) continue;
 
       servers[sid] = {
         id: sid,

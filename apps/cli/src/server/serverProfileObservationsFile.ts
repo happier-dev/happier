@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { isLocalishServerUrl } from './serverUrlClassification';
+
 export type SavedProfileObservation = Readonly<{
   lastUsedAt?: number;
   homeConnectionDescriptor?: unknown;
@@ -47,6 +50,24 @@ export function readSavedProfileObservations(settingsFile: string): SavedProfile
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
+}
+
+/** Resolve the observed canonical URL and the saved explicit or legacy carrier. */
+export function resolveObservedServerProfileUrls(
+  profile: Readonly<Record<string, unknown>>,
+  descriptor: HomeConnectionDescriptorV1 | undefined,
+  normalize = (value: string) => value.trim(),
+): Readonly<{ serverUrl: string; localServerUrl?: string }> {
+  const asUrl = (value: unknown) => typeof value === 'string' ? normalize(value) : '';
+  const savedServerUrl = asUrl(profile.serverUrl);
+  const publicServerUrl = asUrl(profile.publicServerUrl);
+  const legacyCarrier = publicServerUrl && publicServerUrl !== savedServerUrl && isLocalishServerUrl(savedServerUrl)
+    ? savedServerUrl : '';
+  const localServerUrl = asUrl(profile.localServerUrl) || legacyCarrier;
+  return {
+    serverUrl: publicServerUrl || asUrl(descriptor?.canonicalServerUrl) || savedServerUrl,
+    ...(localServerUrl ? { localServerUrl } : {}),
+  };
 }
 
 /** Bootstrap and profile reads use the same local observation projection. */

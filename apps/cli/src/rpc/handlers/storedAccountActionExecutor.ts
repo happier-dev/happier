@@ -4,6 +4,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { getDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { readSettingsWithServerProfileObservations, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -17,8 +18,7 @@ export function createRegisteredStoredAccountActionExecutor() {
             return {
                 serverId,
                 origin: resolveServerHttpBaseUrl(),
-                serverUrl: profile.serverUrl,
-                localServerUrl: profile.localServerUrl,
+                ...resolveObservedServerProfileUrls(profile, profile.homeConnectionDescriptor),
                 descriptor: profile.homeConnectionDescriptor,
                 descriptorAuthority: profile.homeConnectionDescriptorAuthority,
             };

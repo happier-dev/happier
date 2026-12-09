@@ -33,11 +33,12 @@ describe('server profiles', () => {
           source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Visual' } } } } };
       const output = { v: 1, serverId: 'srv_visual_home', sessionId: 'session', destination: null, itemDestination: 'transcript',
         result: { operation: 'upsert_item', itemId: 'visual', outcome: 'created', itemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' } };
+      const toolNormalizationSource = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
       const commit = async (serverId = output.serverId) => {
         await prepareCommittedAgentMessageViaPort(port, 'codex', { type: 'tool-call', callId: 'visual-call', id: 'call',
-          name: 'session_board_item_upsert', input }, { localId: 'call' });
+          name: 'session_board_item_upsert', input }, { localId: 'call', toolNormalizationSource });
         return prepareCommittedAgentMessageViaPort(port, 'codex', { type: 'tool-result', callId: 'visual-call', id: 'result',
-          output: { ...output, serverId } }, { localId: 'result' });
+          output: { ...output, serverId } }, { localId: 'result', toolNormalizationSource });
       };
       expect(await commit()).not.toHaveProperty('surfaceItemReference');
       await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
@@ -368,6 +369,8 @@ describe('server profiles', () => {
         endpoints: [{ kind: 'iroh' as const, endpointId: 'b'.repeat(64), directAddresses: ['10.0.0.2:7777'] }],
       };
       await adoptServerProfileHomeConnectionDescriptor({ descriptor: first, expectedProfileId: original.id, observation: 'exact' });
+      const settingsPath = join(homeDir, 'settings.json');
+      const preferences = await readFile(settingsPath, 'utf8');
       const updated = await adoptServerProfileHomeConnectionDescriptor({
         descriptor: {
           ...first,
@@ -379,6 +382,9 @@ describe('server profiles', () => {
       });
 
       expect(updated.profile).toMatchObject({ id: original.id, serverUrl: 'https://new.example.test' });
+      expect(await readFile(settingsPath, 'utf8')).toBe(preferences);
+      const { readActiveServerFromSettingsFile } = await import('@/configuration/serverSelection');
+      expect(readActiveServerFromSettingsFile(settingsPath)?.servers[original.id]?.serverUrl).toBe('https://new.example.test');
       expect(updated.profile.homeConnectionDescriptor?.endpoints).toEqual([{
         kind: 'iroh', endpointId: 'b'.repeat(64), relayUrls: ['https://relay.example.test/'],
       }]);

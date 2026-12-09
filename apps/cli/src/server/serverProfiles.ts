@@ -1,7 +1,7 @@
 import { clearServerProfileObservations, copyServerAccountChangesCursors, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readStoredCredentialsForServerId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
-import { isLocalishServerUrl } from '@/server/serverUrlClassification';
+import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { createHomeCredentialDestinationV1, HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
@@ -157,9 +157,6 @@ function coerceProfile(value: any): ServerProfile | null {
   const idRaw = typeof value.id === 'string' ? value.id.trim() : '';
   const id = sanitizeServerIdForFilesystem(idRaw, '');
   const name = typeof value.name === 'string' ? value.name.trim() : '';
-  const serverUrlRaw = typeof value.serverUrl === 'string' ? value.serverUrl.trim() : '';
-  const localServerUrlRaw = typeof (value as any).localServerUrl === 'string' ? String((value as any).localServerUrl).trim() : '';
-  const legacyPublicServerUrlRaw = typeof (value as any).publicServerUrl === 'string' ? String((value as any).publicServerUrl).trim() : '';
   const webappUrl = typeof value.webappUrl === 'string' ? value.webappUrl.trim() : '';
   const createdAt = Number.isFinite(value.createdAt) ? Number(value.createdAt) : 0;
   const updatedAt = Number.isFinite(value.updatedAt) ? Number(value.updatedAt) : 0;
@@ -174,15 +171,7 @@ function coerceProfile(value: any): ServerProfile | null {
     throw new ServerProfileDescriptorInvalidError(idRaw);
   }
 
-  const serverUrl =
-    legacyPublicServerUrlRaw && legacyPublicServerUrlRaw !== serverUrlRaw
-      ? legacyPublicServerUrlRaw
-      : serverUrlRaw;
-
-  const localServerUrl =
-    localServerUrlRaw
-      ? localServerUrlRaw
-      : (legacyPublicServerUrlRaw && legacyPublicServerUrlRaw !== serverUrlRaw && isLocalishServerUrl(serverUrlRaw) ? serverUrlRaw : '');
+  const { serverUrl, localServerUrl } = resolveObservedServerProfileUrls(value, homeConnectionDescriptorResult.data);
 
   if (!id || !serverUrl || !webappUrl) return null;
   const displayName = id === 'cloud'
@@ -738,19 +727,22 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     }
 
     const now = Date.now();
-    const name = existing?.name || String(opts.suggestedName ?? '').trim() || new URL(descriptor.canonicalServerUrl).hostname;
-    const webappUrl = String(opts.webappUrl ?? existing?.webappUrl ?? '').trim()
-      || new URL(descriptor.canonicalServerUrl).origin;
+    const origin = new URL(descriptor.canonicalServerUrl);
+    const requestedWebappUrl = opts.webappUrl?.trim();
     outcome = 'updated';
     const nextProfile = {
-      ...(rawExisting && typeof rawExisting === 'object' ? rawExisting : {}),
-      id: resolvedId,
-      name,
-      serverUrl: descriptor.canonicalServerUrl,
-      ...(existing?.localServerUrl ? { localServerUrl: existing.localServerUrl } : {}),
-      webappUrl,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: existing?.serverUrl === descriptor.canonicalServerUrl ? existing.updatedAt : now,
+      ...(existing ? {
+        ...rawExisting,
+        ...(requestedWebappUrl && requestedWebappUrl !== existing.webappUrl
+          ? { webappUrl: requestedWebappUrl, updatedAt: now } : {}),
+      } : {
+        id: resolvedId,
+        name: opts.suggestedName?.trim() || origin.hostname,
+        serverUrl: descriptor.canonicalServerUrl,
+        webappUrl: requestedWebappUrl || origin.origin,
+        createdAt: now,
+        updatedAt: now,
+      }),
       homeConnectionDescriptor: descriptor,
       homeConnectionDescriptorAuthority: opts.observation,
     };
@@ -996,11 +988,15 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
     const existing = coerceProfile(rawExisting);
     const name = existing?.name || requestedName || id;
     const createdAt = existing?.createdAt || now;
+    const canonicalUrl = existing?.homeConnectionDescriptor?.canonicalServerUrl;
+    const { publicServerUrl: _previousPublicUrl, ...savedProfile } = rawExisting;
     const next = retainUnchangedProfileTimestamp({
-      ...rawExisting,
+      ...savedProfile,
       id,
       name,
       serverUrl,
+      // Preserve a selected carrier alias even when the descriptor publishes a different origin.
+      ...(canonicalUrl && canonicalUrl !== serverUrl ? { publicServerUrl: serverUrl } : {}),
       ...(opts.localServerUrl !== undefined
         ? { localServerUrl: localServerUrl && localServerUrl !== serverUrl ? localServerUrl : undefined }
         : {}),
