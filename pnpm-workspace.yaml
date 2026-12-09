@@ -142,6 +142,7 @@ allowBuilds:
   "@prisma/client": true
   "@happier-dev/cli": false
 patchedDependencies:
+  powershell-utils@0.2.1: patches/powershell-utils@0.2.1.patch
   tsx@4.23.12: patches/tsx@4.23.12.patch
   expo@55.0.11: patches/expo@55.0.11.patch
   expo-modules-core@55.0.20: patches/expo-modules-core@55.0.20.patch

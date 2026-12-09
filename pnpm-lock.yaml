@@ -260,6 +260,7 @@ patchedDependencies:
   metro@0.83.5: 5072426008fee7b6e363d361c85c258c55c443eb473d93deb473e01d64c6c48a
   monaco-editor@0.57.0: 8da161c44266b77841f54ef081271cb1b26ed3d415cce29ae7850a6028a8578e
   mysql2@3.26.1: 3287d4ec7afc8a560e296195cfa620d78b2866dce9649d9eaa2a550e14e0fc02
+  powershell-utils@0.2.1: dcc39e0d15eb6086ea123a1e168b13cbd0a93a13c3c906e6d95e0ca48fcc176d
   react-native-audio-api@0.8.4: 5a718ff0caa33487678b9eca44d8474b523a77d0bfb0142bcc784cbb22e0dff7
   react-native-enriched-markdown@0.5.0: e2ae2ed37f75cab8a3dee1cc3366fd409758792076742ebfb67c6587ad5e5106
   react-native-reanimated@4.3.0: 03e74b9dbd188a51623480ccf5fe551c2cad7366145e5303f0a83041334cb593
@@ -30838,7 +30839,7 @@ snapshots:
       define-lazy-prop: 3.0.0
       is-in-ssh: 1.0.0
       is-inside-container: 1.0.0
-      powershell-utils: 0.2.1
+      powershell-utils: 0.2.1(patch_hash=dcc39e0d15eb6086ea123a1e168b13cbd0a93a13c3c906e6d95e0ca48fcc176d)
       wsl-utils: 1.0.1
 
   open@7.4.2:
@@ -31411,7 +31412,7 @@ snapshots:
     dependencies:
       commander: 9.5.0
 
-  powershell-utils@0.2.1: {}
+  powershell-utils@0.2.1(patch_hash=dcc39e0d15eb6086ea123a1e168b13cbd0a93a13c3c906e6d95e0ca48fcc176d): {}
 
   preact-render-to-string@6.6.4(preact@10.28.4):
     dependencies:
@@ -34228,7 +34229,7 @@ snapshots:
   wsl-utils@1.0.1:
     dependencies:
       is-wsl: 3.1.0
-      powershell-utils: 0.2.1
+      powershell-utils: 0.2.1(patch_hash=dcc39e0d15eb6086ea123a1e168b13cbd0a93a13c3c906e6d95e0ca48fcc176d)
 
   xcode@3.0.1:
     dependencies:
