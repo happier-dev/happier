@@ -6,7 +6,7 @@ export function isAllowedCdpCommand(method: unknown, params: unknown): { allowed
 export function createExtensionController(chromeApi: unknown): {
     init(): Promise<void>;
     handleNativeMessage(message: unknown): Promise<void>;
-    triggerActiveTabCapture(input: { mode: string; destination: string; sessionId?: string }): Promise<{
+    triggerActiveTabCapture(input: { mode: string; destination: string; sessionId?: string; newSideChat?: boolean }): Promise<{
         ok: boolean; cancelled?: boolean; errorCode?: string; error?: string;
     }>;
     disconnect(): void;

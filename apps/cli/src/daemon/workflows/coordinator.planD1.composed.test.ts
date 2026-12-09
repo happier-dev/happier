@@ -1651,4 +1651,177 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       expect(outcome.finalOutput).toEqual({ outcome: 'continue', summary: 'ran-cleanly' });
     }
   });
+
+  it('AUDIT-W7A-D1: interruption during Code approval preparation or reclaim-before-rejoin keeps pre-spawn lifecycle and never settles outcome_uncertain', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const definition = {
+      version: 1 as const,
+      inputs: [],
+      defaults: { agentTarget },
+      blocks: [
+        {
+          kind: 'code' as const,
+          id: 'guarded-code',
+          code: 'return { outcome: "continue", summary: "ok-after-two-interrupts" };',
+          timeoutMs: 10_000,
+          input: [],
+        },
+      ],
+      finalOutput: { kind: 'result' as const, producer: { blockId: 'guarded-code', scope: { kind: 'current' as const } }, path: [] },
+    };
+
+    // 1. Interrupt during approval preparation (executor.prepare aborts before any approval artifact or worker exists).
+    const prepAbort = new AbortController();
+    let prepStarted!: () => void;
+    const prepReady = new Promise<void>((r) => { prepStarted = r; });
+    const firstCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async () => ({ surface: 'agent', authority: 'account_automation', serverId: 'home-1' }),
+        executor: {
+          prepare: async () => {
+            prepStarted();
+            return await new Promise((_resolve, reject) => {
+              prepAbort.signal.addEventListener('abort', () => reject(new Error('interrupted_during_prepare')), { once: true });
+            });
+          },
+        } as never,
+        observeApproval: async () => ({ ok: true, result: {} }),
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+
+    const firstRun = firstCoordinator.run({
+      runId: 'w7a-d1-interrupt-windows',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      signal: prepAbort.signal,
+    });
+    await prepReady;
+    prepAbort.abort();
+    await expect(firstRun).rejects.toThrow();
+
+    // Persisted row MUST still be `pending`, never `running`!
+    const afterPrepInterrupt = await store.readCurrent({
+      runId: 'w7a-d1-interrupt-windows',
+      blockId: 'guarded-code',
+      scope: { kind: 'current' },
+      memberOrdinal: '0',
+    });
+    expect(afterPrepInterrupt?.lifecycle).toBe('pending');
+
+    // 2. Reclaim creates approval wait, then aborts while waiting; next reclaim aborts during buildContext BEFORE observeApproval rejoins.
+    const waitAbort = new AbortController();
+    let waitStarted!: () => void;
+    const waitReady = new Promise<void>((r) => { waitStarted = r; });
+    const secondCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async () => ({ surface: 'agent', authority: 'account_automation', serverId: 'home-1' }),
+        executor: {
+          prepare: async () => ({
+            kind: 'settled' as const,
+            result: {
+              ok: true as const,
+              result: {
+                kind: 'approval_request_created',
+                artifactId: 'art-w7a-1',
+                actionId: 'machines.command.run',
+              },
+            },
+          }),
+        } as never,
+        observeApproval: async ({ signal }) => {
+          waitStarted();
+          return await new Promise((resolve) => {
+            signal.addEventListener('abort', () => resolve({ ok: false, errorCode: 'cancelled', error: 'cancelled' }), { once: true });
+          });
+        },
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+    const secondRun = secondCoordinator.run({
+      runId: 'w7a-d1-interrupt-windows',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      signal: waitAbort.signal,
+    });
+    await waitReady;
+    waitAbort.abort();
+    await expect(secondRun).rejects.toThrow();
+
+    // Reclaim #3 interrupts in buildContext BEFORE observeApproval is even called.
+    const thirdCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async () => { throw new Error('interrupted_before_rejoin'); },
+        executor: { prepare: async () => { throw new Error('should not re-prepare'); } } as never,
+        observeApproval: async () => { throw new Error('should not reach observeApproval'); },
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+    await expect(thirdCoordinator.run({
+      runId: 'w7a-d1-interrupt-windows',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    })).rejects.toThrow('interrupted_before_rejoin');
+
+    // Persisted row MUST still be `waiting_for_approval`, NOT `running`!
+    const afterReclaimInterrupt = await store.readCurrent({
+      runId: 'w7a-d1-interrupt-windows',
+      blockId: 'guarded-code',
+      scope: { kind: 'current' },
+      memberOrdinal: '0',
+    });
+    expect(afterReclaimInterrupt?.lifecycle).toBe('waiting_for_approval');
+
+    // 4. Final reclaim rejoins observeApproval cleanly and completes without outcome_uncertain.
+    const observedArtifacts: string[] = [];
+    const fourthCoordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      action: {
+        buildContext: async () => ({ surface: 'agent', authority: 'account_automation', serverId: 'home-1' }),
+        executor: { prepare: async () => { throw new Error('should not re-prepare'); } } as never,
+        observeApproval: async ({ artifactId }) => {
+          observedArtifacts.push(artifactId);
+          return { ok: true, result: { exitCode: 0, stdout: '', stderr: '' } };
+        },
+        observeRun: async () => ({ kind: 'outcome_uncertain', code: 'unused' }),
+      },
+    });
+    const finalOutcome = await fourthCoordinator.run({
+      runId: 'w7a-d1-interrupt-windows',
+      inputs: {},
+      definition,
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    expect(finalOutcome.state, JSON.stringify(finalOutcome)).toBe('succeeded');
+    expect(observedArtifacts).toEqual(['art-w7a-1']);
+    if (finalOutcome.state === 'succeeded') {
+      expect(finalOutcome.finalOutput).toEqual({ outcome: 'continue', summary: 'ok-after-two-interrupts' });
+    }
+  });
 });

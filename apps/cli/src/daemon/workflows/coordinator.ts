@@ -2607,15 +2607,13 @@ async function executeCodeBlock(
       blockKind: 'code',
       path: { blockId: block.id, scope },
       attempt: 0,
-      lifecycle: 'running',
+      lifecycle: 'pending',
       ...(parentKey ? { parentKey } : {}),
       memberOrdinal,
     });
     if (admitted.lifecycle === 'completed') return;
     const priorFailure = persistedFailure(admitted, context.automationCause);
     if (priorFailure) throw priorFailure;
-  } else if (admitted.lifecycle !== 'running') {
-    admitted = await context.deps.store.commitFact({ key: admitted.key, lifecycle: 'running' });
   }
 
   // Resolve the admitted leaf's selected workspace (never falling back to ambient daemon cwd).
@@ -2755,13 +2753,6 @@ async function executeCodeBlock(
       }
     }
   }
-  admitted = await context.deps.store.commitFact({
-    key: admitted.key,
-    lifecycle: 'running',
-    ...(admitted.execution?.kind === 'action'
-      ? { execution: { ...admitted.execution, output: { approved: true } } }
-      : {}),
-  });
 
   // Populate visible prior completed step/code/action outputs for `steps.<blockId>`,
   // resolving each outer frame's producers in their own owning frame.
@@ -2826,6 +2817,13 @@ async function executeCodeBlock(
   const connection: ScriptToolConnection = context.deps.codeModeConnection
     ?? ownedConnection
     ?? UNAVAILABLE_WORKFLOW_CODE_MODE_CONNECTION;
+  admitted = await context.deps.store.commitFact({
+    key: admitted.key,
+    lifecycle: 'running',
+    ...(admitted.execution?.kind === 'action'
+      ? { execution: { ...admitted.execution, output: { approved: true } } }
+      : {}),
+  });
   let codeResult: Awaited<ReturnType<typeof runWorkflowCodeStep>>;
   try {
     codeResult = await runWorkflowCodeStep({

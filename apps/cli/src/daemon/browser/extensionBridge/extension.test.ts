@@ -1314,4 +1314,238 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.chrome.debugger.attach).not.toHaveBeenCalled();
     expect(controller.getAttachedTabs().has(71)).toBe(false);
   });
+
+  it('AUDIT-W7A: masks already-HTML-escaped sensitive text in clone before serialization so it cannot survive double-escaping into outerHTML', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const vm = await import('node:vm');
+    const capturePath = path.resolve(__dirname, '../../../../../browser-extension/capture.js');
+    const source = await fs.readFile(capturePath, 'utf8');
+
+    const escapeHtml = (value: string) =>
+      value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    class FakeTextNode {
+      nodeType = 3;
+      nodeValue: string;
+      constructor(text: string) {
+        this.nodeValue = text;
+      }
+      cloneNode() {
+        return new FakeTextNode(this.nodeValue);
+      }
+    }
+
+    class FakeElement {
+      tagName: string;
+      id = '';
+      className = '';
+      value = '';
+      attrs = new Map<string, string>();
+      children: FakeElement[] = [];
+      childNodes: Array<FakeElement | FakeTextNode> = [];
+      style: Record<string, string> = {};
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      get attributes() {
+        return [...this.attrs.entries()].map(([name, value]) => ({ name, value }));
+      }
+      get textContent(): string {
+        return this.childNodes.map((n) => (n instanceof FakeTextNode ? n.nodeValue : n.textContent)).join('');
+      }
+      set textContent(val: string) {
+        this.children = [];
+        this.childNodes = val ? [new FakeTextNode(val)] : [];
+      }
+      get innerText(): string {
+        return this.textContent;
+      }
+      getAttribute(name: string) {
+        return this.attrs.get(name) ?? null;
+      }
+      hasAttribute(name: string) {
+        return this.attrs.has(name);
+      }
+      setAttribute(name: string, val: string) {
+        this.attrs.set(name, String(val));
+      }
+      appendChild(child: FakeElement | FakeTextNode) {
+        this.childNodes.push(child);
+        if (child instanceof FakeElement) this.children.push(child);
+      }
+      cloneNode(deep?: boolean): FakeElement {
+        const clone = new FakeElement(this.tagName.toLowerCase());
+        clone.id = this.id;
+        clone.className = this.className;
+        clone.value = this.value;
+        for (const [k, v] of this.attrs.entries()) clone.attrs.set(k, v);
+        if (deep) {
+          for (const node of this.childNodes) {
+            clone.appendChild(node.cloneNode(true));
+          }
+        }
+        return clone;
+      }
+      get outerHTML(): string {
+        const attrStr = [...this.attrs.entries()]
+          .map(([k, v]) => ` ${k}="${escapeHtml(v)}"`)
+          .join('');
+        const inner = this.childNodes
+          .map((n) => (n instanceof FakeTextNode ? escapeHtml(n.nodeValue) : n.outerHTML))
+          .join('');
+        const tag = this.tagName.toLowerCase();
+        return `<${tag}${attrStr}>${inner}</${tag}>`;
+      }
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 100, height: 40 };
+      }
+      attachShadow() {
+        return { adoptedStyleSheets: [] as unknown[], appendChild: () => {} };
+      }
+      remove() {}
+    }
+
+    const secretInput = new FakeElement('input');
+    secretInput.setAttribute('type', 'password');
+    secretInput.value = 'tok&<1>"\'end';
+
+    // Page text node already contains the single-HTML-escaped form of the secret.
+    const container = new FakeElement('div');
+    const pre = new FakeElement('pre');
+    pre.appendChild(new FakeTextNode('escaped=tok&amp;&lt;1&gt;&quot;&#39;end'));
+    container.appendChild(pre);
+
+    const listeners = new Map<string, Array<(e: unknown) => void>>();
+    const win: Record<string, unknown> = {
+      getSelection: () => '',
+      getComputedStyle: () => ({ getPropertyValue: () => '' }),
+      addEventListener: () => {},
+    };
+    const doc = {
+      title: 'Double Escape Test',
+      body: { innerText: '', appendChild: () => {} },
+      documentElement: { appendChild: () => {} },
+      querySelectorAll: () => [secretInput],
+      createElement: (tag: string) => new FakeElement(tag),
+      addEventListener: (event: string, fn: (e: unknown) => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+      removeEventListener: () => {},
+    };
+    class FakeCSSStyleSheet {
+      replaceSync() {}
+    }
+
+    vm.runInNewContext(source, {
+      Element: FakeElement,
+      CSSStyleSheet: FakeCSSStyleSheet,
+      URLSearchParams,
+      encodeURIComponent,
+      window: win,
+      document: doc,
+      location: { href: 'https://example.com/double-escape' },
+      performance: { getEntriesByType: () => [] },
+      Date,
+      Array,
+      Set,
+      String,
+    });
+
+    const runCapture = win.__happierRunActiveTabCapture as (mode: string) => Promise<{
+      text: string;
+      outerHTML: string;
+    }>;
+    const elemPromise = runCapture('element');
+    (listeners.get('click') ?? [])[0]!({
+      preventDefault: () => {},
+      stopPropagation: () => {},
+      target: container,
+    });
+    const elemCapture = await elemPromise;
+
+    expect(elemCapture.outerHTML).not.toContain('tok&amp;amp;');
+    expect(elemCapture.outerHTML).not.toContain('tok&amp;');
+    expect(elemCapture.outerHTML).toContain('[REDACTED]');
+  });
+
+  it('AUDIT-W7A: immediately detaches debugger and refuses recording if tab leaves its group while debugger.attach is in flight', async () => {
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const mock = createMockChrome();
+    mock.tabs.set(80, { id: 80, url: 'https://example.com', title: 'Ex', groupId: -1, windowId: 1 });
+    mock.tabs.set(81, { id: 81, url: 'https://bank.example.com', title: 'Bank', groupId: -1, windowId: 1 });
+
+    const originalConnectNative = mock.chrome.runtime.connectNative;
+    let onMessageCallback: ((msg: unknown) => void) | null = null;
+    (mock.chrome.runtime as Record<string, unknown>).connectNative = vi.fn((name: string) => {
+      const port = originalConnectNative(name);
+      port.onMessage.addListener = vi.fn((cb: (msg: unknown) => void) => {
+        onMessageCallback = cb;
+        return 0;
+      });
+      port.postMessage = vi.fn((msg: Record<string, unknown>) => {
+        mock.postedNativeMessages.push(msg);
+        if (msg.kind === 'drag_in_authorize' && typeof msg.requestId === 'string') {
+          queueMicrotask(() => {
+            onMessageCallback?.({
+              kind: 'drag_in_ack',
+              requestId: msg.requestId,
+              allowed: true,
+              policy: 'allow',
+            });
+          });
+        }
+      });
+      return port;
+    });
+
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    await controller.handleNativeMessage({
+      kind: 'attach_tab',
+      requestId: 'req-80',
+      tabId: 80,
+      sessionId: 'sess-attach-race',
+      sessionLabel: 'race',
+    });
+    const groupId = mock.tabs.get(80)!.groupId;
+    mock.chrome.debugger.attach.mockClear();
+    mock.chrome.debugger.detach.mockClear();
+
+    // Defer debugger.attach for tab 81 so the user can drag tab 81 out while attach is in flight.
+    let resolveAttach!: () => void;
+    mock.chrome.debugger.attach.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveAttach = resolve; }),
+    );
+
+    mock.tabs.get(81)!.groupId = groupId;
+    mock.emitTabUpdated(81, { groupId });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mock.chrome.debugger.attach).toHaveBeenCalledWith({ tabId: 81 }, '1.3');
+
+    // User drags tab 81 OUT of the group BEFORE debugger.attach resolves!
+    mock.tabs.get(81)!.groupId = -1;
+    mock.emitTabUpdated(81, { groupId: -1 });
+
+    // Now debugger.attach finishes.
+    resolveAttach();
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Must immediately call debugger.detach and NEVER record tab 81 as attached!
+    expect(mock.chrome.debugger.detach).toHaveBeenCalledWith({ tabId: 81 });
+    expect(controller.getAttachedTabs().has(81)).toBe(false);
+    expect(
+      mock.postedNativeMessages.some(
+        (m) => m.kind === 'tab_lifecycle' && m.event === 'attached' && m.targetId === 'tab-81',
+      ),
+    ).toBe(false);
+  });
 });

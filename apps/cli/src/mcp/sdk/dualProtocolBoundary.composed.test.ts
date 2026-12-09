@@ -502,4 +502,121 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       await server.close();
     }
   });
+
+  it('AUDIT-W7A-MCP: correlates list-changed notifications with subscribed sessions via _meta subscriptionId and does not emit to unsubscribed sessions', async () => {
+    const { createMcpWatchSession } = await import('@/mcp/resources/watchSubscriptions');
+    const owner = createActionExecutor({
+      sessionActivityGet: async () => projectSessionAwarenessV1({
+        nowMs: 1_800_000_000_000,
+        sessionId: 'session',
+        lifecycle: {},
+        runtime: { presence: 'online', active: true, thinking: false, thinkingAtMs: 1_800_000_000_000 },
+        pending: {},
+        content: { mode: 'plain' },
+        currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed' },
+      }),
+      sessionAwarenessWait: async ({ input: request, options, readAwareness }) => waitForSessionAwarenessV1({
+        condition: request.condition,
+        deadlineMs: options.deadlineMs,
+        signal: options.signal,
+        onSnapshot: options.onSnapshot,
+        read: async () => ({ awareness: SessionAwarenessProjectionV1Schema.parse(await readAwareness()) }),
+        open: () => ({
+          currentRevision: () => 0,
+          close: async () => {},
+          waitForChange: async (_previous, { signal }) => new Promise<boolean>((resolve) => {
+            if (signal?.aborted) { resolve(false); return; }
+            signal?.addEventListener('abort', () => resolve(false), { once: true });
+          }),
+        }),
+      }),
+    } satisfies Pick<ActionExecutorDeps, 'sessionActivityGet' | 'sessionAwarenessWait'> as unknown as ActionExecutorDeps);
+    const bridge = createActionToolExecutorBridge({
+      surface: 'mcp',
+      executor: { execute: (id, value, context) => owner.execute(id, value, { ...context, serverId: 'home' }) },
+    });
+
+    const subscribedSession = createMcpWatchSession();
+    const unsubscribedSession = createMcpWatchSession();
+
+    const serverA = new McpServer({ name: 'list-change-sub', version: '1' }, { capabilities: { tools: { listChanged: true }, prompts: { listChanged: true }, resources: { subscribe: true, listChanged: true } } });
+    const serverB = new McpServer({ name: 'list-change-unsub', version: '1' }, { capabilities: { tools: { listChanged: true }, prompts: { listChanged: true }, resources: { subscribe: true, listChanged: true } } });
+    registerHappierMcpResources(serverA, {
+      surface: 'mcp',
+      watch: { server: serverA, execute: bridge.executeActionByToolName, defaultSessionId: 'session', session: subscribedSession, isEnabled: () => true },
+    });
+    registerHappierMcpResources(serverB, {
+      surface: 'mcp',
+      watch: { server: serverB, execute: bridge.executeActionByToolName, defaultSessionId: 'session', session: unsubscribedSession, isEnabled: () => true },
+    });
+
+    const clientA = new Client({ name: 'sub-client', version: '1' });
+    const clientB = new Client({ name: 'unsub-client', version: '1' });
+    const [a1, a2] = InMemoryTransport.createLinkedPair();
+    const [b1, b2] = InMemoryTransport.createLinkedPair();
+    await serverA.connect(a1);
+    await clientA.connect(a2);
+    await serverB.connect(b1);
+    await clientB.connect(b2);
+
+    const receivedA: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const receivedB: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const toolsChangedSchema = z.object({ method: z.literal('notifications/tools/list_changed'), params: z.optional(z.looseObject({})) });
+    const promptsChangedSchema = z.object({ method: z.literal('notifications/prompts/list_changed'), params: z.optional(z.looseObject({})) });
+    const resourcesChangedSchema = z.object({ method: z.literal('notifications/resources/list_changed'), params: z.optional(z.looseObject({})) });
+
+    for (const schema of [toolsChangedSchema, promptsChangedSchema, resourcesChangedSchema]) {
+      clientA.setNotificationHandler(schema, (n) => {
+        receivedA.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
+      });
+      clientB.setNotificationHandler(schema, (n) => {
+        receivedB.push({ method: n.method, params: n.params as Record<string, unknown> | undefined });
+      });
+    }
+
+    try {
+      const subRes = await clientA.request(
+        { method: 'subscriptions/listen', params: { notifications: { toolsListChanged: true, resourcesListChanged: true } } },
+        z.looseObject({}),
+      );
+      const subId = String((subRes._meta as Record<string, unknown>)[MCP_SUBSCRIPTION_ID_META_KEY]);
+
+      // Notify all three list-change kinds on both sessions.
+      await subscribedSession.notifyListChanged?.('tools');
+      await subscribedSession.notifyListChanged?.('prompts');
+      await subscribedSession.notifyListChanged?.('resources');
+      await unsubscribedSession.notifyListChanged?.('tools');
+      await unsubscribedSession.notifyListChanged?.('prompts');
+      await unsubscribedSession.notifyListChanged?.('resources');
+
+      await expect.poll(() => receivedA.length).toBe(2);
+      expect(receivedA).toEqual([
+        {
+          method: 'notifications/tools/list_changed',
+          params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subId } },
+        },
+        {
+          method: 'notifications/resources/list_changed',
+          params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subId } },
+        },
+      ]);
+      // Unsubscribed session MUST receive zero list-change notifications.
+      expect(receivedB).toEqual([]);
+
+      // After unlisten, subsequent list-change notifications are no longer delivered.
+      await clientA.request(
+        { method: 'subscriptions/unlisten', params: { subscriptionId: subId } },
+        z.looseObject({}),
+      );
+      receivedA.length = 0;
+      await subscribedSession.notifyListChanged?.('tools');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(receivedA).toEqual([]);
+    } finally {
+      await clientA.close();
+      await serverA.close();
+      await clientB.close();
+      await serverB.close();
+    }
+  });
 });

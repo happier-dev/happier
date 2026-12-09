@@ -1946,4 +1946,81 @@ describe('AgentStateRequestStore', () => {
         }));
         expect(session.agentState.completedRequests!['opaque-claim']).not.toHaveProperty('permissionResponseClaimV1');
     });
+
+    it('AUDIT-W7A: treats two distinct automation runs on the same Account as conflicting responders, not the same claim', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({
+            session,
+            logPrefix: '[Test]',
+        });
+        store.publishRequest({
+            requestId: 'req-auto-distinct',
+            toolName: 'Bash',
+            toolInput: { command: ['bash', '-lc', 'echo hi'] },
+            createdAt: 100,
+        });
+
+        const firstRunClaim: PermissionResponseClaim = {
+            version: 1,
+            origin: 'presentUser',
+            actor: {
+                kind: 'automation',
+                accountId: 'account-shared',
+                workflowRunId: 'run-alpha',
+                workflowDefinitionId: 'wf-def-1',
+                automationId: 'auto-1',
+                triggerId: 'trig-1',
+            },
+            decision: 'approved',
+            scope: 'request',
+        };
+        const secondRunClaim: PermissionResponseClaim = {
+            version: 1,
+            origin: 'presentUser',
+            actor: {
+                kind: 'automation',
+                accountId: 'account-shared',
+                workflowRunId: 'run-beta',
+                workflowDefinitionId: 'wf-def-1',
+                automationId: 'auto-1',
+                triggerId: 'trig-1',
+            },
+            decision: 'approved',
+            scope: 'request',
+        };
+        const humanOwnerClaim: PermissionResponseClaim = {
+            version: 1,
+            origin: 'presentUser',
+            actor: {
+                kind: 'accountUser',
+                accountId: 'account-shared',
+                relationship: 'owner',
+            },
+            decision: 'approved',
+            scope: 'request',
+        };
+
+        await expect(store.acquirePermissionResponseClaim({
+            requestId: 'req-auto-distinct',
+            claim: firstRunClaim,
+        })).resolves.toEqual({ status: 'acquired' });
+
+        // Exact same automation run rejoins cleanly.
+        await expect(store.acquirePermissionResponseClaim({
+            requestId: 'req-auto-distinct',
+            claim: firstRunClaim,
+        })).resolves.toEqual({ status: 'rejoined' });
+
+        // A distinct automation run on the same Account MUST conflict.
+        await expect(store.acquirePermissionResponseClaim({
+            requestId: 'req-auto-distinct',
+            claim: secondRunClaim,
+        })).resolves.toEqual({ status: 'conflict' });
+
+        // A human accountUser on the same Account MUST also conflict with an automation claim.
+        await expect(store.acquirePermissionResponseClaim({
+            requestId: 'req-auto-distinct',
+            claim: humanOwnerClaim,
+        })).resolves.toEqual({ status: 'conflict' });
+    });
 });

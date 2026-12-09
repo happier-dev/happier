@@ -184,7 +184,7 @@
     try {
       const clone = target.cloneNode(true);
       if (clone instanceof Element) {
-        sanitizeSubtreeInLockstep(target, clone, sensitiveValues);
+        sanitizeSubtreeInLockstep(target, clone, expandHtmlEscapedSensitiveValues(sensitiveValues));
         return clone;
       }
     } catch {

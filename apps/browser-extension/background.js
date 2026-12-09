@@ -476,6 +476,27 @@ export function createExtensionController(chromeApi) {
 
   async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, sessionLabel, groupId, mine }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
+    if (typeof groupId === 'number' && groupId >= 0 && typeof chromeApi.tabs?.get === 'function') {
+      let currentTab = null;
+      try {
+        currentTab = await chromeApi.tabs.get(tabId);
+      } catch {
+        currentTab = null;
+      }
+      const activeGroup = sessionGroups.get(ownerSessionId);
+      if (
+        !currentTab ||
+        currentTab.groupId !== groupId ||
+        (activeGroup && activeGroup.groupId !== groupId)
+      ) {
+        await Promise.resolve()
+          .then(() => chromeApi.debugger.detach({ tabId }))
+          .catch(() => {
+            // Already detached.
+          });
+        throw new Error('Tab left its Happier session group during debugger attach.');
+      }
+    }
     const targetId = `tab-${tabId}`;
     const sessionId = `ext-tab-${tabId}`;
     const record = {
@@ -760,7 +781,7 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  async function triggerActiveTabCapture({ mode, destination, sessionId }) {
+  async function triggerActiveTabCapture({ mode, destination, sessionId, newSideChat }) {
     ensureNativeConnection();
     const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
     const activeTab = tabs[0];
@@ -836,6 +857,7 @@ export function createExtensionController(chromeApi) {
       requestId: captureRequestId,
       mode: isConsoleCapture ? 'console' : mode || 'tab',
       destination: resolvedDestination,
+      ...(resolvedDestination === 'side_chat' && newSideChat === true ? { newSideChat: true } : {}),
       ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
       url: activeTab.url,
       title: activeTab.title,
@@ -1055,6 +1077,7 @@ export function createExtensionController(chromeApi) {
             mode: msg.mode,
             destination: msg.destination,
             sessionId: msg.sessionId,
+            newSideChat: msg.newSideChat === true,
           }).then((res) => sendResponse(res));
           return true;
         }

@@ -2484,9 +2484,20 @@ function permissionResponseClaimsEqual(
     }
     if (left.origin === 'presentUser' && right.origin === 'presentUser') {
         if (!deepEqual(left.nativeChoice, right.nativeChoice)) return false;
-        return left.actor.accountId === right.actor.accountId
-            && left.actor.relationship === right.actor.relationship
-            && left.turnId === right.turnId;
+        if (left.turnId !== right.turnId) return false;
+        if (left.actor.kind !== right.actor.kind) return false;
+        if (left.actor.kind === 'accountUser' && right.actor.kind === 'accountUser') {
+            return left.actor.accountId === right.actor.accountId
+                && left.actor.relationship === right.actor.relationship;
+        }
+        if (left.actor.kind === 'automation' && right.actor.kind === 'automation') {
+            return left.actor.accountId === right.actor.accountId
+                && left.actor.workflowRunId === right.actor.workflowRunId
+                && left.actor.workflowDefinitionId === right.actor.workflowDefinitionId
+                && left.actor.automationId === right.actor.automationId
+                && left.actor.triggerId === right.actor.triggerId;
+        }
+        return false;
     }
     if (left.origin !== 'remoteMediation' || right.origin !== 'remoteMediation') return false;
     if (!deepEqual(left.nativeChoice, right.nativeChoice)) return false;

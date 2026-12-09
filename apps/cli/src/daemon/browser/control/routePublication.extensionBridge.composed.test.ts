@@ -1122,6 +1122,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       commands: [],
     };
     let sideChatOpenStatus: 'applied' | 'unavailable' = 'applied';
+    const sideChats: Array<{ focused: boolean; target: { serverId: string; sessionId: string } }> = [];
 
     const fakeApiMachine = {
       hasConnectedClientRpcHandler: () => true,
@@ -1148,7 +1149,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
               v: 1,
               execution: {
                 ok: true,
-                result: { status: 'ready', chats: [] },
+                result: { status: 'ready', chats: sideChats },
               },
             },
           };
@@ -1294,6 +1295,44 @@ describe('daemon live extension bridge wiring (composed)', () => {
           }),
         }),
       );
+
+      // 3b. Explicit New Side Chat (popup "New Side Chat" option with newSideChat: true) invokes ui.side_chat.open
+      // even when another Side Chat is already open, instead of appending to the already-open Side Chat.
+      clientRpcCalls.length = 0;
+      sideChats.push({
+        focused: true,
+        target: { serverId: 'home-w6a', sessionId: 'sess-existing-sidechat' },
+      });
+      const explicitNewSideChat = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit',
+        mode: 'tab',
+        destination: 'side_chat',
+        newSideChat: true,
+        url: 'https://app.example.com/fresh-side',
+        title: 'Fresh Side Chat',
+        payload: { kind: 'tab', textExcerpt: 'Must open fresh side chat' },
+      });
+      expect(explicitNewSideChat).toEqual({ captured: true });
+      expect(clientRpcCalls.some((c) => c.params.actionId === 'ui.side_chat.list')).toBe(false);
+      expect(clientRpcCalls).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            actionId: 'ui.side_chat.open',
+            input: {
+              target: { serverId: 'home-w6a', sessionId: 'sess-from-target' },
+            },
+          }),
+        }),
+      );
+      expect(clientRpcCalls).toContainEqual(
+        expect.objectContaining({
+          params: expect.objectContaining({
+            actionId: 'session.draft.append',
+            input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+          }),
+        }),
+      );
+      sideChats.length = 0;
 
       // 4. When ui.side_chat.open returns unavailable, fail closed without staging transcript messages
       clientRpcCalls.length = 0;

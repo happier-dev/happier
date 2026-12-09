@@ -396,7 +396,9 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         if (explicitSessionId) {
           sideChatSessionId = (await openSideChatForSession(explicitSessionId)) ?? explicitSessionId;
         } else {
-          sideChatSessionId = await resolveOpenSideChatSessionId();
+          if (capture.newSideChat !== true) {
+            sideChatSessionId = await resolveOpenSideChatSessionId();
+          }
           if (!sideChatSessionId) {
             const activeSessionId =
               (await params.resolveActiveSessionCaptureTarget?.())?.trim() ||

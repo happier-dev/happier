@@ -46,32 +46,86 @@ export type McpWatchListChangedFlags = Readonly<{
   resourcesListChanged?: true;
 }>;
 
+export type McpWatchListChangedKind = 'tools' | 'prompts' | 'resources';
+
+export type McpWatchListChangedMethod =
+  | 'notifications/tools/list_changed'
+  | 'notifications/prompts/list_changed'
+  | 'notifications/resources/list_changed';
+
+export type McpWatchListChangedNotificationSender = (
+  method: McpWatchListChangedMethod,
+  options?: McpWatchNotificationOptions,
+) => Promise<void>;
+
+const LIST_CHANGED_METHOD_BY_KIND: Readonly<Record<McpWatchListChangedKind, McpWatchListChangedMethod>> = {
+  tools: 'notifications/tools/list_changed',
+  prompts: 'notifications/prompts/list_changed',
+  resources: 'notifications/resources/list_changed',
+};
+
+const LIST_CHANGED_FLAG_BY_KIND: Readonly<Record<McpWatchListChangedKind, keyof McpWatchListChangedFlags>> = {
+  tools: 'toolsListChanged',
+  prompts: 'promptsListChanged',
+  resources: 'resourcesListChanged',
+};
+
+const LIST_CHANGED_KIND_BY_METHOD: Readonly<Record<string, McpWatchListChangedKind>> = {
+  'notifications/tools/list_changed': 'tools',
+  'notifications/prompts/list_changed': 'prompts',
+  'notifications/resources/list_changed': 'resources',
+};
+
 export type McpWatchSession = {
   signal: AbortSignal;
   subscriptions: Map<string, Observation>;
   subscriptionUris: Map<string, Set<string>>;
   subscriptionListChanged?: Map<string, McpWatchListChangedFlags>;
   attachNotificationStream(send: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>): void;
+  attachListChangedStream?(
+    send: McpWatchListChangedNotificationSender,
+    options?: Readonly<{ ifUnset?: boolean }>,
+  ): void;
   notify(uri: string, options?: McpWatchNotificationOptions): Promise<void>;
+  notifyListChanged?(kind: McpWatchListChangedKind): Promise<void>;
   close(): Promise<void>;
 };
 
 /** One passive feed set per MCP notification session; never a second wait owner. */
 export function createMcpWatchSession(
   initialNotify?: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>,
+  initialNotifyListChanged?: McpWatchListChangedNotificationSender,
 ): McpWatchSession {
   const controller = new AbortController();
   const subscriptions = new Map<string, Observation>();
   const subscriptionUris = new Map<string, Set<string>>();
   const subscriptionListChanged = new Map<string, McpWatchListChangedFlags>();
   let notify = initialNotify;
+  let notifyListChangedSender = initialNotifyListChanged;
   return {
     signal: controller.signal,
     subscriptions,
     subscriptionUris,
     subscriptionListChanged,
     attachNotificationStream(send: (uri: string, options?: McpWatchNotificationOptions) => Promise<void>) { notify = send; },
+    attachListChangedStream(
+      send: McpWatchListChangedNotificationSender,
+      streamOptions?: Readonly<{ ifUnset?: boolean }>,
+    ) {
+      if (streamOptions?.ifUnset && notifyListChangedSender) return;
+      notifyListChangedSender = send;
+    },
     async notify(uri: string, options?: McpWatchNotificationOptions) { if (!controller.signal.aborted) await notify?.(uri, options); },
+    async notifyListChanged(kind: McpWatchListChangedKind) {
+      if (controller.signal.aborted || !notifyListChangedSender) return;
+      const flagKey = LIST_CHANGED_FLAG_BY_KIND[kind];
+      const method = LIST_CHANGED_METHOD_BY_KIND[kind];
+      for (const [subscriptionId, flags] of subscriptionListChanged.entries()) {
+        if (flags[flagKey] === true) {
+          await notifyListChangedSender(method, { subscriptionId });
+        }
+      }
+    },
     async close() {
       controller.abort();
       const observations = [...subscriptions.values()];
@@ -102,9 +156,18 @@ function resourceInput(uri: string): WaitActionInputV1 {
 /** Connection-local MCP projection of the same passive Action sink as CLI watch. */
 export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
   const { server, execute } = options;
+  const originalServerNotification = server.server.notification.bind(server.server);
+  const sendListChangedNotification: McpWatchListChangedNotificationSender = async (method, notifyOptions) => {
+    await originalServerNotification({
+      method,
+      ...(notifyOptions?.subscriptionId
+        ? { params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: notifyOptions.subscriptionId } } }
+        : {}),
+    });
+  };
   const session = options.session ?? createMcpWatchSession(async (uri, notifyOptions) => {
     if (notifyOptions?.subscriptionId) {
-      await server.server.notification({
+      await originalServerNotification({
         method: 'notifications/resources/updated',
         params: {
           uri,
@@ -114,9 +177,45 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
       return;
     }
     await server.server.sendResourceUpdated({ uri });
-  });
+  }, sendListChangedNotification);
+  if (options.session && options.supportsSubscriptions !== false) {
+    options.session.attachListChangedStream?.(sendListChangedNotification, { ifUnset: true });
+  }
   const { subscriptions, subscriptionUris } = session;
   const subscriptionListChanged = session.subscriptionListChanged ?? new Map<string, McpWatchListChangedFlags>();
+  server.server.notification = (async (notification, notificationOptions) => {
+    const listChangedKind = LIST_CHANGED_KIND_BY_METHOD[notification.method];
+    if (listChangedKind) {
+      const existingMeta = (notification.params as { _meta?: Record<string, unknown> } | undefined)?._meta;
+      if (typeof existingMeta?.[MCP_SUBSCRIPTION_ID_META_KEY] === 'string') {
+        return await originalServerNotification(notification, notificationOptions);
+      }
+      const flagKey = LIST_CHANGED_FLAG_BY_KIND[listChangedKind];
+      const matchingSubscriptionIds: string[] = [];
+      for (const [subscriptionId, flags] of subscriptionListChanged.entries()) {
+        if (flags[flagKey] === true) matchingSubscriptionIds.push(subscriptionId);
+      }
+      if (matchingSubscriptionIds.length > 0) {
+        for (const subscriptionId of matchingSubscriptionIds) {
+          await originalServerNotification({
+            ...notification,
+            params: {
+              ...(notification.params ?? {}),
+              _meta: {
+                ...(existingMeta ?? {}),
+                [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId,
+              },
+            },
+          }, notificationOptions);
+        }
+        return;
+      }
+      if (subscriptionListChanged.size > 0 || subscriptionUris.size > 0) {
+        return;
+      }
+    }
+    return await originalServerNotification(notification, notificationOptions);
+  }) as typeof server.server.notification;
   const connection = new AbortController();
   const previousClose = server.server.onclose;
   server.server.onclose = () => {

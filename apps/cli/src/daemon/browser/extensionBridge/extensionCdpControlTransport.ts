@@ -112,6 +112,7 @@ export type ExtensionBridgeConnectionEvent =
 export type ExtensionBridgeCapturePayload = Readonly<{
   mode: 'tab' | 'element' | 'console';
   destination: 'active_session' | 'side_chat';
+  newSideChat?: boolean;
   sessionId?: string;
   url?: string;
   title?: string;
@@ -296,6 +297,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     return {
       mode,
       destination,
+      ...(destination === 'side_chat' && message.newSideChat === true ? { newSideChat: true } : {}),
       ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
       ...(typeof message.url === 'string' ? { url: message.url } : {}),
       ...(typeof message.title === 'string' ? { title: message.title } : {}),

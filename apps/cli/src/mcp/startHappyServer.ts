@@ -449,6 +449,16 @@ export async function startHappyServer(
                     }
                 }
             });
+            notificationSession.watch.attachListChangedStream?.(async (method, notifyOptions) => {
+                if (!bridgeSignal.aborted) {
+                    await mcp.server.notification({
+                        method,
+                        ...(notifyOptions?.subscriptionId
+                            ? { params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: notifyOptions.subscriptionId } } }
+                            : {}),
+                    });
+                }
+            });
         }
 
         let cleanedUp = false;

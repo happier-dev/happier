@@ -60,6 +60,7 @@ async function initPopup() {
         kind: 'popup_capture',
         mode,
         destination: destinationSelect.value,
+        ...(destinationSelect.value === 'side_chat' ? { newSideChat: true } : {}),
       });
       if (res?.ok) {
         feedbackText.textContent = 'Sent to Happier.';
