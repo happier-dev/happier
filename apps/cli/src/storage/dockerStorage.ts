@@ -79,13 +79,13 @@ export function createStorageDockerForHost(host: Parameters<typeof createStorage
                 const candidates = images.flatMap(image => {
                     if (image.Containers !== 0) return [];
                     const repoTags = image.RepoTags ?? [], repoDigests = image.RepoDigests ?? [];
-                    const identities = [...repoTags, ...repoDigests].flatMap(reference => {
+                    const identities = repoTags.flatMap(reference => {
                         const proof = custody.proofByReference.get(reference);
                         const identity = proof && projectNativeComposeStoredImageIdentity(image, proof.image);
                         return identity ? [identity] : [];
                     });
                     const variants = [...new Map(identities.map(identity => [storageDockerImageKey(identity), identity])).values()];
-                    if (variants.length !== 1 || !custody.permits({ variants, repoTags, repoDigests })) return [];
+                    if (variants.length !== 1 || !custody.permits({ nativeId: image.Id, variants, repoTags, repoDigests })) return [];
                     const sizeBytes = measuredBytes(image.Size), sharedBytes = measuredBytes(image.SharedSize);
                     return [{ ...variants[0]!, sizeBytes, reclaimableBytes: sizeBytes !== undefined && sharedBytes !== undefined
                         && sharedBytes <= sizeBytes ? sizeBytes - sharedBytes : undefined }];

@@ -7,7 +7,7 @@ import { create as createTar } from 'tar';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 
 type DockerImageFixture = Readonly<{ image: DeploymentImageV1; archive: string; nativeId: string;
-    archiveDirectory: string; manifest: string; configuration: string }>;
+    archiveDirectory: string; manifest: string; configuration: string; containerd?: boolean }>;
 export type OwnServerDockerInvocation = Readonly<{
     args: readonly string[];
     cwd: string;
@@ -137,6 +137,15 @@ const imageFor = reference => {
     const digestReference = reference.replace(/:[^/:@]+(?=@)/, '');
     return state.images[state.tags[reference] || reference]
         || state.images[state.tags[digestReference] || digestReference];
+};
+// Docker 29's containerd store reports a digest derived from every native tag.
+// These projected entries are not independent aliases in the image store.
+const storageRepoDigests = (image, defaultDigests) => {
+    const row = state.pruneImages?.[image.nativeId];
+    const digests = row?.repoDigests ?? defaultDigests;
+    if (!image.containerd) return digests;
+    return [...new Set([...digests, ...(row?.repoTags ?? []).filter(tag => !tag.includes('@'))
+        .map(tag => tag.slice(0, tag.lastIndexOf(':')) + '@' + image.nativeId)])];
 };
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 // Genuine OS/Docker boundary substitute, pinned to compose-go2.9 native
@@ -277,7 +286,7 @@ if (args[0] === 'system' && args[1] === 'dial-stdio') {
                         Descriptor: { digest: image.image.manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' },
                         Containers: state.containers.filter(row => row.Image === image.nativeId).length,
                         RepoTags: state.pruneImages?.[image.nativeId]?.repoTags ?? [],
-                        RepoDigests: state.pruneImages?.[image.nativeId]?.repoDigests ?? [],
+                        RepoDigests: storageRepoDigests(image, []),
                         ...state.storageImageUsage?.[image.nativeId] })),
                     Volumes: [{ Name: 'database', UsageData: { Size: 200, RefCount: 1 } }],
                     BuildCache: [{ ID: 'unproven-cache', Size: 300, Shared: false, InUse: false }] });
@@ -402,7 +411,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     write([{ Id: image.nativeId, Descriptor: { digest: image.image.manifestDigest, mediaType: 'application/vnd.oci.image.manifest.v1+json' },
         RepoTags: [...new Set([...(state.pruneImages?.[image.nativeId]?.repoTags || []),
             ...Object.keys(state.tags).filter(alias => !alias.includes('@') && imageFor(alias)?.nativeId === image.nativeId)])],
-        RepoDigests: [...new Set([...(state.pruneImages?.[image.nativeId]?.repoDigests || [image.image.registryReference]),
+        RepoDigests: [...new Set([...storageRepoDigests(image, [image.image.registryReference]),
             ...Object.keys(state.tags).filter(alias => alias.includes('@') && imageFor(alias)?.nativeId === image.nativeId)])] }]);
 } else if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect') {
     const image = imageFor(args.at(-1));
@@ -1061,7 +1070,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
     await chmod(executablePath, 0o755);
 
     async function registerImage(service: string, revision: string, options?: Readonly<{
-        volumes?: readonly string[]; registryReferences?: readonly string[];
+        volumes?: readonly string[]; registryReferences?: readonly string[]; containerd?: boolean;
     }>) {
         const imageDirectory = join(directory, `image-${service}-${revision}`);
         // Composed journeys may register the same service/revision more than once
@@ -1084,7 +1093,8 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         await writeFile(join(imageDirectory, 'manifest.json'), JSON.stringify([{ Config: configFile, RepoTags: [], Layers: [] }]));
         const archive = join(directory, `image-${service}-${revision}.tar`);
         await createTar({ cwd: imageDirectory, file: archive }, [configFile, 'manifest.json']);
-        const fixture = { image, archive, archiveDirectory: imageDirectory, nativeId: `sha256:${createHash('sha256').update(`native-store:${service}:${revision}`).digest('hex')}`,
+        const fixture = { image, archive, archiveDirectory: imageDirectory, containerd: options?.containerd,
+            nativeId: options?.containerd ? image.manifestDigest : `sha256:${createHash('sha256').update(`native-store:${service}:${revision}`).digest('hex')}`,
             manifest: manifestBytes.toString('utf8'), configuration: config.toString('utf8') };
         const state = JSON.parse(await readFile(statePath, 'utf8')) as { images: Record<string, DockerImageFixture>;
             tags: Record<string, string>; registryManifests?: Record<string, string> };

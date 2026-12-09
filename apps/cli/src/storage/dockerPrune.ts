@@ -149,12 +149,12 @@ export function createStorageDockerPruneForHost(host: Readonly<{
                 if (projection.status !== 'complete') return { kind: 'unavailable', reason: 'image_custody_unavailable',
                     deploymentIds: projection.unavailableDeploymentIds, removed: [], kept: [] };
                 const custody = createStorageDockerImageCustody(projection);
-                const { protectedKeys, eligibleRefs, proofByReference } = custody;
+                const { protectedKeys, proofByReference } = custody;
                 const selected = input.selection.kind === 'explicit' ? input.selection.images : null;
                 if (input.selection.kind === 'explicit' && input.selection.buildCacheIds.length) return {
                     kind: 'unsupported', reason: 'build_cache_custody_unavailable', removed, kept };
                 const ids = new Set<string>();
-                for (const reference of eligibleRefs) {
+                for (const reference of proofByReference.keys()) {
                     const image = await readAliasImage(reference);
                     if (image) ids.add(image.nativeId);
                 }
@@ -168,15 +168,13 @@ export function createStorageDockerPruneForHost(host: Readonly<{
                     await assertCurrent();
                     const image = await readImage(id);
                     if (!image || image.nativeId !== id) return { kind: 'changed', removed, kept };
-                    const firstProof = [...image.repoTags, ...image.repoDigests].map(reference => proofByReference.get(reference)).find(Boolean);
-                    if (!firstProof) return { kind: 'changed', removed, kept };
+                    if (!image.repoTags.some(reference => proofByReference.has(reference))) return { kind: 'changed', removed, kept };
                     const keys = image.variants.map(imageKey);
                     if (reviewed && (!keys.includes(imageKey(reviewed)) || keys.length !== 1)) return { kind: 'changed', removed, kept };
                     if (!custody.permits(image)) { kept.push(id); continue; }
                     const containers = await run(['container', 'ls', '--all', '--quiet', '--filter', `ancestor=${id}`]);
                     if (containers.exitCode !== 0 || containers.stdout.trim()) { kept.push(id); continue; }
-                    const references = [...image.repoTags, ...image.repoDigests];
-                    for (const reference of references) {
+                    for (const reference of image.repoTags) {
                         const proof = proofByReference.get(reference);
                         if (!proof) return { kind: 'changed', removed, kept };
                         await assertCurrent();

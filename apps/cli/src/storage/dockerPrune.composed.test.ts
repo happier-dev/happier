@@ -66,7 +66,8 @@ async function fixture(run: (value: Readonly<{
     setPending(pending: boolean): void;
     changeOnHeaderRecheck(kind: 'environment' | 'receipt'): void;
     retire(): void;
-}>) => Promise<void>, mode: 'plain' | 'e2ee' = 'plain', serverSelection: 'canonical' | 'profile' = 'canonical') {
+}>) => Promise<void>, mode: 'plain' | 'e2ee' = 'plain', serverSelection: 'canonical' | 'profile' = 'canonical',
+    nativeStore: 'containerd' | 'default' = 'default') {
     const root = await mkdtemp(join(tmpdir(), 'happier-storage-prune-'));
     const previous = { happyHomeDir: configuration.happyHomeDir, settingsFile: configuration.settingsFile,
         serversDir: configuration.serversDir, activeServerId: configuration.activeServerId };
@@ -119,7 +120,7 @@ async function fixture(run: (value: Readonly<{
         const images: Awaited<ReturnType<typeof docker.registerImage>>[] = [];
         const imageIds: Array<readonly [typeof names[number], string]> = [];
         for (const name of names) {
-            const image = await docker.registerImage(name, 'prune');
+            const image = await docker.registerImage(name, 'prune', { containerd: nativeStore === 'containerd' });
             images.push(image);
             imageIds.push([name, await docker.setImagePruneState(image.registryReference!, {
                 repoTags: name === 'foreign' ? ['foreign/keep:latest'] : [], repoDigests: [],
@@ -154,7 +155,16 @@ async function fixture(run: (value: Readonly<{
                 deploymentId: receipt.deployment.id, image: receipt.content.images[0]! });
             const name = names.find(name => name === receipt.deployment.id);
             if (!name) throw new Error('Fixture receipt has no native image');
-            await docker.setImagePruneState(ids[name], { repoTags: [refs.ownedTag, refs.activationRef], repoDigests: [] });
+            const repoTags = [refs.ownedTag, refs.activationRef];
+            const repoDigests: string[] = [];
+            if (nativeStore === 'containerd' && name === 'owned') {
+                // This digest is a true native reference, even though its
+                // spelling also matches the digest projected for the tags.
+                const digest = `${refs.ownedTag.slice(0, refs.ownedTag.lastIndexOf(':'))}@${ids.owned}`;
+                repoTags.push(digest);
+                repoDigests.push(digest);
+            }
+            await docker.setImagePruneState(ids[name], { repoTags, repoDigests });
         }
         if (serverSelection !== 'profile') await docker.setImageContainerReference(ids.running, 'running');
         const bindMarker = join(root, 'bind-marker');
@@ -466,6 +476,19 @@ it('executes one approved incident cleanup against canonical Home image referenc
         expect(await docker.readPruneImageIds()).toEqual(before.filter(id => id !== ids.dangling));
         expect(await readFile(bindMarker, 'utf8')).toBe('retained bind data');
     }, 'plain', 'profile');
+});
+
+it('previews and prunes exact expired tags with Docker 29 derived digests while preserving independent references', async () => {
+    await fixture(async ({ invoke, docker, ids, summary, bindMarker }) => {
+        const before = await summary();
+        expect(before.docker).toMatchObject({ images: { custody: { kind: 'complete',
+            candidates: [expect.objectContaining({ nativeId: ids.dangling })] } } });
+        expect(await invoke('explicit')).toMatchObject({ kind: 'completed', removed: [expect.any(String), expect.any(String)] });
+        expect((await docker.readPruneImageIds()).sort()).toEqual(Object.values(ids).filter(id => id !== ids.dangling).sort());
+        const removed = (await docker.readInvocations()).filter(row => row.args[0] === 'image' && row.args[1] === 'rm');
+        expect(removed.every(row => !row.args[3]?.includes('@'))).toBe(true);
+        expect(await readFile(bindMarker, 'utf8')).toBe('retained bind data');
+    }, 'plain', 'canonical', 'containerd');
 });
 
 it('refuses unknown receipt custody and colliding engine work, then permits cleanup after actual settlement', async () => {

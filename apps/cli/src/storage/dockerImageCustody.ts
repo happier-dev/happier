@@ -12,17 +12,25 @@ export function createStorageDockerImageCustody(projection: Readonly<{
 }>) {
     const protectedKeys = new Set(projection.protectedImages.map(row => storageDockerImageKey(row.image)));
     const eligibleKeys = new Set(projection.expiredImages.map(row => storageDockerImageKey(row.image)));
-    const eligibleRefs = new Set(projection.expiredImages.flatMap(row => [row.ownedTag, row.activationRef]));
     const proofByReference = new Map(projection.expiredImages.flatMap(row =>
         [[row.ownedTag, row], [row.activationRef, row]] as const));
-    return { protectedKeys, eligibleRefs, proofByReference,
-        permits(image: Readonly<{ variants: readonly Readonly<{ configDigest: string; platform: string }>[];
+    return { protectedKeys, proofByReference,
+        permits(image: Readonly<{ nativeId: string; variants: readonly Readonly<{ configDigest: string; platform: string }>[];
             repoTags: readonly string[]; repoDigests: readonly string[] }>): boolean {
             const keys = image.variants.map(storageDockerImageKey);
-            const references = [...image.repoTags, ...image.repoDigests];
-            return keys.length > 0 && references.some(reference => proofByReference.has(reference))
-                && keys.every(key => !protectedKeys.has(key) && eligibleKeys.has(key))
-                && references.every(reference => eligibleRefs.has(reference));
+            if (!image.repoTags.length || !keys.length || keys.some(key => protectedKeys.has(key) || !eligibleKeys.has(key))) return false;
+            const derivedDigests = new Set<string>();
+            for (const tag of image.repoTags) {
+                const proof = proofByReference.get(tag);
+                if (!proof) return false;
+                // Docker's containerd store projects repo@manifest for each
+                // tag. Actual digest aliases also appear in RepoTags and fail
+                // the exact receipt-tag check above.
+                if (image.nativeId === proof.image.manifestDigest) {
+                    derivedDigests.add(`${tag.slice(0, tag.lastIndexOf(':'))}@${image.nativeId}`);
+                }
+            }
+            return image.repoDigests.every(digest => derivedDigests.has(digest));
         },
     };
 }
