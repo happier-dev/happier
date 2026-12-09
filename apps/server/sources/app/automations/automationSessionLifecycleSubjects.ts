@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import type { AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import {
     automationSubjectKeyV1, automationSubjectKeyMatchesV1,
     type AutomationSubjectContextV1,
@@ -82,6 +83,24 @@ export function buildAutomationSessionLifecycleCandidateWheres(
             }])],
         };
     });
+}
+
+/** A committed stall only needs audience and cause reads when its Event has demand.
+ * This uses the existing kind/enabled/deleted index and the exact encoded Event token.
+ */
+export async function hasEnabledAutomationSessionLifecycleDemandInTx(
+    tx: Tx,
+    event: AutomationSessionLifecycleEvent,
+): Promise<boolean> {
+    const candidate = await timeWebLatencyPhase('automation.sessionLifecycle.stallDemand', () => tx.automationTrigger.findFirst({
+        where: {
+            kind: 'sessionLifecycle', enabled: true, deletedAt: null, definitionEnvelope: { not: null },
+            automation: { enabled: true, deletedAt: null },
+            sessionLifecycleEventsJson: { contains: JSON.stringify(event) },
+        },
+        select: { id: true },
+    }));
+    return candidate !== null;
 }
 
 const SESSION_LIFECYCLE_CANDIDATE_SELECT = {

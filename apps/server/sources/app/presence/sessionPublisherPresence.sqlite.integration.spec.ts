@@ -50,7 +50,7 @@ describe("session publisher presence on SQLite", () => {
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
-            env: { HAPPIER_SQL_TELEMETRY: '1' },
+            env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' },
         });
     });
     beforeEach(() => harness.resetEnv());
@@ -1129,6 +1129,26 @@ describe("session publisher presence on SQLite", () => {
         // order. Candidate reads, writes and audience reads add no per-row SQL.
         expect(batch.ormCount - single.ormCount).toBeLessThanOrEqual(5 * (10 - 1));
         expect(batch.sqlCount).toBeLessThanOrEqual(60);
+    });
+
+    it('checks lifecycle demand exactly once per real stalled transition and never for ordinary expiry', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const observedFence = new Date('2026-07-15T10:00:00.000Z');
+        const expire = async (stalled: boolean) => {
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: randomUUID(), active: true, lastActiveAt: observedFence,
+                encryptionMode: 'plain', metadata: '{}',
+                ...(stalled ? { latestTurnId: randomUUID(), latestTurnStatus: 'in_progress' } : {}),
+            } });
+            const { result, summary } = await captureSqlTelemetry(() =>
+                expireSessionPublisherCandidates({ candidates: [{ sessionId: session.id, observedFence }] }));
+            expect(result).toMatchObject([{ status: 'expired', sessionId: session.id }]);
+            return summary?.sqlFingerprints?.filter(statement => statement.verb === 'SELECT' && statement.table === 'AutomationTrigger')
+                .reduce((count, operation) => count + operation.count, 0);
+        };
+        expect(await expire(false)).toBe(0);
+        expect(await expire(true)).toBe(1);
+        expect(await db.automationRun.count({ where: { automation: { accountId: owner.id } } })).toBe(0);
     });
 
     it("expires an exact fence with full cursors and no badge change while leaving Activity byte-identical", async () => {

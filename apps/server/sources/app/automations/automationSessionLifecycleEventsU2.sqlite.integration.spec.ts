@@ -11,6 +11,7 @@ import {
 } from "@happier-dev/protocol/automations/automationTriggerDefinition";
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
 
+import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresence";
 import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db } from "@/storage/db";
@@ -298,6 +299,30 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(aboveCost).toHaveLength(1);
         expect(aboveCost[0]?.triggerId).toBe(costTrigger.id);
         expect(aboveCost[0]?.result.kind).toBe("admitted");
+    });
+
+    it("admits sessionIdle only for the current publisher fence and deduplicates replay", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({
+            ...current, events: ["sessionIdle"], filter: { v: 1, all: [{ field: "/idleMinutes", op: "gte", value: 10 }] },
+        });
+        const observedFence = new Date(Date.now() - 15 * 60_000);
+        await db.session.update({
+            where: { id: current.sessionId },
+            data: { active: true, lastActiveAt: observedFence },
+        });
+        const expire = (fence: Date) => expireSessionPublisherCandidates({
+            candidates: [{ sessionId: current.sessionId, observedFence: fence }],
+        });
+        await expect(expire(new Date(observedFence.getTime() - 1))).resolves.toMatchObject([{ status: "stale" }]);
+        await expect(expire(observedFence)).resolves.toMatchObject([{ status: "expired" }]);
+        await expire(observedFence);
+
+        const runs = await db.automationRun.findMany({ where: { triggerId: trigger.id }, select: automationRunCauseSelect });
+        expect(runs.map(decodeAutomationRunCause)).toMatchObject([{
+            kind: "trigger", triggerId: trigger.id, triggerKind: "sessionLifecycle",
+            evidence: { event: "sessionIdle", sourceSessionId: current.sessionId, sourceTurnId: current.turnId },
+        }]);
     });
 
     it("suppresses recursive U2 signal admission on workflow-originated turns and does zero admissions when no triggers exist", async () => {

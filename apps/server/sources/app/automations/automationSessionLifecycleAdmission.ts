@@ -1,6 +1,6 @@
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { readAutomationSessionLifecycleCandidatesInTx, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
+import { hasEnabledAutomationSessionLifecycleDemandInTx, readAutomationSessionLifecycleCandidatesInTx, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { matchesAutomationSessionLifecycleFilter, snapshotAutomationSessionLifecyclePolicy } from '@happier-dev/protocol/automations/automationSessionLifecycle';
@@ -145,6 +145,11 @@ export function buildLifecycleCause(params: Readonly<{
     return cause;
 }
 
+function selectsLifecycleEvent(row: SessionLifecycleCandidateRow, event: SessionLifecycleOccurrence["event"]): boolean {
+    return row.enabled && row.automation.enabled
+        && decodeAutomationSessionLifecycleConfiguration(row).definition.events.includes(event);
+}
+
 function isTerminalLifecycleEvent(event: SessionLifecycleOccurrence["event"]): boolean {
     return event === "parentTurnCompleted" || event === "parentTurnFailed" || event === "parentTurnCancelled";
 }
@@ -183,18 +188,26 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     sourceSession: AutomationSessionLifecycleSourceFacts;
     recipientAccountIds: readonly string[];
     presetPoolSelections?: SessionLifecyclePoolSelections;
+    providerLimited?: boolean;
 } & SessionLifecycleAdmissionSource>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const launchProfileId = params.sourceSession.launchProfileDigest;
     const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(launchProfileId
         ? { ...params.occurrence, facts: { ...params.occurrence.facts, launchProfileId } }
         : params.occurrence);
+    const providerLimitOccurrence = params.providerLimited && occurrence.event === "parentTurnFailed"
+        ? { ...occurrence, event: "usageLimitOrAuthFailed", signalId: occurrence.sourceTurnId } as const
+        : null;
+    if (occurrence.event === "sessionIdle"
+        && !await hasEnabledAutomationSessionLifecycleDemandInTx(params.tx, occurrence.event)) return [];
     return timeWebLatencyPhase(`automation.sessionLifecycle.admit.${occurrence.event}`, async () => {
+        let admitPrimary = true;
         let resolvedOriginRunId: string | null | undefined;
         if (occurrence.event === "parentTurnStarted" || occurrence.event === "parentTurnCompleted" || occurrence.event === "parentTurnFailed"
             || occurrence.event === "parentTurnCancelled") {
             // These immutable facts come from the Turn written by this transaction.
             const initiator = params.sourceTurnFacts?.initiator;
-            if (initiator !== "user" && initiator !== "agent_session") return [];
+            admitPrimary = initiator === "user" || initiator === "agent_session";
+            if (!admitPrimary && providerLimitOccurrence === null) return [];
             // A user or agent_session turn is never workflow-originated, so we already proved originRunId === null.
             resolvedOriginRunId = null;
         }
@@ -223,7 +236,27 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             });
             if (sourceSession?.latestTurnId !== occurrence.sourceTurnId) return [];
         }
-        const [{ source, rows }] = await readAutomationSessionLifecycleCandidatesInTx(params.tx, [params.sourceSession]);
+        const [{ source, rows: candidates }] = await readAutomationSessionLifecycleCandidatesInTx(params.tx, [params.sourceSession]);
+        const rows = occurrence.event === "sessionIdle"
+            ? candidates.filter(row => selectsLifecycleEvent(row, occurrence.event)) : candidates;
+        if (rows.length === 0) return [];
+        const admitForAccount = async (tx: Tx, accountId: string, accountRows: readonly SessionLifecycleCandidateRow[]) => {
+            const providerLimitRows = providerLimitOccurrence === null ? []
+                : accountRows.filter(row => selectsLifecycleEvent(row, providerLimitOccurrence.event));
+            // An account's specific failure must be considered before its
+            // general terminal event can expire a current-turn trigger.
+            const providerLimitAdmissions = providerLimitOccurrence !== null && providerLimitRows.length > 0
+                ? await admitSessionLifecycleCandidatesTx({
+                    ...params, tx, accountId, occurrence: providerLimitOccurrence, rows: providerLimitRows,
+                    resolvedOriginRunId: params.sourceTurnFacts?.initiator === "workflow"
+                        ? params.sourceTurnFacts.workflowInvocation?.runId ?? null : null,
+                }) : [];
+            if (!admitPrimary) return providerLimitAdmissions;
+            const primaryAdmissions = await admitSessionLifecycleCandidatesTx({
+                ...params, tx, accountId, occurrence, resolvedOriginRunId, rows: accountRows,
+            });
+            return [...providerLimitAdmissions, ...primaryAdmissions];
+        };
 
         const rowsByAccount = new Map<string, SessionLifecycleCandidateRow[]>();
         for (const row of rows) {
@@ -246,18 +279,13 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                             });
                             if (access.status !== 'allowed') return;
                         }
-                        await admitSessionLifecycleCandidatesTx({
-                            ...params, tx, accountId, occurrence,
-                            resolvedOriginRunId,
-                            presetPoolSelections: params.presetPoolSelections,
-                            rows: accountRows,
-                        });
+                        await admitForAccount(tx, accountId, accountRows);
                     });
                 } })().catch(error => log({ module: 'automation-session-lifecycle', level: 'error' },
                     'Session lifecycle recipient admission failed after source commit', error));
             });
         }
-        return admitSessionLifecycleCandidatesTx({ ...params, occurrence, resolvedOriginRunId, rows: ownRows });
+        return ownRows.length === 0 ? [] : admitForAccount(params.tx, params.accountId, ownRows);
     });
 }
 

@@ -41,7 +41,7 @@ import {
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
 import { assertSessionOwnerInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
-import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
+import { admitSessionLifecycleAutomationRunsTx, prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { afterTx } from '@/storage/inTx';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
@@ -332,7 +332,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
         });
         const select = withSessionContentSelect({
             id: true, ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT, ...sessionActivityBadgeSelect,
-            lastActiveAt: true, latestTurnId: true,
+            lastActiveAt: true, latestTurnId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true,
             account: { select: { status: true } },
         });
         const readCandidates = (ids: readonly string[]) => tx.session.findMany({
@@ -374,25 +374,36 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             }
 
             await publishSessionProviderBrokerConsumersChangedInTx(tx, candidate.sessionId, brokerCustodians.get(candidate.sessionId) ?? []);
+            const recipientAccountIds = recipientsBySession.get(candidate.sessionId) ?? [];
             const recipientCursors = await markSessionProjectionRecipientsChanged({
-                tx, sessionId: candidate.sessionId, publication: session,
-                recipientAccountIds: recipientsBySession.get(candidate.sessionId) ?? [],
+                tx, sessionId: candidate.sessionId, publication: session, recipientAccountIds,
                 followReceiverAvailabilityChanged: true, usageAccountingChanged: false, memoryInputsChanged: false,
             });
             // The locked exact-fence transition is custody of the original stalled
             // transition. Never append a synthetic Message or advance a Follow cursor.
-            if (session.latestTurnId && isProjectedSessionStalledV1({ ...session, active: false })
-                && await isServerFeatureEnabledForHome('sessions.following', { tx })) {
+            if (session.latestTurnId && isProjectedSessionStalledV1({ ...session, active: false })) {
                 const stalledOccurrence = { turnId: session.latestTurnId, publisherFence: candidate.observedFence.getTime() };
-                const personal = { sessionId: candidate.sessionId, event: 'source_unavailable' as const,
-                    followEvent: { kind: 'stalled' as const } };
-                const recipients = await listSessionPersonalEventRecipientsInTx(tx, personal);
-                for (const recipient of recipients) scheduleSessionPersonalEvent(tx, recipient.accountId, {
-                    type: 'session-personal-event', sessionId: candidate.sessionId,
-                    eventId: resolveActivityStalledEventIdentityV1(stalledOccurrence),
-                    event: 'source_unavailable', stalledOccurrence,
+                const occurredAt = Date.now();
+                await admitSessionLifecycleAutomationRunsTx({
+                    tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
+                    occurrence: {
+                        v: 1, kind: 'sessionLifecycle', event: 'sessionIdle', sourceSessionId: session.id,
+                        sourceTurnId: stalledOccurrence.turnId, signalId: String(stalledOccurrence.publisherFence),
+                        occurredAt,
+                        facts: { idleMinutes: Math.max(0, (occurredAt - stalledOccurrence.publisherFence) / 60_000) },
+                    },
                 });
-                afterTx(tx, () => scheduleSessionActivityRemoteAlerts({ ...personal, stalledOccurrence }));
+                if (await isServerFeatureEnabledForHome('sessions.following', { tx })) {
+                    const personal = { sessionId: candidate.sessionId, event: 'source_unavailable' as const,
+                        followEvent: { kind: 'stalled' as const } };
+                    const recipients = await listSessionPersonalEventRecipientsInTx(tx, personal);
+                    for (const recipient of recipients) scheduleSessionPersonalEvent(tx, recipient.accountId, {
+                        type: 'session-personal-event', sessionId: candidate.sessionId,
+                        eventId: resolveActivityStalledEventIdentityV1(stalledOccurrence),
+                        event: 'source_unavailable', stalledOccurrence,
+                    });
+                    afterTx(tx, () => scheduleSessionActivityRemoteAlerts({ ...personal, stalledOccurrence }));
+                }
             }
             const authorization = mapPendingActivationAuthorization(session);
             results.push(sessionRecipientPublicationResult({

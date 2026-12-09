@@ -597,6 +597,35 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         },
     );
 
+    it("admits a typed provider failure before expiring matching current-turn triggers", async () => {
+        const current = await source();
+        const exact = await trigger({ ...current, scoped: true, events: ["usageLimitOrAuthFailed"] });
+        const first = await trigger({ ...current, events: ["usageLimitOrAuthFailed"], policy: { kind: "firstMatch" } });
+        const ordinary = await trigger({ ...current, events: ["parentTurnFailed"], policy: { kind: "everyMatch" } });
+        const observedAt = Date.now();
+        const mutation = {
+            v: 1, sessionId: current.sessionId, turnId: current.turnId, action: "fail",
+            mutationId: `provider-limit-${current.suffix}`, observedAt,
+            issue: { v: 1, scope: "primary_session", status: "failed", code: "provider_rate_limit",
+                source: "agent_session_error", occurredAt: observedAt,
+                failureCause: { phase: "turn", failureReason: "rate_limit" } },
+        } as const;
+        await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation }))
+            .resolves.toMatchObject({ ok: true, didApply: true });
+        await expect(applySessionTurnMutation({ actorUserId: current.accountId, mutation }))
+            .resolves.toMatchObject({ ok: true, didApply: false });
+        const runs = await db.automationRun.findMany({ where: { accountId: current.accountId },
+            select: { triggerId: true, causeSessionLifecycleEvent: true, causeSourceTurnId: true } });
+        expect(runs).toHaveLength(3);
+        expect(runs).toEqual(expect.arrayContaining([
+            { triggerId: exact.id, causeSessionLifecycleEvent: "usageLimitOrAuthFailed", causeSourceTurnId: current.turnId },
+            { triggerId: first.id, causeSessionLifecycleEvent: "usageLimitOrAuthFailed", causeSourceTurnId: current.turnId },
+            { triggerId: ordinary.id, causeSessionLifecycleEvent: "parentTurnFailed", causeSourceTurnId: current.turnId },
+        ]));
+        await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: first.id } }))
+            .resolves.toMatchObject({ remainingOccurrences: 0 });
+    });
+
     it("creates one Run per trigger and replay creates none additional", async () => {
         const current = await source();
         const first = await trigger(current);
