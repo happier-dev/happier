@@ -14,7 +14,8 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
-import { setMachineMaintenancePolicyInTx } from '@/app/machines/machineMaintenancePolicy';
+import { DEFAULT_MACHINE_MAINTENANCE_POLICY_V1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import { evaluateStoredMachineMaintenanceWindow, setMachineMaintenancePolicyInTx } from '@/app/machines/machineMaintenancePolicy';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createDeploymentInTx } from './deploymentService';
@@ -319,5 +320,49 @@ describe('deployment maintenanceWindowV1 admission', () => {
             { authenticationAuthority: 'present_user' },
         ));
         expect(interactiveOutsideWindow).toMatchObject({ ok: true, state: 'queued' });
+    });
+
+    it('evaluates stored maintenancePolicyV1 through the canonical owner including malformed JSON fallback', async () => {
+        expect(evaluateStoredMachineMaintenanceWindow(null, outsideOvernightWindowMs)).toEqual({
+            policy: DEFAULT_MACHINE_MAINTENANCE_POLICY_V1,
+            evaluation: null,
+        });
+        expect(evaluateStoredMachineMaintenanceWindow({ v: 1, window: { broken: true } }, outsideOvernightWindowMs)).toEqual({
+            policy: DEFAULT_MACHINE_MAINTENANCE_POLICY_V1,
+            evaluation: null,
+        });
+        expect(evaluateStoredMachineMaintenanceWindow({
+            v: 1,
+            window: overnightSundayWindow,
+            grants: defaultGrants,
+        }, insideOvernightWindowMs)).toMatchObject({
+            evaluation: { inWindow: true, occurrenceStartDate: '2026-12-06', timeZone: 'UTC' },
+        });
+        expect(evaluateStoredMachineMaintenanceWindow({
+            v: 1,
+            window: overnightSundayWindow,
+            grants: defaultGrants,
+        }, outsideOvernightWindowMs)).toMatchObject({
+            evaluation: { inWindow: false, reason: 'outside_window', timeZone: 'UTC', localDate: '2026-12-07', localTime: '03:00' },
+        });
+
+        const f = await fixture();
+        await db.machine.update({
+            where: { id: f.controller.machineId },
+            data: { maintenancePolicyV1: { v: 1, window: { broken: true } } },
+        });
+
+        vi.useFakeTimers();
+        vi.setSystemTime(outsideOvernightWindowMs);
+
+        const input = await f.makeDeployInput();
+        const result = await inTx(tx => createDeploymentInTx(
+            tx,
+            f.owner.id,
+            input,
+            'deploy',
+            { authenticationAuthority: 'account_automation' },
+        ));
+        expect(result).toMatchObject({ ok: true, state: 'queued', environmentId: f.environment.id });
     });
 });

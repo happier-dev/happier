@@ -3,12 +3,14 @@ import { getActivePrismaRuntime } from '@/storage/prisma';
 import {
     admitMachineMaintenanceJobV1,
     DEFAULT_MACHINE_MAINTENANCE_POLICY_V1,
+    evaluateMaintenanceWindowV1,
     MachineMaintenancePolicyV1Schema,
     type MachineMaintenanceAdmissionV1,
     type MachineMaintenanceFailureV1,
     type MachineMaintenanceGrantsV1,
     type MachineMaintenanceJobKindV1,
     type MachineMaintenancePolicyV1,
+    type MaintenanceWindowEvaluationV1,
     type MaintenanceWindowV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
@@ -19,6 +21,26 @@ function parseStoredMaintenancePolicy(raw: unknown): MachineMaintenancePolicyV1 
     if (raw === null || raw === undefined) return DEFAULT_MACHINE_MAINTENANCE_POLICY_V1;
     const parsed = MachineMaintenancePolicyV1Schema.safeParse(raw);
     return parsed.success ? parsed.data : DEFAULT_MACHINE_MAINTENANCE_POLICY_V1;
+}
+
+export type StoredMachineMaintenanceWindowEvaluationV1 = Readonly<{
+    policy: MachineMaintenancePolicyV1;
+    evaluation: MaintenanceWindowEvaluationV1 | null;
+}>;
+
+/**
+ * Canonical stored maintenancePolicyV1 parser and window evaluator shared by
+ * Managed Server maintenance admission and batched Deployment admission.
+ */
+export function evaluateStoredMachineMaintenanceWindow(
+    rawPolicy: unknown,
+    atMs: number,
+): StoredMachineMaintenanceWindowEvaluationV1 {
+    const policy = parseStoredMaintenancePolicy(rawPolicy);
+    return {
+        policy,
+        evaluation: policy.window ? evaluateMaintenanceWindowV1(policy.window, atMs) : null,
+    };
 }
 
 export type MachineMaintenanceReadResultV1 =
@@ -140,7 +162,7 @@ export async function admitMachineMaintenanceForMachineInTx(
     if (!machine || machine.revokedAt !== null || machine.replacedByMachineId !== null) {
         return { ok: false, error: 'machine_unavailable' };
     }
-    const policy = parseStoredMaintenancePolicy(machine.maintenancePolicyV1);
+    const { policy } = evaluateStoredMachineMaintenanceWindow(machine.maintenancePolicyV1, input.atMs);
     const admission = admitMachineMaintenanceJobV1({
         policy,
         job: input.job,

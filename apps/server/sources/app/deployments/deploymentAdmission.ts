@@ -8,12 +8,9 @@ import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protoco
 import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsWithPrincipalAccessInTx } from '@/app/machines/machineAccess';
+import { evaluateStoredMachineMaintenanceWindow } from '@/app/machines/machineMaintenancePolicy';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
-import {
-    evaluateMaintenanceWindowV1,
-    MachineMaintenancePolicyV1Schema,
-    type MaintenanceWindowEvaluationV1,
-} from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import type { MaintenanceWindowEvaluationV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
@@ -344,12 +341,11 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
             evaluation: Extract<MaintenanceWindowEvaluationV1, { inWindow: false }>;
         }>> = [];
         for (const input of inputs) {
-            const rawPolicy = machines.get(input.machineId)?.maintenancePolicyV1;
-            if (rawPolicy === null || rawPolicy === undefined) continue;
-            const parsed = MachineMaintenancePolicyV1Schema.safeParse(rawPolicy);
-            if (!parsed.success || parsed.data.window === null) continue;
-            const evaluation = evaluateMaintenanceWindowV1(parsed.data.window, atMs);
-            if (!evaluation.inWindow) {
+            const { evaluation } = evaluateStoredMachineMaintenanceWindow(
+                machines.get(input.machineId)?.maintenancePolicyV1,
+                atMs,
+            );
+            if (evaluation && !evaluation.inWindow) {
                 outsideWindow.push({ input, evaluation });
             }
         }
