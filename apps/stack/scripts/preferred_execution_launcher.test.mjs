@@ -1364,7 +1364,7 @@ test('runtime worker eligibility uses the command pool, physical class floor and
   fixture.config.targets[0].name = 'mac2-linux';
   fixture.config.targets.push({ ...fixture.config.targets[1], name: 'linux1', ssh: 'metro-host' });
   fixture.config.commandExecution.targets = ['mac2-linux','roomy'];
-  fixture.config.runtimePlacement.build = { mode: 'prefer-target', targets: ['roomy'], fallback: 'local' };
+  fixture.config.runtimePlacement.build = { mode: 'prefer-target', fallback: 'local' };
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'), renderNativeExecutionProjection(fixture.config, { repoRoot }));
   await writeFile(fixture.workers.starved.sample, '8 0.1 0.9 22000000 20 0 28000000 28311552 0 0 0 0 0 0 0 linux\n');

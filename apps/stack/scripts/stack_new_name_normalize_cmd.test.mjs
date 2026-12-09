@@ -80,7 +80,7 @@ test('new QA stacks seed configured producer QA placement without moving develop
   await writeJsonAtomic(producerPath, { version: 3,
     targets: ['qa-host', 'builder'].map(name => ({ name, platform: 'posix', ssh: name, repoDir: `/mirror/${name}`, cliHomeDir: `/state/${name}/cli` })),
     runtimePlacement: { server: { mode: 'local' }, daemon: { mode: 'local' }, expo: { mode: 'local' }, qa: { mode: 'local' },
-      build: { mode: 'prefer-target', targets: ['builder'] } }, commandExecution: { mode: 'local' },
+      build: { mode: 'prefer-target' } }, commandExecution: { mode: 'local' },
   });
   const before = await readFile(producerPath);
   for (const [name, options] of [['agent-qa-default', []], ['qa-default', []], ['custom-default', ['--qa']]]) {

@@ -45,7 +45,7 @@ test('synced mirror runtime build dispatches requested components without upload
   await mkdir(stackBaseDir);
   await writeFile(join(stackBaseDir, 'dev-targets.json'), JSON.stringify({ version: 3,
     targets: [{ name: 'worker', platform: 'posix', ssh: 'worker', repoDir: '/mirror', cliHomeDir: '/worker' }],
-    runtimePlacement: { build: { mode: 'prefer-target', targets: ['worker'] } },
+    runtimePlacement: { build: { mode: 'prefer-target' } },
   }));
   const requestPath = join(root, 'received-request.json');
   let dispatched = 0;
@@ -88,7 +88,7 @@ test('final artifacts import only on publication and private transfer staging is
     const local = outcome === 'local';
     await writeFile(join(stackBaseDir, 'dev-targets.json'), JSON.stringify({ version: 3,
       targets: [{ name: 'worker', platform: 'posix', ssh: 'worker', repoDir: '/mirror', cliHomeDir: '/worker' }],
-      runtimePlacement: { build: { mode: local ? 'local' : 'prefer-target', targets: local ? [] : ['worker'] } },
+      runtimePlacement: { build: { mode: local ? 'local' : 'prefer-target' } },
     }));
     const requestPath = join(root, 'received-request.json');
     const target = { platform: process.platform, arch: process.arch };
@@ -191,7 +191,7 @@ test('runtime publication resolves explicit local placement and memory admission
   const config = { version: 3,
     targets: [{ name: 'remote-worker', platform: 'posix', ssh: 'not-a-local-worker', repoDir: '/mirror', cliHomeDir: '/remote' }],
     commandExecution: { mode: 'auto', targets: ['remote-worker'], fallback: 'local' },
-    runtimePlacement: { build: { mode, ...(mode === 'prefer-target' ? { targets: ['remote-worker'] } : {}) } },
+    runtimePlacement: { build: { mode } },
   };
   await writeFile(join(stackBaseDir, 'dev-targets.json'), JSON.stringify(config));
   const fixture = await installNativeAdmissionFixture({ root, prepareDependencies: true });
@@ -356,7 +356,7 @@ test('runtime placement waits for admitted READY before invoking publication and
   await mkdir(stackBaseDir);
   await writeFile(join(stackBaseDir, 'dev-targets.json'), JSON.stringify({ version: 3,
     targets: [{ name: 'worker', platform: 'posix', ssh: 'worker', repoDir: '/mirror', cliHomeDir: '/builds' }],
-    runtimePlacement: { build: { mode: 'prefer-target', targets: ['worker'] } },
+    runtimePlacement: { build: { mode: 'prefer-target' } },
   }));
   const entry = join(root, 'controller.mjs');
   const gate = join(root, 'admit');

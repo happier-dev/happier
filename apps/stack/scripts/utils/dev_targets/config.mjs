@@ -287,7 +287,17 @@ function normalizeDaemonPlacement(raw, { targetNames }) {
   return { mode: 'local-and-targets', targets };
 }
 
-function normalizeBuildPlacement(raw, { targetNames, label = 'runtimePlacement.build' }) {
+function normalizeBuildPlacement(raw) {
+  if (raw?.mode === 'local') return { ...LOCAL_PLACEMENT };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.mode !== 'prefer-target') {
+    throw new Error('[dev-targets] runtimePlacement.build mode must be "local" or "prefer-target"');
+  }
+  if (raw.fallback != null && raw.fallback !== 'local') throw new Error('[dev-targets] runtimePlacement.build fallback must be "local"');
+  return { mode: 'prefer-target', fallback: 'local' };
+}
+
+function normalizeOrderedQaPlacement(raw, { targetNames }) {
+  const label = 'runtimePlacement.qa';
   if (raw?.mode === 'local') return { ...LOCAL_PLACEMENT };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.mode !== 'prefer-target') {
     throw new Error(`[dev-targets] ${label} mode must be "local" or "prefer-target"`);
@@ -389,11 +399,11 @@ function normalizePlacedConfig(raw, targets) {
     throw new Error('[dev-targets] runtimePlacement must be an object');
   }
   const runtimePlacement = {
-    ...(runtimePlacementRaw?.build ? { build: normalizeBuildPlacement(runtimePlacementRaw.build, { targetNames }) } : {}),
+    ...(runtimePlacementRaw?.build ? { build: normalizeBuildPlacement(runtimePlacementRaw.build) } : {}),
     ...(runtimePlacementRaw?.qa ? {
       qa: runtimePlacementRaw.qa.mode === 'auto'
         ? normalizeCommandExecution({ ...runtimePlacementRaw.qa, includeLocal: false }, { targets, targetNames })
-        : normalizeBuildPlacement(runtimePlacementRaw.qa, { targetNames, label: 'runtimePlacement.qa' }),
+        : normalizeOrderedQaPlacement(runtimePlacementRaw.qa, { targetNames }),
     } : {}),
     server: {
       ...normalizePlacement(runtimePlacementRaw?.server, {
@@ -576,8 +586,7 @@ export async function loadDevTargetsConfig({ stackName, path: configPath, env = 
   try {
     const raw = JSON.parse(await readFile(path, 'utf8'));
     if (buildPlacementOwnerPath && raw?.runtimePlacement?.build != null) {
-      // Consumer runtime projections have no build authority. Drop even stale
-      // target references before validating against the consumer's registry.
+      // Consumer runtime projections have no build authority.
       delete raw.runtimePlacement.build;
       logger.warn?.(`[dev-targets] runtimePlacement.build in ${path} ignored; configure the producer's runtimePlacement.build in ${buildPlacementOwnerPath}`);
     }

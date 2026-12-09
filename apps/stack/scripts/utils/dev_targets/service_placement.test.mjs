@@ -21,7 +21,7 @@ async function withQaPlacementFixture(run) {
   const config = {
     version: 3,
     targets: ['builder', 'linux1', 'linux2', 'linux3', 'nl1', 'nl2', 'nl3', 'mac-host', 'mac3-linux'].map(name => ({ name, platform: 'posix', ssh: name, repoDir: `/mirror/${name}`, cliHomeDir: `/state/${name}` })),
-    runtimePlacement: { build: { mode: 'prefer-target', targets: ['builder'] }, qa: { mode: 'auto', targets: ['linux2', 'linux3'], fallback: 'local' } },
+    runtimePlacement: { build: { mode: 'prefer-target' }, qa: { mode: 'auto', targets: ['linux2', 'linux3'], fallback: 'local' } },
     commandExecution: { mode: 'auto', targets: ['builder', 'mac-host'] },
   };
   const env = { HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' };
@@ -273,8 +273,8 @@ test('consumer target registries never borrow producer build placement or overri
     const decisions = [];
     for (const [stackName, targetName, build] of [
       ['qa-one', 'linux2', undefined],
-      ['qa-two', 'linux3', { mode: 'prefer-target', targets: ['linux3'] }],
-      ['qa-stale', 'linux2', { mode: 'prefer-target', targets: ['builder'] }],
+      ['qa-two', 'linux3', { mode: 'prefer-target' }],
+      ['qa-local-policy', 'linux2', { mode: 'local' }],
     ]) {
       const consumerPath = join(root, stackName, 'dev-targets.json');
       await writeJsonAtomic(consumerPath, { version: 3,
@@ -297,12 +297,12 @@ test('consumer target registries never borrow producer build placement or overri
       assert.equal(persisted.runtimePlacement.build, undefined);
       assert.equal(persisted.runtimePlacement.daemon, undefined);
     }
-    assert.deepEqual(decisions[0].targets, ['builder']);
+    assert.equal(decisions[0].mode, 'prefer-target');
     assert.deepEqual(decisions[1], decisions[0]);
     assert.deepEqual(decisions[2], decisions[0]);
     await writeJsonAtomic(join(root, 'qa-local', 'dev-targets.json'), { version: 3,
       targets: config.targets.filter(target => target.name === 'linux2'),
-      runtimePlacement: { qa: { mode: 'local' }, build: { mode: 'prefer-target', targets: ['builder'] } },
+      runtimePlacement: { qa: { mode: 'local' }, build: { mode: 'prefer-target' } },
       commandExecution: { mode: 'local' },
     });
     const warnings = [];
@@ -313,7 +313,7 @@ test('consumer target registries never borrow producer build placement or overri
     assert.ok(warnings.some(message => message.includes('runtimePlacement.build')));
     assert.ok(warnings.some(message => message.includes('reconciling saved targets')));
     const producer = await placement.loadControlledRuntimeConfig({ stackName: 'producer', sourceDir: '/repo', env });
-    assert.deepEqual(producer.config.runtimePlacement.build.targets, ['builder']);
+    assert.equal(producer.config.runtimePlacement.build.mode, 'prefer-target');
     assert.deepEqual(await readFile(join(root, 'producer', 'dev-targets.json')), producerBefore);
   });
 });
@@ -591,7 +591,7 @@ test('ready remote QA persists server authority without changing the producer bu
     assert.equal(own.runtimePlacement.daemon, undefined, 'persisting server authority must not manufacture a local daemon pin');
     assert.equal(own.runtimePlacement.qa.mode, 'local');
     const producer = JSON.parse(await readFile(join(root, 'producer', 'dev-targets.json'), 'utf8'));
-    assert.deepEqual(producer.runtimePlacement.build.targets, ['builder']);
+    assert.equal(producer.runtimePlacement.build.mode, 'prefer-target');
     await assert.rejects(placement.persistControlledServerPlacement({ stackName: 'qa', sourceDir: '/repo', targetName: 'linux2', env }), /authoritative.*linux3/);
   });
 });

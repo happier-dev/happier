@@ -194,11 +194,19 @@ function setPlacement(config, surface, destination, options = {}) {
       },
     });
   }
-  if (['build', 'qa'].includes(normalizedSurface) && normalizedDestination === 'ordered') {
-    if (!options.targets?.length) throw new Error(`[dev-targets] ordered ${normalizedSurface} placement requires --targets=NAME,...`);
+  if (normalizedSurface === 'build') {
+    if (!['local', 'prefer-target'].includes(normalizedDestination) || options.targets) {
+      throw new Error('[dev-targets] build placement accepts local or prefer-target; configure the worker pool through commands');
+    }
+    return parseDevTargetsConfig({ ...upgraded, runtimePlacement: {
+      ...upgraded.runtimePlacement, build: { mode: normalizedDestination, fallback: options.fallback },
+    } });
+  }
+  if (normalizedSurface === 'qa' && normalizedDestination === 'ordered') {
+    if (!options.targets?.length) throw new Error('[dev-targets] ordered qa placement requires --targets=NAME,...');
     return parseDevTargetsConfig({ ...upgraded, runtimePlacement: {
       ...upgraded.runtimePlacement,
-      [normalizedSurface]: { mode: 'prefer-target', targets: options.targets, fallback: options.fallback ?? 'local' },
+      qa: { mode: 'prefer-target', targets: options.targets, fallback: options.fallback ?? 'local' },
     } });
   }
   if (normalizedSurface === 'qa' && normalizedDestination === 'auto') {
@@ -355,7 +363,7 @@ async function main() {
         '  hstack dev-targets placement show [--stack=NAME]',
         '  hstack dev-targets move-server TARGET [--stack=NAME]',
         '  hstack dev-targets placement set server|expo local|TARGET [--stack=NAME]',
-        '  hstack dev-targets placement set build local|TARGET|ordered [--targets=NAME,...] [--fallback=local] [--stack=NAME]',
+        '  hstack dev-targets placement set build local|prefer-target [--stack=NAME]',
         '  hstack dev-targets placement set qa local|TARGET|ordered|auto [--targets=NAME,...] [--fallback=local] [--stack=NAME]',
         '  hstack dev-targets placement set daemon local|TARGET|local-and-targets [--targets=NAME,...] [--stack=NAME]',
         '  hstack dev-targets placement set commands local|TARGET|auto [--repo=ABSOLUTE_SIBLING] [--targets=NAME,...] [--include-local] [--fallback=local|error] [--load-probe-ttl-ms=MS] [--unavailable-probe-ttl-ms=MS] [--stack=NAME]',

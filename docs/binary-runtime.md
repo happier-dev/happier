@@ -1953,7 +1953,10 @@ source capture/upload, retained target build checkout, publication flight, merge
 demand or persisted start sequence. Source development and default source QA do
 not request native publication.
 
-The producer's optional `runtimePlacement.build` remains build-placement policy.
+The producer's optional `runtimePlacement.build.mode` keeps builds local by default.
+Set it to `prefer-target` with `hstack dev-targets placement set build prefer-target`
+to use Native AUTO and the configured command pool. Existing build target lists
+are ignored on read and omitted when the configuration is saved.
 Worker admission and compilation run outside the short producer publication lock.
 A worker constructs a private final artifact store; a remote worker returns that
 validated artifact closure through the existing transfer owner. Only final outputs
