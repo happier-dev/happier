@@ -1,6 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DatabaseEngineConnectionV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
     DatabaseDeploymentServiceTargetV1,
     DatabaseOperationResultV1,
@@ -13,6 +14,7 @@ import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed
 import { MACHINE_NATIVE_DATA_READ_KIND, machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { DatabaseConnectionOperationRunner } from '@happier-dev/databases/connection';
 import type { StoredCredentials } from '@/persistence';
+import { logger } from '@/ui/logger';
 import { readEnvironmentDataRoleLaunchAdmissionForHost } from '../../secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { prepareEnvironmentSecretBindingsForLaunch } from '../../secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { acquireOwnServerDataServiceForHost, type OwnServerDataServiceHost } from './dataQueryScope';
@@ -136,5 +138,12 @@ export async function executeOwnServerDatabaseOperationForHost(input: Readonly<
 >): Promise<DatabaseOperationResultV1> {
     const connection = await openOwnServerDatabaseConnectionForHost({ ...input, target: input.request.target });
     try { return await connection.execute(input.request, input.signal); }
-    finally { await connection.close(); }
+    finally {
+        try { await connection.close(); }
+        catch (error) {
+            logger.warnLocalFile('[Deployment] Database connection cleanup failed', {
+                failureCause: projectActionFailureCauseV1(error, 'deployment.database.cleanup'),
+            });
+        }
+    }
 }

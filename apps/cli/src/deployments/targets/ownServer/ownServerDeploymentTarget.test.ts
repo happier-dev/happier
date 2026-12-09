@@ -16,6 +16,7 @@ import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automatio
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import axios from 'axios';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -44,6 +45,7 @@ import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } f
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { logger } from '@/ui/logger';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -3138,10 +3140,32 @@ describe('own-server target at the Action host boundary', () => {
                         async checkData(request, input, context) {
                             const current = await host.readEnvironment({ environmentId: input.environmentId,
                                 targetLinkId: input.targetLinkId, context });
-                            return executeOwnServerDatabaseOperationForHost({ host: { ...host,
+                            const execution = { host: { ...host,
                                 async assertCurrent() { caller.signal.throwIfAborted(); } },
                                 environment: current, installationId: input.installationId, request, context,
-                                signal: caller.signal, operationId: context.operationAcceptance!.operationId });
+                                signal: caller.signal, operationId: context.operationAcceptance!.operationId };
+                            if (!nativePostgresql) return executeOwnServerDatabaseOperationForHost(execution);
+
+                            // The real launcher and query use PostgreSQL. Only the driver's close reports a fault.
+                            const requireDatabaseDriver = createRequire(new URL('../../../../../../packages/databases/package.json', import.meta.url));
+                            const pg = requireDatabaseDriver('pg') as { Client: { prototype: { end(): Promise<void> } } };
+                            const end = pg.Client.prototype.end;
+                            const close = vi.spyOn(pg.Client.prototype, 'end').mockImplementationOnce(async function () {
+                                await end.call(this);
+                                throw Object.assign(new Error('Fixture close failure'), { code: 'ECONNRESET' });
+                            });
+                            const warning = vi.spyOn(logger, 'warnLocalFile');
+                            try {
+                                const result = await executeOwnServerDatabaseOperationForHost(execution);
+                                expect(result).toMatchObject({ ok: true, operation: 'statement.run', results: [{ rows: [{ cells: [{ type: 'integer', value: '1' }] }] }] });
+                                expect(warning).toHaveBeenCalledWith(expect.any(String), {
+                                    failureCause: expect.objectContaining({ phase: 'deployment.database.cleanup', errorCode: 'ECONNRESET' }),
+                                });
+                                return result;
+                            } finally {
+                                close.mockRestore();
+                                warning.mockRestore();
+                            }
                         },
                         readBackupOperations: (target, context) => {
                             expect(target).toMatchObject({ environmentId: promotionSource.environment.id,
