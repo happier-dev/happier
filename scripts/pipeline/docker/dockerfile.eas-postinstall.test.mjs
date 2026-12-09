@@ -23,9 +23,9 @@ test("Dockerfile deps stages include the pnpm setup, workspace graph and postins
   const raw = fs.readFileSync(dockerfilePath, "utf8");
 
   for (const marker of [
-    "FROM node:${NODE_VERSION}-alpine AS deps-alpine",
-    "FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS deps-alpine-build",
-    "FROM node:${NODE_VERSION} AS deps-debian",
+    "FROM ${NODE_ALPINE_IMAGE} AS deps-alpine",
+    "FROM --platform=$BUILDPLATFORM ${NODE_ALPINE_IMAGE} AS deps-alpine-build",
+    "FROM ${NODE_DEBIAN_IMAGE} AS deps-debian",
   ]) {
     const section = extractStageSection(raw, marker);
     assert.match(section, /COPY scripts\/pipeline\/expo\/eas-postinstall\.mjs scripts\/pipeline\/expo\//);
@@ -49,9 +49,9 @@ test("Dockerfile deps stages copy shared workspace build tooling for derived wor
   const raw = fs.readFileSync(dockerfilePath, "utf8");
 
   for (const marker of [
-    "FROM node:${NODE_VERSION}-alpine AS deps-alpine",
-    "FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS deps-alpine-build",
-    "FROM node:${NODE_VERSION} AS deps-debian",
+    "FROM ${NODE_ALPINE_IMAGE} AS deps-alpine",
+    "FROM --platform=$BUILDPLATFORM ${NODE_ALPINE_IMAGE} AS deps-alpine-build",
+    "FROM ${NODE_DEBIAN_IMAGE} AS deps-debian",
   ]) {
     const section = extractStageSection(raw, marker);
     const installIndex = section.indexOf("pnpm install --frozen-lockfile");
@@ -68,7 +68,7 @@ test("Dockerfile deps stages copy shared workspace build tooling for derived wor
 
 test("server images share the production dependency closure and retain their declared runtime workspaces", async () => {
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
-  const deps = extractStageSection(raw, "FROM node:${NODE_VERSION} AS deps-debian");
+  const deps = extractStageSection(raw, "FROM ${NODE_DEBIAN_IMAGE} AS deps-debian");
   assert.match(deps, /COPY --parents apps\/\*\/package\.json packages\/\*\/package\.json packages\/plugins\/\*\/package\.json \.\//);
   assert.match(deps, /COPY apps\/ui\/tools\/postinstall \.\/apps\/ui\/tools\/postinstall/);
 
@@ -81,8 +81,9 @@ test("server images share the production dependency closure and retain their dec
   const admissionLauncher = 'apps/stack/bin/hstack-exec';
   assert.ok(copiedSources.some((input) => admissionLauncher === input || admissionLauncher.startsWith(`${input}/`)),
     'server builder must copy the canonical workspace compiler admission process entry point');
-  const sharedBuilderPath = path.join(repoRoot, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs');
-  const pendingSources = [sharedBuilderPath];
+  // The image runs the stack source bundle; its owner must be fully present in the builder.
+  const sourceBundleOwnerPath = path.join(repoRoot, 'apps/stack/scripts/build/build_source_runtime.mjs');
+  const pendingSources = [sourceBundleOwnerPath];
   const checkedSources = new Set();
   while (pendingSources.length > 0) {
     const file = pendingSources.pop();
@@ -90,7 +91,7 @@ test("server images share the production dependency closure and retain their dec
     checkedSources.add(file);
     const source = path.relative(repoRoot, file).split(path.sep).join('/');
     assert.ok(copiedSources.some((input) => source === input || source.startsWith(`${input}/`)),
-      `server builder must copy the shared workspace owner's transitive source dependency ${source}`);
+      `server builder must copy the source-bundle owner's transitive source dependency ${source}`);
     const parsed = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
     for (const statement of parsed.statements) {
       if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
@@ -100,16 +101,21 @@ test("server images share the production dependency closure and retain their dec
       pendingSources.push(path.resolve(path.dirname(file), specifier.text));
     }
   }
-  const prepareIndex = builder.indexOf("pnpm --filter @happier-dev/server run build:shared");
-  const generateIndex = builder.indexOf("pnpm --filter @happier-dev/server run postinstall:real");
-  assert.ok(prepareIndex >= 0 && prepareIndex < generateIndex,
-    "the canonical workspace builder must prepare shared exports before server generation");
+  const generateIndex = builder.indexOf("pnpm --filter @happier-dev/server run generate:providers");
+  const bundleIndex = builder.indexOf("apps/stack/scripts/build/build_source_runtime.mjs");
+  assert.ok(generateIndex >= 0 && generateIndex < bundleIndex,
+    "the builder must generate provider clients before the source-bundle owner bundles the server");
+  assert.ok(builder.includes("for flavor in full light") && builder.includes("/repo/.server-runtime/$flavor"));
+  assert.match(builder, /happier-server; provider=postgres/);
+  assert.match(builder, /happier-server-light; provider=sqlite/);
+  assert.match(builder, /generate-embedded-feature-policies\.mjs/);
+  assert.doesNotMatch(builder, /run (?:build(?=\s|$)|postinstall:real)|runTypeScriptCli|typecheck/);
 
   const runtime = extractStageSection(raw, "FROM server-builder AS server-runtime");
   assert.match(runtime, /RUN node <<'NODE'/);
   assert.match(runtime, /fs\.rmSync/);
   extractStageSection(raw, "FROM server-runtime AS server-stress");
-  const server = extractStageSection(raw, "FROM node:${NODE_VERSION} AS server");
+  const server = extractStageSection(raw, "FROM ${NODE_DEBIAN_IMAGE} AS server");
   assert.match(server, /COPY --from=server-runtime --chown=node:node \/repo\/node_modules \/repo\/node_modules/);
 
   const workspaces = new Map();

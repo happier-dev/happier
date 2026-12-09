@@ -46,7 +46,7 @@ test("webapp-builder stage exports public PostHog and Sentry env without upload 
 test("webapp nginx stage serves precompressed gzip sidecars", () => {
   const dockerfilePath = path.join(repoRoot, "Dockerfile");
   const raw = fs.readFileSync(dockerfilePath, "utf8");
-  const section = extractStageSection(raw, "FROM nginxinc/nginx-unprivileged:alpine AS webapp");
+  const section = extractStageSection(raw, "FROM nginxinc/nginx-unprivileged:alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS webapp");
 
   assert.match(section, /\bgzip_static on\b/);
   assert.match(section, /\bgzip_vary on\b/);

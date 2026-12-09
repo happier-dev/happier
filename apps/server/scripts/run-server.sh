@@ -124,6 +124,10 @@ if [ "$should_migrate" = "1" ] && [ "$migrations_enabled" = "1" ]; then
         exit 1
       fi
       out="$("$migration_binary" 2>&1)" && status=0 || status=$?
+    elif [ -n "${HAPPIER_SERVER_BUNDLE_DIR:-}" ]; then
+      # Provider migrations resolve the installed workspace exports from source in this image.
+      out="$(NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--conditions=happier-source --import=/repo/packages/cli-common/registerSourceRuntime.mjs" \
+        pnpm --dir apps/server run migrate:deploy 2>&1)" && status=0 || status=$?
     else
       out="$(pnpm --dir apps/server run migrate:deploy 2>&1)" && status=0 || status=$?
     fi
@@ -162,5 +166,9 @@ fi
 
 if [ -n "$server_binary" ]; then
   exec "$server_binary"
+fi
+if [ -n "${HAPPIER_SERVER_BUNDLE_DIR:-}" ]; then
+  # Source images run the prebuilt stack source bundle for the selected flavor.
+  exec node "${HAPPIER_SERVER_BUNDLE_DIR%/}/${flavor}/apps/server/sources/main.mjs"
 fi
 exec pnpm --dir apps/server run "$start_script"

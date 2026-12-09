@@ -16,7 +16,7 @@ function extractStageSection(dockerfile, stageMarker) {
 test("relay-server stage bakes SENTRY_RELEASE into runtime env", () => {
   const dockerfilePath = path.join(repoRoot, "Dockerfile");
   const raw = fs.readFileSync(dockerfilePath, "utf8");
-  const section = extractStageSection(raw, "FROM debian:12-slim AS relay-server");
+  const section = extractStageSection(raw, "FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS relay-server");
 
   assert.match(section, /\bARG SENTRY_RELEASE\b/);
   assert.match(section, /\bENV SENTRY_RELEASE=\$SENTRY_RELEASE\b/);
@@ -29,7 +29,7 @@ test("relay-server stage bakes SENTRY_RELEASE into runtime env", () => {
 
 test("hosted server stage exposes the exact build source revision", () => {
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
-  const section = extractStageSection(raw, "FROM node:${NODE_VERSION} AS server");
+  const section = extractStageSection(raw, "FROM ${NODE_DEBIAN_IMAGE} AS server");
 
   assert.match(section, /\bARG SENTRY_RELEASE\b/);
   assert.match(section, /\bENV HAPPIER_RELEASE_SOURCE_SHA=\$SENTRY_RELEASE\b/);
@@ -38,8 +38,8 @@ test("hosted server stage exposes the exact build source revision", () => {
 test("relay-server target is artifact based and keeps the self-host runtime contract", () => {
   const dockerfilePath = path.join(repoRoot, "Dockerfile");
   const raw = fs.readFileSync(dockerfilePath, "utf8");
-  const artifactSection = extractStageSection(raw, "FROM debian:12-slim AS relay-artifacts");
-  const runtimeSection = extractStageSection(raw, "FROM debian:12-slim AS relay-server");
+  const artifactSection = extractStageSection(raw, "FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS relay-artifacts");
+  const runtimeSection = extractStageSection(raw, "FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS relay-server");
 
   assert.match(artifactSection, /fetch-verified-release-artifact/);
   assert.match(artifactSection, /HAPPIER_RELAY_SERVER_RELEASE_TAG/);

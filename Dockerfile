@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
 
-ARG NODE_VERSION=24
+ARG NODE_ALPINE_IMAGE=node:24.23.0-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
+ARG NODE_DEBIAN_IMAGE=node:24.23.0-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
 ARG BUILDPLATFORM
 
 # Shared deps (alpine) for website/docs/webapp builds
-FROM node:${NODE_VERSION}-alpine AS deps-alpine
+FROM ${NODE_ALPINE_IMAGE} AS deps-alpine
 WORKDIR /repo
 # Some workspace deps (e.g. node-pty) may not have prebuilt binaries for all architectures
 # and will fall back to node-gyp. Install the minimal toolchain + Python for reliable builds.
@@ -15,6 +16,7 @@ COPY patches ./patches
 COPY --parents apps/*/package.json packages/*/package.json packages/plugins/*/package.json ./
 COPY apps/ui/tools/postinstall ./apps/ui/tools/postinstall
 COPY scripts/workspaces ./scripts/workspaces
+COPY scripts/testing/vitestForwardArgs.mjs ./scripts/testing/vitestForwardArgs.mjs
 COPY scripts/ci/setup-pnpm.mjs ./scripts/ci/
 COPY packages/cli-common/windowsCommandInvocation.mjs ./packages/cli-common/
 COPY scripts/pipeline/expo/eas-postinstall.mjs scripts/pipeline/expo/
@@ -22,6 +24,7 @@ RUN node scripts/ci/setup-pnpm.mjs
 RUN --mount=type=cache,target=/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile --store-dir /pnpm/store --prefer-offline
 COPY apps/cli/scripts/build-owned/bundledPluginMembership.ts ./apps/cli/scripts/build-owned/bundledPluginMembership.ts
+COPY scripts/plugins/publishable.mjs ./scripts/plugins/publishable.mjs
 COPY apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs ./apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs
 COPY apps/cli/scripts/buildPublication.mjs ./apps/cli/scripts/buildPublication.mjs
 COPY apps/stack/bin/hstack-exec ./apps/stack/bin/hstack-exec
@@ -32,7 +35,7 @@ COPY apps/stack/scripts/provision/linux-inotify.mjs ./apps/stack/scripts/provisi
 # Shared deps (alpine) for web UI export embeds.
 # We build the web export on the BUILDPLATFORM because the output is architecture-agnostic, and
 # running Node/pnpm under QEMU for linux/arm64 has proven unstable (SIGILL).
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS deps-alpine-build
+FROM --platform=$BUILDPLATFORM ${NODE_ALPINE_IMAGE} AS deps-alpine-build
 WORKDIR /repo
 RUN apk add --no-cache libc6-compat python3 build-base
 ENV REDISMS_DISABLE_POSTINSTALL=1
@@ -41,6 +44,7 @@ COPY patches ./patches
 COPY --parents apps/*/package.json packages/*/package.json packages/plugins/*/package.json ./
 COPY apps/ui/tools/postinstall ./apps/ui/tools/postinstall
 COPY scripts/workspaces ./scripts/workspaces
+COPY scripts/testing/vitestForwardArgs.mjs ./scripts/testing/vitestForwardArgs.mjs
 COPY scripts/ci/setup-pnpm.mjs ./scripts/ci/
 COPY packages/cli-common/windowsCommandInvocation.mjs ./packages/cli-common/
 COPY scripts/pipeline/expo/eas-postinstall.mjs scripts/pipeline/expo/
@@ -48,6 +52,7 @@ RUN node scripts/ci/setup-pnpm.mjs
 RUN --mount=type=cache,target=/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile --store-dir /pnpm/store --prefer-offline
 COPY apps/cli/scripts/build-owned/bundledPluginMembership.ts ./apps/cli/scripts/build-owned/bundledPluginMembership.ts
+COPY scripts/plugins/publishable.mjs ./scripts/plugins/publishable.mjs
 COPY apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs ./apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs
 COPY apps/cli/scripts/buildPublication.mjs ./apps/cli/scripts/buildPublication.mjs
 COPY apps/stack/bin/hstack-exec ./apps/stack/bin/hstack-exec
@@ -56,7 +61,7 @@ COPY apps/stack/scripts/build/sourceWebExportArgs.mjs ./apps/stack/scripts/build
 COPY apps/stack/scripts/provision/linux-inotify.mjs ./apps/stack/scripts/provision/linux-inotify.mjs
 
 # Shared deps (debian) for server builds (needs toolchain for native deps)
-FROM node:${NODE_VERSION} AS deps-debian
+FROM ${NODE_DEBIAN_IMAGE} AS deps-debian
 RUN apt-get update && apt-get install -y python3 ffmpeg make g++ build-essential && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
 ENV REDISMS_DISABLE_POSTINSTALL=1
@@ -65,6 +70,7 @@ COPY patches ./patches
 COPY --parents apps/*/package.json packages/*/package.json packages/plugins/*/package.json ./
 COPY apps/ui/tools/postinstall ./apps/ui/tools/postinstall
 COPY scripts/workspaces ./scripts/workspaces
+COPY scripts/testing/vitestForwardArgs.mjs ./scripts/testing/vitestForwardArgs.mjs
 COPY scripts/ci/setup-pnpm.mjs ./scripts/ci/
 COPY packages/cli-common/windowsCommandInvocation.mjs ./packages/cli-common/
 COPY scripts/pipeline/expo/eas-postinstall.mjs scripts/pipeline/expo/
@@ -73,6 +79,7 @@ RUN node scripts/ci/setup-pnpm.mjs
 RUN --mount=type=cache,target=/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile --store-dir /pnpm/store --prefer-offline
 COPY apps/cli/scripts/build-owned/bundledPluginMembership.ts ./apps/cli/scripts/build-owned/bundledPluginMembership.ts
+COPY scripts/plugins/publishable.mjs ./scripts/plugins/publishable.mjs
 COPY apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs ./apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs
 COPY apps/cli/scripts/buildPublication.mjs ./apps/cli/scripts/buildPublication.mjs
 COPY apps/stack/bin/hstack-exec ./apps/stack/bin/hstack-exec
@@ -91,7 +98,7 @@ COPY apps/website ./apps/website
 RUN test -f "apps/website/index.${WEBSITE_VARIANT}.html" && cp "apps/website/index.${WEBSITE_VARIANT}.html" "apps/website/index.html"
 RUN pnpm --filter @happier-dev/website run build
 
-FROM nginxinc/nginx-unprivileged:alpine AS website
+FROM nginxinc/nginx-unprivileged:alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS website
 USER root
 RUN apk add --no-cache curl
 COPY --from=website-builder /repo/apps/website/dist /usr/share/nginx/html
@@ -176,7 +183,7 @@ RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir 
 RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/writeWebAppCsp.mjs apps/ui/dist /repo/webapp-csp.conf
 RUN node scripts/pipeline/release/precompress-ui-web-assets.mjs --dir apps/ui/dist --gzip-only
 
-FROM nginxinc/nginx-unprivileged:alpine AS webapp
+FROM nginxinc/nginx-unprivileged:alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS webapp
 USER root
 RUN apk add --no-cache curl jq
 # The image is generic: its server URL, analytics and Sentry settings are read at container start
@@ -281,7 +288,7 @@ COPY apps/docs ./apps/docs
 COPY apps/ui/sources/assets/fonts ./apps/ui/sources/assets/fonts
 RUN pnpm --filter docs run build
 
-FROM node:${NODE_VERSION}-alpine AS docs
+FROM ${NODE_ALPINE_IMAGE} AS docs
 WORKDIR /repo
 RUN apk add --no-cache libc6-compat curl
 ENV NODE_ENV=production
@@ -305,10 +312,37 @@ ENV HAPPIER_EMBEDDED_POLICY_ENV=$HAPPIER_EMBEDDED_POLICY_ENV
 COPY .github/feature-policy ./.github/feature-policy
 COPY apps/server ./apps/server
 COPY packages ./packages
-COPY apps/stack/scripts/utils ./apps/stack/scripts/utils
-RUN pnpm --filter @happier-dev/server run build:shared
-RUN pnpm --filter @happier-dev/server run postinstall:real
-RUN pnpm --filter @happier-dev/server run build
+# The source-bundle owner imports stack, CLI and UI build scripts.
+COPY scripts ./scripts
+COPY apps/stack/bin ./apps/stack/bin
+COPY apps/stack/scripts ./apps/stack/scripts
+COPY apps/cli/scripts ./apps/cli/scripts
+COPY apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs ./apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs
+COPY apps/cli/tsconfig*.json ./apps/cli/
+COPY apps/ui/scripts ./apps/ui/scripts
+COPY apps/ui/sources/sync/domains/plugins/availability/bundledDeclarationJsonCodec.mjs ./apps/ui/sources/sync/domains/plugins/availability/bundledDeclarationJsonCodec.mjs
+# Public profile renderer fonts (staged into the server bundle).
+COPY apps/ui/sources/components/artifacts/publicViewerTheme.ts ./apps/ui/sources/components/artifacts/publicViewerTheme.ts
+COPY apps/ui/sources/assets/fonts ./apps/ui/sources/assets/fonts
+# Generated sources the bundle consumes: Prisma clients for the selected providers
+# (runtime and the migration step) and Protocol's embedded feature policy.
+RUN pnpm --filter @happier-dev/server run generate:providers \
+    && node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+# The server runs the stack source bundle (one bundler for stacks and images), not tsx.
+# It inlines workspace sources, so no workspace dist build is needed. The owner compiles
+# iroh-native with the pinned toolchain (packages/iroh-native/rust-toolchain.toml);
+# Rust stays in this builder stage only.
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+ENV PATH="/root/.cargo/bin:${PATH}"
+RUN for flavor in full light; do \
+      if [ "$flavor" = full ]; then component=happier-server; provider=postgres; else component=happier-server-light; provider=sqlite; fi; \
+      node --conditions=happier-source --import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs \
+        --import=./packages/cli-common/registerSourceRuntime.mjs apps/stack/scripts/build/build_source_runtime.mjs \
+        "{\"repoDir\":\"/repo\",\"outputDir\":\"/repo/.server-runtime/$flavor\",\"component\":\"server\",\"serverComponent\":\"$component\",\"dbProvider\":\"$provider\"}" \
+        || exit 1; \
+      test -f "/repo/.server-runtime/$flavor/apps/server/sources/main.mjs" || exit 1; \
+    done \
+    && rm -rf /repo/.server-runtime/iroh-cargo-target /root/.cargo/registry
 
 # Share the existing production dependency projection between server image variants.
 FROM server-builder AS server-runtime
@@ -428,31 +462,36 @@ FROM server-runtime AS server-stress
 ENV NODE_ENV=production
 ENV PORT=3005
 ENV RUN_MIGRATIONS=1
+ENV HAPPIER_SERVER_BUNDLE_DIR=/repo/.server-runtime
 RUN chmod +x /repo/apps/server/scripts/run-server.sh
 RUN mkdir -p /data && chown -R node:node /data
 USER node
 EXPOSE 3005
 CMD ["/repo/apps/server/scripts/run-server.sh"]
 
-FROM node:${NODE_VERSION} AS server
+FROM ${NODE_DEBIAN_IMAGE} AS server
 WORKDIR /repo
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=false python3 ffmpeg curl openssh-client \
+    && apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=false python3 ffmpeg curl openssl openssh-client \
     && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
 ENV PORT=3005
 ENV RUN_MIGRATIONS=1
+ENV HAPPIER_SERVER_BUNDLE_DIR=/repo/.server-runtime
 ARG SENTRY_RELEASE=""
 ENV SENTRY_RELEASE=$SENTRY_RELEASE
 ENV HAPPIER_RELEASE_SOURCE_SHA=$SENTRY_RELEASE
 COPY --from=server-runtime --chown=node:node /repo/node_modules /repo/node_modules
 COPY --from=server-runtime --chown=node:node /repo/scripts/workspaces /repo/scripts/workspaces
-COPY --from=server-runtime --chown=node:node /repo/packages/channels-protocol /repo/packages/channels-protocol
+COPY --from=server-runtime --chown=node:node /repo/packages/analytics /repo/packages/analytics
 COPY --from=server-runtime --chown=node:node /repo/packages/cli-common/windowsCommandInvocation.mjs /repo/packages/cli-common/windowsCommandInvocation.mjs
 COPY --from=server-runtime --chown=node:node /repo/apps/server /repo/apps/server
+COPY --from=server-runtime --chown=node:node /repo/.server-runtime /repo/.server-runtime
 COPY --from=server-runtime --chown=node:node /repo/packages/agents /repo/packages/agents
 COPY --from=server-runtime --chown=node:node /repo/packages/brand /repo/packages/brand
+COPY --from=server-runtime --chown=node:node /repo/packages/channels-protocol /repo/packages/channels-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/cli-common /repo/packages/cli-common
+COPY --from=server-runtime --chown=node:node /repo/packages/database-protocol /repo/packages/database-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/databases /repo/packages/databases
 COPY --from=server-runtime --chown=node:node /repo/packages/deployment-protocol /repo/packages/deployment-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/deployments /repo/packages/deployments
@@ -467,6 +506,7 @@ COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-tele
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-cloudflare /repo/packages/plugins/deploy-cloudflare
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-railway /repo/packages/plugins/deploy-railway
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-vercel /repo/packages/plugins/deploy-vercel
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/design /repo/packages/plugins/design
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/kiro /repo/packages/plugins/kiro
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-agent37 /repo/packages/plugins/machine-agent37
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-daytona /repo/packages/plugins/machine-daytona
@@ -480,15 +520,27 @@ COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-upst
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-vercel /repo/packages/plugins/machine-vercel
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-coderabbit /repo/packages/plugins/review-coderabbit
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-deepsec /repo/packages/plugins/review-deepsec
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/seo /repo/packages/plugins/seo
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/social /repo/packages/plugins/social
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/telemetry /repo/packages/plugins/telemetry
 COPY --from=server-runtime --chown=node:node /repo/packages/privacy-kit /repo/packages/privacy-kit
 COPY --from=server-runtime --chown=node:node /repo/packages/protocol /repo/packages/protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/railway-api /repo/packages/railway-api
 COPY --from=server-runtime --chown=node:node /repo/packages/release-runtime /repo/packages/release-runtime
 COPY --from=server-runtime --chown=node:node /repo/packages/session-core /repo/packages/session-core
 COPY --from=server-runtime --chown=node:node /repo/packages/transfers /repo/packages/transfers
+COPY --from=server-runtime --chown=node:node /repo/packages/triage-protocol /repo/packages/triage-protocol
+COPY --from=server-runtime --chown=node:node /repo/packages/triage-sources /repo/packages/triage-sources
 COPY --from=server-runtime --chown=node:node /repo/packages/vercel-api /repo/packages/vercel-api
 COPY --from=server-runtime /repo/apps/server/scripts/run-server.sh /usr/local/bin/run-server
-RUN chmod +x /usr/local/bin/run-server
+RUN chmod 0755 /usr/local/bin/run-server
+# run-server's migration step uses pnpm; install the root packageManager pin (sha512-verified) at build time.
+COPY --from=server-runtime --chown=node:node /repo/package.json /repo/package.json
+ENV COREPACK_HOME=/usr/local/share/corepack
+# The image carries a pruned production node_modules; pnpm must not try to reinstall before running scripts.
+ENV pnpm_config_verify_deps_before_run=false
+# The first `pnpm --version` also fetches pnpm's native binary into the shared cache, so runtime needs no network.
+RUN corepack enable pnpm && cd /repo && corepack install && pnpm --version && chmod -R a+rX /usr/local/share/corepack
 RUN mkdir -p /data && chown -R node:node /data
 USER node
 EXPOSE 3005
@@ -517,7 +569,7 @@ ENV HAPPIER_SQLITE_AUTO_MIGRATE=1
 USER node
 
 # Relay server (self-host default: light + sqlite)
-FROM debian:12-slim AS relay-artifacts
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS relay-artifacts
 ARG TARGETARCH
 ARG HAPPIER_RELEASE_BASE_URL="https://github.com/happier-dev/happier/releases/download"
 ARG HAPPIER_RELAY_SERVER_RELEASE_TAG=""
@@ -553,7 +605,7 @@ RUN set -eux; \
                /opt/happier/server/node_modules/@img/sharp-linuxmusl-arm64 ;; \
     esac
 
-FROM debian:12-slim AS relay-server
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS relay-server
 WORKDIR /opt/happier/server
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 \
