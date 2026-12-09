@@ -141,6 +141,7 @@ import {
 } from '@happier-dev/channels-protocol/v1';
 
 import { CONVERSATION_BINDING_BATCH_READ_ACTION_ID } from '../actionIds.js';
+import { CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA } from '../bindingBatchReadContract.js';
 import {
   CHANNEL_DELIVERIES_COLLECTION,
   CHANNEL_STATE_COLLECTION,
@@ -2122,12 +2123,11 @@ function routerDetailOf(detail: BindingDetailState): RouterDetailState {
 
 const LOADING_BINDING_DETAIL: BindingDetailState = { kind: 'loading' };
 
-const ROUTER_THREAD_BATCH_READ_LIMIT = 100;
+const ROUTER_THREAD_BATCH_READ_LIMIT = CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA.properties.bindingIds.maxItems;
 
 /**
- * Reads child thread bindings for a router in chunked batched RPCs (max 100
- * per batch) instead of N per-row `bindingRead` calls, preserving already-read
- * details whose revision has not changed. Falls back to individual
+ * Reads child thread bindings in batches within the Action's input limit and
+ * retains details whose revision has not changed. Falls back to individual
  * `bindingRead` only when the host/fixture does not expose the batch Action.
  */
 function useRouterThreadDetails(

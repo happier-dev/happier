@@ -23,7 +23,6 @@ import { arePluginMachineExecutionRoutingsEqual, isPluginActionApprovalRequestCr
 import type {
   AdmittedTargetedOperationExecutionHandle,
   PluginActionResultById,
-  PluginJsonSchemaV2,
   PluginMachineExecutionOriginV1,
   PluginMachineExecutionRoutingV1,
 } from '@happier-dev/plugin-sdk/actions';
@@ -880,35 +879,6 @@ export async function resolveConversationBindingForInvocation(
     ? { kind: 'principalCandidates', candidates: [...resolution.candidates] }
     : resolution;
 }
-
-export { CONVERSATION_BINDING_BATCH_READ_ACTION_ID } from './actionIds.js';
-
-export const CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA = {
-  type: 'object',
-  properties: {
-    bindingIds: {
-      type: 'array',
-      items: { type: 'string', minLength: 1, maxLength: 256 },
-      minItems: 1,
-      maxItems: 100,
-    },
-  },
-  required: ['bindingIds'],
-  additionalProperties: false,
-} satisfies PluginJsonSchemaV2;
-
-export const CONVERSATION_BINDING_BATCH_READ_OUTPUT_JSON_SCHEMA = {
-  type: 'object',
-  properties: {
-    kind: { type: 'string', const: 'ready' },
-    bindings: {
-      type: 'object',
-      additionalProperties: {},
-    },
-  },
-  required: ['kind', 'bindings'],
-  additionalProperties: false,
-} as const;
 
 function projectRetainedBindingReadRow(
   bindingId: string,

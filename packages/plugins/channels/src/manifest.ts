@@ -62,6 +62,8 @@ import {
   CHANNEL_STATE_COLLECTION_ID,
 } from './collections.js';
 import { CONNECTIONS_RESOURCE_RUNTIME } from './connectionsResource.js';
+import { CONVERSATION_BINDING_BATCH_READ_ACTION_ID } from './actionIds.js';
+import { CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA } from './bindingBatchReadContract.js';
 import {
   dismissConversationStreamNoticeForInvocation,
   createConversationProviderObservationIngestHandler,
@@ -79,8 +81,6 @@ import {
   deleteConversationConnectionForInvocation,
   prepareConversationConnectionForInvocation,
   remediateConversationConnectionSetupForInvocation,
-  CONVERSATION_BINDING_BATCH_READ_ACTION_ID,
-  CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA,
   readConversationBindingForInvocation,
   readConversationBindingsBatchForInvocation,
   reportConversationTransportFactForInvocation,
