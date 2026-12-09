@@ -50,7 +50,9 @@ describe('refreshStoredCredentialsForServer', () => {
             expect(new Headers(init.headers).get('Authorization')).toBe(`Bearer ${old.token}`);
             return Response.json({ token: nextToken, refreshCredential: 'hpr1.signin.first' });
         });
-        const result = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, request });
+        await expect(refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, request })).resolves.toEqual(old);
+        expect(request).not.toHaveBeenCalled();
+        const result = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials: old, bootstrap: true, request });
         expect(request).toHaveBeenCalledOnce();
         expect(result).toEqual({ ...old, token: nextToken, refreshCredential: 'hpr1.signin.first' });
     });

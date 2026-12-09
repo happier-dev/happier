@@ -1803,7 +1803,9 @@ class Sync {
                 if (key !== serverId && areServerProfileIdentifiersEquivalent(key, serverId)) state.clearSessionOrganizationForServer(key);
             }
         });
-        if (!isEmbedWindowContext()) subscribeHomeCredentialChange(({ serverId }) => {
+        if (!isEmbedWindowContext()) subscribeHomeCredentialChange(({ serverId, credentials, previousCredentials }) => {
+            if (credentials && previousCredentials
+                && resolveAuthCredentialsScopeKey(credentials) === resolveAuthCredentialsScopeKey(previousCredentials)) return;
             for (const [key, repository] of this.sessionSystemRecordRepositories) {
                 if (!areServerProfileIdentifiersEquivalent(repository.scope.serverId, serverId)) continue;
                 repository.retire();

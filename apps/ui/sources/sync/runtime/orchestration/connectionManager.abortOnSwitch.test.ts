@@ -96,7 +96,9 @@ describe('switchConnectionToActiveServer', () => {
         return runtime.getActiveServerSnapshot();
     }
 
-    async function restoreHome(home: Awaited<ReturnType<typeof addHome>>) {
+    async function restoreHome(home: Omit<Awaited<ReturnType<typeof addHome>>, 'credentials'> & {
+        credentials: import('@/auth/storage/authCredentials').AuthCredentials | null;
+    }) {
         if (!home.credentials) throw new Error('A restored Home needs a signed-in Account');
         await selectHome(home);
         await connection.restoreConnectionToActiveServer(home.credentials);
@@ -179,6 +181,91 @@ describe('switchConnectionToActiveServer', () => {
         homes.answer(serverId, '/v1/auth/ping', { dispatchThenFail: true });
         return { serverId, serverUrl, accountId, credentials };
     }
+
+    it('reaches Account currentness on cold restore with a stored data-key refresh credential', async () => {
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const accountId = 'refreshable-account';
+        const serverUrl = 'https://refreshable-material.example.test';
+        const credentials = {
+            token: createAccountTokenForTests(accountId),
+            refreshCredential: 'hpr1.sign-in.test-secret',
+            encryption: { publicKey: 'public', machineKey: 'machine' },
+            custody: 'historical' as const,
+        };
+        const serverId = await homes.addHome({ name: 'Refreshable Home', serverUrl, accountId, credentials, active: false });
+        await restoreHome({ serverId, serverUrl, accountId, credentials });
+        expect(homes.requestsFor('/v1/account/encryption/currentness')).toContainEqual(
+            expect.objectContaining({ serverId }),
+        );
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+    });
+
+    it('admits a data-key Home and its Retry while optional bootstrap is pending, then keeps the renewed connection', async () => {
+        const { TokenStorage, subscribeHomeCredentialMutations } = await import('@/auth/storage/tokenStorage');
+        const accountId = 'bootstrap-account';
+        const serverUrl = 'https://pending-refresh.example.test';
+        const token = (jti: string, sub = accountId) => `e30.${Buffer.from(JSON.stringify({
+            sub, sid: 'bootstrap-sign-in', jti, tokenEpoch: 0,
+            exp: Math.floor(Date.now() / 1000) + 3600,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' },
+        })).toString('base64url')}.signature`;
+        const credentials = {
+            token: token('original'),
+            encryption: { publicKey: 'public', machineKey: 'machine' },
+            custody: 'historical' as const,
+        };
+        const renewed = { token: token('rotated'), refreshCredential: 'hpr1.sign-in.test-secret' };
+        const serverId = await homes.addHome({
+            name: 'Pending refresh', serverUrl, accountId, credentials, active: false,
+        });
+        await selectHome({ serverId, serverUrl, accountId, credentials });
+        const bootstrapStarted = createDeferred<void>();
+        const releaseBootstrap = createDeferred<void>();
+        const rotation = createDeferred<boolean>();
+        const replacement = { ...credentials, token: token('replacement', 'replacement-account') };
+        const accountDeparture = createDeferred<boolean>();
+        subscriptions.add(subscribeHomeCredentialMutations(event => {
+            if (event.serverId !== serverId || event.kind !== 'credentials_set') return;
+            if (event.credentials?.token === renewed.token) {
+                rotation.resolve(connection.retireAppliedActiveServerCredentialAuthorityIfChanged(event));
+            }
+            if (event.credentials?.token === replacement.token) {
+                accountDeparture.resolve(connection.retireAppliedActiveServerCredentialAuthorityIfChanged(event));
+            }
+        }));
+        releases.add(() => releaseBootstrap.resolve());
+        homes.answer(serverId, '/v1/auth/refresh/bootstrap', {
+            select: async () => {
+                bootstrapStarted.resolve();
+                await releaseBootstrap.promise;
+                return { body: renewed };
+            },
+        });
+
+        const available = createDeferred<void>();
+        subscriptions.add(connection.subscribeAppliedActiveServerRuntimeAvailability(isAvailable => {
+            if (isAvailable) available.resolve();
+        }));
+        const applied = connection.switchConnectionToActiveServer();
+        const outcome = await Promise.race([
+            available.promise.then(() => 'applied'),
+            bootstrapStarted.promise.then(() => 'waiting for bootstrap'),
+            applied.then(() => 'settled without admission'),
+        ]);
+        expect(outcome).toBe('applied');
+        await bootstrapStarted.promise;
+        await expect(applied).resolves.toEqual(credentials);
+        await expect(connection.retryActiveServerConnection()).resolves.toBeUndefined();
+        releaseBootstrap.resolve();
+        await expect(rotation.promise).resolves.toBe(false);
+        expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toMatchObject(renewed);
+        expect(homes.requestsFor('/v1/auth/refresh/bootstrap').filter(request => request.serverId === serverId)).toHaveLength(1);
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, replacement)).toBe(true);
+        await expect(accountDeparture.promise).resolves.toBe(true);
+        expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+    });
 
     it('keeps failed cold-restore recovery credentials with their own Home after a switch', async () => {
         const homeA = await addHomeWithFailedAdmission('cold-restore-original');

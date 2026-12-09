@@ -63,6 +63,26 @@ describe('resolveAuthCredentialsScopeKey', () => {
         })).not.toBe(scopeKey);
     });
 
+    it('holds a data-key scope through bootstrap and rotation of the same sign-in', () => {
+        const token = (sub: string, sid: string, jti: string) => `e30.${Buffer.from(JSON.stringify({
+            sub, sid, jti, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' },
+        })).toString('base64url')}.signature`;
+        const original = {
+            token: token('account-a', 'sign-in-a', 'before-bootstrap'),
+            encryption: { publicKey: 'public', machineKey: 'machine', contentRoot: 'root' },
+        };
+        const bootstrapped = { ...original, token: token('account-a', 'sign-in-a', 'after-bootstrap'), refreshCredential: 'first-refresh' };
+        const renewed = { ...bootstrapped, token: token('account-a', 'sign-in-a', 'after-renewal'), refreshCredential: 'next-refresh' };
+        const scope = resolveAuthCredentialsScopeKey(original);
+        expect(resolveAuthCredentialsScopeKey(bootstrapped)).toBe(scope);
+        expect(resolveAuthCredentialsScopeKey(renewed)).toBe(scope);
+        expect(resolveAuthCredentialsScopeKey({ ...renewed, token: token('account-a', 'sign-in-b', 'new-sign-in') })).not.toBe(scope);
+        expect(resolveAuthCredentialsScopeKey({ ...renewed, token: token('account-b', 'sign-in-a', 'new-account') })).not.toBe(scope);
+        expect(resolveAuthCredentialsScopeKey({ ...renewed,
+            encryption: { ...renewed.encryption, contentRoot: 'replacement-root' } })).not.toBe(scope);
+    });
+
     it('fingerprints one credentials object once however many requests resolve its scope', () => {
         const credentials = { token: 'HOT_PATH_TOKEN', encryption: { publicKey: 'HOT_PATH_PUBLIC', machineKey: 'HOT_PATH_MACHINE' } } as const;
         const before = hashCalls.count;

@@ -10,6 +10,7 @@ import {
     subscribeHomeCredentialMutations,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
@@ -32,6 +33,8 @@ type AccountEncryptionOwner = {
     serverUrl: string;
     credentials: AuthCredentials;
     material: AuthCredentials;
+    requestCredentials: AuthCredentials;
+    credentialScopeKey: string;
     identity: AccountEncryptionIdentity | null;
     encryption: Encryption | null;
     pending: Promise<Encryption | null>;
@@ -60,7 +63,10 @@ subscribeHomeCredentialMutations(event => {
     for (const owner of owners.values()) {
         if (!areServerProfileIdentifiersEquivalent(owner.serverId, event.serverId)) continue;
         if (event.kind === 'credentials_set' && event.credentials
-            && isOwnerCurrent(owner) && areCredentialsEqual(owner.material, event.credentials)) continue;
+            && isOwnerCurrent(owner) && owner.credentialScopeKey === resolveAuthCredentialsScopeKey(event.credentials)) {
+            owner.requestCredentials = event.credentials;
+            continue;
+        }
         retireOwner(owner);
     }
 });
@@ -71,10 +77,11 @@ export function readScopedAccountEncryption(serverId: string): Encryption | null
     return owner && isOwnerCurrent(owner) ? owner.encryption : null;
 }
 
-/** Enrollment borrows the admitted identity for this exact stored credential. */
+/** Enrollment borrows the admitted identity for this sign-in and key material. */
 export function readScopedAccountEncryptionIdentity(serverId: string, credentials: AuthCredentials): AccountEncryptionIdentity | null {
     const owner = owners.get(resolveServerProfileScopeIdForIdentifier(serverId));
-    if (!owner || owner.identityInvalidated || !isOwnerCurrent(owner) || !areCredentialsEqual(owner.material, credentials)) return null;
+    if (!owner || owner.identityInvalidated || !isOwnerCurrent(owner)
+        || owner.credentialScopeKey !== resolveAuthCredentialsScopeKey(credentials)) return null;
     return owner.identity;
 }
 
@@ -119,10 +126,11 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
 }>): Promise<Encryption | null> {
     const serverId = resolveServerProfileScopeIdForIdentifier(params.serverId);
     const serverUrl = canonicalizeServerUrl(params.serverUrl);
+    const credentialScopeKey = resolveAuthCredentialsScopeKey(params.credentials);
     const previous = owners.get(serverId);
     if (previous) {
         if (previous.serverUrl === serverUrl && isOwnerCurrent(previous)
-            && areCredentialsEqual(previous.material, params.credentials)) {
+            && previous.credentialScopeKey === credentialScopeKey) {
             if (previous.checkingIdentity || !previous.identityInvalidated) {
                 const encryption = await (previous.checkingIdentity ?? previous.pending);
                 if (!params.observedIdentity || previous.identity
@@ -154,15 +162,9 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     // The original custody object remains part of the witness: an equal recapture
     // cannot revive an owner after that original object's material was mutated.
     const credentials = params.credentials;
-    // Custody is part of the credential witness, so the snapshot carries it too.
-    const custody = readAccountE2eeCustody(credentials) === 'historical' ? { custody: 'historical' as const } : {};
     const material: AuthCredentials | null = isDataKeyAuthCredentials(credentials)
-        ? { token: credentials.token, encryption: { ...credentials.encryption }, ...custody }
-        : isLegacyAuthCredentials(credentials)
-            ? { token: credentials.token, secret: credentials.secret,
-                ...(credentials.recoveryLocator ? { recoveryLocator: credentials.recoveryLocator } : {}),
-                ...(credentials.legacyContentKey ? { legacyContentKey: credentials.legacyContentKey } : {}), ...custody }
-            : null;
+        ? { ...credentials, encryption: { ...credentials.encryption } }
+        : isLegacyAuthCredentials(credentials) ? { ...credentials } : null;
     if (!material) return null;
     let owner: AccountEncryptionOwner;
     // Defer construction until its pending owner has been installed, so concurrent
@@ -195,10 +197,10 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 owner.identityInvalidated = true;
             }, serverId);
             owner.readIdentity = async (onAdmission) => {
-                // The material can outlive a socket holder. Each demanded identity
-                // read captures the current observation for this exact Home.
-                const observation = captureAccountEncryptionObservationForHome({ serverId, endpointUrl: serverUrl, credentials: material });
-                const transport = createCapturedServerReadTransport({ serverId, credentials: material,
+                // Material survives access renewal. Use the current bearer for each demanded identity read.
+                const credentials = owner.requestCredentials;
+                const observation = captureAccountEncryptionObservationForHome({ serverId, endpointUrl: serverUrl, credentials });
+                const transport = createCapturedServerReadTransport({ serverId, credentials,
                     profile: getServerProfileById(serverId) ?? { serverUrl }, accountEncryptionObservation: observation,
                     ...(onAdmission ? {
                         isCurrent: onAdmission.isCurrent,
@@ -218,7 +220,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         return copy;
                     }), observation);
                 try {
-                    const identity = await fetchAccountEncryptionIdentity(material, { request, usage: 'identity' });
+                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, usage: 'identity' });
                     onAdmission?.publish({ kind: 'ready' });
                     return identity;
                 } catch (error) {
@@ -287,7 +289,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             throw error;
         }
     });
-    owner = { serverId, serverUrl, credentials, material, identity: null, encryption: null, pending,
+    owner = { serverId, serverUrl, credentials, material, requestCredentials: material, credentialScopeKey,
+        identity: null, encryption: null, pending,
         identityInvalidated: false, checkingIdentity: null, readIdentity: null, unsubscribeMode: () => {} };
     owners.set(serverId, owner);
     return await pending;

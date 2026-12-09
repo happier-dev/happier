@@ -1,5 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { parseTokenPayload } from '@/utils/auth/parseToken';
 
 import {
     isDataKeyAuthCredentials,
@@ -13,7 +16,7 @@ function fingerprintCredentialPart(value: string): string {
 }
 
 // Credentials are immutable values and every Account RPC resolves their scope several times, so one
-// object is fingerprinted once. A rotated credential is a new object and is fingerprinted afresh.
+// object is fingerprinted once. A renewed bearer resolves to the same sign-in scope.
 const scopeKeyByCredentials = new WeakMap<AuthCredentials, string>();
 
 export function resolveAuthCredentialsScopeKey(credentials: AuthCredentials): string {
@@ -24,28 +27,47 @@ export function resolveAuthCredentialsScopeKey(credentials: AuthCredentials): st
     return scopeKey;
 }
 
+/** A local lifetime discriminator for a credential already installed for a Home. */
+function fingerprintBearerScope(token: string): string {
+    try {
+        const { jti: _jti, iat: _iat, nbf: _nbf, exp: _exp, ...claims } = parseTokenPayload(token);
+        const kind = readAuthTokenProvenance(claims, { allowLegacyHome: false })?.provenance.kind;
+        if (typeof claims.sid === 'string' && claims.sid.length > 0
+            && (kind === 'account' || kind === 'terminal' || kind === 'account_directory')) {
+            // Access-token renewal reissues these signed claims and changes only the JWT lifetime.
+            return `sign-in:${fingerprintCredentialPart(createCanonicalJsonSigningInput(claims))}`;
+        }
+    } catch {
+        // Legacy and opaque bearers have no signed sign-in scope to compare.
+    }
+    return fingerprintCredentialPart(token);
+}
+
 function fingerprintAuthCredentials(credentials: AuthCredentials): string {
     // Reclassified custody is a new Account mode admission scope for the same material.
     const custody = readAccountE2eeCustody(credentials) === 'historical' ? ['historical'] : [];
     if (isLegacyAuthCredentials(credentials)) {
         return [
             'legacy',
-            fingerprintCredentialPart(credentials.token),
+            fingerprintBearerScope(credentials.token),
             fingerprintCredentialPart(credentials.secret),
+            credentials.recoveryLocator ? fingerprintCredentialPart(credentials.recoveryLocator) : '',
+            credentials.legacyContentKey ? fingerprintCredentialPart(credentials.legacyContentKey) : '',
             ...custody,
         ].join('\u0000');
     }
     if (!isDataKeyAuthCredentials(credentials)) {
         return [
             'token-only',
-            fingerprintCredentialPart(credentials.token),
+            fingerprintBearerScope(credentials.token),
         ].join('\u0000');
     }
     return [
         'data-key',
-        fingerprintCredentialPart(credentials.token),
+        fingerprintBearerScope(credentials.token),
         fingerprintCredentialPart(credentials.encryption.publicKey),
         fingerprintCredentialPart(credentials.encryption.machineKey),
+        credentials.encryption.contentRoot ? fingerprintCredentialPart(credentials.encryption.contentRoot) : '',
         ...custody,
     ].join('\u0000');
 }

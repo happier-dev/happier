@@ -11,7 +11,7 @@ import {
     releaseActiveServerRuntimeOrigin,
 } from '@/sync/domains/server/serverRuntime';
 import { ServerScopedTransportUnavailableError } from './serverScopedRpc/resolveServerScopedTransport';
-import { sync, syncHydrateLocalState, syncRestore, syncSwitchServer } from '@/sync/sync';
+import { sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
 import { isRetryOfKnownFailure } from '@happier-dev/connection-supervisor';
 import { clearHomeAdmission, hasPendingHomeAdmission, publishHomeAdmission, readHomeAdmission, homeAdmissionCarrierVerdict, type HomeAdmissionVerdict } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
@@ -28,10 +28,10 @@ import {
     readHomeApplicationCarrierEligibility,
     type AcquiredHomeCarrier,
 } from '@/sync/runtime/homeCarrierPolicy';
+import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { startNativeLoopbackTunnelRuntimeAppStateLifecycle } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { IrohHomeTunnelRuntime, IrohHomeTunnelAcquireInput, IrohHomeRuntimeOriginLease } from '@/sync/runtime/nativeIrohTunnels/types';
-import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { refreshDegradedHomeDescriptor } from './refreshDegradedHomeDescriptor';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
@@ -166,7 +166,11 @@ function readCredentialScopeKey(credentials: AuthCredentials | null): string | n
 export function retireAppliedActiveServerCredentialAuthorityIfChanged(event: HomeCredentialMutationEvent): boolean {
     if (!areServerProfileIdentifiersEquivalent(event.serverId, getAppliedActiveServerSnapshot().serverId)) return false;
     const credentials = event.kind === 'credentials_set' ? event.credentials : null;
-    if (credentials !== undefined && readCredentialScopeKey(credentials) === appliedCredentialScopeKey) return false;
+    const scopeKey = credentials === undefined ? undefined : readCredentialScopeKey(credentials);
+    if (scopeKey !== undefined && scopeKey === appliedCredentialScopeKey) return false;
+    // During cold restore there may be no applied scope yet. The storage write still
+    // names its predecessor, so same-sign-in renewal cannot abort the live apply.
+    if (scopeKey && event.previousCredentials && scopeKey === readCredentialScopeKey(event.previousCredentials)) return false;
     publishAppliedActiveServerRuntimeAvailability(false);
     abortServerFetches();
     return true;
@@ -216,76 +220,54 @@ export async function resolveCredentialsForActiveServer(
     const stored = await TokenStorage.getCredentialsForServerUrl(snapshot.serverUrl, {
         serverId: snapshot.serverId,
     });
-    if (!stored) return stored;
+    if (!stored || (!('secret' in stored) && !stored.refreshCredential)) return stored;
     const profile = getServerProfileById(snapshot.serverId);
     const descriptor = profile?.homeConnectionDescriptor;
     try {
         const { refreshStoredCredentialsForServer, tokenExpiresSoon } = await import('@/auth/storage/refreshStoredCredentials');
-        if ('secret' in stored) {
-            if (!tokenExpiresSoon(stored.token)) return stored;
-            if (!descriptor) {
-                return await refreshStoredCredentialsForServer({
-                    serverUrl: snapshot.serverUrl, serverId: snapshot.serverId, credentials: stored,
-                });
-            }
-            const provisional = await acquireEligibleHomeCarrier({
-                descriptor, verification: { kind: 'enrollment' }, acquireNative: acquireNativeHomeTunnel,
+        if (!tokenExpiresSoon(stored.token)) return stored;
+        const renew = (routing?: { homeCarrier?: HomeCarrier; runtimeOrigin?: string }) =>
+            refreshStoredCredentialsForServer({
+                serverUrl: snapshot.serverUrl, serverId: snapshot.serverId, credentials: stored,
+                ...routing,
             });
-            try {
-                if (provisional.kind === 'browser_iroh') {
-                    return await refreshStoredCredentialsForServer({
-                        serverUrl: snapshot.serverUrl, serverId: snapshot.serverId, credentials: stored,
-                        homeCarrier: provisional.carrier,
-                    });
-                }
-                if (provisional.kind === 'native_iroh' || provisional.kind === 'https') {
-                    return await refreshStoredCredentialsForServer({
-                        serverUrl: snapshot.serverUrl, serverId: snapshot.serverId, credentials: stored,
-                        runtimeOrigin: provisional.kind === 'native_iroh'
-                            ? provisional.lease.runtimeOrigin : provisional.runtimeOrigin,
-                    });
-                }
-                throw new ServerScopedTransportUnavailableError();
-            } finally {
-                if (provisional.kind === 'browser_iroh' || provisional.kind === 'native_iroh') {
-                    await provisional.release().catch(() => undefined);
-                }
+        if (!descriptor) return await renew() ?? stored;
+        const provisional = await acquireEligibleHomeCarrier({
+            descriptor, verification: { kind: 'enrollment' }, acquireNative: acquireNativeHomeTunnel,
+        });
+        try {
+            if (provisional.kind === 'browser_iroh') {
+                return await renew({ homeCarrier: provisional.carrier }) ?? stored;
+            }
+            if (provisional.kind === 'native_iroh' || provisional.kind === 'https') {
+                return await renew({ runtimeOrigin: provisional.kind === 'native_iroh'
+                    ? provisional.lease.runtimeOrigin : provisional.runtimeOrigin }) ?? stored;
+            }
+            throw new ServerScopedTransportUnavailableError();
+        } finally {
+            if (provisional.kind === 'browser_iroh' || provisional.kind === 'native_iroh') {
+                await provisional.release().catch(() => undefined);
             }
         }
-        return await refreshStoredCredentialsForServer({
-            serverUrl: snapshot.serverUrl,
-            serverId: snapshot.serverId,
-            credentials: stored,
-            request: async (path, init) => {
-                if (!descriptor) return await runtimeFetch(new URL(path, snapshot.serverUrl!).toString(), init);
-                const provisional = await acquireEligibleHomeCarrier({
-                    descriptor,
-                    verification: { kind: 'enrollment' },
-                    acquireNative: acquireNativeHomeTunnel,
-                });
-                try {
-                    if (provisional.kind === 'browser_iroh') {
-                        return await provisional.carrier.request(new URL(path, descriptor.canonicalServerUrl).toString(), init);
-                    }
-                    if (provisional.kind === 'native_iroh') {
-                        return await runtimeFetch(new URL(path, provisional.lease.runtimeOrigin).toString(), init);
-                    }
-                    if (provisional.kind === 'https') {
-                        return await runtimeFetch(new URL(path, provisional.runtimeOrigin).toString(), init);
-                    }
-                    throw new ServerScopedTransportUnavailableError();
-                } finally {
-                    if (provisional.kind === 'browser_iroh' || provisional.kind === 'native_iroh') {
-                        await provisional.release().catch(() => undefined);
-                    }
-                }
-            },
-        }) ?? stored;
     } catch {
-        // The bearer remains held for a later renewal; a transient carrier or
-        // Home failure must not discard the separate refresh credential.
+        // A temporary failure leaves the held credential available to Retry.
         return stored;
     }
+}
+
+function bootstrapAppliedCredentials(credentials: AuthCredentials | null, target: SyncServerTarget): void {
+    if (!credentials || 'secret' in credentials || credentials.refreshCredential) return;
+    // Bootstrap upgrades a usable bearer. It starts only after the Home was applied
+    // and uses the carrier already admitted for that Home.
+    fireAndForget(import('@/auth/storage/refreshStoredCredentials').then(({ refreshStoredCredentialsForServer }) =>
+        refreshStoredCredentialsForServer({
+            serverUrl: target.serverUrl,
+            serverId: target.serverId,
+            credentials,
+            bootstrap: true,
+            ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
+            ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+        })), { tag: 'connectionManager.bootstrapAppliedCredentials', logError: false });
 }
 
 async function acquireNativeHomeTunnel(input: IrohHomeTunnelAcquireInput): Promise<IrohHomeRuntimeOriginLease> {
@@ -320,7 +302,7 @@ function capturePublicationTargetForSnapshot(
 
 function capturePreparedSyncTarget(
     snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>,
-): import('@/sync/sync').SyncServerTarget | null {
+): SyncServerTarget | null {
     const current = getActiveServerSnapshot();
     if (
         current.serverId !== snapshot.serverId
@@ -577,6 +559,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         publishAppliedActiveServerSnapshot(syncTarget);
         if (credentials) clearHomeAdmission();
         stopFailedApplyRecovery?.();
+        bootstrapAppliedCredentials(credentials, syncTarget);
     }
 }
 
@@ -749,4 +732,5 @@ async function restoreTransportToActiveServer(
     retireLocalAccountPresentation(snapshot);
     clearHomeAdmission();
     stopFailedApplyRecovery?.();
+    bootstrapAppliedCredentials(credentials, syncTarget);
 }

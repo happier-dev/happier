@@ -17,6 +17,7 @@ import {
     type AuthCredentials,
     type HomeCredentialMutationEvent,
 } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { parseToken, parseTokenPayload } from '@/utils/auth/parseToken';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -386,17 +387,17 @@ export function invalidateHomeAccountReadJoins(serverId: string): void {
 export function retainsHomeAccountCredential(original: AuthCredentials | null, next: AuthCredentials | null | undefined): boolean {
     if (!original || !next) return false;
     if (areCredentialsEqual(original, next)) return true;
-    if (readCredentialAuthorityKind(original.token) !== 'account' || readCredentialAuthorityKind(next.token) !== 'account') return false;
+    if (resolveAuthCredentialsScopeKey(original) === resolveAuthCredentialsScopeKey(next)) {
+        return !original.refreshCredential || Boolean(next.refreshCredential);
+    }
+    // A released pre-sign-in Account bearer could be exchanged by proving its legacy key.
+    if (original.refreshCredential !== next.refreshCredential
+        || readCredentialAuthorityKind(original.token) !== 'account'
+        || readCredentialAuthorityKind(next.token) !== 'account') return false;
     try {
-        const refreshChanged = original.refreshCredential !== next.refreshCredential;
-        if (refreshChanged) {
-            const previousSignIn = parseTokenPayload(original.token).sid;
-            const nextSignIn = parseTokenPayload(next.token).sid;
-            if (!next.refreshCredential || typeof previousSignIn !== 'string' || previousSignIn !== nextSignIn) return false;
-        }
-        return parseToken(original.token) === parseToken(next.token)
-            && areCredentialsEqual({ ...original, token: next.token,
-                ...(refreshChanged ? { refreshCredential: next.refreshCredential } : {}) }, next);
+        return parseTokenPayload(original.token).sid === undefined
+            && parseToken(original.token) === parseToken(next.token)
+            && areCredentialsEqual({ ...original, token: next.token }, next);
     } catch {
         return false;
     }

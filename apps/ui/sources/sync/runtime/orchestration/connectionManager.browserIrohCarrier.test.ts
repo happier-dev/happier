@@ -61,6 +61,7 @@ function mockEnvironment(options: Readonly<{
     browserHost?: boolean;
     snapshot?: Record<string, unknown>;
     credentials?: AuthCredentials;
+    publishedHomeCarrier?: ReturnType<typeof createBrowserCarrier>;
 }> = {}): Readonly<{
     syncSwitchServer: ReturnType<typeof vi.fn>;
     retryNow: ReturnType<typeof vi.fn>;
@@ -75,7 +76,7 @@ function mockEnvironment(options: Readonly<{
     vi.doMock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
         ...(await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>()),
         getActiveServerSnapshot: () => snapshot,
-        getActiveServerHomeCarrier: () => null,
+        getActiveServerHomeCarrier: () => options.publishedHomeCarrier ?? null,
         captureActiveServerRuntimeTarget: () => ({
             serverId: String(snapshot.serverId ?? ''),
             generation: Number(snapshot.generation ?? 0),
@@ -193,22 +194,25 @@ describe('focused-Home browser Iroh carrier selection', () => {
             purpose: 'authenticated_home', credentials: expect.objectContaining({ token: renewed }),
         }));
     }, 180_000);
-    it('claims a refresh credential for a paired app over its sole Iroh carrier on first use', async () => {
-        const issue = (generation: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', sid: 'sign-in-a',
-            generation })).toString('base64url')}.signature`;
-        const old = issue(0);
-        const renewed = issue(1);
-        const enrollment = { ...createBrowserCarrier('enrollment-lease'),
+    it('claims a refresh credential for a paired app over the applied Iroh carrier', async () => {
+        const issue = (jti: string) => `e30.${Buffer.from(JSON.stringify({
+            sub: 'account-a', sid: 'sign-in-a', jti, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+        })).toString('base64url')}.signature`;
+        const old = issue('before-bootstrap');
+        const renewed = issue('after-bootstrap');
+        const authenticated = { ...createBrowserCarrier('authenticated-lease'),
             request: vi.fn(async () => Response.json({ token: renewed, refreshCredential: 'hpr1.signin.first' })) };
-        const authenticated = createBrowserCarrier('authenticated-lease');
-        acquireBrowserCarrierSpy.mockImplementation(async request => request.purpose === 'enrollment' ? enrollment : authenticated);
-        const { readCredentials } = mockEnvironment({ credentials: { token: old } });
+        acquireBrowserCarrierSpy.mockResolvedValue(authenticated);
+        const { readCredentials } = mockEnvironment({ credentials: { token: old }, publishedHomeCarrier: authenticated });
         const { switchConnectionToActiveServer } = await import('./connectionManager');
-        await switchConnectionToActiveServer();
-        expect(enrollment.request).toHaveBeenCalledWith(
+        await expect(switchConnectionToActiveServer()).resolves.toMatchObject({ token: old });
+        await vi.waitFor(() => {
+            expect(readCredentials()).toMatchObject({ token: renewed, refreshCredential: 'hpr1.signin.first' });
+        });
+        expect(authenticated.request).toHaveBeenCalledWith(
             `${CANONICAL_URL}/v1/auth/refresh/bootstrap`, expect.objectContaining({ method: 'POST' }),
         );
-        expect(readCredentials()).toMatchObject({ token: renewed, refreshCredential: 'hpr1.signin.first' });
     });
     it('renews a 45-day dormant paired app through the sole Iroh carrier before authenticated publication', async () => {
         const token = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', exp })).toString('base64url')}.signature`;

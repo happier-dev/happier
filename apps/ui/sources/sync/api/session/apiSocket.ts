@@ -109,7 +109,7 @@ import {
     withdrawMachinePresenceForScope,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
-import { isHomeCredentialCurrent, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isHomeCredentialCurrent, retainsHomeAccountCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { FOREGROUND_SOCKET_VERIFICATION_GRACE_MS, SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { withTimeout } from '@/utils/timing/time';
@@ -1880,15 +1880,17 @@ class ApiSocket {
             ...(socketRole.clientType === 'user-scoped' && config && credentials && serverId ? {
                 resolveToken: async () => {
                     const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
+                    const held = { ...credentials, token: config.token };
                     const current = await refreshStoredCredentialsForServer({
                         serverUrl: config.endpoint,
                         serverId,
-                        credentials: { ...credentials, token: config.token },
+                        credentials: held,
                         runtimeOrigin: transportEndpoint,
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
-                    if (!current || this.config !== config || config.isCurrent?.() === false
-                        || !isHomeCredentialCurrent(serverId, { ...credentials, token: config.token })) {
+                    if (!retainsHomeAccountCredential(held, current) || !current
+                        || this.config !== config || config.isCurrent?.() === false
+                        || !isHomeCredentialCurrent(serverId, held)) {
                         throw createNotAuthenticatedError();
                     }
                     return current.token;

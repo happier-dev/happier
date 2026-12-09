@@ -590,8 +590,15 @@ export function AuthProvider({ children, initialCredentials }: { children: React
     useEffect(() => {
         return subscribeHomeCredentialChange(event => {
             const changed = retireAppliedActiveServerCredentialAuthorityIfChanged(event);
-            if (!changed || !areServerProfileIdentifiersEquivalent(event.serverId, getActiveServerSnapshot().serverId)) return;
-            fireAndForget(refreshFromActiveServer(), { tag: 'AuthContext.homeCredentialsChanged.refreshFromActiveServer' });
+            if (!areServerProfileIdentifiersEquivalent(event.serverId, getActiveServerSnapshot().serverId)) return;
+            if (changed) {
+                fireAndForget(refreshFromActiveServer(), { tag: 'AuthContext.homeCredentialsChanged.refreshFromActiveServer' });
+            } else if (event.credentials) {
+                const renewed = event.credentials;
+                setCredentials(previous => previous
+                    && resolveAuthCredentialsScopeKey(previous) === resolveAuthCredentialsScopeKey(renewed)
+                    && !areCredentialsEqual(previous, renewed) ? renewed : previous);
+            }
         });
     }, [refreshFromActiveServer]);
 

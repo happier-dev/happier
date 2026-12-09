@@ -7947,8 +7947,11 @@ digests, and a sealed copy of the current credential for a 60-second lost-respon
 retry. The sealed copy uses the storage keyring and is cleared after the grace
 window. Reusing a retired credential outside that window revokes the sign-in;
 an unknown credential does not. A sign-in unused for one year must authenticate
-again. Existing bearers remain accepted during the upgrade window. Devices
-that retain the recovery secret instead receive a 30-day access token and
+again. Existing bearers remain accepted during the upgrade window. In the 0.3 client,
+optional refresh bootstrap starts after the Home connection is applied. Rotating
+a bearer for the same signed sign-in retains the connection and admitted Account
+encryption scope. Sign-out and replacement sign-ins still retire that scope.
+Devices that retain the recovery secret instead receive a 30-day access token and
 silently re-sign the key challenge when renewal is due. An expired bearer can
 identify only a still-active sign-in during that signed renewal, so removing
 the sign-in prevents the device from renewing it in place.
