@@ -678,6 +678,25 @@ started. `/v1/auth/mtls/claim` consumes a valid claim once and returns the same
 403 error if its Account became inactive; invalid or consumed codes remain
 `401 { error: 'invalid-code' }`.
 
+#### Account erasure responses
+
+Self-erasure uses `POST /v1/auth/account/delete` with present-user
+authentication. If it returns HTTP 503 with
+`error: "database_transaction_timeout"` and
+`transactionOutcome: "rolled_back"`, retirement rolled back. Keep the
+credential available and retry the same erasure request. If the response omits
+the transaction outcome, check whether the credential can still read the
+profile before deciding how to recover.
+
+HTTP 200 with `status: "disabled_pending_completion"` means retirement
+committed and the server's retention worker will retry the admitted erasure.
+A profile read with the old credential confirms access withdrawal when it
+returns HTTP 401. Physical deletion is confirmed by `status: "deleted"`.
+The retired credential cannot poll for completion. An authorized Home
+administrator can check the Home account roster or retry through
+`home.accounts.delete`, which also returns `deleted` when the Account is
+already gone.
+
 ### Key-challenge login (v2)
 
 The current challenge contract is a server-issued, single-use challenge bound
