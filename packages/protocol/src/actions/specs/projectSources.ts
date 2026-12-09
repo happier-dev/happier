@@ -6,7 +6,7 @@ import { withoutClientActionInput } from '../clientActionInput.js';
 import {
   ProjectSourcesListInputV1Schema, ProjectSourcesListOutputV1Schema,
   ProjectSourcesReadInputV1Schema, ProjectSourcesReadOutputV1Schema,
-  ProjectSourcesCreateActionInputV1Schema, ProjectSourcesCreateActionOutputV1Schema,
+  ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateActionInputV1Schema, ProjectSourcesCreateActionOutputV1Schema,
   ProjectSourcesUpdateInputV1Schema, ProjectSourcesUpdateOutputV1Schema,
   ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
   ProjectSourcesMoveToTeamInputV1Schema, ProjectSourcesMoveToTeamOutputV1Schema,
@@ -14,7 +14,6 @@ import {
 import { ProjectDeploymentDefaultsReadActionInputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema, ProjectDeploymentDefaultsOutputV1Schema } from '../../projects/projectDeploymentDefaultsV1.js';
 import { SourceSetupRequirementsV1Schema } from '../../projects/projectSetupChangeV1.js';
 import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './projectSourcesActionIdsV1.js';
-
 
 const common = {
   executionPlacement: 'account', placements: [],
@@ -113,6 +112,8 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     description: 'Search authorized personal and Team repository metadata on the selected Home. Coverage describes the returned catalog page.',
     safety: 'safe', sideEffectClass: 'read',
     bindings: { mcpToolName: 'projects_sources_list', voiceClientToolName: 'listProjectSources' },
+    cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'list'], visibility: 'canonical' }] },
+    serverTransport: { method: 'GET', path: '/v1/projects/sources' },
     inputSchema: ProjectSourcesListInputV1Schema, outputSchema: ProjectSourcesListOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesListInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
@@ -124,6 +125,8 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     description: 'Read a Source’s current metadata, revision and management rights as the authenticated actor. Source visibility does not grant repository or Machine access.',
     safety: 'safe', sideEffectClass: 'read',
     bindings: { mcpToolName: 'projects_sources_read', voiceClientToolName: 'readProjectSource' },
+    cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'read'], visibility: 'canonical' }] },
+    serverTransport: { method: 'GET', path: '/v1/projects/sources/:sourceId' },
     inputSchema: ProjectSourcesReadInputV1Schema, outputSchema: ProjectSourcesReadOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesReadInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
@@ -149,6 +152,8 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     description: 'Save credential-free repository metadata for its selected audience and optionally link an accepted checkout on this Home.',
     safety: 'danger', sideEffectClass: 'write',
     bindings: { mcpToolName: 'projects_sources_create', voiceClientToolName: 'createProjectSource' },
+    cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'create'], visibility: 'canonical' }] },
+    serverTransport: { method: 'POST', path: '/v1/projects/sources', inputSchema: ProjectSourcesCreateInputV1Schema },
     inputSchema: ProjectSourcesCreateActionInputV1Schema, outputSchema: ProjectSourcesCreateActionOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesCreateActionInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
@@ -169,6 +174,8 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     description: 'Edit Source metadata or one exact context/dashboard attachment under the current Source revision. Artifact content and grants are independent.',
     safety: 'danger', sideEffectClass: 'write',
     bindings: { mcpToolName: 'projects_sources_update', voiceClientToolName: 'updateProjectSource' },
+    cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'update'], visibility: 'canonical' }] },
+    serverTransport: { method: 'PATCH', path: '/v1/projects/sources/:sourceId', preservePathFieldsInBody: true },
     inputSchema: ProjectSourcesUpdateInputV1Schema, outputSchema: ProjectSourcesUpdateOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesUpdateInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },
@@ -186,6 +193,8 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     description: 'Delete the Source metadata for its audience under the current revision. Checkout files, Artifact bytes and Artifact grants stay.',
     safety: 'danger', sideEffectClass: 'write',
     bindings: { mcpToolName: 'projects_sources_delete', voiceClientToolName: 'deleteProjectSource' },
+    cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'delete'], visibility: 'canonical' }] },
+    serverTransport: { method: 'DELETE', path: '/v1/projects/sources/:sourceId', preservePathFieldsInBody: true },
     inputSchema: ProjectSourcesDeleteInputV1Schema, outputSchema: ProjectSourcesDeleteOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(ProjectSourcesDeleteInputV1Schema, input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home id', widget: 'text', required: true },

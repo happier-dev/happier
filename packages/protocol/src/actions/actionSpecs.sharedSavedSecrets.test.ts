@@ -49,7 +49,8 @@ describe('Shared Saved Secret Action contracts', () => {
   ] as const)('offers %s to the app, Agent and MCP as a value-free answering-app read without default Ask', (id, input) => {
     const spec = getActionSpec(id);
     expect(spec).toMatchObject({ executionPlacement: 'client', safety: 'safe', sideEffectClass: 'read' });
-    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: false, rpc: false, voice: false });
+    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: true, rpc: false, voice: false });
+    expect(spec.cli).toMatchObject({ acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] });
     expect(spec.serverTransport).toBeUndefined();
     expect(spec.bindings?.mcpToolName).toBe(id.replaceAll('.', '_'));
     expect(spec.inputSchema.parse(input)).toEqual(input);
@@ -133,7 +134,8 @@ describe('Shared Saved Secret Action contracts', () => {
   it('offers explicit recovery without accepting secret material or a new audience', () => {
     const spec = getActionSpec('secrets.shared.repair');
     const input = { resourceId: 'resource', expectedRevision: 3 };
-    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: false });
+    expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: true });
+    expect(spec.cli).toMatchObject({ acceptsServerId: true, commands: [{ path: ['secrets', 'shared', 'repair'], visibility: 'canonical' }] });
     expect(spec.inputSchema.parse(input)).toEqual(input);
     for (const surface of ['agent', 'mcp'] as const) {
       expect(resolveActionApprovalRouting({ actionId: spec.id, spec, input,

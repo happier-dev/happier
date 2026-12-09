@@ -3,7 +3,10 @@ import { createActionExecutor, createWorkflowAccountRunActionOwner, type ActionE
 import { parseActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/actionSpecs";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
-import { DeploymentEnvironmentListInputV1Schema } from "@happier-dev/protocol/deployments/deploymentActionsV1";
+import {
+    DeploymentActionInputSchemasV1,
+    DeploymentEnvironmentListInputV1Schema,
+} from "@happier-dev/protocol/deployments/deploymentActionsV1";
 import { DiscussionListInputV1Schema, DiscussionListResultV1Schema } from "@happier-dev/protocol/discussions/actions";
 import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema } from "@happier-dev/protocol/discussions/content";
 import { createDiscussionMessageRefV1 } from "@happier-dev/protocol/discussions/messageRefs";
@@ -11,7 +14,14 @@ import { projectSessionSummaryV1 } from "@happier-dev/protocol/sessions/control/
 import { WorkflowActionInputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
 
 import { listHomeActionArtifacts } from "@/app/artifacts/listHomeActionArtifacts";
-import { listDeploymentEnvironmentsInTx } from "@/app/deployments/deploymentReadService";
+import { listDeploymentDataPageInTx, listDeploymentDomainPageInTx } from "@/app/deployments/deploymentAccountPageReadService";
+import { listDeploymentDomainsInTx, readDeploymentDomainInTx } from "@/app/deployments/deploymentDomainService";
+import {
+    listDeploymentEnvironmentsInTx,
+    listDeploymentReceiptsInTx,
+    readDeploymentEnvironmentInTx,
+    readDeploymentReceiptInTx,
+} from "@/app/deployments/deploymentReadService";
 import { listDiscussions } from "@/app/discussions/queries";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -120,12 +130,76 @@ async function listHomeDiscussions(input: unknown, request: FastifyRequest): Pro
     }) };
 }
 
+function deploymentReadResult(
+    result: { ok: true } | { ok: false; error: string; errorCode?: string },
+): ActionExecuteResult {
+    if (result.ok) return { ok: true, result };
+    const errorCode = result.errorCode ?? result.error;
+    return { ok: false, errorCode, error: errorCode };
+}
+
 async function listHomeDeploymentEnvironments(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
     const selection = DeploymentEnvironmentListInputV1Schema.parse(input);
     const result = await inReadSnapshot(tx => listDeploymentEnvironmentsInTx(
         tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
     ));
-    return result.ok ? { ok: true, result } : { ok: false, errorCode: result.error, error: result.error };
+    return deploymentReadResult(result);
+}
+
+async function getHomeDeploymentEnvironment(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+    const selection = DeploymentActionInputSchemasV1["deployments.environments.get"].parse(input);
+    const result = await inReadSnapshot(tx => readDeploymentEnvironmentInTx(
+        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+    ));
+    return deploymentReadResult(result);
+}
+
+async function getHomeDeploymentReceipt(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+    const selection = DeploymentActionInputSchemasV1["deployments.receipts.get"].parse(input);
+    const result = await inReadSnapshot(tx => readDeploymentReceiptInTx(
+        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+    ));
+    return deploymentReadResult(result);
+}
+
+async function listHomeDeploymentReceipts(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+    const selection = DeploymentActionInputSchemasV1["deployments.receipts.list"].parse(input);
+    const result = await inReadSnapshot(tx => listDeploymentReceiptsInTx(
+        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+    ));
+    return deploymentReadResult(result);
+}
+
+async function getHomeDeploymentDomain(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+    const selection = DeploymentActionInputSchemasV1["deployments.domains.get"].parse(input);
+    const result = await inReadSnapshot(tx => readDeploymentDomainInTx(
+        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+    ));
+    return deploymentReadResult(result);
+}
+
+async function listHomeDeploymentDomains(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+    const selection = DeploymentActionInputSchemasV1["deployments.domains.list"].parse(input);
+    const result = await inReadSnapshot(tx => listDeploymentDomainsInTx(
+        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+    ));
+    return deploymentReadResult(result);
+}
+
+async function pageHomeDeploymentDomains(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+    const selection = DeploymentActionInputSchemasV1["deployments.domains.page"].parse(input);
+    const result = await inReadSnapshot(tx => listDeploymentDomainPageInTx(
+        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+    ));
+    return deploymentReadResult(result);
+}
+
+async function pageHomeDeploymentData(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
+    const selection = DeploymentActionInputSchemasV1["deployments.data.page"].parse(input);
+    const result = await inReadSnapshot(tx => listDeploymentDataPageInTx(
+        tx, request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
+    ));
+    return deploymentReadResult(result);
 }
 
 function listHomeArtifacts(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
@@ -144,6 +218,13 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     ["artifact.list", { content: "account", execute: listHomeArtifacts }],
     ["workflow.run.list", { content: "account", execute: listHomeWorkflowRuns }],
     ["deployments.environments.list", { content: "account", execute: listHomeDeploymentEnvironments }],
+    ["deployments.environments.get", { content: "account", execute: getHomeDeploymentEnvironment }],
+    ["deployments.receipts.get", { content: "account", execute: getHomeDeploymentReceipt }],
+    ["deployments.receipts.list", { content: "account", execute: listHomeDeploymentReceipts }],
+    ["deployments.domains.get", { content: "account", execute: getHomeDeploymentDomain }],
+    ["deployments.domains.list", { content: "account", execute: listHomeDeploymentDomains }],
+    ["deployments.domains.page", { content: "account", execute: pageHomeDeploymentDomains }],
+    ["deployments.data.page", { content: "account", execute: pageHomeDeploymentData }],
     ["action.spec.search", {
         content: "catalog",
         execute: (input, _request, context) => createActionExecutor({}).execute("action.spec.search", input, context),

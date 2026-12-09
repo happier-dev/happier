@@ -293,4 +293,18 @@ describe('standalone non-PAT MCP deployment controller dispatch', () => {
       expectedRevision: 1, source: { kind: 'repository', snapshotId: 'snap-1' },
     }, { surface: 'mcp' })).toBeNull();
   });
+
+  it('admits agent surface for host controller deployment updates while still rejecting PAT credentials', () => {
+    const patCredentials = { token: accountToken, encryption: null, credentialProvenance: 'api_token' } as const;
+    const serverId = configuration.activeServerId;
+    const updateInput = {
+      serverId, environmentId: 'staging', expectedRevision: 1,
+      contentArtifactId: 'artifact-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+      patch: { previewTemplate: { enabled: false } },
+    };
+    expect(readControllerDeploymentDispatch({ credentials: accountCredentials }, 'deployments.environments.update', updateInput, { surface: 'agent' }))
+      .toEqual({ actionId: 'deployments.environments.update', caller: 'host' });
+    expect(readControllerDeploymentDispatch({ credentials: patCredentials }, 'deployments.environments.update', updateInput, { surface: 'agent' }))
+      .toBeNull();
+  });
 });

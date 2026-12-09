@@ -6737,6 +6737,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
       }
 
+      if ((actionId === 'projects.sources.list' && deps.projectSourcesList)
+        || (actionId === 'projects.sources.read' && deps.projectSourcesRead)
+        || (actionId === 'projects.sources.create' && (deps.projectSourcesCreate || (typeof parsed.data === 'object' && parsed.data !== null && 'checkout' in parsed.data && parsed.data.checkout !== undefined)))
+        || (actionId === 'projects.sources.update' && deps.projectSourcesUpdate)
+        || (actionId === 'projects.sources.delete' && deps.projectSourcesDelete)) {
+        const dispatchProjectsDispatch3Result = await dispatchProjectsDispatch3({ actionId, deps, data: parsed.data as Record<string, unknown>, ctx });
+        if (dispatchProjectsDispatch3Result !== null) return dispatchProjectsDispatch3Result;
+      }
+
       if (isHomeDomainActionIdV1(actionId)) {
         if (!deps.homeDomainAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

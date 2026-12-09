@@ -21,7 +21,7 @@ import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretRef
 import { DeploymentDeployAdmissionInputV1Schema, DeploymentReceiptMetadataV1Schema,
   DeploymentReceiptHeaderV1Schema } from './deploymentActionsV1.js';
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema,
-  DeploymentEnvironmentHeaderV1Schema } from './deploymentActionsV1.js';
+  DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentHeaderV1Schema } from './deploymentActionsV1.js';
 import { DeploymentChildRpcV1Schema, doesDeploymentChildInputMatchRootV1, readDeploymentChildRpcV1 } from './deploymentChildRpcV1.js';
 import { buildDeploymentPromoteInputV1 } from './promoteInput.js';
 import { projectDeploymentPreparationAdmissionV1 } from './deploymentPreparationAdmissionV1.js';
@@ -40,6 +40,16 @@ import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, ExternalActio
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '../actions/externalActionExecutionAuthorization.js';
 import { createDeploymentDomainContentArtifactIdV1, projectDeploymentNativeAdmissionV1,
   isDeploymentDomainNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
+
+it('preserves the Managed Server capacity refusal at Deployment placement boundaries', () => {
+  const refusal = {
+    ok: false, error: 'managed_server_limit', included: 3, current: 3,
+    pricePreview: { amountMinor: 400, currency: 'USD', interval: 'month', unitsPerPack: 1 },
+  };
+  expect(DeploymentEnvironmentCreateResultV1Schema.parse(refusal)).toEqual(refusal);
+  expect(DeploymentTargetLinkResultV1Schema.parse(refusal)).toEqual(refusal);
+  expect(DeploymentEnvironmentGetResultV1Schema.safeParse(refusal).success).toBe(false);
+});
 
 describe('Environment controller placement', () => {
   const domainRemove = {
@@ -894,6 +904,9 @@ describe('deployment semantic preparation', () => {
     expect(publicInput.safeParse({ ...prepared, copyIntentCommitment: 'A'.repeat(43) }).success).toBe(true);
     expect(DeploymentEnvironmentCreateStorageInputV1Schema.safeParse({ ...ordinary, copyFrom: source,
       copyIntentCommitment: 'A'.repeat(43) }).success).toBe(true);
+    expect(publicInput.safeParse({ ...ordinary, definitionCommitment: 'A'.repeat(43) }).success).toBe(true);
+    expect(DeploymentEnvironmentCreateStorageInputV1Schema.safeParse({ ...ordinary,
+      definitionCommitment: 'A'.repeat(43) }).success).toBe(true);
   });
 
   it('creates a repository-backed platform Environment without Compose and keeps native first links explicit', () => {
@@ -1481,5 +1494,24 @@ describe('deployment admission approval profile carrier', () => {
     expect(DeploymentReceiptHeaderV1Schema.parse(receipt)).toMatchObject({ approvalProfileId: 'profile-a' });
     const { approvalProfileId: _profile, ...receiptWithoutProfile } = receipt;
     expect(DeploymentReceiptHeaderV1Schema.parse(receiptWithoutProfile)).not.toHaveProperty('approvalProfileId');
+  });
+});
+
+describe('deployments.environments.update execution placement parity', () => {
+  it('routes preview, previewTemplate, ownServer, and cloudflareWorkerBuilds updates to machine placement and keeps plain metadata updates on account', () => {
+    const spec = getActionSpec('deployments.environments.update');
+    const base = {
+      serverId: 'home', environmentId: 'env-1', expectedRevision: 1,
+      contentArtifactId: 'artifact-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+    };
+    expect(spec.executionPlacementForInput?.({ ...base, mode: 'preview', defaultsFor: 'ownServer' })).toBe('machine');
+    expect(spec.executionPlacementForInput?.({ ...base, patch: { previewTemplate: { enabled: false } } })).toBe('machine');
+    expect(spec.executionPlacementForInput?.({ ...base, patch: { ownServer: { migration: null } } })).toBe('machine');
+    expect(spec.executionPlacementForInput?.({
+      ...base,
+      cloudflareWorkerBuilds: { choice: { kind: 'workerBuilds', connectionId: 'conn-1' } },
+    })).toBe('machine');
+    expect(spec.executionPlacementForInput?.({ ...base, patch: { protection: 'production' } })).toBe('account');
+    expect(spec.executionPlacementForInput?.({ ...base, patch: { deployerMode: 'anyone' } })).toBe('account');
   });
 });

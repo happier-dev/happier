@@ -1,6 +1,7 @@
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import * as deploymentActionIds from '../../deployments/deploymentActionIdsV1.js';
-import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from '../../deployments/hostedAnalyticsQueryV1.js';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema,
+  HostedAnalyticsQueryResultV1Schema } from '../../deployments/hostedAnalyticsQueryV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { summarizeDeploymentRestoreReviewV1 } from '../../deployments/deploymentBackupRestoreV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -8,7 +9,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { deploymentTeardownOperationReentryV1 } from '../operations/v1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from './definition.js';
 import { createDeploymentDeployActionCompletionV1 } from '../actionCompletion.js';
-import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetCheckInputV1Schema, DeploymentTargetCheckResultV1Schema, type DeploymentActionIdV1 } from '../../deployments/deploymentActionsV1.js';
+import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetCheckInputV1Schema, DeploymentTargetCheckResultV1Schema, isDeploymentEnvironmentUpdateControllerPlacedInputV1, type DeploymentActionIdV1 } from '../../deployments/deploymentActionsV1.js';
 import { deploymentBindingSelectionNarrowing } from '../../deployments/deploymentBindingSelectionNarrowing.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { actionInputServerId } from './definition.js';
@@ -391,9 +392,10 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
           : null;
       },
     } : {}),
-    ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 && previewForInput ? {
+    ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 ? {
       executionPlacements: ['account', 'machine'],
-      executionPlacementForInput: (input: unknown): 'account' | 'machine' => previewForInput(input) ? 'machine' : 'account',
+      executionPlacementForInput: (input: unknown): 'account' | 'machine' =>
+        isDeploymentEnvironmentUpdateControllerPlacedInputV1(input) ? 'machine' : 'account',
     } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? {
       executionPlacements: ['account', 'machine'],

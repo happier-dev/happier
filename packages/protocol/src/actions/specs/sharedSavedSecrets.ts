@@ -24,8 +24,9 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       id, title: 'Finish sharing Saved Secret', description: 'Prepare owed key envelopes for the already-approved audience at the exact Saved Secret revision.',
       safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client',
       approval: { result: 'required', flow: 'deferred' }, approvalPolicy: { uiConfirmation: 'direct' }, placements: [],
-      surfaces: { ui: true, cli: false, agent: true, mcp: true, rpc: false, voice: false },
+      surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: false, voice: false },
       bindings: { mcpToolName: 'secrets_shared_repair' },
+      cli: { acceptsServerId: true, commands: [{ path: ['secrets', 'shared', 'repair'], visibility: 'canonical' }] },
       inputSchema: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id],
       inputHints: { fields: [] },
     };
@@ -50,8 +51,9 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       // The answering app reads its own Home route as the person, the same reader its screen uses.
       safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'client',
       approval: { result: 'required', flow: 'blocking' }, placements: [],
-      surfaces: { ui: true, cli: false, agent: true, mcp: true, rpc: false, voice: false },
+      surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: false, voice: false },
       bindings: { mcpToolName: id.replaceAll('.', '_') },
+      cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
       inputSchema: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id],
       inputHints: { fields: [] },
     };

@@ -76,7 +76,7 @@ export function readControllerDeploymentDispatch(
   if (!backupDispatch && readControllerDeploymentWorkflowCaller(actionId, context)) return { actionId: dispatchActionId, caller: 'workflow' };
   if (context.externalActionExecutionAuthorization || context.externalActionCredential || context.rpcSessionAuthorization) return null;
   if (params.credentials && params.credentials.credentialProvenance !== 'api_token'
-    && (context.surface === undefined || context.surface === 'cli' || context.surface === 'mcp')
+    && (context.surface === undefined || context.surface === 'cli' || context.surface === 'mcp' || context.surface === 'agent')
     && (!context.actionCaller || context.actionCaller.kind === 'host')
     && (semanticRoot || !params.machineId)
     && (!context.externalActionTarget || controllerCreate) && !context.causalPermissionAuthority

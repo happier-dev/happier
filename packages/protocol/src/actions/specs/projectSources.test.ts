@@ -4,7 +4,7 @@ import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { updatePersonalProjectContextV1 } from '../../projects/projectContextV1.js';
 import { ProjectAccountOrganizationV1Schema } from '../../projects/projectAccountRowsV1.js';
-import { bindHomeDomainActionHttpRequestV1 } from '../homeDomainActionFamily.js';
+import { bindHomeDomainActionHttpRequestV1, isHomeDomainActionIdV1, readHomeDomainActionErrorV1 } from '../homeDomainActionFamily.js';
 import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1 } from './projectSourcesActionIdsV1.js';
 import { getActionDefinitionForCatalogSurface } from '../actionCatalog.js';
 import { resolveActionSdkMethodName } from '../actionSdkMethodNames.js';
@@ -175,5 +175,61 @@ describe('Project Source Action admission', () => {
       expect(resolveActionApprovalRouting({ actionId: id, spec, context: { surface: 'agent' } }).required)
         .toBe(mutates);
     }
+  });
+
+  it('declares canonical CLI commands, serverTransport, and Home-domain registration for core projects.sources.* actions and projects.starters.create', async () => {
+    const expectedCli: ReadonlyArray<readonly ['projects.sources.list' | 'projects.sources.read' | 'projects.sources.create' | 'projects.sources.update' | 'projects.sources.delete', readonly string[]]> = [
+      ['projects.sources.list', ['projects', 'sources', 'list']],
+      ['projects.sources.read', ['projects', 'sources', 'read']],
+      ['projects.sources.create', ['projects', 'sources', 'create']],
+      ['projects.sources.update', ['projects', 'sources', 'update']],
+      ['projects.sources.delete', ['projects', 'sources', 'delete']],
+    ];
+    for (const [id, path] of expectedCli) {
+      const spec = getActionSpec(id);
+      expect(spec.cli, id).toMatchObject({ acceptsServerId: true, commands: [{ path, visibility: 'canonical' }] });
+      expect(spec.serverTransport, id).toBeDefined();
+      expect(isHomeDomainActionIdV1(id), id).toBe(true);
+    }
+
+    expect(bindHomeDomainActionHttpRequestV1('projects.sources.list', { serverId: 'home', query: 'app' })).toEqual({
+      method: 'GET',
+      path: '/v1/projects/sources?serverId=home&query=app',
+      body: undefined,
+    });
+    expect(bindHomeDomainActionHttpRequestV1('projects.sources.read', { serverId: 'home', sourceId: 'src-1' })).toEqual({
+      method: 'GET',
+      path: '/v1/projects/sources/src-1?serverId=home',
+      body: undefined,
+    });
+    expect(bindHomeDomainActionHttpRequestV1('projects.sources.create', {
+      serverId: 'home', requestKey: 'req-1', name: 'App', audience: [],
+    })).toEqual({
+      method: 'POST',
+      path: '/v1/projects/sources',
+      body: { serverId: 'home', requestKey: 'req-1', name: 'App', audience: [] },
+    });
+    expect(bindHomeDomainActionHttpRequestV1('projects.sources.update', {
+      serverId: 'home', sourceId: 'src-1', expectedRevision: 1, patch: { name: 'Renamed' },
+    })).toEqual({
+      method: 'PATCH',
+      path: '/v1/projects/sources/src-1',
+      body: { serverId: 'home', sourceId: 'src-1', expectedRevision: 1, patch: { name: 'Renamed' } },
+    });
+    expect(bindHomeDomainActionHttpRequestV1('projects.sources.delete', {
+      serverId: 'home', sourceId: 'src-1', expectedRevision: 1,
+    })).toEqual({
+      method: 'DELETE',
+      path: '/v1/projects/sources/src-1',
+      body: { serverId: 'home', sourceId: 'src-1', expectedRevision: 1 },
+    });
+    expect(readHomeDomainActionErrorV1({ ok: false, error: 'source_unavailable' }))
+      .toEqual({ code: 'source_unavailable', details: { ok: false, error: 'source_unavailable' } });
+
+    const starterSpec = getActionSpec('projects.starters.create');
+    expect(starterSpec.cli).toMatchObject({
+      acceptsServerId: true,
+      commands: [{ path: ['projects', 'starters', 'create'], visibility: 'canonical' }],
+    });
   });
 });

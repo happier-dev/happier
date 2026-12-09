@@ -32,7 +32,13 @@ import {
   type ManagedGitHubAppActionIdV1,
 } from '../identity/githubApps.js';
 import { getActionSpec } from './actionSpecs.js';
-import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
+import {
+  PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1,
+  PROJECT_SOURCE_CREATE_ACTION_ID_V1,
+  PROJECT_SOURCE_LIST_ACTION_ID_V1,
+  PROJECT_SOURCE_READ_ACTION_ID_V1,
+  PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
+} from './specs/projectSourcesActionIdsV1.js';
 import { bindHomeDomainHttpRequestV1, type HomeDomainHttpRequestV1 } from './homeDomainHttpBinding.js';
 import { HomeGovernanceErrorV1Schema, projectAccountErasureDeploymentActionDetailsV1 } from '../home/governance/errors.js';
 import { HomeSettingsInvalidErrorV1Schema } from '../home/governance/settings.js';
@@ -106,6 +112,11 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   'session.tags.set',
   PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1,
   'projects.deploymentDefaults.set',
+  PROJECT_SOURCE_LIST_ACTION_ID_V1,
+  PROJECT_SOURCE_READ_ACTION_ID_V1,
+  PROJECT_SOURCE_CREATE_ACTION_ID_V1,
+  PROJECT_SOURCE_UPDATE_ACTION_ID_V1,
+  'projects.sources.delete',
 ] as const;
 
 export type HomeDomainActionIdV1 =
@@ -137,7 +148,12 @@ export type HomeDomainActionIdV1 =
   | ReviewHumanActionIdV1
   | 'session.delete' | 'session.section.set' | 'session.tags.set'
   | typeof PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1
-  | 'projects.deploymentDefaults.set';
+  | 'projects.deploymentDefaults.set'
+  | typeof PROJECT_SOURCE_LIST_ACTION_ID_V1
+  | typeof PROJECT_SOURCE_READ_ACTION_ID_V1
+  | typeof PROJECT_SOURCE_CREATE_ACTION_ID_V1
+  | typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1
+  | 'projects.sources.delete';
 
 export const HomeDomainActionIdV1Schema = lazyZodSchema(() => z.enum(HOME_DOMAIN_ACTION_IDS_V1));
 
@@ -177,6 +193,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   SavedSecretResourceActionErrorV1Schema,
   DeploymentActionFailureV1Schema,
   ProjectDeploymentDefaultsFailureV1Schema,
+  ProjectSourcesFailureV1Schema,
 ] as const;
 
 type HomeDomainActionObjectErrorV1 = z.infer<

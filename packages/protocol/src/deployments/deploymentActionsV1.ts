@@ -1,4 +1,5 @@
 import { InputOptionSchema } from '../inputs/inputFields.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentRailpackReviewV1Schema } from './deploymentReviewV1.js';
 import { DeploymentEnvironmentTelemetrySetInputV1Schema, DeploymentEnvironmentTelemetrySetSuccessV1Schema,
   DeploymentTelemetryTokenHashV1Schema } from './deploymentTelemetryV1.js';
@@ -1165,6 +1166,16 @@ export function isDeploymentDataRoleBindingWriteV1(input: unknown): boolean {
   return parsed.success && 'set' in parsed.data
     && (parsed.data.set.some(binding => binding.purpose === 'dataRole')
       || parsed.data.remove.some(binding => binding.purpose === 'dataRole' && 'targetLinkId' in binding));
+}
+
+/** Environment updates that require controller preparation or native admission. */
+export function isDeploymentEnvironmentUpdateControllerPlacedInputV1(input: unknown): boolean {
+  const record = readRecord(input);
+  const patch = readRecord(record.patch);
+  return record.mode === 'preview'
+    || record.cloudflareWorkerBuilds !== undefined
+    || patch.previewTemplate !== undefined
+    || patch.ownServer !== undefined;
 }
 
 /** Identifies existing Environment Actions that use installed deployment placement. */
