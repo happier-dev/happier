@@ -81,7 +81,7 @@ it.each([
     const stopSession = vi.fn(async () => true);
     const result = await attemptNativeForkOpen({ credentials: { token: 'token', encryption: null },
         parentSessionId: 'parent', parentMetadata, directory: '/repo', forkPoint: { type: 'latest' },
-        targetSeqInclusive: 9, effectiveCutoffSeqInclusive: 9, spawnNonce: 'member-fork',
+        effectiveCutoffSeqInclusive: 9, spawnNonce: 'member-fork',
         forkBackendResolution: backend, inheritedForkOverrides: { spawn: {}, metadata: {} }, spawnSession, stopSession,
         awaitAgentSessionOpen: params => awaitTrackedRunnerAgentSessionOpen({ subscribeChanges: listener => sessionChanges.subscribe(listener), ...params,
             getTrackedSessions: () => [tracked], readStartupFailure: async () => issue }),

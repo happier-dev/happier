@@ -381,7 +381,7 @@ describe('Session startup operation custody', () => {
       const failureMessage = failureKind === 'construction'
         ? expect.any(String) : 'native_agent_session_mode_unavailable';
       const failureCode = failureKind === 'construction'
-        ? 'agent_session_error' : SPAWN_SESSION_ERROR_CODES.UNEXPECTED;
+        ? 'agent_session_error' : 'native_agent_session_mode_unavailable';
       const scope = { machineId: 'machine', accountId: 'account' };
       const operations = createHostActionOperationRuntime({ ...scope, resolveAccountId: async () => scope.accountId,
         generateOperationId: () => 'refused-fork-startup', supportsCoreCancellation: () => true });
@@ -455,7 +455,7 @@ describe('Session startup operation custody', () => {
                 refused: () => ({ ok: false as const, errorCode: 'requester_unavailable', errorMessage: 'unavailable' }),
                 run: ({ spawnSession }) => attemptNativeForkOpen({ credentials: { token: 'test-token', encryption: null },
                   parentSessionId: 'parent', parentMetadata, directory: '/project', forkPoint: { type: 'latest' },
-                  targetSeqInclusive: 0, effectiveCutoffSeqInclusive: 0, spawnNonce: 'refused-fork',
+                  effectiveCutoffSeqInclusive: 0, spawnNonce: 'refused-fork',
                   forkBackendResolution: { ok: true, catalogAgentId: null, agentHintAgentId: 'acme-agent',
                     backendTargetV2: { kind: 'backend', backendId: 'acme-agent' },
                     backendTarget: { kind: 'configuredAcpBackend', backendId: 'acme-agent' }, replayFlavor: 'acme-agent', metadataOverlay: {} },
@@ -537,7 +537,7 @@ describe('Session startup operation custody', () => {
               refused: () => ({ ok: false as const, errorCode: 'requester_unavailable', errorMessage: 'unavailable' }),
               run: ({ spawnSession }) => attemptNativeForkOpen({ credentials: { token: 'test-token', encryption: null },
                 parentSessionId: 'parent', parentMetadata, directory: '/project', forkPoint: { type: 'latest' },
-                targetSeqInclusive: 0, effectiveCutoffSeqInclusive: 0, spawnNonce: 'native-fork-nonce',
+                effectiveCutoffSeqInclusive: 0, spawnNonce: 'native-fork-nonce',
                 forkBackendResolution: { ok: true, catalogAgentId: null, agentHintAgentId: 'acme-agent',
                   backendTargetV2: { kind: 'backend', backendId: 'acme-agent' },
                   backendTarget: { kind: 'configuredAcpBackend', backendId: 'acme-agent' }, replayFlavor: 'acme-agent', metadataOverlay: {} },

@@ -242,7 +242,9 @@ export async function attemptNativeForkOpen(params: Readonly<{
         }
         if (openAttestation.status === 'refused') {
             expectedTrackedRunner = openAttestation.expectedTrackedRunner;
-            throw new Error(openAttestation.code);
+            const { code } = openAttestation;
+            launchError = { kind: 'launch_error', code, message: code };
+            throw new Error(launchError.message);
         }
         const openMismatch = describeNativeForkOpenMismatch(
             openAttestation,
