@@ -3,7 +3,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
-import { projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
+import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
 import { projectWebVitalsPage, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
@@ -268,7 +268,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             const window = { partition, since, until };
             const [buckets, { rows: activePages }, recentEvents] = await Promise.all([
                 readTrendBuckets({ ...window, bucketMs: minute }, selection(window)),
-                breakdown({ ...window, dimension: { kind: 'path' }, limit: limits.maximumResultRows - 1,
+                breakdown({ ...window, dimension: { kind: 'path' }, limit: liveActivePageLimit,
                     filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
                 database.query<{ id: string; at: number; name: string; path: string | null }>(`
                     SELECT id, at, name, path FROM analyticsEvents WHERE partition = ? AND at >= ? AND at < ?

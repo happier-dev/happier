@@ -5,6 +5,8 @@ import type { WebVitalsQuery, WebVitalsRow } from './webVitals.js';
 
 export type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsFunnelStepV1 };
 
+export const liveActivePageLimit = 5;
+
 type Result<K extends keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1> =
     ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1[K]['result']['parse']>;
 

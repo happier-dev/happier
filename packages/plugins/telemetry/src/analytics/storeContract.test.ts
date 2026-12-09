@@ -237,6 +237,21 @@ function storeContract(open: () => Promise<StoreFixture>) {
         ]);
     });
 
+    it('returns only the five busiest pages in Live Now without dropping traffic from the chart', async () => {
+        const { store } = fixture;
+        const pages = Array.from({ length: 8 }, (_, index) => `/page-${index + 1}`);
+        await store.ingest(partition, pages.flatMap((path, index) =>
+            Array.from({ length: index + 1 }, (_, visit) => ({
+                id: `${path}-${visit}`, at: start, name: '$pageview', path, actorId: `${path}-${visit}`,
+            }))));
+        const live = await store.queryLive({ partition, until: now });
+        expect(live.activePages).toEqual(pages.slice(3).reverse().map(path => {
+            const visits = pages.indexOf(path) + 1;
+            return row(path, visits, visits);
+        }));
+        expect(live.buckets.at(-1)?.events).toBe(36);
+    });
+
     it('counts exact UTC cohort returns and distinct active actors within the filtered window', async () => {
         const { store } = fixture;
         const since = Date.UTC(2026, 9, 20);

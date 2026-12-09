@@ -1,6 +1,5 @@
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
-import { projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
+import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
 import { projectWebVitalsPage, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
@@ -443,7 +442,7 @@ export function createClickHouseAnalyticsStore(options: {
             const { where, params } = selection(window);
             const [{ buckets }, { rows: activePages }, recentEvents] = await Promise.all([
                 trend({ ...window, bucketMs: minute }),
-                breakdown({ ...window, dimension: { kind: 'path' }, limit: limits.maximumResultRows - 1,
+                breakdown({ ...window, dimension: { kind: 'path' }, limit: liveActivePageLimit,
                     filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
                 query<{ id: string; sampled_at: number; name: string; path: string | null }>(`
                     SELECT id, ${millisecond} AS sampled_at, name, path FROM analytics_events FINAL
