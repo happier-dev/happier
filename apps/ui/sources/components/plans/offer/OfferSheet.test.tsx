@@ -120,10 +120,10 @@ describe('OfferSheet', () => {
         expect(checkouts).toEqual([]);
 
         await act(async () => {
-            await cta().props.onPress();
+            cta().props.onPress();
+            await vi.waitFor(() => expect(opened).toEqual(['https://buy.example.test/account-checkout']));
         });
         expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:monthly', amountCents: 1000 })]);
-        expect(opened).toEqual(['https://buy.example.test/account-checkout']);
     });
 
     it('sends the selected one-time Supporter tier to the iOS store', async () => {
@@ -174,10 +174,12 @@ describe('OfferSheet', () => {
         expect(cta().props.disabled).toBe(true);
         const once = screen.root.find((node) => node.props.testID === 'supporter-interval:once' && typeof node.props.onPress === 'function');
         await act(async () => once.props.onPress());
-        await act(async () => cta().props.onPress());
+        await act(async () => {
+            cta().props.onPress();
+            await vi.waitFor(() => expect(opened).toEqual(['https://buy.example.test/account-checkout']));
+        });
 
         expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:once', amountCents: 1000 })]);
-        expect(opened).toEqual(['https://buy.example.test/account-checkout']);
     });
 
     it.each(['web', 'android', 'ios'] as const)('shows purchase fine print and opens its legal links on %s', async (os) => {
