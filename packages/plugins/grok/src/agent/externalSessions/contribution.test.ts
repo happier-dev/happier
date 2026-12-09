@@ -25,6 +25,28 @@ async function setup() {
 }
 
 describe('registered Grok native history', () => {
+  it('continues a released v1 cursor without replaying its captured prefix', async () => {
+    const f = await setup();
+    const info = await stat(f.historyPath, { bigint: true });
+    const cursor = Buffer.from(JSON.stringify({
+      v: 1,
+      root: f.root,
+      id: f.id,
+      identity: `${info.dev}:${info.ino}:${info.birthtimeNs}`,
+      count: 1,
+      position: 1,
+      prefix: 'qai0QdlqOYq99hCImuq34jUMoBwo1Vfi4_lht9b1fmo',
+    })).toString('base64url');
+
+    const next = await f.reader.readAfterTranscript({ ...f.request, remoteSessionId: f.id, cursor });
+    expect(next).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [{
+      raw: { content: { data: { message: expect.stringContaining('distantbody') } } },
+    }] } });
+    if (!next.ok || next.value.outcome !== 'advanced') throw new Error('Expected to advance a released Grok cursor');
+    expect(await f.reader.readAfterTranscript({ ...f.request, remoteSessionId: f.id, cursor: next.value.nextCursor }))
+      .toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+  });
+
   it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
     const f = await setup();
     const request = { ...f.request, remoteSessionId: f.id };

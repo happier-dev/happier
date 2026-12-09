@@ -41,6 +41,7 @@ export { readJsonlSessionLastActivityMs } from '../fileStores/boundedJsonlScanne
 export { scanJsonlSessionFile } from '../fileStores/boundedJsonlScanner.js';
 export { sessionFileNameMatchesSessionId } from '../fileStores/sessionFileNameCodec.js';
 export { scanJsonlTranscriptWindow } from '../fileStores/transcriptWindow.js';
+export { hashExternalSessionTranscriptPrefix } from '../fileStores/transcriptPrefix.js';
 export {
   foldPiV3SessionTree,
   isPiV3SessionFileRecord,

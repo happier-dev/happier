@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto';
 import { open as openFile, stat } from 'node:fs/promises';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionsReadAfterDiagnostic, AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
-import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, hashExternalSessionTranscriptPrefix, readFileHandleRange, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { QwenSourceError, type QwenFile } from './source.js';
 
 type NativeRecord = Readonly<{ uuid: string; parentUuid: string | null; sessionId: string; timestamp: string;
@@ -32,8 +31,8 @@ const partFields = new Set(['mediaResolution', 'codeExecutionResult', 'executabl
 function hasUnknownFields(value: Record<string, unknown>, known: ReadonlySet<string>): boolean {
   return Object.keys(value).some(key => !known.has(key));
 }
-export function digestItems(items: readonly AgentExternalSessionTranscriptItem[]): string {
-  const hash = createHash('sha256'); for (const item of items) hash.update(JSON.stringify(item)).update('\n'); return hash.digest('base64url');
+export function digestItems(items: readonly AgentExternalSessionTranscriptItem[], count = items.length): string {
+  return hashExternalSessionTranscriptPrefix(count, index => items[index]!);
 }
 function textOutput(value: unknown): string | null {
   if (typeof value === 'string') return value;

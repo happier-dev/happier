@@ -14,7 +14,7 @@ type Cursor = {
   anchorCount?: number; anchorDigest?: string;
 };
 function makeCursor(source: QwenSource, sessionId: string, transcript: QwenTranscript, position: number, count = position, precomputedDigest?: string): string {
-  const digest = precomputedDigest ?? digestItems(transcript.items.slice(0, count));
+  const digest = precomputedDigest ?? digestItems(transcript.items, count);
   const atFullTail = count === transcript.items.length;
   return encode({
     v: 1, source: source.runtimeDir, sessionId, identity: transcript.identity, count, digest, position,
@@ -59,10 +59,10 @@ function parseCursor(raw: string, source: QwenSource, sessionId: string): Cursor
 }
 function samePrefix(cursor: Cursor, transcript: QwenTranscript): boolean {
   if (cursor.identity !== transcript.identity || cursor.count > transcript.items.length) return false;
-  if (cursor.digest !== '') return cursor.digest === digestItems(transcript.items.slice(0, cursor.count));
+  if (cursor.digest !== '') return cursor.digest === digestItems(transcript.items, cursor.count);
   // Incremental cursor: verify anchor prefix + tailWitness/leafUuid consistency.
   if (cursor.anchorCount !== undefined && cursor.anchorDigest !== undefined) {
-    if (cursor.anchorCount > transcript.items.length || cursor.anchorDigest !== digestItems(transcript.items.slice(0, cursor.anchorCount))) return false;
+    if (cursor.anchorCount > transcript.items.length || cursor.anchorDigest !== digestItems(transcript.items, cursor.anchorCount)) return false;
   }
   return cursor.size !== undefined && transcript.size >= cursor.size;
 }
@@ -107,13 +107,13 @@ async function page(source: QwenSource, transcript: QwenTranscript, request: Age
     },
   }));
   const olderPrefixDigest = older
-    ? ((cursor && cursor.digest !== '') ? cursor.digest : digestItems(transcript.items.slice(0, count)))
+    ? ((cursor && cursor.digest !== '') ? cursor.digest : digestItems(transcript.items, count))
     : undefined;
   const build = (start: number, end: number): AgentExternalSessionsTranscriptPage => {
     const finalNext = older ? start : end;
     const hasMore = older ? finalNext > 0 : finalNext < transcript.items.length;
     const prefixCount = older ? count : finalNext;
-    const prefixDigest = older ? olderPrefixDigest! : digestItems(transcript.items.slice(0, prefixCount));
+    const prefixDigest = older ? olderPrefixDigest! : digestItems(transcript.items, prefixCount);
     const tailCursor = makeCursor(source, request.remoteSessionId, transcript, prefixCount, prefixCount, prefixDigest);
     const nextCursor = hasMore ? makeCursor(source, request.remoteSessionId, transcript, finalNext, prefixCount, prefixDigest) : null;
     return { items: transcript.items.slice(start, end), hasMore, nextCursor, tailCursor,

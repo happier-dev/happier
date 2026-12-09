@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import {
   createExternalSessionUnsupportedTranscriptItem,
+  hashExternalSessionTranscriptPrefix,
   readJsonlFileForwardLines,
   scanJsonlTranscriptWindow,
   type JsonlSourceDiagnostic,
@@ -178,7 +179,5 @@ export async function readGrokTranscript(root: string, session: GrokSession, sig
 
 /** Includes every normalized item (legacy v1 cursor fallback). */
 export function grokPrefix(rows: readonly GrokTranscriptRow[], count: number): string {
-  const hash = createHash('sha256');
-  for (let index = 0; index < count; index++) hash.update(JSON.stringify(rows[index]!.item)).update('\n');
-  return hash.digest('base64url');
+  return hashExternalSessionTranscriptPrefix(count, index => rows[index]!.item);
 }
