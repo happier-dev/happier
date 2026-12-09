@@ -2,6 +2,8 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   getActionSpec,
+  listActionSpecMcpToolBindings,
+  listActionSpecsForSurface,
   PLUGIN_ACTION_INPUT_SCHEMAS,
   PLUGIN_ACTION_OUTPUT_SCHEMAS,
   PUBLIC_ACTION_INPUT_SCHEMAS,
@@ -14,8 +16,21 @@ import {
   type PublicActionInputById,
   type PublicActionResultById,
 } from './actionSpecs.js';
+import { isActionExecutableFromStandaloneMcp } from './actionToolExposure.js';
+import { PluginAvailabilityActionHttpPathsV1 } from '../plugins/availability/actions.js';
 
 describe('Action public projection', () => {
+  it('exposes the Account Availability intent read through the shared Action catalog', () => {
+    const id = 'account.plugins.availability.intent.read';
+    const cliSpec = listActionSpecsForSurface('cli').find(spec => spec.id === String(id));
+    expect(cliSpec).toMatchObject({ executionPlacement: 'account', sideEffectClass: 'read',
+      serverTransport: { method: 'POST', path: PluginAvailabilityActionHttpPathsV1[id] } });
+    expect(PublicActionIdSchema.safeParse(id).success).toBe(true);
+    expect(SignedRootActionIdSchema.safeParse(id).success).toBe(true);
+    expect(listActionSpecMcpToolBindings()).toContainEqual(['account_plugins_availability_intent_read', id]);
+    expect(isActionExecutableFromStandaloneMcp(cliSpec!)).toBe(true);
+    expect(cliSpec?.inputSchema.safeParse({ pluginId: 'example.plugin', accountId: 'another-account' }).success).toBe(false);
+  });
   it.each(['computer.clipboard.read', 'computer.clipboard.write'] as const)('exposes %s through the shared public automation projection', id => {
     expect(getActionSpec(id).requiredAuthority).toBe('account_automation');
     expect(PublicActionIdSchema.safeParse(id).success).toBe(true);

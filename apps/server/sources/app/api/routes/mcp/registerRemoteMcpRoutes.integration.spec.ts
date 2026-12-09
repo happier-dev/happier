@@ -6,6 +6,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
 import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { getActionSpec, listActionSpecMcpToolBindings, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
@@ -23,6 +24,7 @@ import { registerSessionDeleteRoute } from "@/app/api/routes/session/registerSes
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
 import { auth } from "@/app/auth/auth";
+import { registerPluginAvailabilityRoutes } from "@/app/plugins/availability/routes";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import {
@@ -86,6 +88,46 @@ describe("registerRemoteMcpRoutes (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it("returns the calling Account's exact writable Collection contract over HTTP and remote MCP", async () => {
+        const actionId = PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID;
+        const pluginId = "com.acme.availability";
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const ref = { pluginId, collectionId: "items", schemaVersion: 33, contractDigest: "a".repeat(43) };
+        for (const [accountId, writableRef] of [[account.id, ref], [other.id, { ...ref, schemaVersion: 32 }]] as const) {
+            await db.accountPluginIntent.create({ data: { accountId, pluginId, desiredVersion: null,
+                enabled: true, offlineUiHosting: "disabled", writableCollections: [writableRef] } });
+        }
+        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Availability parity"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } }) });
+        const denied = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Outside Availability scope"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["projects.list"] } }) });
+        const app = createTestApp();
+        registerPluginAvailabilityRoutes(app);
+        const headers = { authorization: `Bearer ${pat.token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 };
+        const input = { pluginId, omitDeclarations: true };
+        try {
+            const direct = await app.inject({ method: "POST", url: PluginAvailabilityActionHttpPathsV1[actionId], headers, payload: input });
+            expect(direct.statusCode, direct.body).toBe(200);
+            expect(direct.json().intent.writableCollections).toEqual([ref]);
+            const callTool = (args: object) => app.inject({ method: "POST", url: "/mcp", headers,
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                    params: { name: "account_plugins_availability_intent_read", arguments: args } } });
+            const remote = await callTool(input);
+            expect(remote.statusCode, remote.body).toBe(200);
+            expect(JSON.parse(remote.json().result.content[0].text)).toEqual(direct.json());
+            expect((await callTool({ ...input, accountId: other.id })).json().result.isError).toBe(true);
+            const refused = await app.inject({ method: "POST", url: PluginAvailabilityActionHttpPathsV1[actionId],
+                headers: { authorization: `Bearer ${denied.token}` }, payload: input });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toMatchObject({ error: "credential_scope_denied" });
+        } finally {
+            await app.close();
+        }
     });
 
     describe("with Home Action routes and no connected Machine", () => {

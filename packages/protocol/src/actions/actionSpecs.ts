@@ -12,6 +12,9 @@ import { CODE_INTELLIGENCE_ACTION_SPECS } from './codeIntelligenceActionFamily.j
 import { PLUGIN_EXECUTION_ORIGIN_ACTION_SPECS } from './specs/pluginExecutionOrigin.js';
 import { NPM_REGISTRY_PROFILE_ACTION_SPECS_V1 } from './specs/npmRegistryProfiles.js';
 import { PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS } from './specs/pluginAccountAdministration.js';
+import type { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
+import type { PluginAvailabilityIntentReadActionInputV1Schema,
+  PluginAvailabilityIntentReadActionOutputV1Schema } from '../plugins/availability/actions.js';
 import { PLUGIN_COLLECTION_SHARING_ACTION_SPECS_V1 } from './specs/pluginCollectionSharing.js';
 import { PluginCollectionSharingActionInputSchemasV1, PluginCollectionSharingActionOutputSchemasV1 } from '../plugins/data/collectionSharingActionsV1.js';
 import type { PluginCollectionSharingActionIdV1 } from '../plugins/data/collectionSharingActionIdsV1.js';
@@ -1537,6 +1540,9 @@ export type CanonicalActionSpecDefinition =
   | { [Id in PluginAccountAdministrationActionId]: CanonicalActionSchemaDefinition<Id,
       (typeof PluginAccountAdministrationActionInputSchemas)[Id], (typeof PluginAccountAdministrationActionOutputSchemas)[Id], never, 'account_automation'>
     }[PluginAccountAdministrationActionId]
+  | CanonicalActionSchemaDefinition<typeof PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
+      typeof PluginAvailabilityIntentReadActionInputV1Schema, typeof PluginAvailabilityIntentReadActionOutputV1Schema,
+      never, 'account_automation'>
   | { [Id in HomeRuntimeActionIdV1]: CanonicalActionSchemaDefinition<Id,
       (typeof HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1)[Id], (typeof HOME_RUNTIME_ACTION_OUTPUT_SCHEMAS_V1)[Id], never, 'account_automation'>
     }[HomeRuntimeActionIdV1]

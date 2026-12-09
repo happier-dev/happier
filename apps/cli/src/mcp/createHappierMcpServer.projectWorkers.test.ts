@@ -17,6 +17,8 @@ import { removeAgentRuntimeDaemonServiceAuthorityIfOwned } from '@/daemon/agentR
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
+import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PluginAvailabilityActionHttpPathsV1,
+  PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 
 const { io } = vi.hoisted(() => ({ io: vi.fn() }));
 // Only Socket.IO, HTTP and OS process inspection are replaced. MCP composition,
@@ -30,6 +32,11 @@ describe('MCP worker Action composition', () => {
     const serverHttpBaseUrl = `https://${authorityScope}-worker-mcp.test`;
     const sessionId = 'worker-mcp-session';
     const credentials = { token: 'worker-mcp-fixture', encryption: null };
+    const pluginId = 'acme.plugin';
+    const availability = PluginAvailabilityIntentReadActionOutputV1Schema.parse({ availabilityCursor: 1,
+      hostingCapability: { enabled: false }, release: null, uiArtifacts: [], packageAssets: [],
+      intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled', revision: '1',
+        writableCollections: [{ pluginId, collectionId: 'items', schemaVersion: 33, contractDigest: 'a'.repeat(43) }] } });
     const inspect = ProjectWorkerActionInputSchemasV1['projects.worker.copy.inspect'].parse(
       JSON.parse(getActionSpec('projects.worker.copy.inspect').examples!.voice!.argsExample!),
     );
@@ -61,6 +68,10 @@ describe('MCP worker Action composition', () => {
     });
     vi.spyOn(axios, 'request').mockImplementation(async config => {
       if (config.url === `${serverHttpBaseUrl}/v1/account/encryption`) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (config.url === `${serverHttpBaseUrl}${PluginAvailabilityActionHttpPathsV1[PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID]}`) {
+        expect(config.data).toEqual({ pluginId, omitDeclarations: true });
+        return { status: 200, data: availability };
+      }
       expect(config.url).toBe(`${serverHttpBaseUrl}/v1/projects/execution/config/read`);
       expect(config.data).toEqual({ address: inspect.workspace });
       return { status: 200, data: { status: 'absent' } };
@@ -130,6 +141,10 @@ describe('MCP worker Action composition', () => {
         const cli = await account.execute(actionId, input, cliContext);
         expect(await invoke(actionId, input)).toEqual(cli);
       }
+      const intentInput = { pluginId, omitDeclarations: true as const };
+      expect(await account.execute(PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, intentInput, cliContext))
+        .toEqual({ ok: true, result: availability });
+      expect(await invoke(PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, intentInput)).toEqual({ ok: true, result: availability });
       machineDenied = true;
       const cliDenied = await account.execute('projects.worker.status', status, cliContext);
       expect(cliDenied).toMatchObject({ ok: false, errorCode: 'permission_denied' });

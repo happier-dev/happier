@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '../../actions/pluginAccountAdministrationActionIds.js';
+import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '../../actions/pluginAccountAdministrationActionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import * as mini from '../../zodRuntimePolicy.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
@@ -40,7 +40,7 @@ const IntentRevisionSchema = lazyZodSchema(() => z.string().check(z.trim(), z.mi
  * scope Action shares the intent-set name but accepts only a Project scope edit.
  */
 export const PLUGIN_AVAILABILITY_ACTION_IDS_V1 = Object.freeze([
-  'account.plugins.availability.intent.read',
+  PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
   'account.plugins.availability.intents.list',
   PLUGIN_PROJECT_SCOPE_SET_ACTION_ID,
   'account.plugins.availability.collectionWriters.claim',
@@ -65,7 +65,7 @@ export type PluginAvailabilityActionIdV1 = z.infer<typeof PluginAvailabilityActi
  * individual consumers do not allocate parallel Availability endpoints.
  */
 export const PluginAvailabilityActionHttpPathsV1 = Object.freeze({
-  'account.plugins.availability.intent.read': '/v1/plugins/availability/intents/read',
+  [PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID]: '/v1/plugins/availability/intents/read',
   'account.plugins.availability.intents.list': '/v1/plugins/availability/intents/list',
   [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: '/v1/plugins/availability/intents/set',
   'account.plugins.availability.collectionWriters.claim': '/v1/plugins/availability/collection-writers/claim',
@@ -109,6 +109,9 @@ export type PluginAvailabilityIntentReadActionInputV1 = z.infer<typeof PluginAva
 
 export const PluginAvailabilityIntentReadActionOutputV1Schema: typeof PluginAccountAvailabilityIntentReadResponseV1Schema =
   PluginAccountAvailabilityIntentReadResponseV1Schema;
+export const PluginAvailabilityIntentReadErrorV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.enum(['plugin_availability_invalid_request', 'plugin_account_not_found']),
+}));
 export type PluginAvailabilityIntentReadActionOutputV1 = z.infer<typeof PluginAvailabilityIntentReadActionOutputV1Schema>;
 
 /**
@@ -513,7 +516,7 @@ export type PluginAvailabilityUiArtifactRemoveActionOutputV1 = z.infer<typeof Pl
 export const PluginAvailabilityActionInputSchemasV1: Readonly<
   Record<PluginAvailabilityActionIdV1, z.ZodMiniType>
 > = Object.freeze({
-  'account.plugins.availability.intent.read': PluginAvailabilityIntentReadActionInputV1Schema,
+  [PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID]: PluginAvailabilityIntentReadActionInputV1Schema,
   'account.plugins.availability.intents.list': PluginAvailabilityIntentsListActionInputV1Schema,
   [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: PluginAvailabilityIntentSetActionInputV1Schema,
   'account.plugins.availability.collectionWriters.claim': PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
@@ -533,7 +536,7 @@ export const PluginAvailabilityActionInputSchemasV1: Readonly<
 export const PluginAvailabilityActionOutputSchemasV1: Readonly<
   Record<PluginAvailabilityActionIdV1, z.ZodMiniType>
 > = Object.freeze({
-  'account.plugins.availability.intent.read': PluginAvailabilityIntentReadActionOutputV1Schema,
+  [PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID]: PluginAvailabilityIntentReadActionOutputV1Schema,
   'account.plugins.availability.intents.list': PluginAvailabilityIntentsListActionOutputV1Schema,
   [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: PluginAvailabilityIntentSetActionOutputV1Schema,
   'account.plugins.availability.collectionWriters.claim': PluginAvailabilityCollectionWritersClaimActionOutputV1Schema,
@@ -551,3 +554,4 @@ export const PluginAvailabilityActionOutputSchemasV1: Readonly<
 });
 
 export { PluginAvailabilityPortableReleaseSourceClassV1Schema, type PluginAvailabilityPortableReleaseSourceClassV1 } from './v1.js';
+export { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from '../../actions/pluginAccountAdministrationActionIds.js';

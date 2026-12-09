@@ -59,6 +59,8 @@ import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionI
 import { ACCOUNT_PLAN_GET_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID } from './actionIds.js';
 import { CommunityIndexActionErrorV1Schema } from '../registries/communityIndexV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
+import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
+import { PluginAvailabilityIntentReadErrorV1Schema } from '../plugins/availability/actions.js';
 
 /**
  * Home governance and Teams are two domains but one transport family: both are
@@ -92,6 +94,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...MANAGED_GITHUB_APP_ACTION_IDS_V1,
   ...SHARED_SAVED_SECRET_ACTION_IDS_V1.filter(isSharedSavedSecretHomeActionIdV1),
   ...HOSTED_DATA_VIEW_ACTION_IDS_V1,
+  PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.session_organization_resources,
   ...ACTION_ID_FAMILIES_V1.collection_space_membership,
   ...ACTION_ID_FAMILIES_V1.review_reads,
@@ -123,6 +126,7 @@ export type HomeDomainActionIdV1 =
   | ManagedGitHubAppActionIdV1
   | SharedSavedSecretHomeActionIdV1
   | typeof HOSTED_DATA_VIEW_ACTION_IDS_V1[number]
+  | typeof PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID
   | typeof ACTION_ID_FAMILIES_V1.session_organization_resources[number]
   | typeof ACTION_ID_FAMILIES_V1.collection_space_membership[number]
   | typeof ACTION_ID_FAMILIES_V1.review_reads[number]
@@ -140,6 +144,7 @@ export function isHomeDomainActionIdV1(value: string): value is HomeDomainAction
 }
 
 const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
+  PluginAvailabilityIntentReadErrorV1Schema,
   CommunityIndexActionErrorV1Schema,
   ArtifactQuotaExceededV1Schema,
   AlwaysOnAddOnSetFailureV1Schema,

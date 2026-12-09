@@ -287,7 +287,7 @@ import { PLUGIN_SETTINGS_ADMINISTRATION_ACTION_IDS_V1 } from '../plugins/setting
 import { PLUGIN_WEBHOOK_ACTION_IDS_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { PLUGIN_EXECUTION_ORIGIN_ACTION_IDS } from './pluginExecutionOriginActionIdsV1.js';
 import { NPM_REGISTRY_PROFILE_ACTION_IDS_V1 } from './npmRegistryProfileIdsV1.js';
-import { PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS } from './pluginAccountAdministrationActionIds.js';
+import { PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS, PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
 import { SESSION_BOARD_ACTION_IDS_V1 } from '../sessions/board/idsV1.js';
 import { DISCUSSION_ACTION_IDS_V1 } from '../discussions/idsV1.js';
 import { SESSION_READ_STATE_ACTION_IDS_V1 } from '../sessions/readState/idsV1.js';
@@ -518,7 +518,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   secret_requests: [SECRET_REQUEST_ACTION_ID_V1],
   plugin_execution_origin: PLUGIN_EXECUTION_ORIGIN_ACTION_IDS,
   npm_registry_profiles: NPM_REGISTRY_PROFILE_ACTION_IDS_V1,
-  plugin_account_administration: PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS,
+  plugin_account_administration: [...PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS, PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID],
   usage: [...USAGE_ACTION_IDS, ...USAGE_COACH_ACTION_IDS, USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1],
   project_sources: [...PROJECT_SOURCE_ACTION_IDS_V1, ...PROJECT_STARTER_ACTION_IDS_V1],
   project_execution: PROJECT_ACTION_IDS_V1,

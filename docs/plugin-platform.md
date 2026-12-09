@@ -594,6 +594,10 @@ the Account enablement edit carries those same collection contracts. Home
 checks them against the saved intent revision. The Machine declaration claim
 owns changes to the collection contracts.
 
+Use the read-only Action `account.plugins.availability.intent.read` to get the
+current intent revision and exact writable Collection versions and digests for a
+plugin. CLI, SDK and MCP callers use the same authenticated Home read as HTTP.
+
 Account enablement also supports limiting a plugin to selected Projects. An
 Account intent without a Project selection applies to all Projects. A Session
 gets a restricted plugin only when its folder resolves to an accepted Project

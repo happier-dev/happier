@@ -1,7 +1,9 @@
 import { hash } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
 import { readWebLatencyRequestId } from "@/utils/webLatencyTrace";
-import { PluginAvailabilityActionHttpPathsV1, PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/availability/actions';
+import { PluginAvailabilityActionHttpPathsV1, PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+    PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from '@happier-dev/protocol/plugins/availability/actions';
+import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
     encodePluginAccountAvailabilityMaterializationsReadV1,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
@@ -101,9 +103,7 @@ export function registerPluginAvailabilityRoutes(
     options: PluginAvailabilityRoutesOptions = {},
 ): void {
     const operations = options.operations ?? createPluginAvailabilityOperations();
-    const intentReadPath = PluginAvailabilityActionHttpPathsV1[
-        "account.plugins.availability.intent.read"
-    ];
+    const intentReadPath = PluginAvailabilityActionHttpPathsV1[PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID];
     const intentsListPath = PluginAvailabilityActionHttpPathsV1[
         "account.plugins.availability.intents.list"
     ];
@@ -185,7 +185,12 @@ export function registerPluginAvailabilityRoutes(
 
     app.post(intentReadPath, {
         preHandler: app.authenticate,
+        config: { allowApiToken: true, allowScopedApiToken: true },
     }, async (request, reply) => {
+        if (request.apiTokenPrincipal && !evaluateApiTokenGrantV1({
+            grant: request.apiTokenPrincipal.grant,
+            actionId: PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
+        }).ok) return reply.code(403).send({ error: "credential_scope_denied" });
         try {
             return await operations.readIntent({
                 accountId: requestUserId(request),
