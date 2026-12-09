@@ -202,9 +202,28 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                 return;
             }
             const candidates: DeploymentReceiptHeaderV1[] = [];
+            const unfinishedSources: Array<{
+                environment: DeploymentEnvironmentHeaderV1;
+                cursor: string;
+                lastEdge: DeploymentActivityCursorV1 | null;
+            }> = [];
             for (const entry of batch) {
-                if (!environments.has(entry.environmentId)) continue;
-                if (query.kind !== 'operation' && entry.nextCursor !== null) more = true;
+                const environment = environments.get(entry.environmentId);
+                if (!environment) continue;
+                if (query.kind !== 'operation' && entry.nextCursor !== null) {
+                    if (query.machineId && owners.openReceipts) {
+                        const lastHeader = entry.items.at(-1);
+                        unfinishedSources.push({
+                            environment,
+                            cursor: entry.nextCursor,
+                            lastEdge: lastHeader
+                                ? { requestedAtMs: lastHeader.requestedAtMs, id: `receipt:${lastHeader.id}` }
+                                : null,
+                        });
+                    } else {
+                        more = true;
+                    }
+                }
                 for (const receipt of entry.items) {
                     representedOperations.add(receipt.actionOperationId);
                     if (query.kind === 'operation') continue;
@@ -213,6 +232,62 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                 }
             }
             await consumeHeaderCandidates(candidates);
+            if (query.kind !== 'operation' && query.machineId && owners.openReceipts && unfinishedSources.length > 0) {
+                const compareDesc = (a: DeploymentActivityCursorV1, b: DeploymentActivityCursorV1) =>
+                    b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+                const continuationFilters = {
+                    actorAccountId: receiptFilters.actorAccountId,
+                    requestedAtFromMs: receiptFilters.requestedAtFromMs,
+                    requestedAtToMs: end,
+                };
+                let activeSources = unfinishedSources;
+                while (activeSources.length > 0) {
+                    let pageEdge: DeploymentActivityCursorV1 | null = null;
+                    if (items.length >= query.limit) {
+                        items.sort(compareDesc);
+                        pageEdge = items[query.limit - 1]!;
+                    }
+                    const nextToRead: typeof activeSources = [];
+                    for (const source of activeSources) {
+                        if (pageEdge && source.lastEdge && compareDesc(source.lastEdge, pageEdge) >= 0) {
+                            more = true;
+                            continue;
+                        }
+                        nextToRead.push(source);
+                    }
+                    if (nextToRead.length === 0) break;
+                    const settled = await Promise.all(nextToRead.map(async (source) => {
+                        try {
+                            signal?.throwIfAborted();
+                            const page = await owners.listReceipts(source.environment.id, source.cursor, continuationFilters);
+                            partial ||= page.coverage === 'partial';
+                            for (const receipt of page.items) {
+                                representedOperations.add(receipt.actionOperationId);
+                                const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
+                                    kind: 'receipt' as const, environment: source.environment, receipt };
+                                if (!after(row)) continue;
+                                if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
+                                if (!receipt.machineIds.includes(query.machineId!)) continue;
+                                items.push(row);
+                            }
+                            const nextCursor = page.nextCursor ?? undefined;
+                            if (!nextCursor || nextCursor === source.cursor) return null;
+                            const lastReceipt = page.items.at(-1);
+                            return {
+                                environment: source.environment,
+                                cursor: nextCursor,
+                                lastEdge: lastReceipt
+                                    ? { requestedAtMs: lastReceipt.requestedAtMs, id: `receipt:${lastReceipt.id}` }
+                                    : source.lastEdge,
+                            };
+                        } catch (error) {
+                            failed('environment', source.environment.id, error);
+                            return null;
+                        }
+                    }));
+                    activeSources = settled.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+                }
+            }
             return;
         }
 

@@ -370,4 +370,153 @@ describe('deployment Activity history read', () => {
         expect(second.items.at(-1)?.id).toBe('receipt:dep-0-old');
         expect(second.nextCursor).toBeNull();
     });
+    it('continues unfinished batched receipt sources when Machine filtering empties the head batch (31-row sparse match and truly empty)', async () => {
+        const receiptsById = new Map<string, ReturnType<typeof receipt>>();
+        const allHeaders = Array.from({ length: 31 }, (_, index) => {
+            const rank = 30 - index; // 30 (newest) down to 0 (oldest)
+            const id = `dep-${rank}`;
+            const header = createDeploymentReceiptHeaderV1({
+                id,
+                environmentId: environment.id,
+                requestedAtMs: 1_000 + rank * 10,
+                startedAtMs: 1_001 + rank * 10,
+                settledAtMs: 1_002 + rank * 10,
+                actionOperationId: `op-${id}`,
+            });
+            receiptsById.set(id, { ...header, machineIds: [rank === 0 ? 'machine-a' : 'machine-b'] });
+            return header;
+        });
+
+        const makeOwners = (overrideMachine?: string) => {
+            const listReceiptHeadersBatch = vi.fn(async (environmentIds: readonly string[], filters?: { limitPerEnvironment?: number }) =>
+                environmentIds.map((environmentId) => {
+                    const limit = filters?.limitPerEnvironment ?? 30;
+                    const slice = environmentId === environment.id ? allHeaders.slice(0, limit) : [];
+                    return {
+                        environmentId,
+                        items: slice,
+                        nextCursor: environmentId === environment.id && allHeaders.length > limit ? slice.at(-1)!.id : null,
+                    };
+                }),
+            );
+            const openReceipts = vi.fn(async (headers: readonly ReturnType<typeof createDeploymentReceiptHeaderV1>[]) => ({
+                items: headers.map((header) => ({
+                    ...receiptsById.get(header.id)!,
+                    ...(overrideMachine ? { machineIds: [overrideMachine] } : {}),
+                })),
+            }));
+            const listReceipts = vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async (_environmentId, cursor) => {
+                const startIndex = cursor ? allHeaders.findIndex((h) => h.id === cursor) + 1 : 0;
+                const slice = allHeaders.slice(startIndex, startIndex + 30);
+                return {
+                    items: slice.map((header) => ({
+                        ...receiptsById.get(header.id)!,
+                        ...(overrideMachine ? { machineIds: [overrideMachine] } : {}),
+                    })),
+                    nextCursor: startIndex + slice.length < allHeaders.length ? slice.at(-1)!.id : null,
+                };
+            });
+            return {
+                listEnvironments: vi.fn(async () => ({ items: [environment], nextCursor: null })),
+                listReceiptHeadersBatch,
+                openReceipts,
+                listReceipts,
+                listOperations: vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async () => ({ items: [], nextCursor: null })),
+            };
+        };
+
+        // 30 newer receipts belong to machine-b; the 31st (oldest) belongs to machine-a.
+        const sparseOwners = makeOwners();
+        const sparsePage = await readDeploymentActivityPageV1({
+            scope,
+            owners: sparseOwners,
+            machineIds: ['machine-a'],
+            query: { limit: 30, kind: 'receipt', machineId: 'machine-a' },
+        });
+        expect(sparsePage.items.map((item) => item.id)).toEqual(['receipt:dep-0']);
+        expect(sparsePage.nextCursor).toBeNull();
+        expect(sparsePage.coverage).toBe('complete');
+        expect(sparseOwners.listReceiptHeadersBatch).toHaveBeenCalledTimes(1);
+        expect(sparseOwners.listReceipts).toHaveBeenCalledTimes(1);
+        expect(sparseOwners.listReceipts).toHaveBeenCalledWith(environment.id, 'dep-1', expect.any(Object));
+        expect(sparseOwners.listOperations).not.toHaveBeenCalled();
+
+        // Truly empty filtered result: all 31 receipts belong to machine-b.
+        const emptyOwners = makeOwners('machine-b');
+        const emptyPage = await readDeploymentActivityPageV1({
+            scope,
+            owners: emptyOwners,
+            machineIds: ['machine-a'],
+            query: { limit: 30, kind: 'receipt', machineId: 'machine-a' },
+        });
+        expect(emptyPage.items).toEqual([]);
+        expect(emptyPage.nextCursor).toBeNull();
+        expect(emptyPage.coverage).toBe('complete');
+        expect(emptyOwners.listReceipts).toHaveBeenCalledTimes(1);
+    });
+    it('continues an unfinished Environment whose unread range can outrank an already-matched receipt, then stops at the page edge', async () => {
+        const env1 = createDeploymentEnvironmentHeaderV1({ id: 'env-1', projectSourceId: 'src-1' });
+        const env2 = createDeploymentEnvironmentHeaderV1({ id: 'env-2', projectSourceId: 'src-2' });
+        const mk = (envId: string, id: string, at: number, machineId: string) => ({
+            ...createDeploymentReceiptHeaderV1({
+                id,
+                environmentId: envId,
+                requestedAtMs: at,
+                startedAtMs: at + 1,
+                settledAtMs: at + 2,
+                actionOperationId: `op-${id}`,
+            }),
+            machineIds: [machineId],
+        });
+        const env1All = [
+            mk(env1.id, 'e1-300', 300, 'machine-b'),
+            mk(env1.id, 'e1-250', 250, 'machine-a'),
+            mk(env1.id, 'e1-100', 100, 'machine-a'),
+        ];
+        const env2All = [
+            mk(env2.id, 'e2-200', 200, 'machine-a'),
+        ];
+        const byId = new Map([...env1All, ...env2All].map((r) => [r.id, r]));
+
+        const listReceiptHeadersBatch = vi.fn(async () => [
+            { environmentId: env1.id, items: [env1All[0]!], nextCursor: env1All[0]!.id },
+            { environmentId: env2.id, items: [env2All[0]!], nextCursor: null },
+        ]);
+        const openReceipts = vi.fn(async (headers: readonly ReturnType<typeof createDeploymentReceiptHeaderV1>[]) => ({
+            items: headers.map((h) => byId.get(h.id)!),
+        }));
+        const listReceipts = vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async (environmentId, cursor) => {
+            const rows = environmentId === env1.id ? env1All : env2All;
+            const start = cursor ? rows.findIndex((r) => r.id === cursor) + 1 : 0;
+            const slice = rows.slice(start, start + 1);
+            return {
+                items: slice,
+                nextCursor: start + slice.length < rows.length ? slice.at(-1)!.id : null,
+            };
+        });
+        const source = {
+            listEnvironments: vi.fn(async () => ({ items: [env1, env2], nextCursor: null })),
+            listReceiptHeadersBatch,
+            openReceipts,
+            listReceipts,
+            listOperations: vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async () => ({
+                items: [operation('op-e1-250', 250)],
+                nextCursor: null,
+            })),
+        };
+
+        const page = await readDeploymentActivityPageV1({
+            scope,
+            owners: source,
+            machineIds: ['machine-a'],
+            query: { limit: 1, machineId: 'machine-a' },
+        });
+        // env1's continuation (e1-250 @ 250) outranks env2's already-matched e2-200 @ 200,
+        // suppresses its backing operation op-e1-250, and stops before draining e1-100 @ 100.
+        expect(page.items.map((item) => item.id)).toEqual(['receipt:e1-250']);
+        expect(page.nextCursor).toEqual({ requestedAtMs: 250, id: 'receipt:e1-250' });
+        expect(page.coverage).toBe('complete');
+        expect(listReceipts).toHaveBeenCalledTimes(1);
+        expect(listReceipts).toHaveBeenCalledWith(env1.id, 'e1-300', expect.any(Object));
+    });
 });
