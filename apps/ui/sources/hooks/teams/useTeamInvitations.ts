@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isTeamHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type {
     TeamInvitationEmailDeliveryAvailabilityV1,
     TeamInvitationRowV1,
@@ -97,7 +97,7 @@ export function useTeamInvitations(params: Readonly<{
         enabled: params.enabled && serverId !== '' && accountId !== '' && teamId !== '' && params.address?.serverId === serverId,
         loadPage,
         getRowKey: invitationRowKey,
-        accountChange: { serverId, entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+        accountChange: { serverId, affects: (event) => isTeamHomeAccountChange(event, teamId) },
     });
 
     return React.useMemo(

@@ -36,7 +36,7 @@ import {
 import { loadTeamPageRange } from '@/sync/engine/teams/loadTeamPageRange';
 import { readTeamSharedResourcesSummary } from '@/sync/ops/teams/teamSharedResources';
 import { listTeamMembers } from '@/sync/ops/teams/teamMemberReadOperations';
-import { isHomeAdministrationAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isHomeAdministrationAccountChange, isTeamHomeAccountChange, subscribeHomeCredentialChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     getTeamCredentialResource,
     discoverEntitledTeamCredentialResources,
@@ -190,6 +190,7 @@ const loader = createScopedSnapshotLoader<TeamsDirectoryTarget>({
     invalidateTarget: ({ scope, queryKey }) => {
         invalidateTeamsDirectorySnapshot(scope, queryKey);
     },
+    prepareWake: () => true,
     matchesWake: (event) => event.entityIds === undefined
         || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
         || event.entityIds.includes(PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1),
@@ -247,6 +248,9 @@ const teamLoader = createScopedSnapshotLoader<TeamTarget>({
     invalidateTarget: ({ scope, address }) => {
         invalidateTeamSnapshot(scope, address);
     },
+    prepareWake: (event, target) => isHomeAdministrationAccountChange(event)
+        || event.entityIds?.includes(PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
+        || isTeamHomeAccountChange(event, target.address.teamId),
     // Home defaults are part of teams.get, so the same demanded projection must refresh.
     matchesWake: (event) => isHomeAdministrationAccountChange(event)
         || event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
@@ -269,7 +273,9 @@ const sharedSummaryLoader = createScopedSnapshotLoader<SharedSummaryTarget>({
     },
     shouldLoadOnObserve: ({ scope, address }) => (getTeamSharedResourcesSummarySnapshot(scope, address)?.status ?? 'loading') === 'loading',
     invalidateServer: () => {},
-    prepareWake: () => true,
+    prepareWake: (event, target) => event.teamSharedResourcesAffect !== false
+        || event.entityIds?.includes(TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
+        || isTeamHomeAccountChange(event, target.address.teamId),
     invalidateTarget: ({ scope, address }) => invalidateTeamSharedResourcesSummary(scope, address),
     matchesWake: event => event.teamSharedResourcesAffect !== false
         || event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) === true
@@ -424,6 +430,7 @@ const membersLoader = createScopedSnapshotLoader<TeamMembersTarget>({
         if (reason === 'observer-gap' && query !== '') retireTeamMembersSnapshot(scope, address, queryKey);
         else invalidateTeamMembersSnapshot(scope, address, queryKey);
     },
+    prepareWake: (event, target) => isTeamHomeAccountChange(event, target.address.teamId),
     matchesWake: event => event.entityIds === undefined || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1),
 });
 
@@ -524,6 +531,7 @@ const groupsLoader = createScopedSnapshotLoader<TeamGroupsTarget>({
     invalidateTarget: ({ scope, address, queryKey }) => {
         invalidateTeamGroupsSnapshot(scope, address, queryKey);
     },
+    prepareWake: (event, target) => isTeamHomeAccountChange(event, target.address.teamId),
     matchesWake: (event) => event.entityIds === undefined
         || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1),
 });
@@ -580,6 +588,7 @@ const groupLoader = createScopedSnapshotLoader<TeamGroupTarget>({
     invalidateTarget: ({ scope, address, groupId }) => {
         invalidateTeamGroupSnapshot(scope, address, groupId);
     },
+    prepareWake: (event, target) => isTeamHomeAccountChange(event, target.address.teamId),
     matchesWake: (event) => event.entityIds === undefined
         || event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1),
 });
@@ -624,6 +633,17 @@ function teamCredentialResourcesMatchWake({ entityIds }: { entityIds?: readonly 
         entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
         || entityId === TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1
         || readConnectedServicesAccountChangeV1({ kind: 'account', entityId })?.sharedSource === true);
+}
+
+function teamCredentialResourcesPrepareWake(
+    event: HomeAccountChangeEvent,
+    target: Readonly<{ address: TeamAddress }>,
+): boolean {
+    return event.entityIds === undefined
+        || event.entityIds.some(entityId =>
+            entityId === TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1
+            || readConnectedServicesAccountChangeV1({ kind: 'account', entityId })?.sharedSource === true)
+        || isTeamHomeAccountChange(event, target.address.teamId);
 }
 
 const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResourcesTarget>({
@@ -681,6 +701,7 @@ const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResou
     invalidateTarget: ({ scope, address, queryKey }) => {
         invalidateTeamCredentialResourcesSnapshot(scope, address, queryKey);
     },
+    prepareWake: teamCredentialResourcesPrepareWake,
     matchesWake: teamCredentialResourcesMatchWake,
 });
 
@@ -765,6 +786,7 @@ const credentialResourceLoader = createScopedSnapshotLoader<TeamCredentialResour
     invalidateTarget: ({ scope, address, resourceId }) => {
         invalidateTeamCredentialResourceSnapshot(scope, address, resourceId);
     },
+    prepareWake: teamCredentialResourcesPrepareWake,
     matchesWake: teamCredentialResourcesMatchWake,
 });
 
@@ -961,6 +983,7 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
     invalidateTarget: ({ scope, address, application, executionMachineId, resourceId }, reason) => {
         invalidateTeamCredentialResourceCatalog(scope, address, application, { retainSelection: reason === 'reload' }, executionMachineId, resourceId);
     },
+    prepareWake: teamCredentialResourcesPrepareWake,
     matchesWake: teamCredentialResourcesMatchWake,
 });
 

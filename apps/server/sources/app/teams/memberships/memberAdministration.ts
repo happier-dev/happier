@@ -27,6 +27,7 @@ import {
 import { publishTeamChangedInTx } from "../teamChanges";
 import {
     acquireTeamMutationLockInTx,
+    composeTeamActorContext,
     countActiveTeamOwnersInTx,
     qualifyTeamOperationAuthenticationInTx,
     resolveTeamActorContextInTx,
@@ -240,15 +241,50 @@ function resolveMemberAdministrationAuthority(input: Readonly<{
  * Team with none. Counting the survivors rather than the target's own role is
  * what makes a two-owner Team's ordinary demotion succeed and the last one fail.
  */
+const EMPTY_TRANSFER_TARGETS: ReadonlySet<string> = new Set();
+
+function recomposeContextAfterMemberChange(
+    context: TeamActorContext,
+    target: TeamMembershipRow,
+    next: Readonly<{ role: TeamRole; status: TeamMembershipStatus }>,
+): TeamActorContext {
+    const wasActiveOwner = isStructurallyActiveOwner({
+        role: target.role,
+        status: target.status,
+        accountStatus: target.account.status,
+    });
+    const isNowActiveOwner = isStructurallyActiveOwner({
+        role: next.role,
+        status: next.status,
+        accountStatus: target.account.status,
+    });
+    const activeOwnerCount = Math.max(0, context.activeOwnerCount + (isNowActiveOwner ? 1 : 0) - (wasActiveOwner ? 1 : 0));
+    const membership = context.membership?.id === target.id
+        ? { ...context.membership, role: next.role, status: next.status }
+        : context.membership;
+    return composeTeamActorContext({
+        team: context.team,
+        actorAccountId: context.actorAccountId,
+        accountStatus: context.accountStatus,
+        membership,
+        homeAuthority: context.homeAuthority,
+        ownerRequired: activeOwnerCount === 0,
+        activeOwnerCount,
+    });
+}
+
 async function wouldStrandTeamInTx(
     tx: Tx,
-    input: Readonly<{ target: TeamMembershipRow }>,
+    input: Readonly<{ target: TeamMembershipRow; activeOwnerCount?: number }>,
 ): Promise<boolean> {
     if (!isStructurallyActiveOwner({
         role: input.target.role,
         status: input.target.status,
         accountStatus: input.target.account.status,
     })) return false;
+    if (input.activeOwnerCount !== undefined) {
+        return input.activeOwnerCount <= 1;
+    }
     const survivors = await countActiveTeamOwnersInTx(tx, {
         teamId: input.target.teamId,
         excludeMembershipIds: [input.target.id],
@@ -291,22 +327,28 @@ async function readManagementTransferTargetsInTx(
 
 async function projectMemberInTx(
     tx: Tx,
-    input: Readonly<{ context: TeamActorContext; membershipId: string }>,
+    input: Readonly<{ context: TeamActorContext; membershipId: string; row?: TeamMembershipRow }>,
 ): Promise<TeamMembershipV1 | null> {
-    const row = await readMembershipRowInTx(tx, {
+    const row = input.row ?? await readMembershipRowInTx(tx, {
         teamId: input.context.team.id,
         membershipId: input.membershipId,
     });
     if (!row) return null;
+    const actor = actorFacts(input.context);
+    const needsTransferTarget = input.context.team.archivedAt === null
+        && actor.manageMembers
+        && !isExternallyManagedMembership(row);
     return projectTeamMembershipV1({
         row,
-        actor: actorFacts(input.context),
+        actor,
         teamArchivedAt: input.context.team.archivedAt,
         activeOwnerCount: input.context.activeOwnerCount,
-        managementTransferTargets: await readManagementTransferTargetsInTx(tx, {
-            teamId: input.context.team.id,
-            accountIds: [row.accountId],
-        }),
+        managementTransferTargets: needsTransferTarget
+            ? await readManagementTransferTargetsInTx(tx, {
+                teamId: input.context.team.id,
+                accountIds: [row.accountId],
+            })
+            : EMPTY_TRANSFER_TARGETS,
     });
 }
 
@@ -444,11 +486,13 @@ export async function listTeamMembersForActorInTx(
     });
 
     const page = rows.slice(0, limit);
-    const managementTransferTargets = await readManagementTransferTargetsInTx(tx, {
-        teamId: input.teamId,
-        accountIds: page.map((row) => row.accountId),
-    });
     const actor = actorFacts(context);
+    const managementTransferTargets = context.team.archivedAt === null && actor.manageMembers
+        ? await readManagementTransferTargetsInTx(tx, {
+            teamId: input.teamId,
+            accountIds: page.map((row) => row.accountId),
+        })
+        : EMPTY_TRANSFER_TARGETS;
     const last = rows.length > limit ? page[page.length - 1] : undefined;
 
     return {
@@ -577,7 +621,7 @@ export async function setTeamMemberRoleForActorInTx(
     if (!target) return denied("membership_not_found");
     if (context.team.archivedAt !== null) return denied("team_archived");
 
-    const activeOwnerCount = await countActiveTeamOwnersInTx(tx, { teamId: input.teamId });
+    const activeOwnerCount = context.activeOwnerCount;
     // The two authorities compose. A Home owner who is also a Team admin holds
     // the same owner-required recovery as a Home owner who is a plain member of
     // the ownerless Team; ordinary administration's `manageOwners` rule cannot
@@ -606,7 +650,7 @@ export async function setTeamMemberRoleForActorInTx(
             if (!recovering) return denied("team_forbidden");
             usesHomeRecovery = true;
         }
-        if (input.role !== TeamRole.owner && await wouldStrandTeamInTx(tx, { target })) {
+        if (input.role !== TeamRole.owner && await wouldStrandTeamInTx(tx, { target, activeOwnerCount })) {
             return denied("team_owner_transfer_required");
         }
     }
@@ -660,8 +704,11 @@ export async function setTeamMemberRoleForActorInTx(
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
     }
 
-    const projectionContext = await resolveTeamActorContextInTx(tx, input) ?? context;
-    const member = await projectMemberInTx(tx, { context: projectionContext, membershipId: target.id });
+    const projectionContext = target.role === input.role
+        ? context
+        : recomposeContextAfterMemberChange(context, target, { role: input.role, status: target.status });
+    const projectedRow = target.role === input.role ? target : { ...target, role: input.role };
+    const member = await projectMemberInTx(tx, { context: projectionContext, membershipId: target.id, row: projectedRow });
     return member ? { ok: true, value: member } : denied("membership_not_found");
 }
 
@@ -731,7 +778,7 @@ async function setTeamMemberStatusForActorInTx(
         // Account lifecycle owner and deliberately leaves `ownerRequired` behind
         // rather than retaining unsafe access.
         if (input.status === TeamMembershipStatus.suspended
-            && await wouldStrandTeamInTx(tx, { target })) {
+            && await wouldStrandTeamInTx(tx, { target, activeOwnerCount: context.activeOwnerCount })) {
             return denied("team_owner_transfer_required");
         }
         await setTeamMembershipStatusInTx(tx, {
@@ -743,8 +790,11 @@ async function setTeamMemberStatusForActorInTx(
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
     }
 
-    const projectionContext = await resolveTeamActorContextInTx(tx, input) ?? context;
-    const member = await projectMemberInTx(tx, { context: projectionContext, membershipId: target.id });
+    const projectionContext = target.status === input.status
+        ? context
+        : recomposeContextAfterMemberChange(context, target, { role: target.role, status: input.status });
+    const projectedRow = target.status === input.status ? target : { ...target, status: input.status };
+    const member = await projectMemberInTx(tx, { context: projectionContext, membershipId: target.id, row: projectedRow });
     return member ? { ok: true, value: member } : denied("membership_not_found");
 }
 
@@ -817,7 +867,7 @@ export async function removeTeamMemberForActorInTx(
     }
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
-    if (!selfRemoval && await wouldStrandTeamInTx(tx, { target })) return denied("team_owner_transfer_required");
+    if (!selfRemoval && await wouldStrandTeamInTx(tx, { target, activeOwnerCount: context.activeOwnerCount })) return denied("team_owner_transfer_required");
 
     await withTeamSessionAccessEffectsInTx(tx, {
         teamId: input.teamId, accountIds: [target.accountId],

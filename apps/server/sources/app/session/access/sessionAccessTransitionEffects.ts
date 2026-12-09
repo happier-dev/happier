@@ -34,14 +34,18 @@ function accessFingerprint(access: EffectiveSessionAccess | null): string {
 export async function resolveAccessTransitionProjectionSessionIdsInTx(tx: Tx, sessionIds: readonly string[]): Promise<string[]> {
     const ids = [...new Set(sessionIds)];
     if (ids.length === 0) return [];
-    const [followEdges, managerEdges] = await Promise.all([
-        tx.sessionFollowEdge.findMany({ where: { OR: [{ sourceSessionId: { in: ids } }, { destinationSessionId: { in: ids } }] },
-            select: { destinationSessionId: true } }),
-        tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: { in: ids } }, { destinationSessionId: { in: ids } }] },
-            select: { sourceSessionId: true, destinationSessionId: true } }),
-    ]);
-    return [...new Set([...ids, ...followEdges.map(edge => edge.destinationSessionId),
-        ...managerEdges.filter(hasSessionFollowSessionSource).flatMap(edge => [edge.sourceSessionId, edge.destinationSessionId])])];
+    const edges = await tx.sessionFollowEdge.findMany({
+        where: { OR: [{ sourceSessionId: { in: ids } }, { destinationSessionId: { in: ids } }] },
+        select: { relation: true, sourceSessionId: true, destinationSessionId: true },
+    });
+    const projectionIds = new Set<string>(ids);
+    for (const edge of edges) {
+        projectionIds.add(edge.destinationSessionId);
+        if (edge.relation === "manager" && hasSessionFollowSessionSource(edge)) {
+            projectionIds.add(edge.sourceSessionId);
+        }
+    }
+    return [...projectionIds];
 }
 
 /** Fence access cleanup's complete relation audience before native or grant writes. */
@@ -107,6 +111,10 @@ export async function applySessionAccessTransitionEffectsInTx(
         if (readTranscript(beforeAccess) && !readTranscript(afterAccess)) {
             revokedAccountIds.push(accountId);
         }
+    }
+
+    if (changedAccountIds.length === 0 && !anyEffectiveAccessChanged && !anyAccessProjectionChanged) {
+        return { changedAccountIds, grantedAccountIds, revokedAccountIds, accountCursors };
     }
 
     if (!params.audienceFenced) {

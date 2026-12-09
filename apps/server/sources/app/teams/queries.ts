@@ -109,7 +109,6 @@ export async function listTeamsForActorInTx(
     const account = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!account || account.status !== AccountStatus.active) return { ok: false, error: "team_forbidden" };
     const authority = resolveHomeGovernanceAuthority(account);
-    const homeDefaults = (await readHomeGovernancePolicyInTx(tx)).sessionDefaults ?? null;
 
     // The administrative scope is an explicit request, not an implicit widening
     // of the member directory: an administrator's ordinary Teams list still shows
@@ -163,6 +162,9 @@ export async function listTeamsForActorInTx(
     });
 
     const page = rows.slice(0, limit);
+    if (page.length === 0) {
+        return { ok: true, page: { items: [], nextCursor: null } };
+    }
     // One active-owner count per Team supplies both ownerless recovery and the
     // shared leave decision, without a separate query for each directory row.
     const activeOwnerCounts = new Map((await tx.teamMembership.groupBy({
@@ -196,56 +198,60 @@ export async function listTeamsForActorInTx(
     // that arm in one batch while preserving independent Home administration.
     // Suspension withdraws Team reads but preserves native self-leave.
     const visibleContexts = contexts.filter(context => toTeamViewer(context) !== null);
-    const [qualifications, counts, sources] = await Promise.all([
-        qualifyTeamProjectionReadAuthenticationsInTx(tx, { contexts, ...input.authentication }),
-        readTeamSummaryCountsInTx(tx, page.map(row => row.id)),
-        readScopedTeamProjectSourcePresenceInTx(tx, {
-            actorAccountId: input.actorAccountId, authentication: input.authentication, admittedTeamActors: visibleContexts,
-        }),
-    ]);
-    const managedDefaultsGroupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
-        accountId: input.actorAccountId,
-        teamIds: contexts.filter(context => context.team.managedDefaults != null
-            && context.teamCapabilities.viewTeam && qualifications.get(context.team.id)?.ok).map(context => context.team.id),
-    });
-
     const items: TeamsPageV1["items"] = [];
-    for (const context of visibleContexts) {
-        // Qualification is per Team because the authentication policy is per
-        // Team. A Team whose accepted method this credential does not satisfy
-        // keeps its row and loses its Team-derived capabilities; it must not
-        // take down the Teams the viewer does satisfy, nor the keyset position
-        // of the page they share. A row missing from the batch answer is
-        // unqualified for the same reason it always was.
-        //
-        // Home authority is not Team-derived and is therefore not qualified,
-        // so the withheld row is recomposed by the same capability owner with
-        // the membership removed rather than re-decided here.
-        const authenticationQualification = qualifications.get(context.team.id)
-            ?? { ok: false as const, error: "team_authentication_unavailable" as const };
-        const qualified = authenticationQualification.ok;
-        const summary = projectTeamSummaryV1({
-            counts: counts.get(context.team.id)!,
-            managedDefaultsGroupIds: managedDefaultsGroupIds.get(context.team.id) ?? [],
-            teamCapabilities: qualified ? context.teamCapabilities : NO_TEAM_CAPABILITIES_V1,
-            team: context.team,
-            viewerRole: context.membership?.role ?? null,
-            viewerJoinedAt: context.membership?.joinedAt ?? null,
-            hasSetup: sources.get(context.team.id) ?? null,
-            capabilities: qualified
-                ? context.capabilities
-                : resolveTeamCapabilitiesV1({
-                    accountStatus: context.accountStatus,
-                    homeAuthority: context.homeAuthority,
-                    membership: null,
-                    teamArchivedAt: context.team.archivedAt,
-                    ownerRequired: context.ownerRequired,
-                }),
-            ownerRequired: context.ownerRequired,
-            homeAuthority: context.homeAuthority,
-            homeDefaults,
+    if (visibleContexts.length > 0) {
+        const [qualifications, counts, sources, homePolicy] = await Promise.all([
+            qualifyTeamProjectionReadAuthenticationsInTx(tx, { contexts: visibleContexts, ...input.authentication }),
+            readTeamSummaryCountsInTx(tx, visibleContexts.map(context => context.team.id)),
+            readScopedTeamProjectSourcePresenceInTx(tx, {
+                actorAccountId: input.actorAccountId, authentication: input.authentication, admittedTeamActors: visibleContexts,
+            }),
+            readHomeGovernancePolicyInTx(tx),
+        ]);
+        const homeDefaults = homePolicy.sessionDefaults ?? null;
+        const managedDefaultsGroupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
+            accountId: input.actorAccountId,
+            teamIds: visibleContexts.filter(context => context.team.managedDefaults != null
+                && context.teamCapabilities.viewTeam && qualifications.get(context.team.id)?.ok).map(context => context.team.id),
         });
-        items.push({ ...summary, authenticationQualification });
+
+        for (const context of visibleContexts) {
+            // Qualification is per Team because the authentication policy is per
+            // Team. A Team whose accepted method this credential does not satisfy
+            // keeps its row and loses its Team-derived capabilities; it must not
+            // take down the Teams the viewer does satisfy, nor the keyset position
+            // of the page they share. A row missing from the batch answer is
+            // unqualified for the same reason it always was.
+            //
+            // Home authority is not Team-derived and is therefore not qualified,
+            // so the withheld row is recomposed by the same capability owner with
+            // the membership removed rather than re-decided here.
+            const authenticationQualification = qualifications.get(context.team.id)
+                ?? { ok: false as const, error: "team_authentication_unavailable" as const };
+            const qualified = authenticationQualification.ok;
+            const summary = projectTeamSummaryV1({
+                counts: counts.get(context.team.id)!,
+                managedDefaultsGroupIds: managedDefaultsGroupIds.get(context.team.id) ?? [],
+                teamCapabilities: qualified ? context.teamCapabilities : NO_TEAM_CAPABILITIES_V1,
+                team: context.team,
+                viewerRole: context.membership?.role ?? null,
+                viewerJoinedAt: context.membership?.joinedAt ?? null,
+                hasSetup: sources.get(context.team.id) ?? null,
+                capabilities: qualified
+                    ? context.capabilities
+                    : resolveTeamCapabilitiesV1({
+                        accountStatus: context.accountStatus,
+                        homeAuthority: context.homeAuthority,
+                        membership: null,
+                        teamArchivedAt: context.team.archivedAt,
+                        ownerRequired: context.ownerRequired,
+                    }),
+                ownerRequired: context.ownerRequired,
+                homeAuthority: context.homeAuthority,
+                homeDefaults,
+            });
+            items.push({ ...summary, authenticationQualification });
+        }
     }
 
     // Advance over scanned rows, including withheld summaries, so pagination

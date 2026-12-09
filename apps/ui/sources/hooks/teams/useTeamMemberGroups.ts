@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isTeamHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { TeamGroupV1 } from '@happier-dev/protocol/teams';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -49,6 +49,6 @@ export function useTeamMemberGroups(params: Readonly<{
         enabled: params.enabled
             && serverId !== '' && accountId !== '' && teamId !== '' && membershipId !== '',
         loadPage,
-        accountChange: { serverId, entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+        accountChange: { serverId, affects: (event) => isTeamHomeAccountChange(event, teamId) },
     });
 }

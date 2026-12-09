@@ -16,7 +16,7 @@ import { writeSessionPublicShare, writeArtifactPublicShare, updateArtifactPublic
 import { resolveStoredContentPublicShareSubjectOrigin } from "@/app/share/storedContentPublicShareOrigin";
 import { assertSessionCapabilityInTx } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
-import { createSessionMetadataPrivacyUpgradeRequiredResponse, projectSessionMetadataForRecipient, readSessionMetadataOwnerAccountMode, isSessionMetadataPrivacyUpgradeRequiredError } from "@/app/session/metadata/sessionMetadataRecipientProjection";
+import { createSessionMetadataPrivacyUpgradeRequiredResponse, deriveSessionMetadataOwnerAccountMode, projectSessionMetadataForRecipient, sessionMetadataOwnerAccountCurrentnessSelect, isSessionMetadataPrivacyUpgradeRequiredError } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { artifactVisibleWhere } from "@/app/artifacts/artifactClassification";
 import { openArtifactStoredContentPair } from "@/app/artifacts/artifactStoredContent";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
@@ -322,7 +322,8 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
         if (request.headers.authorization || request.headers.cookie) return reply.code(403).send({ error: "public_share_credentials_forbidden" });
         const hash = createHash("sha256").update(request.params.lookupId, "utf8").digest();
         const configEnv = await readRequestHomeEnv(request);
-        const result = await inTx(async tx => {
+        const isPagedReadOnly = request.query.beforeSeq !== undefined;
+        const loadPublicShareContent = async (tx: Tx) => {
             const admitted = await admitFragmentPublicShareInTx(tx, { hostname: request.hostname, ip: request.ip, hash, configEnv, consent: request.query.consent });
             if (admitted.type !== 'ok') return admitted;
             const { share } = admitted;
@@ -334,6 +335,7 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             let guestSecretHash: string | null = null;
             let artifactBlob: { actorAccountId: string; artifactId: string; blobId: string } | null = null;
             if (share.artifactId && !share.sessionId) {
+                if (isPagedReadOnly) return { type: "missing" as const };
                 const guestHeader = request.headers[PUBLIC_SHARE_GUEST_SECRET_HEADER];
                 guestSecretHash = hashPublicShareGuestSecret(guestHeader);
                 if (guestHeader !== undefined && guestSecretHash === null) return { type: 'missing' as const };
@@ -350,15 +352,17 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
             } else if (share.sessionId && !share.artifactId) {
                 const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({
                     displayProjectionV1: true,
-                    encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true, agentState: true, agentStateVersion: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+                    encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true, agentState: true, agentStateVersion: true,
+                    account: { select: sessionMetadataOwnerAccountCurrentnessSelect },
+                    ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
                 }) }).then(decodeSessionStoredContent);
                 if (!session || !isSessionTranscriptShareable(session) || (session.encryptionMode !== "plain" && session.encryptionMode !== "e2ee")) return { type: "missing" as const };
                 encryptionMode = session.encryptionMode;
                 let metadata;
-                try { metadata = projectSessionMetadataForRecipient({ session, recipient: { type: "shared", accountId: null, ownerAccountMode: session.metadataLayoutVersion === 1 ? await readSessionMetadataOwnerAccountMode(tx, session.accountId) : undefined } }); }
+                try { metadata = projectSessionMetadataForRecipient({ session, recipient: { type: "shared", accountId: null, ownerAccountMode: session.metadataLayoutVersion === 1 ? deriveSessionMetadataOwnerAccountMode(session.account) : undefined } }); }
                 catch (error) { if (isSessionMetadataPrivacyUpgradeRequiredError(error)) return { type: "privacy-error" as const }; throw error; }
                 const grantHeader = request.headers[PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER];
-                if (request.query.beforeSeq !== undefined) {
+                if (isPagedReadOnly) {
                     pageGrant = validatePublicShareMessagesAccessToken({ token: typeof grantHeader === "string" ? grantHeader : undefined, publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString("hex") });
                     if (!pageGrant) return { type: "missing" as const };
                 }
@@ -388,7 +392,10 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                     share.isConsentRequired ? getUserAgent(request.headers) : undefined, tx);
             }
             return { type: "ok" as const, artifactBlob, guestContinuation, value: { subject: projectStoredContentPublicShare(share).subject, encryptionMode, encryptedDataKey: share.encryptedDataKey ? Buffer.from(share.encryptedDataKey).toString("base64") : null, keyDerivation: "fragment_v1" as const, isConsentRequired: share.isConsentRequired, networkOff: share.networkOff, messagesAccessToken, ...(review ? { review } : {}), content } };
-        }, { /* Public share token/key, subject access and disclosed content must stay coherent. */ isolationLevel: "Serializable" });
+        };
+        const result = isPagedReadOnly
+            ? await inReadSnapshot(loadPublicShareContent)
+            : await inTx(loadPublicShareContent, { /* Public share token/key, subject access and disclosed content must stay coherent. */ isolationLevel: "Serializable" });
         reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
         if (result.type === "consent") return reply.code(403).send({ error: "consent_required", requiresConsent: true });
         if (result.type === "privacy-error") return reply.code(409).send(createSessionMetadataPrivacyUpgradeRequiredResponse());

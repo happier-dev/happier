@@ -568,12 +568,15 @@ export function applyTeamSharedResourcesSummary(
     current = true,
 ): void {
     const previous = getTeamSharedResourcesSummarySnapshot(scope, address);
+    const nextData = retainKeyedRows(previous?.data ?? null, data, teamSharedResourceSummaryRowKeyV1);
+    const nextStatus = current ? 'ready' : 'loading';
+    if (previous && previous.status === nextStatus && previous.data === nextData && previous.error === null) return;
     sharedResourceSummaries.set(sharedResourceSummaryKey(scope, address), Object.freeze({
         scope,
         address,
         lifetime: readServerAccountScopeOwnerLifetime(lifetime),
-        data: retainKeyedRows(previous?.data ?? null, data, teamSharedResourceSummaryRowKeyV1),
-        status: current ? 'ready' : 'loading',
+        data: nextData,
+        status: nextStatus,
         error: null,
     }));
     notify([sliceKey(scope, 'sharedResources')]);
@@ -614,10 +617,16 @@ export function applyTeamMembersPage(params: Readonly<{
 }>): void {
     const previous = getTeamMembersSnapshot(params.scope, params.address, params.queryKey);
     const incoming = params.append ? [...(previous?.data ?? []), ...params.items] : params.items;
+    const nextData = retainKeyedRows(previous?.data ?? null, incoming, row => row.id);
+    const nextStale = params.current === false;
+    if (previous && previous.status === 'ready' && previous.data === nextData
+        && previous.nextCursor === params.nextCursor && previous.stale === nextStale && previous.error === null) {
+        return;
+    }
     memberLists.set(teamMembersSnapshotKey(params.scope, params.address, params.queryKey), Object.freeze({
         scope: params.scope, address: params.address, queryKey: params.queryKey, status: 'ready',
-        data: retainKeyedRows(previous?.data ?? null, incoming, row => row.id), nextCursor: params.nextCursor,
-        stale: params.current === false, error: null,
+        data: nextData, nextCursor: params.nextCursor,
+        stale: nextStale, error: null,
     }));
     notify([sliceKey(params.scope, 'members')]);
 }
@@ -823,6 +832,9 @@ export function applyTeamCredentialResource(params: Readonly<{
     const data = current?.data && areProjectionsEquivalent(current.data, params.resource)
         ? current.data
         : params.resource;
+    const stale = params.current === false;
+    const changed = !current || current.status !== 'ready' || current.data !== data
+        || current.stale !== stale || current.reachability !== 'reachable' || current.error !== null;
     credentialResources.set(credentialResourceKey(params.scope, params.address, params.resource.id), Object.freeze({
         scope: params.scope,
         address: params.address,
@@ -830,11 +842,11 @@ export function applyTeamCredentialResource(params: Readonly<{
         status: 'ready',
         data,
         lastObservedAt: params.observedAt,
-        stale: params.current === false,
+        stale,
         reachability: 'reachable',
         error: null,
     }));
-    notify([sliceKey(params.scope, 'credentialResources')]);
+    if (changed) notify([sliceKey(params.scope, 'credentialResources')]);
 }
 
 export function applyTeamCredentialResourceFailure(params: Readonly<{
@@ -943,14 +955,19 @@ export function applyTeamsDirectoryPage(params: Readonly<{
         ? [...(current?.data ?? []), ...params.items]
         : params.items;
     const data = retainKeyedRows(current?.data ?? null, incoming, row => row.id);
+    const nextCursor = params.nextCursor ?? null;
+    const stale = params.current === false;
+    const directoryChanged = !current || current.status !== 'ready' || current.data !== data
+        || current.nextCursor !== nextCursor || current.stale !== stale
+        || current.reachability !== 'reachable' || current.error !== null;
     directories.set(directoryKey(params.scope, params.queryKey), Object.freeze({
         scope: params.scope,
         queryKey: params.queryKey,
         status: 'ready',
         data,
-        nextCursor: params.nextCursor ?? null,
+        nextCursor,
         lastObservedAt: params.observedAt,
-        stale: params.current === false,
+        stale,
         reachability: 'reachable',
         error: null,
     }));
@@ -975,9 +992,10 @@ export function applyTeamsDirectoryPage(params: Readonly<{
             }));
         }
     }
-    const keys = [sliceKey(params.scope, 'directory')];
+    const keys: string[] = [];
+    if (directoryChanged) keys.push(sliceKey(params.scope, 'directory'));
     if (seededTeamDetail) keys.push(sliceKey(params.scope, 'team'));
-    notify(keys);
+    if (keys.length > 0) notify(keys);
 }
 
 export function applyTeamsDirectoryFailure(params: Readonly<{
@@ -1040,19 +1058,25 @@ export function applyTeamGroupsPage(params: Readonly<{
     const incoming = params.append === true
         ? [...(current?.data ?? []), ...params.items]
         : params.items;
+    const data = retainKeyedRows(current?.data ?? null, incoming, row => row.id);
+    const nextCursor = params.nextCursor ?? null;
+    const stale = params.current === false;
+    const changed = !current || current.status !== 'ready' || current.data !== data
+        || current.nextCursor !== nextCursor || current.stale !== stale
+        || current.reachability !== 'reachable' || current.error !== null;
     groupLists.set(groupListKey(params.scope, params.address, params.queryKey), Object.freeze({
         scope: params.scope,
         address: params.address,
         queryKey: params.queryKey,
         status: 'ready',
-        data: retainKeyedRows(current?.data ?? null, incoming, row => row.id),
-        nextCursor: params.nextCursor ?? null,
+        data,
+        nextCursor,
         lastObservedAt: params.observedAt,
-        stale: params.current === false,
+        stale,
         reachability: 'reachable',
         error: null,
     }));
-    notify([sliceKey(params.scope, 'groups')]);
+    if (changed) notify([sliceKey(params.scope, 'groups')]);
 }
 
 export function applyTeamGroupsFailure(params: Readonly<{
@@ -1122,22 +1146,29 @@ export function applyTeamCredentialResourcesPage(params: Readonly<{
         const existingIds = new Set(current.data.map((resource) => resource.id));
         resources = [...current.data, ...params.resources.filter((incoming) => !existingIds.has(incoming.id))];
     }
+    const data = retainKeyedRows(current?.data ?? null, resources, row => row.id);
+    const nextCursor = params.nextCursor ?? null;
+    const viewer = current?.viewer && areProjectionsEquivalent(current.viewer, params.viewer)
+        ? current.viewer
+        : params.viewer;
+    const stale = params.current === false;
+    const changed = !current || current.status !== 'ready' || current.data !== data
+        || current.nextCursor !== nextCursor || current.viewer !== viewer || current.stale !== stale
+        || current.reachability !== 'reachable' || current.error !== null;
     credentialLists.set(credentialListKey(params.scope, params.address, queryKey), Object.freeze({
         scope: params.scope,
         address: params.address,
         queryKey,
         status: 'ready',
-        data: retainKeyedRows(current?.data ?? null, resources, row => row.id),
-        nextCursor: params.nextCursor ?? null,
-        viewer: current?.viewer && areProjectionsEquivalent(current.viewer, params.viewer)
-            ? current.viewer
-            : params.viewer,
+        data,
+        nextCursor,
+        viewer,
         lastObservedAt: params.observedAt,
-        stale: params.current === false,
+        stale,
         reachability: 'reachable',
         error: null,
     }));
-    notify([sliceKey(params.scope, 'credentialResources')]);
+    if (changed) notify([sliceKey(params.scope, 'credentialResources')]);
 }
 
 export function applyTeamCredentialResourcesFailure(params: Readonly<{
@@ -1411,6 +1442,9 @@ export function applyTeamGroupProjection(params: Readonly<{
     const data = current?.data && areProjectionsEquivalent(current.data, params.group)
         ? current.data
         : params.group;
+    const stale = params.current === false;
+    const changed = !current || current.status !== 'ready' || current.data !== data
+        || current.stale !== stale || current.reachability !== 'reachable' || current.error !== null;
     groups.set(groupKey(params.scope, params.address, params.group.id), Object.freeze({
         scope: params.scope,
         address: params.address,
@@ -1418,11 +1452,11 @@ export function applyTeamGroupProjection(params: Readonly<{
         status: 'ready',
         data,
         lastObservedAt: params.observedAt,
-        stale: params.current === false,
+        stale,
         reachability: 'reachable',
         error: null,
     }));
-    notify([sliceKey(params.scope, 'groups')]);
+    if (changed) notify([sliceKey(params.scope, 'groups')]);
 }
 
 export function applyTeamGroupFailure(params: Readonly<{
@@ -1497,17 +1531,20 @@ export function applyTeamProjection(params: Readonly<{
     const data = current?.data && areTeamSummariesEquivalent(current.data, params.team)
         ? current.data
         : params.team;
+    const stale = params.current === false;
+    const changed = !current || current.status !== 'ready' || current.data !== data
+        || current.stale !== stale || current.reachability !== 'reachable' || current.error !== null;
     teams.set(serverAccountScopedTeamKey(params.scope, params.address), Object.freeze({
         scope: current?.scope ?? params.scope,
         address: current?.address ?? params.address,
         status: 'ready',
         data,
         lastObservedAt: params.observedAt,
-        stale: params.current === false,
+        stale,
         reachability: 'reachable',
         error: null,
     }));
-    notify([sliceKey(params.scope, 'team')]);
+    if (changed) notify([sliceKey(params.scope, 'team')]);
 }
 
 export function applyTeamFailure(params: Readonly<{

@@ -42,17 +42,8 @@ export function registerPublicShareOwnerRoutes(app: Fastify): void {
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         const { lookupId, encryptedDataKey, expiresAt, maxUses, isConsentRequired, networkOff } = request.body;
 
-        // Only owner can create public shares
-        const admission = await resolveSessionAccessForOperation(db, {
-            accountId: userId,
-            sessionId,
-            authentication,
-            capability: "managePublicLink",
-        });
-        if (admission.status !== "allowed" || !admission.access.capabilities.managePublicLink) {
-            return reply.code(403).send({ error: 'session_access_forbidden' });
-        }
-
+        // Authorization is enforced once by writeSessionPublicShare; avoid repeating
+        // resolveSessionAccessForOperation here before delegating to the canonical owner.
         const configEnv = await readRequestHomeEnv(request);
         const result = await writeSessionPublicShare({ userId, sessionId, authentication, lookupId, encryptedDataKey, expiresAt, maxUses, isConsentRequired, networkOff, configEnv });
 

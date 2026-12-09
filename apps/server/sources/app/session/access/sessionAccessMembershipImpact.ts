@@ -25,20 +25,64 @@ export async function readSessionAccessMembershipChangeSessionIdsInTx(
     tx: Tx, changes: readonly SessionAccessMembershipChange[],
 ): Promise<string[]> {
     const sessionIds = new Set<string>();
+    const teamGrantTeamIds = new Set<string>();
+    const allGroupsTeamIds = new Set<string>();
+    const explicitGroupIdsByTeam = new Map<string, Set<string>>();
+
     for (const change of changes) {
-        if (change.kind !== "teamGroupMembership") {
-            const grants = await tx.sessionGrant.findMany({ where: { principalKind: 'team', teamId: change.teamId }, select: { sessionId: true } });
-            for (const grant of grants) sessionIds.add(grant.sessionId);
-        }
-        if (change.kind === "teamRole") continue;
-        const groups = await tx.teamGroup.findMany({ where: { teamId: change.teamId,
-            ...(change.kind === "teamGroupMembership" ? { id: { in: [...change.teamGroupIds] } } : {}) }, select: { id: true } });
-        if (groups.length === 0) continue;
-        for (const ids of portableQueryChunks({ values: groups.map(group => group.id), bindingsPerValue: 1 })) {
-            const grants = await tx.sessionGrant.findMany({ where: { principalKind: 'group', teamGroupId: { in: [...ids] } }, select: { sessionId: true } });
-            for (const grant of grants) sessionIds.add(grant.sessionId);
+        if (change.kind !== "teamGroupMembership") teamGrantTeamIds.add(change.teamId);
+        if (change.kind === "teamMembership") {
+            allGroupsTeamIds.add(change.teamId);
+        } else if (change.kind === "teamGroupMembership") {
+            let groupIds = explicitGroupIdsByTeam.get(change.teamId);
+            if (!groupIds) {
+                groupIds = new Set<string>();
+                explicitGroupIdsByTeam.set(change.teamId, groupIds);
+            }
+            for (const groupId of change.teamGroupIds) groupIds.add(groupId);
         }
     }
+
+    for (const ids of portableQueryChunks({ values: [...teamGrantTeamIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const grants = await tx.sessionGrant.findMany({
+            where: { principalKind: "team", teamId: { in: [...ids] } },
+            select: { sessionId: true },
+        });
+        for (const grant of grants) sessionIds.add(grant.sessionId);
+    }
+
+    const groupIds = new Set<string>();
+    for (const ids of portableQueryChunks({ values: [...allGroupsTeamIds], bindingsPerValue: 1 })) {
+        const groups = await tx.teamGroup.findMany({
+            where: { teamId: { in: [...ids] } },
+            select: { id: true },
+        });
+        for (const group of groups) groupIds.add(group.id);
+    }
+
+    const remainingExplicitGroupIds = new Set<string>();
+    for (const [teamId, teamGroupIds] of explicitGroupIdsByTeam) {
+        if (allGroupsTeamIds.has(teamId)) continue;
+        for (const groupId of teamGroupIds) remainingExplicitGroupIds.add(groupId);
+    }
+    for (const ids of portableQueryChunks({ values: [...remainingExplicitGroupIds], bindingsPerValue: 1 })) {
+        const groups = await tx.teamGroup.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, teamId: true },
+        });
+        for (const group of groups) {
+            if (explicitGroupIdsByTeam.get(group.teamId)?.has(group.id)) groupIds.add(group.id);
+        }
+    }
+
+    for (const ids of portableQueryChunks({ values: [...groupIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const grants = await tx.sessionGrant.findMany({
+            where: { principalKind: "group", teamGroupId: { in: [...ids] } },
+            select: { sessionId: true },
+        });
+        for (const grant of grants) sessionIds.add(grant.sessionId);
+    }
+
     return [...sessionIds];
 }
 

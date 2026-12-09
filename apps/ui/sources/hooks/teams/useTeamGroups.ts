@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isTeamHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     teamGroupsQueryKeyV1,
     type TeamGroupMemberV1,
@@ -51,26 +51,33 @@ export function useTeamGroup(params: Readonly<{
     groupId: string;
     enabled: boolean;
 }>): TeamGroupDetail {
-    const { scope, address, groupId, enabled } = params;
-    const active = enabled && scope !== null && address !== null && groupId !== '';
+    const serverId = params.scope?.serverId ?? '';
+    const accountId = params.scope?.accountId ?? '';
+    const addressServerId = params.address?.serverId ?? '';
+    const teamId = params.address?.teamId ?? '';
+    const { groupId, enabled } = params;
+    const active = enabled && serverId !== '' && accountId !== '' && teamId !== '' && serverId === addressServerId && groupId !== '';
 
     React.useEffect(() => {
-        if (!active || !scope || !address) return;
-        return observeTeamGroup(scope, address, groupId);
-    }, [active, scope, address, groupId]);
+        if (!active) return;
+        return observeTeamGroup({ serverId, accountId }, { serverId: addressServerId, teamId }, groupId);
+    }, [active, serverId, accountId, addressServerId, teamId, groupId]);
 
     const subscribe = React.useCallback((listener: () => void) =>
-        subscribeTeamsSnapshots(listener, { scopes: scope ? [scope] : [], slices: ['groups'] }), [scope]);
+        subscribeTeamsSnapshots(listener, {
+            scopes: serverId !== '' && accountId !== '' ? [{ serverId, accountId }] : [],
+            slices: ['groups'],
+        }), [serverId, accountId]);
     const snapshot = React.useSyncExternalStore(
         subscribe,
-        () => (active ? getTeamGroupSnapshot(scope, address, groupId) : null),
+        () => (active ? getTeamGroupSnapshot({ serverId, accountId }, { serverId: addressServerId, teamId }, groupId) : null),
         () => null,
     );
 
     const reload = React.useCallback(async () => {
-        if (!active || !scope || !address) return;
-        await refreshTeamGroup(scope, address, groupId);
-    }, [active, scope, address, groupId]);
+        if (!active) return;
+        await refreshTeamGroup({ serverId, accountId }, { serverId: addressServerId, teamId }, groupId);
+    }, [active, serverId, accountId, addressServerId, teamId, groupId]);
 
     return React.useMemo(() => Object.freeze({
         group: snapshot?.data ?? null,
@@ -105,39 +112,46 @@ export function useTeamGroups(params: Readonly<{
     archived: 'active' | 'archived';
     enabled: boolean;
 }>): TeamGroupsRoster {
-    const { scope, address, archived, enabled } = params;
-    const active = enabled && scope !== null && address !== null;
-    const queryKey = address ? teamGroupsQueryKeyV1({ v: 1, teamId: address.teamId, archived }) : '';
+    const serverId = params.scope?.serverId ?? '';
+    const accountId = params.scope?.accountId ?? '';
+    const addressServerId = params.address?.serverId ?? '';
+    const teamId = params.address?.teamId ?? '';
+    const { archived, enabled } = params;
+    const active = enabled && serverId !== '' && accountId !== '' && teamId !== '' && serverId === addressServerId;
+    const queryKey = teamId !== '' ? teamGroupsQueryKeyV1({ v: 1, teamId, archived }) : '';
 
     React.useEffect(() => {
-        if (!active || !scope || !address) return;
-        return observeTeamGroups(scope, address, archived);
-    }, [active, scope, address, archived]);
+        if (!active) return;
+        return observeTeamGroups({ serverId, accountId }, { serverId: addressServerId, teamId }, archived);
+    }, [active, serverId, accountId, addressServerId, teamId, archived]);
 
     const subscribe = React.useCallback((listener: () => void) =>
-        subscribeTeamsSnapshots(listener, { scopes: scope ? [scope] : [], slices: ['groups'] }), [scope]);
+        subscribeTeamsSnapshots(listener, {
+            scopes: serverId !== '' && accountId !== '' ? [{ serverId, accountId }] : [],
+            slices: ['groups'],
+        }), [serverId, accountId]);
     const snapshot = React.useSyncExternalStore(
         subscribe,
-        () => (active ? getTeamGroupsSnapshot(scope, address, queryKey) : null),
+        () => (active ? getTeamGroupsSnapshot({ serverId, accountId }, { serverId: addressServerId, teamId }, queryKey) : null),
         () => null,
     );
 
     const [loadingMore, setLoadingMore] = React.useState(false);
 
     const loadMore = React.useCallback(async () => {
-        if (!active || !scope || !address) return;
+        if (!active) return;
         setLoadingMore(true);
         try {
-            await loadMoreTeamGroups(scope, address, archived);
+            await loadMoreTeamGroups({ serverId, accountId }, { serverId: addressServerId, teamId }, archived);
         } finally {
             setLoadingMore(false);
         }
-    }, [active, scope, address, archived]);
+    }, [active, serverId, accountId, addressServerId, teamId, archived]);
 
     const reload = React.useCallback(async () => {
-        if (!active || !scope || !address) return;
-        await refreshTeamGroups(scope, address, archived);
-    }, [active, scope, address, archived]);
+        if (!active) return;
+        await refreshTeamGroups({ serverId, accountId }, { serverId: addressServerId, teamId }, archived);
+    }, [active, serverId, accountId, addressServerId, teamId, archived]);
 
     return React.useMemo(() => {
         const rows = snapshot?.data ?? NO_GROUPS;
@@ -200,6 +214,6 @@ export function useTeamGroupMembers(params: Readonly<{
             : '',
         enabled: params.enabled && serverId !== '' && accountId !== '' && teamId !== '' && groupId !== '',
         loadPage,
-        accountChange: { serverId, entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+        accountChange: { serverId, affects: (event) => isTeamHomeAccountChange(event, teamId) },
     });
 }
