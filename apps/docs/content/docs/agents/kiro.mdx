@@ -61,6 +61,13 @@ See:
 - Kiro runs locally on your machine through the real Kiro CLI.
 - When Kiro exposes more reliable non-interactive auth signals, Happier can surface richer status details here without changing the login flow.
 
+## Session hooks in 0.3 development
+
+For a managed Kiro Session, Happier can list and enable or disable hooks from
+standalone `.kiro/hooks/*.json` files in its workspace and user home. Kiro CLI V3
+reads the saved setting when a Session starts. Manage hooks supplied by a Kiro
+agent profile or Power in Kiro. [Kiro hook configuration](https://kiro.dev/docs/hooks/)
+
 ## Troubleshooting
 
 If Kiro is not detected:

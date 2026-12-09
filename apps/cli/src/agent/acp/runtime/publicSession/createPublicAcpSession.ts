@@ -5,6 +5,7 @@ import { createAcpProviderJournalFollower, createAcpProviderJournalReader } from
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createPublicProviderTurns } from './providerTurns';
 import { createAcpManagedSessionHooks } from './managedSessionHooks';
+import { createManagedSessionHookFileOperations } from '@/session/actions/externalSessions/managedSessionHookFiles';
 import { requestAcpProcessFork } from './processFork';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -2121,9 +2122,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ? createAcpRewindControl(history.rewind, extensionSession)
     : history?.createConversationRollback?.(extensionSession);
   const hookDefinition = options.definition?.managedHooks;
-  const managedSessionHooks = !executionRunRequest && hookDefinition
-    ? createAcpManagedSessionHooks(hookDefinition, extensionSession)
-    : undefined;
+  const hookFiles = options.definition?.managedHookFiles;
+  let managedSessionHooks: AgentSessionRuntime['managedSessionHooks'];
+  if (!executionRunRequest) {
+    if (hookDefinition) {
+      managedSessionHooks = createAcpManagedSessionHooks(hookDefinition, extensionSession);
+    } else if (hookFiles && launch.kind === 'stdio') {
+      const env = launch.hostFinalizedLaunch ? launch.env : buildScopedProcessEnv({
+        baseEnv: sessionProcessEnvironment(), explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
+      });
+      managedSessionHooks = createManagedSessionHookFileOperations({
+        locations: hookFiles.locations({ cwd: launch.cwd ?? request.cwd, env }),
+        readDocument: hookFiles.readDocument,
+      });
+    }
+  }
   const conversationRollback = resolveAgentSessionRollbackControl(providerRollback, true);
   const synchronizeDelegatedMode = async (
     sessionId: string,

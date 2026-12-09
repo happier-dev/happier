@@ -14,6 +14,7 @@ import { isUnlinkedAntigravityVerificationFailure, projectAntigravityMissingSess
 import { readAntigravityTurnErrorRecord } from './turnErrorRecord.js';
 import { ANTIGRAVITY_PERMISSION_MODE_MAPPING } from './permissionModes.js';
 import { createAntigravitySubagentActivity } from './subagentActivity.js';
+import { createAntigravityManagedHookFiles } from './managedHookFiles.js';
 import { resolveAntigravityProfileDir } from './subagents/brainRecords.js';
 import { createAntigravitySubagentWork } from './subagents/subagentWork.js';
 import { resolveAntigravityAcpToolName } from '../normalize/toolNames.js';
@@ -102,6 +103,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
       // Live-verified on agy 1.5.25: session/load replays the whole conversation, session/resume does not.
       preferSessionResume: true,
       definition: {
+        managedHookFiles: createAntigravityManagedHookFiles(geminiDir),
         auth: {
           selectMethod: ({ agentVersion }) => selectAntigravityAuthentication({ agentVersion, connected, apiKey }),
         },

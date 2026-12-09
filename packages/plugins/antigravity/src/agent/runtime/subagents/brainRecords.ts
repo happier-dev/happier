@@ -54,8 +54,11 @@ function readJsonFile(path: string): Record<string, unknown> | null {
 }
 
 /** The profile agy keeps its records in: the launch's `--gemini-dir`, else agy's default `~/.gemini`. */
-export function resolveAntigravityProfileDir(geminiDir: string | null): string {
-  return geminiDir ?? join(resolveHomeDirFromEnvironment(process.env), '.gemini');
+export function resolveAntigravityProfileDir(
+  geminiDir: string | null,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return geminiDir ?? join(resolveHomeDirFromEnvironment(env), '.gemini');
 }
 
 export function isAntigravityConversationId(value: unknown): value is string {

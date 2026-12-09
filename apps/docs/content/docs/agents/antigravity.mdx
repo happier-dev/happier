@@ -91,6 +91,11 @@ or reconnect it, use it in a pool session, or its last known limit resets. See
 
 ## What Happier can drive
 
+- **Session hooks** in 0.3 development can be listed and enabled or disabled
+  from the managed Session's `.agents/hooks.json` and the selected Antigravity
+  profile's `config/hooks.json`. Restart the Session to pick up saved changes.
+  Manage hooks from installed Antigravity plugins in `agy`.
+  [Antigravity CLI hook configuration](https://antigravity.google/docs/hooks/?tab=cli)
 - **Model selection** shows the model families `agy` advertises with a separate
   reasoning-effort control. A saved choice from the older flat list (for example
   `gemini-4-neon-medium`) selects the matching family and effort. Before a session

@@ -4,7 +4,7 @@ import type { PluginAgentAcpTransport, PluginAgentAcpSkillsSessionDeliveryV2 } f
 
 import type { SessionTaskSnapshotEntry } from '../sessions/taskSnapshotPublisher.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
-import type { JsonValue, PluginContributionRef } from '../identity.js';
+import type { JsonValue, PluginContributionRef, PluginJsonValueV2 } from '../identity.js';
 import type {
   AgentAcpMcpInputPolicy,
   AgentAcpStderrRules,
@@ -39,6 +39,7 @@ export type AgentAcpHistorySession = Readonly<{
 }>;
 
 type ManagedSessionHooks = NonNullable<AgentSessionRuntime['managedSessionHooks']>;
+type ManagedHookFileScope = Extract<Awaited<ReturnType<ManagedSessionHooks['list']>>, { ok: true }>['hooks'][number]['scope'];
 
 type AgentAcpHookOperation<Input, Result> = Readonly<{
   methods: readonly [string, ...string[]];
@@ -280,6 +281,17 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       Readonly<{ providerSessionId: string; hookId: string; enabled: boolean }>,
       Awaited<ReturnType<ManagedSessionHooks['setEnabled']>>
     >;
+  }>;
+  /** Native JSON hook locations and vendor definitions, applied by the Session hook host. */
+  managedHookFiles?: Readonly<{
+    locations(input: Readonly<{ cwd: string; env: Readonly<Record<string, string | undefined>> }>): readonly Readonly<{
+      kind: 'file' | 'directory'; path: string; scope: ManagedHookFileScope;
+    }>[];
+    readDocument(document: PluginJsonValueV2): readonly Readonly<{
+      key: string; name: string; event: string;
+      /** The host alone writes the native optional `enabled` member. */
+      definition: Record<string, PluginJsonValueV2>;
+    }>[] | null;
   }>;
   permissions?: Readonly<{
     /** Native child requests use the root session; the provider settles the requesting tool. */

@@ -1,12 +1,14 @@
 import { isRecord, PluginError, readString } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { kiroManagedHookFiles } from './managedHookFiles.js';
 import { KIRO_ACP_STDERR_RULES } from './transport.js';
 
 const CHECKPOINT_KIND = 'kiro_user_message_id';
 const KIRO_STEER_METHOD = '_session/steer';
 
 export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
+  managedHookFiles: kiroManagedHookFiles,
   modelConfigOptionId: 'model',
   stderrRules: KIRO_ACP_STDERR_RULES,
   delivery: {

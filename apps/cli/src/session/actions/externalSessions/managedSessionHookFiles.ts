@@ -1,0 +1,99 @@
+import { isUtf8 } from 'node:buffer';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import type { AgentAcpRuntimeDefinition, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol';
+
+import { commitGuardedFileReplace } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
+import { MAX_AGENT_HOOK_CONFIGURATION_BYTES, readAgentHookConfigurationBytes, resolveExternalSessionHookPhysicalTargetPath } from './hookInstallationConfiguration';
+
+type HookFiles = NonNullable<AgentAcpRuntimeDefinition['managedHookFiles']>;
+
+const canceled = { ok: false, diagnostic: { code: 'canceled', retryable: false } } as const;
+const failed = { ok: false, diagnostic: { code: 'operation_failed', retryable: false } } as const;
+
+function missingFile(error: unknown): boolean {
+    return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+/** Apply existing vendor JSON hooks within the resolved Session's native config scopes. */
+export function createManagedSessionHookFileOperations(input: Readonly<{
+    locations: ReturnType<HookFiles['locations']>;
+    readDocument: HookFiles['readDocument'];
+}>): NonNullable<AgentSessionRuntime['managedSessionHooks']> {
+    async function* readHooks(signal?: AbortSignal) {
+        for (const location of input.locations) {
+            signal?.throwIfAborted();
+            const paths = location.kind === 'file' ? [location.path]
+                : await readdir(location.path, { withFileTypes: true }).then(entries => entries
+                    .filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+                    .map(entry => join(location.path, entry.name)).sort(), error => {
+                    if (missingFile(error)) return [];
+                    throw error;
+                });
+            for (const declaredPath of paths) {
+                signal?.throwIfAborted();
+                const path = await resolveExternalSessionHookPhysicalTargetPath(declaredPath);
+                if (!path) throw new Error('Unresolved native hook config');
+                const read = await readAgentHookConfigurationBytes(path);
+                if (read.kind === 'missing') continue;
+                if (read.kind !== 'found' || !isUtf8(read.bytes)) throw new Error('Unreadable native hook config');
+                const { bytes } = read;
+                const document = PluginJsonValueV2Schema.parse(JSON.parse(bytes.toString('utf8')));
+                const entries = input.readDocument(document);
+                if (entries === null) throw new Error('Unrecognized native hook config');
+                for (const entry of entries) {
+                    const { enabled, ...identity } = entry.definition;
+                    if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error('Invalid hook enabled state');
+                    yield { path, bytes, document, definition: entry.definition, row: {
+                        id: computeSha256HexDigest(JSON.stringify([path, entry.key, identity])),
+                        name: entry.name, event: entry.event, source: path, scope: location.scope,
+                        enabled: enabled !== false, restartRequired: true,
+                        policyReadOnly: location.scope === 'managed' || location.scope === 'plugin',
+                    } };
+                }
+            }
+        }
+    }
+
+    return {
+        async list(options) {
+            try {
+                const hooks = [];
+                for await (const { row } of readHooks(options?.signal)) hooks.push(row);
+                return { ok: true, hooks };
+            } catch {
+                return options?.signal?.aborted ? canceled : failed;
+            }
+        },
+        async setEnabled(request, options) {
+            try {
+                for await (const { path, bytes, document, definition, row } of readHooks(options?.signal)) {
+                    if (row.id !== request.hookId) continue;
+                    if (row.policyReadOnly) return { ok: false, diagnostic: { code: 'permission_denied', retryable: false } };
+                    const result = { ok: true, enabled: request.enabled, restartRequired: row.restartRequired } as const;
+                    if (row.enabled === request.enabled) return result;
+                    definition.enabled = request.enabled;
+                    const updated = Buffer.from(`${JSON.stringify(document, null, 2)}\n`);
+                    if (updated.byteLength > MAX_AGENT_HOOK_CONFIGURATION_BYTES) return failed;
+                    const write = await commitGuardedFileReplace({
+                        destPath: path, expectation: computeSha256HexDigest(bytes),
+                        source: { kind: 'bytes', bytes: updated },
+                        prepareCommit: async () => options?.signal?.throwIfAborted(),
+                    });
+                    if (write.success) return result;
+                    if (options?.signal?.aborted) return canceled;
+                    if (write.errorCode === 'hash_mismatch' || write.errorCode === 'expected_file_missing') {
+                        return { ok: false, diagnostic: { code: 'operation_failed', retryable: true } };
+                    }
+                    return { ok: false, diagnostic: { code: 'outcome_unknown', retryable: false } };
+                }
+                return { ok: false, diagnostic: { code: 'hook_not_found', retryable: false } };
+            } catch {
+                return options?.signal?.aborted ? canceled : failed;
+            }
+        },
+    };
+}

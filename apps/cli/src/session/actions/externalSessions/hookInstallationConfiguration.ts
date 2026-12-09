@@ -204,7 +204,7 @@ const PRIVATE_FILE_MODE = 0o600;
 const MAX_TARGET_PATH_UTF8_BYTES = 4_096;
 const MAX_INSTALLATION_RECORD_BYTES =
     PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_SERIALIZED_BYTES;
-const MAX_AGENT_HOOK_CONFIGURATION_BYTES =
+export const MAX_AGENT_HOOK_CONFIGURATION_BYTES =
     PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_SERIALIZED_BYTES;
 
 function sha256Hex(value: string | Buffer): string {
@@ -554,6 +554,10 @@ async function readBoundedFile(path: string, maximumBytes: number): Promise<Boun
         await handle.close().catch(() => {});
     }
     return { kind: 'found', bytes: raw };
+}
+
+export function readAgentHookConfigurationBytes(path: string): Promise<BoundedFileReadResult> {
+    return readBoundedFile(path, MAX_AGENT_HOOK_CONFIGURATION_BYTES);
 }
 
 async function readInstallationRecordResult(path: string): Promise<InstallationRecordReadResult> {
