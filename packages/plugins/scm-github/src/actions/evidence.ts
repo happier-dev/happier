@@ -23,20 +23,24 @@ function githubJobLogId(job: ForgeCiJobV1): string {
 }
 
 export async function readGithubJobLog(client: GithubApiMediaClientV1, input: ForgeCiActionInputByOperationV1['readJobLog']) {
-  const cursor = input.cursor === undefined ? undefined : decodeTriagePagingTokenV1(input.cursor);
-  if (input.cursor !== undefined && (cursor === null || typeof cursor.query !== 'string' || typeof cursor.lineIndex !== 'number' || typeof cursor.utf16Offset !== 'number')) {
-    return githubCiUnavailable('github_log_continuation_invalid');
+  let continuation: { query: string; lineIndex: number; utf16Offset: number } | undefined;
+  if (input.cursor !== undefined) {
+    const cursor = decodeTriagePagingTokenV1(input.cursor);
+    if (!cursor || typeof cursor.query !== 'string' || typeof cursor.lineIndex !== 'number' || typeof cursor.utf16Offset !== 'number') {
+      return githubCiUnavailable('github_log_continuation_invalid');
+    }
+    continuation = { query: cursor.query, lineIndex: cursor.lineIndex, utf16Offset: cursor.utf16Offset };
   }
   const job = await readSelectedGithubJob(client, input);
   if (job.state.phase !== 'completed') return { kind: 'value', value: { kind: 'pending', job: job.ref } as const };
   // Completed native logs are immutable; bind their identity and selection without serializing the body.
   const query = githubCiCursorQuery(client, 'github-ci-log-page-v1', [githubJobLogId(job), JSON.stringify(input.selection)]);
-  if (cursor !== undefined && cursor !== null && cursor.query !== query) return githubCiUnavailable('github_log_continuation_invalid');
+  if (continuation && continuation.query !== query) return githubCiUnavailable('github_log_continuation_invalid');
   const log = await acquireLog(client, job);
   if (log.kind !== 'available') return { kind: 'value', value: log };
   const index = buildForgeCiLogIndexV1({ log, steps: job.steps.kind === 'available' ? job.steps.values : [] });
   return projectForgeCiLogPageV1({ index, selection: input.selection,
-    ...(cursor === undefined || cursor === null ? {} : { position: { lineIndex: cursor.lineIndex as number, utf16Offset: cursor.utf16Offset as number } }),
+    ...(continuation ? { position: { lineIndex: continuation.lineIndex, utf16Offset: continuation.utf16Offset } } : {}),
     ...(input.maxSerializedBytes === undefined ? {} : { maxSerializedBytes: input.maxSerializedBytes }),
     mintContinuation: position => encodeTriagePagingTokenV1({ query, ...position }),
   });
