@@ -7,6 +7,7 @@ import { DeploymentEnvironmentListResultV1Schema } from '../deployments/deployme
 import type { InputOption } from './inputFields.js';
 import { readNonEmptyString, readRecord, readRecordListProperty } from './inputRecords.js';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '../actions/actionIdsDatabaseV1.js';
+import { usageAppCallsSourceId } from '../usage/usageVocabularyV1.js';
 
 /** The host option source a widget or Action field names to pick one Environment whose telemetry is on. */
 export const DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 =
@@ -21,6 +22,7 @@ export async function resolveDeploymentTelemetryEnvironmentOptionsV1(
   params: Readonly<{
     deps: ActionExecutorDeps;
     ctx: ActionExecutorContext;
+    valueKind?: 'usageSource';
     readFailure: (result: unknown) => ActionExecuteFailure | null;
   }>,
 ): Promise<
@@ -55,7 +57,9 @@ export async function resolveDeploymentTelemetryEnvironmentOptionsV1(
       if (!environment.telemetryMachineId || environment.deletedAtMs !== undefined) continue;
       const label = [sourceNames.get(environment.projectSourceId), environment.name]
         .filter((part): part is string => typeof part === 'string' && part.length > 0).join(' · ');
-      options.push({ value: { serverId: environment.serverId, environmentId: environment.id }, label: label || environment.id });
+      const value = params.valueKind === 'usageSource' ? usageAppCallsSourceId(environment.id)
+        : { serverId: environment.serverId, environmentId: environment.id };
+      options.push({ value, label: label || environment.id });
     }
     cursor = parsed.data.nextCursor;
   } while (cursor !== null);

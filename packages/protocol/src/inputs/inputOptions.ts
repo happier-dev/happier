@@ -47,6 +47,7 @@ import { buildUsageScopeInventoryQuery, readUsageGroupByOptions, readUsagePeriod
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1,
   resolveDeploymentTelemetryEnvironmentOptionsV1, resolveDeploymentTelemetryRouteOptionsV1 } from './deploymentTelemetryEnvironmentOptions.js';
 import { readUsageScopeOptions, type UsageProjectOptionFacts } from '../usage/usageFilterOptions.js';
+import { readUsageAppCallsEnvironmentIds } from '../usage/usageVocabularyV1.js';
 import { isMachineRpcTimeoutError, readRpcErrorCode } from '../rpc/errors.js';
 import { SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1, resolveSavedHealthCheckOptionsV1 } from './savedHealthCheckOptions.js';
 import { resolveMachineSetupSoftwareOptions } from './machineSetupSoftwareOptions.js';
@@ -452,15 +453,24 @@ export async function resolveInputOptions(params: Readonly<{
     // Inventory is the same authorized accounting read the Usage toolbar consumes; no execution
     // target catalog or consumer-owned picker decides what a usage identity means.
     const draft = isRecord(params.input.query) ? params.input.query : params.input;
-    const query = buildUsageScopeInventoryQuery(draft);
+    const selected = Array.isArray(draft[usageField]) ? draft[usageField].filter((value): value is string => typeof value === 'string') : [];
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-    if (!deps.usageActions) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    const widgetSources = usageField === 'sources' && params.consumer?.kind === 'widget';
+    const readAppOptions = () => resolveDeploymentTelemetryEnvironmentOptionsV1({ deps, ctx, readFailure: params.readFailure,
+      valueKind: 'usageSource' });
+    // An empty picker offers both source families. A selection keeps subsequent choices in that family.
+    if (widgetSources && readUsageAppCallsEnvironmentIds(selected)) return readAppOptions();
     // The typed port admits its transport once. Only an external Action needs
     // result re-admission and envelope projection, not an in-process picker.
-    const batch = await deps.usageActions.query({ queries: [query] }, ctx);
+    const [batch, apps] = await Promise.all([
+      deps.usageActions?.query({ queries: [buildUsageScopeInventoryQuery(draft)] }, ctx),
+      widgetSources && selected.length === 0 ? readAppOptions() : undefined,
+    ]);
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-    if ('ok' in batch) return batch;
-    const selected = Array.isArray(draft[usageField]) ? draft[usageField].filter((value): value is string => typeof value === 'string') : [];
+    if (!batch || 'ok' in batch) {
+      if (apps?.ok && apps.result.length > 0) return apps;
+      return batch ?? { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    }
     // Usage a checkout was stamped with before it joined a Project is offered under that Project (owner 11-08).
     let anchorOf: ((key: string) => string) | undefined;
     let projectFacts: UsageProjectOptionFacts | undefined;
@@ -500,8 +510,7 @@ export async function resolveInputOptions(params: Readonly<{
     if (usageField === 'machines') for (const key of labels.keys()) {
       if (machineNames[key]) labels.set(key, machineNames[key]);
     }
-    return { ok: true, result: [...labels]
-      .map(([value, label]) => ({ value, label })) };
+    return { ok: true, result: [...Array.from(labels, ([value, label]) => ({ value, label })), ...(apps?.ok ? apps.result : [])] };
   }
 
   if (optionsSourceId === 'host-input:workspace') {

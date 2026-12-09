@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-// A value import: the resolver loads the executor lazily, so the test loads its module graph up front.
-import '../actions/actionExecutor.js';
-import type { ActionExecutorDeps } from '../actions/actionExecutor.js';
+import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
+import { buildUsageScopeInventoryQuery, getUsageQueryKey } from './usageQuery.js';
 import { resolveInputOptions } from './inputOptions.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1 } from './deploymentTelemetryEnvironmentOptions.js';
+import { readUsageAppCallsEnvironmentIds } from '../usage/usageVocabularyV1.js';
 
 const context = {
   surface: 'ui',
@@ -105,6 +105,52 @@ describe('deployments.environments.telemetry options', () => {
       errorCode: 'server_not_selected',
     });
     expect(reads).toBe(0);
+  });
+});
+
+describe('Usage widget Sources choices', () => {
+  it('offers collector Environments beside Agent sources before selection, then reads only the selected source family', async () => {
+    const app = { value: 'app_calls:env-production', label: 'billing-api · Production' };
+    const agent = { value: 'runtime', label: 'runtime' };
+    const reads: string[] = [];
+    const deploymentAction: ActionExecutorDeps['deploymentAction'] = async () => {
+      reads.push('environments');
+      return { ok: true, nextCursor: null, projectSources: [{ id: 'source-billing', name: 'billing-api' }], items: [
+        environment('env-production', { name: 'Production', telemetryMachineId: 'collector-1' }),
+        environment('env-staging', { name: 'Staging', telemetryMachineId: null }),
+      ] };
+    };
+    const usageActions: NonNullable<ActionExecutorDeps['usageActions']> = {
+      query: async ({ queries }) => {
+        reads.push('accounting');
+        const [query] = queries;
+        expect(queries).toEqual([buildUsageScopeInventoryQuery({})]);
+        return { v: 1, results: [{ key: getUsageQueryKey(query!), requestedQuery: query!, shownQuery: query!, pending: false,
+          accounting: { v: 1, totals: { eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } }, scopeKeys: [{ dimension: 'source', keys: [agent.value] }] },
+          sources: [{ source: 'accounting', status: 'available' }] }] };
+      },
+    };
+    const executor = createActionExecutor({ deploymentAction, usageActions,
+      widgetAccountScope: () => ({ serverId: 'home-1', accountId: 'owner' }) } as ActionExecutorDeps);
+    const consumer = { kind: 'widget', surface: { serverId: 'home-1', accountId: 'owner', owner: { kind: 'home' } },
+      definition: { kind: 'builtin', id: 'usage_daily' } } as const;
+    const discover = (fieldPath: string, sources?: readonly string[]) => executor.execute('action.options.resolve', {
+      consumer, fieldPath, ...(sources === undefined ? {} : { draftInput: { sources } }),
+    }, context);
+
+    expect(await discover('period')).toMatchObject({ ok: true });
+    expect(reads).toEqual([]);
+
+    expect(await discover('sources')).toMatchObject({ ok: true, result: { options: [agent, app] } });
+    expect(reads.splice(0).sort()).toEqual(['accounting', 'environments']);
+
+    expect(await discover('sources', [app.value])).toMatchObject({ ok: true, result: { options: [app] } });
+    expect(readUsageAppCallsEnvironmentIds([app.value])).toEqual(['env-production']);
+    expect(reads.splice(0)).toEqual(['environments']);
+
+    expect(await discover('sources', [agent.value])).toMatchObject({ ok: true, result: { options: [agent] } });
+    expect(reads).toEqual(['accounting']);
   });
 });
 
