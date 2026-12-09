@@ -1551,6 +1551,7 @@
 | `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
 | `./agents/runtime` | `readAgentInputImageReferences` | value | any |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
+| `./agents/runtime` | `readDistinctNativeForkChildSessionId` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
 | `./agents/runtime` | `requireAcpExecutionRunConversation` | value | any |
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |

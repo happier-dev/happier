@@ -19,6 +19,7 @@ import type { AcpProviderJournalFollower } from '@/plugins/runtime/context/trans
 import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { AcpProviderTurns, type AcpProviderTurnLifecycle } from './turn/providerTurns';
 import type { AgentAcpProviderTurnSourceFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -301,6 +302,14 @@ export type AcpNegotiatedSessionCapabilities = Readonly<{
   closeSession: boolean;
   deleteSession: boolean;
 }>;
+
+function requireForkedSessionId(value: unknown, sourceSessionId: SessionId): SessionId {
+  const childSessionId = readDistinctNativeForkChildSessionId(value, sourceSessionId);
+  if (!childSessionId) {
+    throw new Error('ACP history fork response did not include a valid provider session id');
+  }
+  return childSessionId;
+}
 
 /**
  * Configuration for AcpBackend
@@ -1825,10 +1834,7 @@ export class AcpBackend implements CatalogAcpBackend {
         }
         throw error;
       });
-      const forkedSessionId = readNonBlankOpaqueIdentifier(response?.sessionId) ?? '';
-      if (!forkedSessionId) {
-        throw new Error('Fork response did not include a session id');
-      }
+      const forkedSessionId = requireForkedSessionId(response?.sessionId, normalized);
 
       this.acpSessionId = forkedSessionId;
       this.sessionHolderAdoption?.release();
@@ -1978,38 +1984,36 @@ export class AcpBackend implements CatalogAcpBackend {
     });
   }
 
-  async loadExtensionForkSession(
-    sessionId: SessionId,
-    forkResponse: unknown,
-    childSessionMethod?: 'load' | 'resume',
-  ): Promise<StartSessionResult> {
+  async loadExtensionForkSession(params: Readonly<{
+    sourceSessionId: SessionId;
+    childSessionId: string | null;
+    forkResponse: unknown;
+    childSessionMethod?: 'load' | 'resume';
+  }>): Promise<StartSessionResult> {
     if (this.disposed) {
       throw new Error('Backend has been disposed');
     }
     if (!this.connection) {
       throw new Error('ACP extension fork requires its initialized provider connection');
     }
-    const normalized = readNonBlankOpaqueIdentifier(sessionId) ?? '';
-    if (!normalized) {
-      throw new Error('Extension fork response did not include a session id');
-    }
+    const childSessionId = requireForkedSessionId(params.childSessionId, params.sourceSessionId);
     this.lastSelectedPermissionOptionIdByToolCallId.clear();
     this.toolCalls.reset();
 
     try {
       const sessionResponse = await this.loadSessionOnCurrentConnection(
-        normalized,
+        childSessionId,
         this.transport.getInitTimeout(),
-        childSessionMethod ? { method: childSessionMethod } : undefined,
+        params.childSessionMethod ? { method: params.childSessionMethod } : undefined,
       );
-      this.acpSessionId = normalized;
-      logger.debug(`[AcpBackend] Extension-forked session loaded: ${normalized}`);
+      this.acpSessionId = childSessionId;
+      logger.debug(`[AcpBackend] Extension-forked session loaded: ${childSessionId}`);
 
       // Some extension contracts carry supplemental provider state, while the
       // standard session/load response is the authoritative active-session state.
-      if (!this.options.resolveSessionModeIds) this.seedSessionModesFromSessionResponse(forkResponse);
-      await this.seedSessionModelsFromSessionResponse(forkResponse);
-      this.seedSessionConfigOptionsFromSessionResponse(forkResponse);
+      if (!this.options.resolveSessionModeIds) this.seedSessionModesFromSessionResponse(params.forkResponse);
+      await this.seedSessionModelsFromSessionResponse(params.forkResponse);
+      this.seedSessionConfigOptionsFromSessionResponse(params.forkResponse);
       const initialSessionResponse = await this.applyInitialSessionMode(sessionResponse);
       this.seedSessionModesFromSessionResponse(initialSessionResponse);
       await this.seedSessionModelsFromSessionResponse(initialSessionResponse);
@@ -2017,7 +2021,7 @@ export class AcpBackend implements CatalogAcpBackend {
       await this.providerTurns?.start();
 
       this.emitIdleStatus();
-      return { sessionId: normalized };
+      return { sessionId: childSessionId };
     } catch (error) {
       logger.debug('[AcpBackend] Error loading extension-forked session:', error);
       this.emit({

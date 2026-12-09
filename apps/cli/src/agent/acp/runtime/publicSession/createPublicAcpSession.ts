@@ -10,7 +10,6 @@ import { requestAcpProcessFork } from './processFork';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
-import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { PluginAgentAcpTransport } from '@happier-dev/protocol';
@@ -3004,18 +3003,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       } else {
         throw new Error('The native fork command requires an admitted stdio launch');
       }
-      const validatedForkedProviderSessionId = readNonBlankOpaqueIdentifier(
-        forkedProviderSessionId,
-      );
-      if (!validatedForkedProviderSessionId) {
-        throw new Error('ACP history fork response did not include a valid provider session id');
-      }
-      if (validatedForkedProviderSessionId === request.source.providerSessionId) {
-        throw new Error('ACP history fork response did not include a distinct child provider session id');
-      }
-      return await backend.loadExtensionForkSession(
-        validatedForkedProviderSessionId, response, forkCommand?.childSessionMethod,
-      );
+      return await backend.loadExtensionForkSession({
+        sourceSessionId: request.source.providerSessionId,
+        childSessionId: forkedProviderSessionId,
+        forkResponse: response,
+        childSessionMethod: forkCommand?.childSessionMethod,
+      });
     };
     const opened = request.kind === 'create'
       ? await backend.startSession()

@@ -360,10 +360,10 @@ it.each(['start', 'load', 'fork', 'extension fork'] as const)('cleans up a faile
     const start = async () => {
       if (operation === 'extension fork') {
         await backend.requestExtension('test/status', {});
-        return backend.loadExtensionForkSession('owned', {});
+        return backend.loadExtensionForkSession({ sourceSessionId: 'parent', childSessionId: 'owned', forkResponse: {} });
       }
       return operation === 'start' ? backend.startSession()
-        : operation === 'load' ? backend.loadSession('owned') : backend.forkSession({ sessionId: 'owned' });
+        : operation === 'load' ? backend.loadSession('owned') : backend.forkSession({ sessionId: 'parent' });
     };
     try {
       await expect(start()).rejects.toThrow('Journal unavailable');

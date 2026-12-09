@@ -18,6 +18,7 @@ function writeForkAgentScript(params: {
   dir: string;
   negotiateForkSession?: boolean;
   implementsForkSession?: boolean;
+  returnsParentSession?: boolean;
 }): string {
   const negotiateForkSession = params.negotiateForkSession !== false;
   return writeAcpTestAgentScript({
@@ -45,7 +46,7 @@ function writeForkAgentScript(params: {
               protocolVersion: 1,
               authMethods: [],
               agentCapabilities: ${negotiateForkSession
-                ? '{ sessionCapabilities: { fork: {} } }'
+                ? '{ sessionCapabilities: { fork: {}, close: {} } }'
                 : '{ sessionCapabilities: {} }'},
             });
           } else if (request.method === 'session/fork') {
@@ -57,8 +58,8 @@ function writeForkAgentScript(params: {
               send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'session id bytes changed' } });
               continue;
             }
-            ok(request.id, { sessionId: ' child\\nsession ' });
-          } else {
+            ok(request.id, { sessionId: ${params.returnsParentSession === true} ? request.params.sessionId : ' child\\nsession ' });
+          } else if (request.id !== undefined) {
             ok(request.id, {});
           }
         }
@@ -133,6 +134,26 @@ describe('AcpBackend forkSession', () => {
     expect((backend as any).acpSessionId).toBe('sess_child');
     expect(captured).toHaveLength(1);
     expect(captured[0]).toMatchObject({ sessionId: 'sess_parent', cwd: '/test/cwd' });
+  });
+
+  it('refuses a peer that returns the source ID and leaves the source session open', async () => {
+    await withTempDir('happier-acp-fork-parent-id-', async (dir) => {
+      const backend = new AcpBackend({
+        agentName: 'test',
+        cwd: dir,
+        command: process.execPath,
+        args: [writeForkAgentScript({ dir, returnsParentSession: true })],
+      });
+
+      try {
+        await expect(backend.forkSession({ sessionId: ' parent\nsession ' })).rejects.toThrow();
+      } finally {
+        await backend.dispose();
+      }
+      const methods = readCalledMethods(dir);
+      expect(methods).toContain('session/fork');
+      expect(methods).not.toContain('session/close');
+    });
   });
 
   it('preserves exact nonblank opaque parent and child session ids', async () => {

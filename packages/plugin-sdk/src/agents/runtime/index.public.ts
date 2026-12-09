@@ -8,7 +8,7 @@ export type {
   AgentSessionCompactionIdleCapability,
   PluginAgentSessionCompactionCapabilityV2,
 } from '../../agentRuntime/projections.js';
-export { canPublishSessionResumeIdentity } from '../../agentRuntime/projections.js';
+export { canPublishSessionResumeIdentity, readDistinctNativeForkChildSessionId } from '../../agentRuntime/projections.js';
 export {
   AGENT_STARTUP_FAILURE_PREVIEWS,
   estimateUsageModelCost,

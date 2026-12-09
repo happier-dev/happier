@@ -20,7 +20,7 @@ import type {
   AgentSessionModelsService,
   AgentSessionOpenRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentSessionRuntimeEventSchema, canPublishSessionResumeIdentity, resolvePromptCacheLastUseAtMs } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentSessionRuntimeEventSchema, canPublishSessionResumeIdentity, readDistinctNativeForkChildSessionId, resolvePromptCacheLastUseAtMs } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type {
   ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
@@ -1056,8 +1056,8 @@ function createRuntimeOperations(params: Readonly<{
             ownedLifecycle.remainingMs('provider session state'),
           ), 'provider session state');
           openedState = stateAfter.data;
-          sessionId = readSessionIdFromState(openedState);
-          if (!sessionId || sessionId === forkSourceId) {
+          sessionId = readDistinctNativeForkChildSessionId(readSessionIdFromState(openedState), forkSourceId);
+          if (!sessionId) {
             throw new Error('Pi did not open a distinct native fork child');
           }
           if (selectedChildId) {
