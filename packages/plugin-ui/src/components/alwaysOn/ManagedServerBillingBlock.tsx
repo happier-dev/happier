@@ -15,15 +15,30 @@ const K = 'happier.plugin-ui.alwaysOn.managedServer';
 
 type HostedOffer = Extract<AlwaysOnOffer, { kind: 'hosted' }>;
 
+const ENGLISH_ORDINAL_SUFFIX = { one: 'st', two: 'nd', few: 'rd', other: 'th' } as const;
+let cachedOrdinalPluralRulesCtor: typeof Intl.PluralRules | null = null;
+let cachedEnglishOrdinalRules: Intl.PluralRules | null = null;
+
+function getEnglishOrdinalPluralRules(): Intl.PluralRules | null {
+  const Ctor = typeof Intl !== 'undefined' ? Intl.PluralRules : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (cachedOrdinalPluralRulesCtor !== Ctor || !cachedEnglishOrdinalRules) {
+    cachedOrdinalPluralRulesCtor = Ctor;
+    cachedEnglishOrdinalRules = new Ctor('en', { type: 'ordinal' });
+  }
+  return cachedEnglishOrdinalRules;
+}
+
 /** "4th" in English; other locales get the number in their own `{ordinal}` template. */
 function ordinal(value: number, locale: string | undefined): string {
   if (!locale || !locale.toLowerCase().startsWith('en')) return String(value);
-  const suffix = { one: 'st', two: 'nd', few: 'rd', other: 'th' } as const;
-  const rule = new Intl.PluralRules('en', { type: 'ordinal' }).select(value) as
-    | keyof typeof suffix
+  const rules = getEnglishOrdinalPluralRules();
+  if (!rules) return String(value);
+  const rule = rules.select(value) as
+    | keyof typeof ENGLISH_ORDINAL_SUFFIX
     | 'zero'
     | 'many';
-  return `${value}${rule in suffix ? suffix[rule as keyof typeof suffix] : 'th'}`;
+  return `${value}${rule in ENGLISH_ORDINAL_SUFFIX ? ENGLISH_ORDINAL_SUFFIX[rule as keyof typeof ENGLISH_ORDINAL_SUFFIX] : 'th'}`;
 }
 
 /** What ending the plan does, once, under the block: the Home stops looking after it; the servers keep running. */

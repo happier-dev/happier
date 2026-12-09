@@ -49,10 +49,15 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
     const authorRoot = join(runtimeDir, 'authoring/node_modules');
     const codeFiles = [];
     const visit = async directory => {
-      for (const entry of await readdir(directory, {withFileTypes:true})) {
-        const path = join(directory,entry.name);
-        if (entry.isDirectory()) await visit(path);
+      const entries = await readdir(directory, {withFileTypes:true});
+      const subdirs = [];
+      for (const entry of entries) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) subdirs.push(path);
         else if (!entry.isSymbolicLink()) codeFiles.push(path);
+      }
+      if (subdirs.length > 0) {
+        await Promise.all(subdirs.map(subdir => visit(subdir)));
       }
     };
     // Reuse only the selected immutable bundle's package outputs. Workspace
@@ -113,7 +118,8 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
         const sourceDir = join(bundle.srcDir, 'src');
         const inputFiles = parsed.fileNames.filter(path => path.startsWith(sourceDir + sep));
         const inputs = new Map();
-        for (const path of inputFiles) inputs.set(path, await readSourceInput(path));
+        const readResults = await Promise.all(inputFiles.map(async path => [path, await readSourceInput(path)]));
+        for (const [path, contents] of readResults) inputs.set(path, contents);
         const compilerStarted = performance.now();
         const emission = await build({entryPoints:inputFiles.filter(path => !/\.d\.[cm]?ts$/.test(path)),
           outbase:sourceDir,outdir:outputDir,bundle:false,platform:'node',format:'esm',
@@ -158,11 +164,15 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
         const declarationSource = join(destDir, 'dist/.happier-source');
         await mkdir(declarationSource,{recursive:true});
         await writeFile(join(declarationSource,'package.json'),JSON.stringify(workspacePackages.get(bundle.packageName).manifest));
+        const declarationTargets = [];
+        const declarationDirs = new Set();
         for (const [path, contents] of inputs) {
-          const target = join(declarationSource, 'src', relative(sourceDir,path));
-          await mkdir(dirname(target), {recursive:true});
-          await writeFile(target, contents);
+          const target = join(declarationSource, 'src', relative(sourceDir, path));
+          declarationTargets.push([target, contents]);
+          declarationDirs.add(dirname(target));
         }
+        await Promise.all([...declarationDirs].map(dir => mkdir(dir, { recursive: true })));
+        await Promise.all(declarationTargets.map(([target, contents]) => writeFile(target, contents)));
         const config = ts.convertToTSConfig(parsed, projectPath, {
           getCurrentDirectory:()=>repoDir,useCaseSensitiveFileNames:true,
         });

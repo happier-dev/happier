@@ -30,22 +30,18 @@ function shouldPrecompress(relativePath) {
 
 async function collectCompressibleFiles(rootDir, dir = rootDir, prefix = '') {
   const entries = await readdir(dir, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
+  const nested = await Promise.all(entries.map(async (entry) => {
     const absolutePath = join(dir, entry.name);
     const relativePath = prefix ? join(prefix, entry.name) : entry.name;
     if (entry.isDirectory()) {
-      files.push(...await collectCompressibleFiles(rootDir, absolutePath, relativePath));
-      continue;
+      return await collectCompressibleFiles(rootDir, absolutePath, relativePath);
     }
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || !shouldPrecompress(relativePath)) return [];
     const info = await stat(absolutePath).catch(() => null);
-    if (!info?.isFile()) continue;
-    if (shouldPrecompress(relativePath)) {
-      files.push({ absolutePath, relativePath, size: info.size });
-    }
-  }
-  return files;
+    if (!info?.isFile()) return [];
+    return [{ absolutePath, relativePath, size: info.size }];
+  }));
+  return nested.flat();
 }
 
 async function writeBeneficialSidecar({ sidecarPath, bytes, compressedBytes }) {
@@ -80,39 +76,48 @@ export async function precompressUiWebAssets({ dir, encodings } = {}) {
   const enabledEncodings = new Set(normalizeEncodings(encodings));
 
   const files = await collectCompressibleFiles(root);
+  const enableBrotli = enabledEncodings.has('br');
+  const enableGzip = enabledEncodings.has('gzip');
+  // Bound concurrent native zlib work to Node's documented libuv threadpool width.
+  const uvThreadpool = Number(process.env.UV_THREADPOOL_SIZE);
+  const workerCount = Math.min(files.length, Math.max(1, Number.isFinite(uvThreadpool) && uvThreadpool >= 1 ? Math.trunc(uvThreadpool) : 4));
   let brotliFiles = 0;
   let gzipFiles = 0;
-  for (const file of files) {
+  let nextIndex = 0;
+
+  const processFile = async (file) => {
     const bytes = await readFile(file.absolutePath);
-    if (enabledEncodings.has('br')) {
-      const brotliBytes = await brotliCompressAsync(bytes, {
-        params: {
-          [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
-        },
-      });
-      if (await writeBeneficialSidecar({
-        sidecarPath: `${file.absolutePath}.br`,
-        bytes,
-        compressedBytes: brotliBytes,
-      })) {
-        brotliFiles += 1;
-      }
-    } else {
-      await rm(`${file.absolutePath}.br`, { force: true }).catch(() => {});
+    const [wroteBrotli, wroteGzip] = await Promise.all([
+      enableBrotli
+        ? brotliCompressAsync(bytes, {
+            params: {
+              [zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+            },
+          }).then((brotliBytes) => writeBeneficialSidecar({
+            sidecarPath: `${file.absolutePath}.br`,
+            bytes,
+            compressedBytes: brotliBytes,
+          }))
+        : rm(`${file.absolutePath}.br`, { force: true }).catch(() => {}).then(() => false),
+      enableGzip
+        ? gzipAsync(bytes, { level: 9 }).then((gzipBytes) => writeBeneficialSidecar({
+            sidecarPath: `${file.absolutePath}.gz`,
+            bytes,
+            compressedBytes: gzipBytes,
+          }))
+        : rm(`${file.absolutePath}.gz`, { force: true }).catch(() => {}).then(() => false),
+    ]);
+    if (wroteBrotli) brotliFiles += 1;
+    if (wroteGzip) gzipFiles += 1;
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < files.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      await processFile(files[index]);
     }
-    if (enabledEncodings.has('gzip')) {
-      const gzipBytes = await gzipAsync(bytes, { level: 9 });
-      if (await writeBeneficialSidecar({
-        sidecarPath: `${file.absolutePath}.gz`,
-        bytes,
-        compressedBytes: gzipBytes,
-      })) {
-        gzipFiles += 1;
-      }
-    } else {
-      await rm(`${file.absolutePath}.gz`, { force: true }).catch(() => {});
-    }
-  }
+  }));
 
   return {
     scannedFiles: files.length,

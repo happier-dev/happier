@@ -65,8 +65,20 @@ function sharedResourceId(binding: EnvironmentSecretBindingV1): string {
     return parsed.resourceId;
 }
 function orderedUses(bindings: readonly EnvironmentSecretBindingV1[]) {
-    return [...bindings].sort((a, b) => environmentSecretBindingIdentityV1(a).localeCompare(environmentSecretBindingIdentityV1(b))
-        || JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    if (bindings.length <= 1) return [...bindings];
+    const keyed = bindings.map((binding) => ({
+        binding,
+        identity: environmentSecretBindingIdentityV1(binding),
+        serialized: null as string | null,
+    }));
+    keyed.sort((a, b) => {
+        const byIdentity = a.identity.localeCompare(b.identity);
+        if (byIdentity !== 0) return byIdentity;
+        a.serialized ??= JSON.stringify(a.binding);
+        b.serialized ??= JSON.stringify(b.binding);
+        return a.serialized.localeCompare(b.serialized);
+    });
+    return keyed.map((entry) => entry.binding);
 }
 function destinationsFor(binding: EnvironmentSecretBindingV1, destinations: Destinations,
     operational: readonly OperationalDestination[]) {

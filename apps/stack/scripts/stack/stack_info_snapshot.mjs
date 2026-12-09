@@ -105,23 +105,18 @@ export async function resolveStackComponentRuntime({
   const listenerDiscoveryStatus = String(listenerStatus?.status ?? (listenerStatus?.supported ? 'ok' : 'unsupported'));
   const listenerPids = Array.from(new Set((listenerStatus?.pids ?? []).map(normalizePid).filter(Boolean)));
   const portListening = listenerPids.length > 0 || await isTcpPortListeningImpl(expectedPort, { host: '127.0.0.1' }).catch(() => false);
-  const ownedListenerPids = [];
-  for (const pid of listenerPids) {
-    if (runtimePidAlive && pid === runtimePid) {
-      ownedListenerPids.push(pid);
-      continue;
-    }
-    // eslint-disable-next-line no-await-in-loop
-    if (await isPidOwnedByStackImpl(pid, { stackName, envPath, cliHomeDir }).catch(() => false)) {
-      ownedListenerPids.push(pid);
-      continue;
-    }
+  let runtimePgidPromise;
+  const readRuntimePgid = () => (runtimePgidPromise ??= getProcessGroupIdImpl(runtimePid));
+  const ownershipChecks = await Promise.all(listenerPids.map(async (pid) => {
+    if (runtimePidAlive && pid === runtimePid) return true;
+    if (await isPidOwnedByStackImpl(pid, { stackName, envPath, cliHomeDir }).catch(() => false)) return true;
     if (runtimePidAlive && runtimePid) {
-      // eslint-disable-next-line no-await-in-loop
-      const [runtimePgid, listenerPgid] = await Promise.all([getProcessGroupIdImpl(runtimePid), getProcessGroupIdImpl(pid)]);
-      if (runtimePgid && runtimePgid === runtimePid && listenerPgid === runtimePgid) ownedListenerPids.push(pid);
+      const [runtimePgid, listenerPgid] = await Promise.all([readRuntimePgid(), getProcessGroupIdImpl(pid)]);
+      if (runtimePgid && runtimePgid === runtimePid && listenerPgid === runtimePgid) return true;
     }
-  }
+    return false;
+  }));
+  const ownedListenerPids = listenerPids.filter((_, index) => ownershipChecks[index]);
   const ownershipStatus = ownedListenerPids.length > 0
     ? 'owned'
     : listenerDiscoveryStatus === 'ok'
@@ -302,34 +297,24 @@ export async function readStackInfoSnapshot({
   const sourceUiLaunch = sourceUi === 'export'
     ? runtimeState?.sourceUiLaunch ?? remoteTargets[remoteServer.target]?.sourceUiLaunch ?? null : null;
 
-  const ownerAlive = await isStackRuntimeProcessTrusted(ownerPid, {
-    ...runtimeProcessTrustContext,
-    key: 'ownerPid',
-  }, runtimeStatusTrustOptions);
-  const proxyPidAlive = await isStackRuntimeProcessTrusted(proxyPid, {
-    ...runtimeProcessTrustContext,
-    key: 'proxyPid',
-  }, runtimeStatusTrustOptions);
-  const serverPidAlive = await isStackRuntimeProcessTrusted(serverPid, {
-    ...runtimeProcessTrustContext,
-    key: 'serverPid',
-  }, runtimeStatusTrustOptions);
-  const serverBackendPidAlive = await isStackRuntimeProcessTrusted(serverBackendPid, {
-    ...runtimeProcessTrustContext,
-    key: 'serverBackendPid',
-  }, runtimeStatusTrustOptions);
-  const expoPidAlive = await isStackRuntimeProcessTrusted(expoPid, {
-    ...runtimeProcessTrustContext,
-    key: 'expoPid',
-  }, runtimeStatusTrustOptions);
-  const expoForwarderAlive = await isStackRuntimeProcessTrusted(expoTailscaleForwarderPid, {
-    ...runtimeProcessTrustContext,
-    key: 'expoTailscaleForwarderPid',
-  }, runtimeStatusTrustOptions);
+  const [
+    ownerAlive,
+    proxyPidAlive,
+    serverPidAlive,
+    serverBackendPidAlive,
+    expoPidAlive,
+    expoForwarderAlive,
+  ] = await Promise.all([
+    isStackRuntimeProcessTrusted(ownerPid, { ...runtimeProcessTrustContext, key: 'ownerPid' }, runtimeStatusTrustOptions),
+    isStackRuntimeProcessTrusted(proxyPid, { ...runtimeProcessTrustContext, key: 'proxyPid' }, runtimeStatusTrustOptions),
+    isStackRuntimeProcessTrusted(serverPid, { ...runtimeProcessTrustContext, key: 'serverPid' }, runtimeStatusTrustOptions),
+    isStackRuntimeProcessTrusted(serverBackendPid, { ...runtimeProcessTrustContext, key: 'serverBackendPid' }, runtimeStatusTrustOptions),
+    isStackRuntimeProcessTrusted(expoPid, { ...runtimeProcessTrustContext, key: 'expoPid' }, runtimeStatusTrustOptions),
+    isStackRuntimeProcessTrusted(expoTailscaleForwarderPid, { ...runtimeProcessTrustContext, key: 'expoTailscaleForwarderPid' }, runtimeStatusTrustOptions),
+  ]);
 
   const serverRuntimePid = serverProxy?.mode === 'proxy' ? proxyPid : serverPid;
   const serverRuntimePidAlive = serverProxy?.mode === 'proxy' ? proxyPidAlive : serverPidAlive;
-  const serverEndpoint = await resolveVerifiedStackServerEndpoint({ port: trustedRuntimeServerPort });
   const listenerObservationScope = createListenerOwnershipObservationScope({
     totalTimeoutMs: listenerObservationTimeoutMs,
     attemptTimeoutMs: listenerObservationTimeoutMs,
@@ -343,19 +328,35 @@ export async function readStackInfoSnapshot({
   // as a candidate for the bounded ownership observation below; it is projected only when that
   // observation proves the recorded stack process owns the listener.
   const serverObservationPort = trustedRuntimeServerPort ?? recordedRuntimeServerPort ?? serverPort;
-  const serverComponentRuntime = await resolveStackComponentRuntime({
-    port: serverObservationPort,
-    recordedPid: serverRuntimePid,
-    runtimePidAlive: serverRuntimePidAlive,
-    stackName,
-    envPath,
-    cliHomeDir: join(baseDir, 'cli'),
-    listListenPidsWithStatusImpl,
-    isTcpPortListeningImpl,
-    isPidOwnedByStackImpl,
-    getProcessGroupIdImpl,
-    listenerObservationScope,
-  });
+  const [serverEndpoint, serverComponentRuntime, serverBackendRuntime] = await Promise.all([
+    resolveVerifiedStackServerEndpoint({ port: trustedRuntimeServerPort }),
+    resolveStackComponentRuntime({
+      port: serverObservationPort,
+      recordedPid: serverRuntimePid,
+      runtimePidAlive: serverRuntimePidAlive,
+      stackName,
+      envPath,
+      cliHomeDir: join(baseDir, 'cli'),
+      listListenPidsWithStatusImpl,
+      isTcpPortListeningImpl,
+      isPidOwnedByStackImpl,
+      getProcessGroupIdImpl,
+      listenerObservationScope,
+    }),
+    resolveStackComponentRuntime({
+      port: serverBackendPort,
+      recordedPid: serverBackendPid,
+      runtimePidAlive: serverBackendPidAlive,
+      stackName,
+      envPath,
+      cliHomeDir: join(baseDir, 'cli'),
+      listListenPidsWithStatusImpl,
+      isTcpPortListeningImpl,
+      isPidOwnedByStackImpl,
+      getProcessGroupIdImpl,
+      listenerObservationScope,
+    }),
+  ]);
   const verifiedProxyEndpoint = (
     serverProxy?.mode === 'proxy'
     && serverComponentRuntime.ownershipStatus === 'owned'
@@ -369,41 +370,30 @@ export async function readStackInfoSnapshot({
       ? serverComponentRuntime.running || serverEndpoint.running
       : serverPidAlive;
   const activeServerPort = serverRunning ? serverObservationPort : null;
-  const serverBackendRuntime = await resolveStackComponentRuntime({
-    port: serverBackendPort,
-    recordedPid: serverBackendPid,
-    runtimePidAlive: serverBackendPidAlive,
-    stackName,
-    envPath,
-    cliHomeDir: join(baseDir, 'cli'),
-    listListenPidsWithStatusImpl,
-    isTcpPortListeningImpl,
-    isPidOwnedByStackImpl,
-    getProcessGroupIdImpl,
-    listenerObservationScope,
-  });
   const serverBackendRunning = serverBackendRuntime.running;
-  const uiEndpoint = await resolveVerifiedStackUiEndpoint({
-    stackName,
-    baseDir,
-    runtimeState,
-    expectedProjectDir: uiDir,
-    serverPort: activeServerPort,
-    serverRunning,
-    serveUiWanted,
-    runtimeBackedStart: serverServedUi,
-    requireExpoOwnership: false,
-  });
-  const borrowedExpo = (sourceUi === null || sourceUi === 'borrowed') && isBorrowedExpoConsumer({
-    consumerStackName: stackName,
-    producerStackName: borrowedExpoProducerStackName,
-  })
-    ? await resolveBorrowedExpoRuntimeImpl({
-        rootDir,
-        producerStackName: borrowedExpoProducerStackName,
-        env: componentEnv,
-      })
-    : null;
+  const [uiEndpoint, borrowedExpo] = await Promise.all([
+    resolveVerifiedStackUiEndpoint({
+      stackName,
+      baseDir,
+      runtimeState,
+      expectedProjectDir: uiDir,
+      serverPort: activeServerPort,
+      serverRunning,
+      serveUiWanted,
+      runtimeBackedStart: serverServedUi,
+      requireExpoOwnership: false,
+    }),
+    (sourceUi === null || sourceUi === 'borrowed') && isBorrowedExpoConsumer({
+      consumerStackName: stackName,
+      producerStackName: borrowedExpoProducerStackName,
+    })
+      ? resolveBorrowedExpoRuntimeImpl({
+          rootDir,
+          producerStackName: borrowedExpoProducerStackName,
+          env: componentEnv,
+        })
+      : Promise.resolve(null),
+  ]);
   const borrowedUi = sourceUi === 'borrowed' || Boolean(borrowedExpo);
   const uiExpected = borrowedUi ? true : uiEndpoint.expected;
   const uiRunning = borrowedUi ? borrowedExpo?.running === true : uiEndpoint.running;
@@ -467,29 +457,60 @@ export async function readStackInfoSnapshot({
   const internalServerUrl = endpoint.publicServerUrl
     ? endpoint.internalServerUrl
     : activeServerPort ? endpoint.internalServerUrl : null;
-  const canonicalServerUrl = endpoint.port || endpoint.publicServerUrl
-    ? await resolveStackCanonicalServerUrl({ env: stackScopedEnv, serverPort: endpoint.port,
-      stackName, envPublicUrl: endpoint.publicServerUrl ?? null })
-    : null;
   const uiUrl = borrowedExpo?.running
     ? buildBorrowedExpoUiUrl({ consumerHost: host, expoPort: uiPort, serverPort: activeServerPort })
     : uiPort ? `http://${host}:${uiPort}` : null;
-  const mobileUrl = mobilePort ? await preferStackLocalhostUrl(`http://localhost:${mobilePort}`, { stackName }) : null;
-
   const repoWorktreeSpec = repoDir ? worktreeSpecFromDir({ rootDir, component: 'happier-ui', dir: repoDir }) || null : null;
   const runtimeMode = sourceSnapshot ? 'source-snapshot' : resolveStackRuntimeMode({ argv: [], env: stackEnv }).mode;
-  const runtimeInspection = sourceSnapshot ? { activeSnapshotId: null, producerStackName: null, snapshotPath: null,
-    sourceFingerprint: null, valid: true, errors: [] }
-    : await inspectStackRuntimeSelection({ stackName, stackBaseDir: baseDir, env: componentEnv });
+
+  const [
+    canonicalServerUrl,
+    mobileUrl,
+    runtimeInspection,
+    runtimeLifecycleLive,
+    sourceReload,
+    sourcePreparation,
+    sourceWorkspaceStalePackages,
+    managedCli,
+    irohRelay,
+  ] = await Promise.all([
+    endpoint.port || endpoint.publicServerUrl
+      ? resolveStackCanonicalServerUrl({ env: stackScopedEnv, serverPort: endpoint.port,
+        stackName, envPublicUrl: endpoint.publicServerUrl ?? null })
+      : Promise.resolve(null),
+    mobilePort ? preferStackLocalhostUrl(`http://localhost:${mobilePort}`, { stackName }) : Promise.resolve(null),
+    sourceSnapshot
+      ? Promise.resolve({ activeSnapshotId: null, producerStackName: null, snapshotPath: null,
+        sourceFingerprint: null, valid: true, errors: [] })
+      : inspectStackRuntimeSelection({ stackName, stackBaseDir: baseDir, env: componentEnv }),
+    hasTrustedStackRuntimeLifecycle(
+      runtimeState,
+      runtimeProcessTrustContext,
+      runtimeStatusTrustOptions,
+    ),
+    readJsonIfExists(join(baseDir, 'source-runtime/reload.json')),
+    sourceSnapshot ? readPendingSourcePreparation({ stackBaseDir: baseDir }) : Promise.resolve(null),
+    // These are observations of the source workspace outputs, not snapshot
+    // manifests. A remote/borrowed service has a different workspace authority.
+    runtimeBackedStart
+      ? Promise.resolve(null)
+      : Promise.all([
+          ['server', serverDir, runtimePlacement?.server],
+          ['cli', cliDir, remoteDaemon.target],
+          ['ui', uiDir, borrowedExpo ? 'borrowed' : remoteExpo.target],
+        ].map(async ([component, dir, target]) => [component,
+          target && target !== 'local' ? null : await inspectWorkspaceQaStalePackagesForComponent(dir),
+        ])).then(Object.fromEntries),
+    remoteDaemon.target
+      ? Promise.resolve(remoteTargets[remoteDaemon.target]?.managedCli ?? null)
+      : readManagedCliIdentity(componentEnv),
+    inspectStackRelay({ env: stackScopedEnv, runtimeState, repoDir, stackBaseDir: baseDir }),
+  ]);
+
   const selectedSnapshotId = runtimeInspection.activeSnapshotId;
   // The state file's snapshot identity is authoritative while a recorded lifecycle
   // process is still trusted as live. A listener is stronger evidence for endpoint
   // projection, but it is not a prerequisite for reporting the loaded runtime.
-  const runtimeLifecycleLive = await hasTrustedStackRuntimeLifecycle(
-    runtimeState,
-    runtimeProcessTrustContext,
-    runtimeStatusTrustOptions,
-  );
   const loadedSnapshotId = projectLoadedRuntimeSnapshotId({ runtimeState, sourceSnapshot, runtimeLifecycleLive });
   const sourceRuntimeIdentities = await readLoadedSourceRuntimeIdentities({ stackBaseDir: baseDir, runtimeState, sourceSnapshot,
     runtimeLifecycleLive, serverRunning, uiRunning, daemonRunning,
@@ -499,20 +520,30 @@ export async function readStackInfoSnapshot({
   if (daemonReloadRequired) healthIssues.push('daemon_reload_required');
   const pendingSourceIdentity = sourceSnapshot && Object.values(sourceRuntimeIdentities ?? {})
     .some(identity => identity.selected && identity.selected !== identity.loaded);
-  const database = await readStackDatabaseIdentity({ stackName, env: stackEnv, runtimeState,
-    localOnly: !observeRemoteSourceRuntime, runRemoteProcessImpl,
-    serverRunning: serverRunning || remoteServer.running,
-    sourceSnapshot,
-    loadedSourceIdentity: sourceRuntimeIdentities?.server?.loaded,
-    loadedSnapshotId, snapshotBaseDir: runtimeInspection.producerStackBaseDir ?? baseDir,
-    loadedSnapshotManifest: loadedSnapshotId === selectedSnapshotId ? runtimeInspection.manifest : null });
-  const sharedDatabase = await readSharedDatabaseCoWriters({ stackName, database,
-    loadedSourceIdentity: sourceRuntimeIdentities?.server?.loaded, loadedSnapshotId,
-    sourceTime: sourceRuntimeIdentities?.server?.sourceTime,
-    snapshotBaseDir: runtimeInspection.producerStackBaseDir ?? baseDir });
+  const [{ database, sharedDatabase }, daemonParticipants] = await Promise.all([
+    (async () => {
+      const db = await readStackDatabaseIdentity({ stackName, env: stackEnv, runtimeState,
+        localOnly: !observeRemoteSourceRuntime, runRemoteProcessImpl,
+        serverRunning: serverRunning || remoteServer.running,
+        sourceSnapshot,
+        loadedSourceIdentity: sourceRuntimeIdentities?.server?.loaded,
+        loadedSnapshotId, snapshotBaseDir: runtimeInspection.producerStackBaseDir ?? baseDir,
+        loadedSnapshotManifest: loadedSnapshotId === selectedSnapshotId ? runtimeInspection.manifest : null });
+      const shared = await readSharedDatabaseCoWriters({ stackName, database: db,
+        loadedSourceIdentity: sourceRuntimeIdentities?.server?.loaded, loadedSnapshotId,
+        sourceTime: sourceRuntimeIdentities?.server?.sourceTime,
+        snapshotBaseDir: runtimeInspection.producerStackBaseDir ?? baseDir });
+      return { database: db, sharedDatabase: shared };
+    })(),
+    !sourceSnapshot
+      ? Promise.resolve(undefined)
+      : remoteDaemon.target
+        ? Promise.resolve(remoteTargets[remoteDaemon.target]?.daemonParticipants ?? null)
+        : readStackDaemonParticipants({ stackName, stackBaseDir: baseDir, runtimeState,
+          cliHomeDir: join(baseDir, 'cli'), serverUrl: internalServerUrl, env: stackScopedEnv,
+          defaultObservation: observedDaemon.daemonState, selected: sourceRuntimeIdentities?.daemon?.selected ?? null }),
+  ]);
   if (running && pendingSourceIdentity) healthIssues.push('runtime_identity_pending');
-  const sourceReload = await readJsonIfExists(join(baseDir, 'source-runtime/reload.json'));
-  const sourcePreparation = sourceSnapshot ? await readPendingSourcePreparation({ stackBaseDir: baseDir }) : null;
   const preparing = Boolean(sourcePreparation);
   if (running && preparing) healthIssues.push('runtime_preparing');
   const healthStatus = stopCleanupIncomplete || remoteDaemonSignInRequired ? 'degraded' : !running
@@ -530,28 +561,12 @@ export async function readStackInfoSnapshot({
     cliDir,
     serverDir,
   };
-  // These are observations of the source workspace outputs, not snapshot
-  // manifests. A remote/borrowed service has a different workspace authority.
-  const sourceWorkspaceStalePackages = runtimeBackedStart ? null : Object.fromEntries(await Promise.all([
-    ['server', serverDir, runtimePlacement?.server],
-    ['cli', cliDir, remoteDaemon.target],
-    ['ui', uiDir, borrowedExpo ? 'borrowed' : remoteExpo.target],
-  ].map(async ([component, dir, target]) => [component,
-    target && target !== 'local' ? null : await inspectWorkspaceQaStalePackagesForComponent(dir),
-  ])));
-  const managedCli = remoteDaemon.target ? remoteTargets[remoteDaemon.target]?.managedCli ?? null
-    : await readManagedCliIdentity(componentEnv);
   // Startup records the executing module's identity. Use that authenticated
   // daemon observation, never the wrapper's advertised source identity.
   const daemonEntry = remoteDaemon.target ? remoteTargets[remoteDaemon.target]?.daemonEntry ?? null : {
     selected: runtimeState?.sourceRuntimeLaunch?.entrypoint ?? null,
     loaded: daemonRunning ? observedDaemon.daemonState?.runtimeEntrypoint ?? null : null,
   };
-  const daemonParticipants = !sourceSnapshot ? undefined : remoteDaemon.target
-    ? remoteTargets[remoteDaemon.target]?.daemonParticipants ?? null
-    : await readStackDaemonParticipants({ stackName, stackBaseDir: baseDir, runtimeState,
-      cliHomeDir: join(baseDir, 'cli'), serverUrl: internalServerUrl, env: stackScopedEnv,
-      defaultObservation: observedDaemon.daemonState, selected: sourceRuntimeIdentities?.daemon?.selected ?? null });
 
   return {
     ok: true,
@@ -570,7 +585,7 @@ export async function readStackInfoSnapshot({
       managedCli,
       daemonEntry,
       ...(sourceSnapshot ? { daemonParticipants } : {}),
-      irohRelay: await inspectStackRelay({ env: stackScopedEnv, runtimeState, repoDir, stackBaseDir: baseDir }),
+      irohRelay,
       script: typeof runtimeState?.script === 'string' ? runtimeState.script : null,
       ownerPid: Number.isFinite(ownerPid) && ownerPid > 1 ? ownerPid : null,
       runningPid: Number.isFinite(runningPid) && runningPid > 1 ? runningPid : null,

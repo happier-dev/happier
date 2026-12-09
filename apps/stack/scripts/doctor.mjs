@@ -119,16 +119,17 @@ async function main() {
   const workspaceDir = getWorkspaceDir(rootDir);
   const updateCachePath = join(homeDir, 'cache', 'update.json');
   const runtimePkgJson = join(runtimeDir, 'node_modules', '@happier-dev', 'stack', 'package.json');
-  const runtimeVersion = await readPackageJsonVersion(runtimePkgJson);
-  const updateCache = await readJsonIfExists(updateCachePath, { defaultValue: null });
-
   const autostart = getDefaultAutostartPaths();
   const stackCtx = resolveStackContext({ env: process.env, autostart });
   const stackMode = stackCtx.stackMode;
   const stackName = (process.env.HAPPIER_STACK_STACK ?? '').toString().trim() || getStackName(process.env);
   const { baseDir: stackBaseDir } = resolveStackBaseDir(stackName, process.env);
   const runtimeStatePath = process.env.HAPPIER_STACK_RUNTIME_STATE_PATH?.trim() || getStackRuntimeStatePath(stackName);
-  const runtimeState = await readStackRuntimeStateFile(runtimeStatePath).catch(() => null);
+  const [runtimeVersion, updateCache, runtimeState] = await Promise.all([
+    readPackageJsonVersion(runtimePkgJson),
+    readJsonIfExists(updateCachePath, { defaultValue: null }),
+    readStackRuntimeStateFile(runtimeStatePath).catch(() => null),
+  ]);
   const runtimeMode = resolveStackRuntimeMode({ argv, env: process.env, activeRuntimeState: runtimeState });
   const sourceSnapshot = runtimeMode.mode === 'source-snapshot';
   const runtimeInspection = sourceSnapshot
@@ -186,9 +187,79 @@ async function main() {
 
   assertServerComponentDirMatches({ rootDir, serverComponentName, serverDir });
 
+  // Launch independent read-only diagnostic probes concurrently while keeping
+  // mutations (--fix) sequential and output ordering deterministic.
+  const [
+    irohRelay,
+    serverDirExists,
+    broker,
+    cliDirExists,
+    health,
+    uiExportReachable,
+    uiBuildDirExists,
+    uiIndexExists,
+    daemonProbe,
+    tailscaleProbe,
+    launchdProbe,
+    swiftbarProbe,
+    happyPathProbe,
+    hstackPathProbe,
+  ] = await Promise.all([
+    inspectStackRelay({ env: process.env, runtimeState, repoDir: rootDir, stackBaseDir }),
+    pathExists(serverDir),
+    (async () => {
+      if (process.platform === 'darwin' && readExecutionHostProfile(process.env)) {
+        return await inspectExecutionHostGhopsBroker();
+      }
+      if (process.platform !== 'win32') {
+        const { config, path } = await loadDevTargetsConfig({ stackName, env: process.env, allowMissing: true });
+        if (config.targets.some((target) => target.name === 'mac-host' && target.platform === 'posix')) {
+          const result = await runCaptureResult(fileURLToPath(new URL('../bin/hstack-exec', import.meta.url)), [
+            '--target=mac-host', '--', 'node', 'apps/stack/scripts/ghops_credential_broker.mjs', '--status',
+          ], { env: { ...process.env, HAPPIER_EXEC_CONFIG_PATH: path } });
+          const parsed = result.exitCode === 0 ? JSON.parse(result.out) : { health: { ok: false }, status: 'unavailable' };
+          parsed.fixCommand = `./apps/stack/bin/hstack-exec --target=mac-host -- ${GHOPS_BROKER_FIX_COMMAND}`;
+          return parsed;
+        }
+      }
+      return null;
+    })(),
+    pathExists(cliDir),
+    fetchHealth(internalServerUrl),
+    sourceSnapshot && sourceUi === 'export'
+      ? (async () => {
+          const url = `${internalServerUrl.replace(/\/$/, '')}/`;
+          try {
+            const response = await fetch(url);
+            return response.ok && /<html(?:\s|>)/i.test(await response.text());
+          } catch {
+            return false;
+          }
+        })()
+      : Promise.resolve(false),
+    !(sourceSnapshot && (sourceUi === 'export' || sourceUi === 'borrowed')) && serveUi && !runtimeSnapshotRequired
+      ? pathExists(uiBuildDir)
+      : Promise.resolve(false),
+    !(sourceSnapshot && (sourceUi === 'export' || sourceUi === 'borrowed')) && serveUi && !runtimeSnapshotRequired && uiBuildDir
+      ? pathExists(join(uiBuildDir, 'index.html'))
+      : Promise.resolve(false),
+    checkDaemonStatePingAware(cliHomeDir, {
+      serverUrl: internalServerUrl,
+      env: process.env,
+      stackName: stackMode ? stackName : null,
+    }).then((state) => ({ ok: true, state }), (error) => ({ ok: false, error })),
+    tailscaleServeStatus().then((status) => ({ ok: true, status }), () => ({ ok: false })),
+    process.platform === 'darwin'
+      ? runCapture('launchctl', ['list']).then((list) => ({ ok: true, list }), () => ({ ok: false }))
+      : Promise.resolve(null),
+    process.platform === 'darwin' ? detectSwiftbarPluginInstalled() : Promise.resolve(null),
+    resolveCommandPath('happy').then((value) => ({ ok: true, value }), () => ({ ok: false })),
+    resolveCommandPath('hstack').then((value) => ({ ok: true, value }), () => ({ ok: false })),
+  ]);
+
   const report = {
     // Optional transport health must not turn an ordinary HTTPS Home unhealthy.
-    irohRelay: await inspectStackRelay({ env: process.env, runtimeState, repoDir: rootDir, stackBaseDir }),
+    irohRelay,
     paths: {
       rootDir,
       homeDir,
@@ -250,29 +321,15 @@ async function main() {
     console.log(sectionTitle('Checks'));
   }
 
-  if (!(await pathExists(serverDir))) {
+  if (!serverDirExists) {
     report.checks.serverDir = { ok: false, missing: serverDir };
     if (!json) console.log(`${red('x')} missing component: ${serverDir}`);
-  }
-  let broker = null;
-  if (process.platform === 'darwin' && readExecutionHostProfile(process.env)) {
-    broker = await inspectExecutionHostGhopsBroker();
-  } else if (process.platform !== 'win32') {
-    const { config, path } = await loadDevTargetsConfig({ stackName, env: process.env, allowMissing: true });
-    if (config.targets.some((target) => target.name === 'mac-host' && target.platform === 'posix')) {
-      const result = await runCaptureResult(fileURLToPath(new URL('../bin/hstack-exec', import.meta.url)), [
-        '--target=mac-host', '--', 'node', 'apps/stack/scripts/ghops_credential_broker.mjs', '--status',
-      ], { env: { ...process.env, HAPPIER_EXEC_CONFIG_PATH: path } });
-      if (result.exitCode === 0) broker = JSON.parse(result.out);
-      else broker = { health: { ok: false }, status: 'unavailable' };
-      broker.fixCommand = `./apps/stack/bin/hstack-exec --target=mac-host -- ${GHOPS_BROKER_FIX_COMMAND}`;
-    }
   }
   if (broker) {
     report.checks.executionHostGhopsBroker = { ...broker, ok: broker.health.ok };
     if (!json) console.log(`${broker.health.ok ? green('✓') : red('x')} execution-host ghops broker: ${broker.status ?? `installed=${broker.installed}, loaded=${broker.launchAgent.loaded}, socket-live=${broker.socketLive}`} → ${cmd(broker.fixCommand)} (from the 0.3 checkout)`);
   }
-  if (!(await pathExists(cliDir))) {
+  if (!cliDirExists) {
     report.checks.cliDir = { ok: false, missing: cliDir };
     if (!json) console.log(`${red('x')} missing component: ${cliDir}`);
   }
@@ -319,7 +376,6 @@ async function main() {
   }
 
   // Server health / port conflicts
-  const health = await fetchHealth(internalServerUrl);
   if (health.ok) {
     report.checks.serverHealth = { ok: true, status: health.status, body: health.body };
     if (!json) console.log(`${green('✓')} server health: ${health.status} ${health.body}`);
@@ -344,11 +400,7 @@ async function main() {
   // UI build dir check
   if (sourceSnapshot && sourceUi === 'export') {
     const url = `${internalServerUrl.replace(/\/$/, '')}/`;
-    let ok = false;
-    try {
-      const response = await fetch(url);
-      ok = response.ok && /<html(?:\s|>)/i.test(await response.text());
-    } catch {}
+    const ok = uiExportReachable;
     report.checks.uiServing = { ok, mode: 'export', url, remoteTarget: remoteServer.target, path: sourceUiLaunch?.uiDir ?? null };
     if (!json) {
       console.log(`${ok ? green('✓') : red('x')} source UI export: ${ok ? 'reachable' : 'unreachable'} (${url}${remoteServer.target ? ` via ${remoteServer.target}` : ''})`);
@@ -357,9 +409,9 @@ async function main() {
   } else if (sourceSnapshot && sourceUi === 'borrowed') {
     report.checks.uiServing = { ok: borrowedExpo?.running === true, mode: 'borrowed', producerStackName: borrowedExpo?.producerStackName ?? null };
   } else if (serveUi && !runtimeSnapshotRequired) {
-    if (await pathExists(uiBuildDir)) {
+    if (uiBuildDirExists) {
       const indexPath = join(uiBuildDir, 'index.html');
-      if (await pathExists(indexPath)) {
+      if (uiIndexExists) {
         report.checks.uiBuildDir = { ok: true, path: uiBuildDir };
         report.checks.uiIndex = { ok: true, path: indexPath };
         if (!json) console.log(`${green('✓')} ui build dir present`);
@@ -379,12 +431,8 @@ async function main() {
   }
 
   // Daemon status
-  try {
-    const daemonState = await checkDaemonStatePingAware(cliHomeDir, {
-      serverUrl: internalServerUrl,
-      env: process.env,
-      stackName: stackMode ? stackName : null,
-    });
+  if (daemonProbe.ok) {
+    const daemonState = daemonProbe.state;
     const daemonCheck = {
       ok: daemonState.status === 'running',
       line: daemonState.status === 'running'
@@ -400,7 +448,7 @@ async function main() {
       const statusText = daemonCheck.line ?? 'status unavailable';
       console.log(`${daemonCheck.ok ? green('✓') : red('x')} daemon: ${statusText}`);
     }
-  } catch (e) {
+  } else {
     const credentialPaths = resolveStackCredentialPaths({ cliHomeDir, serverUrl: internalServerUrl });
     const existingCredentialPath = findExistingStackCredentialPath({ cliHomeDir, serverUrl: internalServerUrl });
     const hasAccessKey = Boolean(existingCredentialPath);
@@ -420,59 +468,54 @@ async function main() {
   }
 
   // Tailscale Serve status (best-effort)
-  try {
-    const status = await tailscaleServeStatus();
-    const httpsLine = status.split('\n').find((l) => l.toLowerCase().includes('https://'))?.trim();
+  if (tailscaleProbe.ok) {
+    const httpsLine = tailscaleProbe.status.split('\n').find((l) => l.toLowerCase().includes('https://'))?.trim();
     report.checks.tailscaleServe = { ok: true, httpsLine: httpsLine || null };
     if (!json) console.log(`${green('✓')} tailscale serve: ${httpsLine ? httpsLine : 'configured'}`);
-  } catch {
+  } else {
     report.checks.tailscaleServe = { ok: false };
     if (!json) console.log(`${dim('ℹ')} tailscale serve: unavailable (tailscale not installed / not running)`);
   }
 
   // macOS LaunchAgent status
   if (process.platform === 'darwin') {
-    try {
-      const list = await runCapture('launchctl', ['list']);
+    if (launchdProbe?.ok) {
       const { label } = getDefaultAutostartPaths();
-      const line = list.split('\n').find((l) => l.includes(label))?.trim() || null;
+      const line = launchdProbe.list.split('\n').find((l) => l.includes(label))?.trim() || null;
       report.checks.launchd = { ok: true, line: line || null };
       if (!json) console.log(`${green('✓')} launchd: ${line ? line : 'not loaded'}`);
-    } catch {
+    } else {
       report.checks.launchd = { ok: false };
       if (!json) console.log(`${dim('ℹ')} launchd: unable to query`);
     }
   }
 
   // SwiftBar plugin status (macOS)
-  if (process.platform === 'darwin') {
-    const swift = await detectSwiftbarPluginInstalled();
-    report.checks.swiftbar = { ok: true, pluginsDir: swift.pluginsDir, pluginInstalled: swift.installed };
+  if (process.platform === 'darwin' && swiftbarProbe) {
+    report.checks.swiftbar = { ok: true, pluginsDir: swiftbarProbe.pluginsDir, pluginInstalled: swiftbarProbe.installed };
     if (!json) {
-      console.log(`${green('✓')} swiftbar: ${swift.installed ? 'plugin installed' : 'not installed'}`);
+      console.log(`${green('✓')} swiftbar: ${swiftbarProbe.installed ? 'plugin installed' : 'not installed'}`);
     }
   }
 
   // happy wrapper (CLI binary)
-  try {
-    const happyPath = await resolveCommandPath('happy');
-    if (happyPath) {
-      report.checks.happyOnPath = { ok: true, path: happyPath };
-      if (!json) console.log(`${green('✓')} happy on PATH: ${happyPath}`);
+  if (happyPathProbe.ok) {
+    if (happyPathProbe.value) {
+      report.checks.happyOnPath = { ok: true, path: happyPathProbe.value };
+      if (!json) console.log(`${green('✓')} happy on PATH: ${happyPathProbe.value}`);
     }
-  } catch {
+  } else {
     report.checks.happyOnPath = { ok: false };
     if (!json) console.log(`${dim('ℹ')} happy on PATH: not found (run: ${cmd('hstack init --install-path')})`);
   }
 
   // hstack on PATH
-  try {
-    const happysPath = await resolveCommandPath('hstack');
-    if (happysPath) {
-      report.checks.happysOnPath = { ok: true, path: happysPath };
-      if (!json) console.log(`${green('✓')} hstack on PATH: ${happysPath}`);
+  if (hstackPathProbe.ok) {
+    if (hstackPathProbe.value) {
+      report.checks.happysOnPath = { ok: true, path: hstackPathProbe.value };
+      if (!json) console.log(`${green('✓')} hstack on PATH: ${hstackPathProbe.value}`);
     }
-  } catch {
+  } else {
     report.checks.happysOnPath = { ok: false };
     if (!json) console.log(`${dim('ℹ')} hstack on PATH: not found (run: ${cmd('hstack init --install-path')})`);
   }

@@ -53,7 +53,9 @@ import type { ForgeCiBindingV1 } from './binding.js';
 import { presentForgeCiStatusV1 } from './ciStatus.js';
 import { useForgeCiNowMsV1 } from './clock.js';
 import {
+  formatForgeCiArtifactSizeV1,
   formatForgeCiDurationV1,
+  formatForgeCiRunStartedV1,
   readForgeCiElapsedMsV1,
   shortForgeCiShaV1,
 } from './format.js';
@@ -228,14 +230,7 @@ function factsOf(
     {
       key: 'started',
       label: t('forgeCi.run.started', 'Started'),
-      value:
-        run.startedAtMs === undefined
-          ? null
-          : new Intl.DateTimeFormat(locale, {
-              weekday: 'short',
-              hour: '2-digit',
-              minute: '2-digit',
-            }).format(new Date(run.startedAtMs)),
+      value: formatForgeCiRunStartedV1(run.startedAtMs, locale),
       tone: 'neutral' as const,
       running: false,
     },
@@ -379,15 +374,7 @@ function ArtifactsSection({
     } as Parameters<typeof downloads.download>[2]);
   };
   if (!page || page.rows.length === 0) return null;
-  const size = (bytes: number | undefined) =>
-    bytes === undefined
-      ? undefined
-      : new Intl.NumberFormat(locale, {
-          style: 'unit',
-          unit: bytes >= 1e6 ? 'megabyte' : 'kilobyte',
-          unitDisplay: 'short',
-          maximumFractionDigits: 1,
-        }).format(bytes >= 1e6 ? bytes / 1e6 : bytes / 1e3);
+  const size = (bytes: number | undefined) => formatForgeCiArtifactSizeV1(bytes, locale);
   return (
     <Stack gap="small">
     <ItemGroup

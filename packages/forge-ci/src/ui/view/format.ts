@@ -35,6 +35,67 @@ function getDurationUnitFormatter(
   return formatter;
 }
 
+let cachedArtifactSizeCtor: typeof Intl.NumberFormat | null = null;
+const artifactSizeFormatters = new Map<string, Intl.NumberFormat>();
+let cachedRunStartedCtor: typeof Intl.DateTimeFormat | null = null;
+const runStartedFormatters = new Map<string, Intl.DateTimeFormat>();
+
+export function formatForgeCiArtifactSizeV1(
+  bytes: number | undefined,
+  locale?: string,
+): string | undefined {
+  if (bytes === undefined) return undefined;
+  const isMegabytes = bytes >= 1e6;
+  const unit = isMegabytes ? 'megabyte' : 'kilobyte';
+  const scaled = isMegabytes ? bytes / 1e6 : bytes / 1e3;
+  const Ctor = typeof Intl !== 'undefined' ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') {
+    return `${scaled.toFixed(1)} ${isMegabytes ? 'MB' : 'kB'}`;
+  }
+  if (cachedArtifactSizeCtor !== Ctor) {
+    artifactSizeFormatters.clear();
+    cachedArtifactSizeCtor = Ctor;
+  }
+  const key = `${locale ?? ''}\u0000${unit}`;
+  let formatter = artifactSizeFormatters.get(key);
+  if (!formatter) {
+    formatter = new Ctor(locale, {
+      style: 'unit',
+      unit,
+      unitDisplay: 'short',
+      maximumFractionDigits: 1,
+    });
+    artifactSizeFormatters.set(key, formatter);
+  }
+  return formatter.format(scaled);
+}
+
+export function formatForgeCiRunStartedV1(
+  startedAtMs: number | undefined,
+  locale?: string,
+): string | null {
+  if (startedAtMs === undefined) return null;
+  const Ctor = typeof Intl !== 'undefined' ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') {
+    return new Date(startedAtMs).toISOString();
+  }
+  if (cachedRunStartedCtor !== Ctor) {
+    runStartedFormatters.clear();
+    cachedRunStartedCtor = Ctor;
+  }
+  const key = locale ?? '';
+  let formatter = runStartedFormatters.get(key);
+  if (!formatter) {
+    formatter = new Ctor(locale, {
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    runStartedFormatters.set(key, formatter);
+  }
+  return formatter.format(new Date(startedAtMs));
+}
+
 export function formatForgeCiDurationV1(ms: number, locale?: string): string {
   const total = Math.max(0, Math.round(ms / 1000));
   const unit = (value: number, name: 'hour' | 'minute' | 'second') => {

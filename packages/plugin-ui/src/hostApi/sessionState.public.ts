@@ -190,14 +190,53 @@ export function useSessionStates<T>(
   return React.useMemo(() => ({ sessions, refresh }), [refresh, sessions]);
 }
 
+function sameSerializableValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left === 'number' && typeof right === 'number') {
+    return (left === 0 && right === 0) || (Number.isNaN(left) && Number.isNaN(right));
+  }
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
+    return false;
+  }
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+      const l = left[i] === undefined ? null : left[i];
+      const r = right[i] === undefined ? null : right[i];
+      if (!sameSerializableValue(l, r)) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftRecord);
+  let leftDefined = 0;
+  for (let i = 0; i < leftKeys.length; i += 1) {
+    const key = leftKeys[i]!;
+    const lv = leftRecord[key];
+    if (lv === undefined) continue;
+    leftDefined += 1;
+    if (!Object.prototype.hasOwnProperty.call(rightRecord, key)) return false;
+    const rv = rightRecord[key];
+    if (rv === undefined || !sameSerializableValue(lv, rv)) return false;
+  }
+  const rightKeys = Object.keys(rightRecord);
+  let rightDefined = 0;
+  for (let i = 0; i < rightKeys.length; i += 1) {
+    if (rightRecord[rightKeys[i]!] !== undefined) rightDefined += 1;
+  }
+  return leftDefined === rightDefined;
+}
+
 /**
- * Whether two reads say the same thing. A Session state is the host's plain serializable projection, produced
- * by one serializer per host, so its serialization is a faithful and cheap equality for it.
+ * Whether two reads say the same thing. A Session state is the host's plain serializable projection,
+ * compared structurally so unchanged watch invalidations allocate no serialized strings.
  */
 function sameSessionRead<T>(left: SessionStateReadV1<T>, right: SessionStateReadV1<T>): boolean {
   if (left === right) return true;
   if (left.status !== right.status) return false;
   if (left.retryable !== right.retryable) return false;
   if (left.state === right.state) return true;
-  return left.state !== null && right.state !== null && JSON.stringify(left.state) === JSON.stringify(right.state);
+  return left.state !== null && right.state !== null && sameSerializableValue(left.state, right.state);
 }

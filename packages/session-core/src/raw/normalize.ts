@@ -130,6 +130,99 @@ type RawMessageNormalizationOptions = Readonly<{
     sidechainId?: string | null;
 }>;
 
+let cachedNativePermissionChoiceAvailabilityListSchema: ReturnType<typeof z.array<typeof NativePermissionChoiceAvailabilityV1Schema>> | null = null;
+function getNativePermissionChoiceAvailabilityListSchema() {
+    return (cachedNativePermissionChoiceAvailabilityListSchema ??= z.array(NativePermissionChoiceAvailabilityV1Schema));
+}
+const CLAUDE_TASK_NOTIFICATION_RE = /^\s*<task-notification>/i;
+
+function toolResultContentToText(content: unknown): string {
+    if (content === null || content === undefined) return '';
+    if (typeof content === 'string') return content;
+
+    // Claude sometimes sends tool_result.content as [{ type: 'text', text: '...' }]
+    if (Array.isArray(content)) {
+        const maybeTextBlocks = content as Array<{ type?: unknown; text?: unknown }>;
+        let isTextBlocks = true;
+        for (let i = 0; i < maybeTextBlocks.length; i += 1) {
+            const b = maybeTextBlocks[i];
+            if (!b || typeof b !== 'object' || b.type !== 'text' || typeof b.text !== 'string') {
+                isTextBlocks = false;
+                break;
+            }
+        }
+        if (isTextBlocks) {
+            let out = '';
+            for (let i = 0; i < maybeTextBlocks.length; i += 1) {
+                out += maybeTextBlocks[i]!.text as string;
+            }
+            return out;
+        }
+
+        try {
+            return JSON.stringify(content);
+        } catch {
+            return String(content);
+        }
+    }
+
+    try {
+        return JSON.stringify(content);
+    } catch {
+        return String(content);
+    }
+}
+
+function normalizeToolResultPermissions(rawPermissions: unknown): ToolResultPermissions {
+    if (!rawPermissions || typeof rawPermissions !== 'object') return undefined;
+    const record = rawPermissions as Record<string, unknown>;
+    const date = typeof record.date === 'number' ? record.date : undefined;
+    const result = record.result === 'approved' || record.result === 'denied' || record.result === 'canceled'
+        ? record.result : undefined;
+    const mode = typeof record.mode === 'string' ? record.mode : undefined;
+    const allowedTools = Array.isArray(record.allowedTools)
+        ? record.allowedTools.filter((tool): tool is string => typeof tool === 'string')
+        : undefined;
+    const decisionRaw = record.decision;
+    const decision =
+        decisionRaw === 'approved'
+        || decisionRaw === 'approved_for_session'
+        || decisionRaw === 'approved_execpolicy_amendment'
+        || decisionRaw === 'denied'
+        || decisionRaw === 'abort'
+            ? decisionRaw
+            : undefined;
+
+    if (date === undefined || result === undefined) return undefined;
+    return {
+        date,
+        result,
+        ...(mode !== undefined ? { mode } : {}),
+        ...(allowedTools !== undefined ? { allowedTools } : {}),
+        ...(decision !== undefined ? { decision } : {}),
+    };
+}
+
+function isClaudeTaskNotificationText(text: string): boolean {
+    const raw = String(text ?? '');
+    // Claude Code emits these as user-text messages; they are redundant with task sidechain transcripts
+    // and make the main session transcript unreadable.
+    return CLAUDE_TASK_NOTIFICATION_RE.test(raw);
+}
+
+function maybeParseJsonString(value: unknown): unknown {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    if (!trimmed) return value;
+    const first = trimmed[0];
+    if (first !== '{' && first !== '[') return value;
+    try {
+        return JSON.parse(trimmed) as unknown;
+    } catch {
+        return value;
+    }
+}
+
 function normalizeExplicitSidechainId(sidechainId: string | null | undefined): string | undefined {
     return typeof sidechainId === 'string' && sidechainId.trim().length > 0
         ? sidechainId.trim()
@@ -383,81 +476,7 @@ function normalizeRawMessageFromRaw(
 
     if (raw.role === 'user' && isSessionToolAnswerDeliveryMeta(raw.meta)) return null;
 
-    const toolResultContentToText = (content: unknown): string => {
-        if (content === null || content === undefined) return '';
-        if (typeof content === 'string') return content;
 
-        // Claude sometimes sends tool_result.content as [{ type: 'text', text: '...' }]
-        if (Array.isArray(content)) {
-            const maybeTextBlocks = content as Array<{ type?: unknown; text?: unknown }>;
-            const isTextBlocks = maybeTextBlocks.every((b) => b && typeof b === 'object' && b.type === 'text' && typeof b.text === 'string');
-            if (isTextBlocks) {
-                return maybeTextBlocks.map((b) => b.text as string).join('');
-            }
-
-            try {
-                return JSON.stringify(content);
-            } catch {
-                return String(content);
-            }
-        }
-
-        try {
-            return JSON.stringify(content);
-        } catch {
-            return String(content);
-        }
-    };
-
-    const normalizeToolResultPermissions = (rawPermissions: unknown): ToolResultPermissions => {
-        if (!rawPermissions || typeof rawPermissions !== 'object') return undefined;
-        const record = rawPermissions as Record<string, unknown>;
-        const date = typeof record.date === 'number' ? record.date : undefined;
-        const result = record.result === 'approved' || record.result === 'denied' || record.result === 'canceled'
-            ? record.result : undefined;
-        const mode = typeof record.mode === 'string' ? record.mode : undefined;
-        const allowedTools = Array.isArray(record.allowedTools)
-            ? record.allowedTools.filter((tool): tool is string => typeof tool === 'string')
-            : undefined;
-        const decisionRaw = record.decision;
-        const decision =
-            decisionRaw === 'approved'
-            || decisionRaw === 'approved_for_session'
-            || decisionRaw === 'approved_execpolicy_amendment'
-            || decisionRaw === 'denied'
-            || decisionRaw === 'abort'
-                ? decisionRaw
-                : undefined;
-
-        if (date === undefined || result === undefined) return undefined;
-        return {
-            date,
-            result,
-            ...(mode !== undefined ? { mode } : {}),
-            ...(allowedTools !== undefined ? { allowedTools } : {}),
-            ...(decision !== undefined ? { decision } : {}),
-        };
-    };
-
-    const isClaudeTaskNotificationText = (text: string): boolean => {
-        const raw = String(text ?? '');
-        // Claude Code emits these as user-text messages; they are redundant with task sidechain transcripts
-        // and make the main session transcript unreadable.
-        return /^\s*<task-notification>/i.test(raw);
-    };
-
-    const maybeParseJsonString = (value: unknown): unknown => {
-        if (typeof value !== 'string') return value;
-        const trimmed = value.trim();
-        if (!trimmed) return value;
-        const first = trimmed[0];
-        if (first !== '{' && first !== '[') return value;
-        try {
-            return JSON.parse(trimmed) as unknown;
-        } catch {
-            return value;
-        }
-    };
 
     if (raw.role === 'user') {
         return {
@@ -1000,7 +1019,7 @@ function normalizeRawMessageFromRaw(
                 const pending = isPlainRecord(rawPermission) && rawPermission.status === 'pending'
                     && rawPermission.id === callId && callId ? rawPermission : null;
                 const choices = pending ? NativePermissionChoicesV1Schema.safeParse(pending.nativeChoices) : null;
-                const availability = pending ? z.array(NativePermissionChoiceAvailabilityV1Schema).safeParse(pending.nativeChoiceAvailability) : null;
+                const availability = pending ? getNativePermissionChoiceAvailabilityListSchema().safeParse(pending.nativeChoiceAvailability) : null;
                 const permission = pending && choices?.success ? {
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
