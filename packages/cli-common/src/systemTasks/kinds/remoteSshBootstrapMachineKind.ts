@@ -1,8 +1,9 @@
 import type { SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { GuestCliIdentityV1Schema } from '@happier-dev/protocol/features';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
-import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
-import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { z } from 'zod/mini';
+import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { isLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
@@ -425,7 +426,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
       };
       let cleanupTempIdentityFile: (() => Promise<void>) | null = null;
       try {
-        const parsedRaw = parseRemoteBootstrapMachineParams(ctx.params);
+        const parsedRaw = await parseRemoteBootstrapMachineParamsAsync(ctx.params);
         const publicRelayUrl = typeof parsedRaw.relay.publicRelayUrl === 'string'
           ? parsedRaw.relay.publicRelayUrl.trim()
           : '';
@@ -614,7 +615,40 @@ export function createRemoteSshBootstrapMachineTaskKind(
   };
 }
 
+const DeploymentAppMachineBindingSchema = z.strictObject({
+  serviceName: z.string().check(z.minLength(1)),
+  port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
+});
+const MachineDisplayNameSchema = z.string();
+
+export async function parseRemoteBootstrapMachineParamsAsync(params: unknown): Promise<RemoteBootstrapMachineParams> {
+  const base = parseRemoteBootstrapMachineParamsBase(params);
+  const value = params as Record<string, unknown>;
+  if (value.managedEnrollment === undefined && value.initialMachineMetadata === undefined) {
+    return base;
+  }
+  const { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema } =
+    await import('@happier-dev/protocol/machines/enrollmentV1');
+  return {
+    ...base,
+    ...(value.managedEnrollment !== undefined ? { managedEnrollment: MachineEnrollmentCorrelationV1Schema.parse(value.managedEnrollment) } : {}),
+    ...(value.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(value.initialMachineMetadata) } : {}),
+  };
+}
+
 export function parseRemoteBootstrapMachineParams(params: unknown): RemoteBootstrapMachineParams {
+  const base = parseRemoteBootstrapMachineParamsBase(params);
+  const value = params as Record<string, unknown>;
+  if (value.managedEnrollment !== undefined || value.initialMachineMetadata !== undefined) {
+    throw new SystemTaskExecutionError(
+      'invalid_params',
+      'Managed enrollment bootstrap parameters require async task parsing.',
+    );
+  }
+  return base;
+}
+
+function parseRemoteBootstrapMachineParamsBase(params: unknown): RemoteBootstrapMachineParams {
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
     throw new SystemTaskExecutionError('invalid_params', 'Invalid remote bootstrap params.');
   }
@@ -653,10 +687,8 @@ export function parseRemoteBootstrapMachineParams(params: unknown): RemoteBootst
     },
     ...(value.homeTarget !== undefined ? { homeTarget: parseResolvedHomeTarget(value.homeTarget) } : {}),
     ...(value.guestCli !== undefined ? { guestCli: GuestCliIdentityV1Schema.parse(value.guestCli) } : {}),
-    ...(value.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(value.deploymentAppBinding) } : {}),
-    ...(value.managedEnrollment !== undefined ? { managedEnrollment: MachineEnrollmentCorrelationV1Schema.parse(value.managedEnrollment) } : {}),
-    ...(value.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(value.initialMachineMetadata) } : {}),
-    ...(value.machineDisplayName !== undefined ? { machineDisplayName: MachinePublishedMetadataV1Schema.shape.displayName.parse(value.machineDisplayName) } : {}),
+    ...(value.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingSchema.parse(value.deploymentAppBinding) } : {}),
+    ...(value.machineDisplayName !== undefined ? { machineDisplayName: MachineDisplayNameSchema.parse(value.machineDisplayName) } : {}),
     ...(value.enrollmentIdentity !== undefined ? { enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema.parse(value.enrollmentIdentity) } : {}),
     requireLocalApproval: value.requireLocalApproval === true,
     channel: readRemoteSshTaskChannel(value.channel),

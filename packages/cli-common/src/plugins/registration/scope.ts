@@ -1,5 +1,6 @@
 import type { Disposable, JsonValue } from './contracts.js';
-import { PluginAgentExternalSessionLinkDataSchema, type PluginContributionRegistrationRight } from '@happier-dev/protocol';
+import type { PluginContributionRegistrationRight } from '@happier-dev/protocol';
+import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PROJECT_NATIVE_ADAPTER_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';

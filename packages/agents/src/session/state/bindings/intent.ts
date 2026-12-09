@@ -9,7 +9,7 @@ import type {
   SessionMetadata,
 } from '@happier-dev/protocol';
 import { projectSessionModelSelectionIntentToLegacyModelOverrideV1, readSessionModelSelectionIntentSourceV1, SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
-import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/schemas';
 import { AcpConfigOptionOverridesV1Schema, AcpSessionModeOverrideV1Schema, ModelOverrideV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 

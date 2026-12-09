@@ -1,6 +1,7 @@
 import { AgentModelOptionOverrideRuleReadSchema } from '@happier-dev/protocol/models/descriptor';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import { readSessionModesMetadata, type SessionOwnerModeCatalogV2 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionOwnerModeCatalogV2 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionModesMetadataLocal } from './sessionModesRead.js';
 import { z } from 'zod/mini';
 import { optional } from 'zod/mini';
 
@@ -106,7 +107,7 @@ export type SessionModeOverrideState = z.infer<typeof SessionModeOverrideSchema>
 
 export function parseSessionModesState(raw: unknown): SessionModesState | null {
     const isV2 = typeof raw === 'object' && raw !== null && 'v' in raw && raw.v === 2;
-    return readSessionModesMetadata(isV2 ? { sessionModesV2: raw } : { sessionModesV1: raw });
+    return readSessionModesMetadataLocal(isV2 ? { sessionModesV2: raw } : { sessionModesV1: raw });
 }
 
 export function parseSessionModelsState(raw: unknown): SessionModelsState | null {

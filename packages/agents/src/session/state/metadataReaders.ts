@@ -2,8 +2,8 @@ import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protoc
 import type { PermissionIntent } from '../../types.js';
 import { SessionModelSelectionIntentV1Schema, SessionModelSelectionResolutionError, readSessionModelSelectionIntentSourceV1, resolveSessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
-import { SessionModelSelectionV2Schema, projectSessionModelSelectionV2ToV1 } from '@happier-dev/protocol/providers/selection/v2';
-import type { SessionModelSelection, SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelSelectionV2Schema, type SessionModelSelection, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/schemas';
+import { projectSessionModelSelectionV2ToV1 } from '@happier-dev/protocol/providers/selection/projection';
 import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import {
   readPermissionModeIntentFromMetadata,

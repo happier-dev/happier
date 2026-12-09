@@ -727,6 +727,12 @@
       "import": "./dist/relayAccess/catalog.js",
       "default": "./dist/relayAccess/catalog.js"
     },
+    "./relayAccess/descriptors": {
+      "happier-source": "./src/relayAccess/descriptors.ts",
+      "types": "./dist/relayAccess/descriptors.d.ts",
+      "import": "./dist/relayAccess/descriptors.js",
+      "default": "./dist/relayAccess/descriptors.js"
+    },
     "./sessionMetadata": {
       "happier-source": "./src/sessionMetadata/index.ts",
       "types": "./dist/sessionMetadata/index.d.ts",

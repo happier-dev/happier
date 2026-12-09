@@ -1,5 +1,5 @@
 import { renderHelpPage } from '@happier-dev/cli-common/output';
-import { filterRelayAccessProviderDescriptors, type RelayAccessProviderDescriptor } from '@happier-dev/cli-common/relayAccess/catalog';
+import { filterRelayAccessProviderDescriptors, type RelayAccessProviderDescriptor } from '@happier-dev/cli-common/relayAccess/descriptors';
 import type { FeatureId } from '@happier-dev/protocol';
 
 type FeatureEnabled = (featureId: FeatureId) => boolean;

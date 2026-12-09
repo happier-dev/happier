@@ -2,7 +2,7 @@ import type { SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/pro
 import { normalizeRelayAccessCanonicalPublicServerUrl } from '../../relayAccess/normalizePublicServerUrl.js';
 import type { AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { projectRelayAccessConfigV1, type RelayAccessTaskSnapshotV1 } from '@happier-dev/protocol/system/tasks/relayAccessConfigV1';
-import { parseRelayAccessConfig, readBuiltinRelayAccessProviderId, relayAccessProviderDescriptors } from '../../relayAccess/catalog.js';
+import { parseBuiltinRelayAccessConfig as parseRelayAccessConfig, readBuiltinRelayAccessProviderId, relayAccessProviderDescriptors } from '../../relayAccess/descriptors.js';
 
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';

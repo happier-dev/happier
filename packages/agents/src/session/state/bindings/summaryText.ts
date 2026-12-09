@@ -1,5 +1,5 @@
 import type { SessionMetadata } from '@happier-dev/protocol';
-import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 
 import { resolveTimestampedFieldUpdate, type TimestampedFieldStaleBehavior } from '../policies/timestampedFieldUpdate.js';
 import type { SessionStateBinding, SessionStateFieldWriteValue, SessionStateStoredValue } from '../_types.js';
