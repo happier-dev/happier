@@ -9,7 +9,7 @@ import {
   encryptStoredSessionPayload,
   resolveSessionEncryptionContextFromCredentials,
 } from '@/session/transport/encryption/sessionEncryptionContext';
-import { reconcileRecoveredSessionMachineControl } from './reconcileRecoveredSessionMachineControl';
+import { createRecoveredSessionMachineControlReconciler, reconcileRecoveredSessionMachineControl } from './reconcileRecoveredSessionMachineControl';
 
 const network = vi.hoisted(() => ({
   update: (_payload: { expectedVersion: number; metadata: string }): unknown => undefined,
@@ -95,6 +95,51 @@ describe('recovered runner machine control', () => {
     });
     expect(JSON.parse(stored.metadata!)).toEqual(initial);
     expect(stored.metadataVersion).toBe(10);
+  });
+
+  it('repairs an adopted session without waiting for unrelated blocked recovery', async () => {
+    const credentials: Credentials = { token: 'scope-recovery-token', encryption: null };
+    let releaseBlocked!: () => void;
+    let markBlocked!: () => void;
+    const blocked = new Promise<void>(resolve => { markBlocked = resolve; });
+    const release = new Promise<void>(resolve => { releaseBlocked = resolve; });
+    const requests: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      const value = String(url);
+      const sessionId = value.includes('scope-blocked') ? 'scope-blocked' : 'scope-adopted';
+      if (value.includes('/access-keys/')) {
+        requests.push(sessionId);
+        if (sessionId === 'scope-blocked') { markBlocked(); await release; }
+        return { status: 200, data: { accessKey: { id: 'binding' } } };
+      }
+      const stored = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1, metadata: JSON.stringify({ machineId: 'scope-machine', hostPid: 2 }) });
+      return { status: 200, data: { session: stored } };
+    });
+    const failures: unknown[] = [];
+    const recovery = createRecoveredSessionMachineControlReconciler({
+      credentials, machineId: 'scope-machine', recoveredSessionIds: ['scope-blocked'],
+      getLiveSessions: () => [
+        { happySessionId: 'scope-blocked', pid: 1 },
+        { happySessionId: 'scope-adopted', pid: 2 },
+      ],
+      isMachineReady: () => true,
+      onError: error => { failures.push(error); },
+    });
+    const background = recovery.reconcilePending();
+    await blocked;
+    let repaired = false;
+    const adopted = recovery.reconcileSession('scope-adopted').then(() => { repaired = true; });
+    try {
+      // The HTTP boundary above resolves immediately for the adopted session;
+      // one event-loop turn drains those promise continuations without releasing A.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(repaired).toBe(true);
+      expect(failures).toEqual([]);
+    } finally {
+      releaseBlocked();
+      await Promise.all([background, adopted]);
+    }
+    expect(requests.filter(id => id === 'scope-adopted')).toHaveLength(1);
   });
 
 });
