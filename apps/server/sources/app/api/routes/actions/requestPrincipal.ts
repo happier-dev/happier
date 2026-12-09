@@ -1,6 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import type { ExternalActionServerPrincipalV1, ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
-import { SignedRootActionIdSchema, getActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { PublicActionIdSchema, SignedRootActionIdSchema, getActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isOriginalAccountExecutionAction, isOriginalTerminalExecutionAction, readExternalActionSessionProposalSurface } from '@/app/auth/externalActionExecutionAuthorization';
 
@@ -66,6 +67,11 @@ export function readExternalActionRequestPrincipal(
     ) {
         return null;
     }
+    // Known API-token Actions consume the stricter public catalog. Unknown IDs
+    // retain the opaque relay for a newer daemon to classify; signed Account
+    // roots above intentionally retain their separate signed-root admission.
+    const knownAction = ActionIdSchema.safeParse(actionId);
+    if (knownAction.success && !PublicActionIdSchema.safeParse(knownAction.data).success) return null;
     return {
         accountId: verified.accountId,
         principalId: verified.principalId,

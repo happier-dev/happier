@@ -384,6 +384,70 @@ describe("registerExternalActionRoutes", () => {
         }
     });
 
+    it("keeps Saved Secret status public while reserving bind and unbind for signed Account roots", async () => {
+        const dispatch = vi.fn(async (request: Parameters<NonNullable<RegisterExternalActionRoutesDependencies['dispatch']>>[0]) => dispatchedResponse({
+            v: 1 as const,
+            actionId: request.actionId,
+            requestId: request.envelope.requestId,
+            execution: { ok: true as const, result: { state: 'configured' } },
+        }));
+        const app = createApp({ dispatch, beforeRegister: instance => {
+            instance.addHook('onRequest', async (request: FastifyRequest) => {
+                request.authTokenLegacy = false;
+                request.authTokenEpoch = 1;
+            });
+        } });
+        const target = { kind: 'machine' as const, machineId: 'machine-1' };
+        const signedAccountHeaders = {
+            authorization: 'Bearer signed-account-token',
+            'x-test-user-id': 'account-1',
+            'x-test-auth-token-kind': 'account',
+        };
+        const inputs = {
+            'plugins.settings.secret.status': { pluginId: 'example.plugin', localId: 'token' },
+            'plugins.settings.secret.bind': {
+                pluginId: 'example.plugin', localId: 'token', savedSecretId: 'saved-secret-synthetic', expectedRevision: 'account-secret-r1:1',
+            },
+            'plugins.settings.secret.unbind': { pluginId: 'example.plugin', localId: 'token', expectedRevision: 'account-secret-r1:1' },
+        } as const;
+        try {
+            const status = await app.inject({ method: 'POST', url: '/v1/actions/plugins.settings.secret.status', headers: patHeaders,
+                payload: { v: 1, requestId: 'saved-secret-status', target, input: inputs['plugins.settings.secret.status'] } });
+            expect(status.statusCode, status.body).toBe(200);
+            expect(status.json()).toMatchObject({ actionId: 'plugins.settings.secret.status', execution: { ok: true, result: { state: 'configured' } } });
+
+            for (const actionId of ['plugins.settings.secret.bind', 'plugins.settings.secret.unbind'] as const) {
+                const pat = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers: patHeaders,
+                    payload: { v: 1, requestId: `${actionId}-pat`, target, input: inputs[actionId] } });
+                expect(pat.statusCode, pat.body).toBe(403);
+                expect(pat.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+
+                const authorization = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`, headers: patHeaders,
+                    payload: { v: 1, machineId: target.machineId, envelope: { v: 1, requestId: `${actionId}-authorization`, target, input: inputs[actionId] } } });
+                expect(authorization.statusCode, authorization.body).toBe(403);
+                expect(authorization.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+
+                const signed = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers: signedAccountHeaders,
+                    payload: { v: 1, requestId: `${actionId}-signed`, target, input: inputs[actionId] } });
+                expect(signed.statusCode, signed.body).toBe(200);
+            }
+
+            expect(dispatch).toHaveBeenCalledTimes(3);
+            expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+                actionId: 'plugins.settings.secret.bind',
+                envelope: expect.objectContaining({ input: inputs['plugins.settings.secret.bind'] }),
+                principal: { accountId: 'account-1', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 1 } },
+            }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+            expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+                actionId: 'plugins.settings.secret.unbind',
+                envelope: expect.objectContaining({ input: inputs['plugins.settings.secret.unbind'] }),
+                principal: { accountId: 'account-1', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 1 } },
+            }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        } finally {
+            await app.close();
+        }
+    });
+
     it("returns typed invalid_action_output rather than a recursive JSON response failure", async () => {
         const dispatch = vi.fn()
             .mockImplementationOnce(async (request) => dispatchedResponse({
