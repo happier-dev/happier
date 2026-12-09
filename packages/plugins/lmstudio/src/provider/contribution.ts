@@ -138,13 +138,10 @@ export const parseLmStudioModels: ProviderCatalogParser = (input) => {
   const loadStates: Array<{ modelId: string; loadState: ProviderCatalogParsedModelLoadState['loadState'] }> = [];
   const models = rows.flatMap((row) => {
     const type = optionalOwnString(row, 'type');
-    if (type !== undefined && type !== 'llm' && type !== 'embedding') {
-      throw new TypeError('LM Studio model type must be llm or embedding');
-    }
-    // The native list includes embedding models, which cannot serve any coding
-    // agent's chat/responses protocol. Preserve legacy rows that predate the
-    // type field, but exclude rows explicitly identified as embeddings.
-    if (type === 'embedding') return [];
+    // The native list also inventories embedding and decision models, which
+    // use APIs distinct from these chat, Messages and Responses endpoints.
+    if (type === 'embedding' || type === 'decision') return [];
+    if (type !== undefined && type !== 'llm') throw new TypeError('Unrecognized LM Studio model type');
     const id = requiredOwnString(row, 'key');
     const name = optionalOwnString(row, 'display_name');
     const loadedInstancesDescriptor = typeof row === 'object' && row !== null

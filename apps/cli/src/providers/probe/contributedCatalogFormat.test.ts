@@ -117,6 +117,7 @@ describe('externally contributed Provider catalog format', () => {
         { key: 'coding-model', display_name: 'Coding Model', type: 'llm', loaded_instances: [{}] },
         { key: 'unloaded-model', type: 'llm', loaded_instances: [] },
         { key: 'embedding-model', type: 'embedding' },
+        { key: 'decision-model', type: 'decision' },
       ] }, lmstudioParsers)).toEqual({ models: [
         { id: 'coding-model', name: 'Coding Model' }, { id: 'unloaded-model' },
       ], loadStates: [
