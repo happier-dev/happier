@@ -655,6 +655,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
   const resolveCurrentProviderUserMessageAnchor = (
     messages: readonly unknown[],
+    pendingSteer = false,
   ): CurrentProviderUserMessageAnchorResolution => {
     const messageIdMatches: number[] = [];
     const promptFallbackMatches: number[] = [];
@@ -668,7 +669,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         projection.messageId && state.currentTurnProviderUserMessageIds.has(projection.messageId),
       );
       if (messageIdMatchesCurrentTurn) {
-        messageIdMatches.push(index);
+        if (!pendingSteer) messageIdMatches.push(index);
         continue;
       }
       if (
@@ -690,12 +691,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const adoptCurrentProviderUserMessageFromAuthoritativeInventory = async (
     messages: readonly unknown[],
     hostTurnId: string,
+    pendingSteer = false,
   ): Promise<
     | Readonly<{ status: 'resolved'; providerUserMessageId: string }>
     | Readonly<{ status: 'missing' | 'ambiguous' }>
   > => {
     if (!ownsActiveHostTurn(hostTurnId)) return { status: 'missing' };
-    const resolution = resolveCurrentProviderUserMessageAnchor(messages);
+    const resolution = resolveCurrentProviderUserMessageAnchor(messages, pendingSteer);
     if (resolution.status !== 'resolved') return resolution;
     const projection = classifyOpenCodeMessageForProjection(messages[resolution.index]);
     if (projection.kind !== 'user_transcript' || !projection.messageId) {
@@ -2462,6 +2464,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const turnId = state.activeTurnId;
       if (!providerSessionId || !turnId) throw new Error('OpenCode session failed to initialize');
       const nativeCommand = await resolveNativeCommand(prompt);
+      const steering = meta?.delivery === 'steer';
       let nativeInputDispatched = false;
 
       const assertPromptTurnStillOwnsDispatch = (): void => {
@@ -2482,6 +2485,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         throw new Error('OpenCode server became unavailable before prompt submission');
       }
 
+      const incumbentPromptAcceptedAtMs = state.currentTurnPromptAcceptedAtMs;
       if (!nativeCommand) {
         state.currentTurnProviderPromptTexts.clear();
         state.currentTurnProviderPromptTexts.add(normalizeString(prompt));
@@ -2520,7 +2524,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         cause?: unknown,
       ): Promise<OpenCodePromptIdentityUnresolvedError> => {
         const failure = new OpenCodePromptIdentityUnresolvedError(message, cause === undefined ? undefined : { cause });
-        const failedTurnId = ownsActiveHostTurn(turnId) ? claimOpenCodeActiveTurnForTerminalEvent(state) : null;
+        const failedTurnId = !steering && ownsActiveHostTurn(turnId) ? claimOpenCodeActiveTurnForTerminalEvent(state) : null;
         if (failedTurnId) {
           const emittedAtMs = Date.now();
           resetCurrentTurnObservations();
@@ -2551,7 +2555,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (mcpRegistration.requiredHappier.status === 'failed') {
           throw new OpenCodeMcpRegistrationError(mcpRegistration.requiredHappier.error);
         }
-        if (!nativeCommand || meta?.delivery !== 'steer') {
+        if (!steering) {
           state.currentTurnProviderUserMessageIds.clear();
           state.currentTurnTerminalAssistantMessageIds.clear();
           state.currentTurnProviderUserMessageId = null;
@@ -2603,7 +2607,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           try {
             const messages = await client.sessionMessages({ sessionId: providerSessionId });
             if (observePendingPromptAcceptance !== observeAcceptance || !ownsActiveHostTurn(turnId)) return;
-            const resolution = await adoptCurrentProviderUserMessageFromAuthoritativeInventory(messages, turnId);
+            const resolution = await adoptCurrentProviderUserMessageFromAuthoritativeInventory(messages, turnId, steering);
             if (resolution.status !== 'resolved' || observePendingPromptAcceptance !== observeAcceptance) return;
             committedProviderUserMessageId = resolution.providerUserMessageId;
             committedInput.resolve(resolution.providerUserMessageId);
@@ -2675,7 +2679,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           }
           assertPromptTurnStillOwnsDispatch();
           const providerUserMessageResolution =
-            await adoptCurrentProviderUserMessageFromAuthoritativeInventory(authoritativeMessages, turnId);
+            await adoptCurrentProviderUserMessageFromAuthoritativeInventory(authoritativeMessages, turnId, steering);
           if (providerUserMessageResolution.status !== 'resolved') {
             throw await failPromptIdentityResolution(
               providerUserMessageResolution.status === 'ambiguous'
@@ -2686,6 +2690,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           providerUserMessageId = providerUserMessageResolution.providerUserMessageId;
         }
         assertPromptTurnStillOwnsDispatch();
+        if (steering) state.currentTurnTerminalAssistantMessageIds.clear();
         state.currentTurnPromptAcceptedAtMs = Date.now();
         if (promptAgent && (params.dialect ?? 'v1') === 'v1') {
           modeCatalog = { ...modeCatalog, currentModeId: promptAgent, observedAt: state.currentTurnPromptAcceptedAtMs };
@@ -2718,7 +2723,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           providerUserMessageId,
         };
       } catch (error) {
-        if (meta?.delivery === 'steer' && isPromptRejectedBeforeProviderEffect(error)) throw error;
+        if (steering) {
+          if (ownsActiveHostTurn(turnId)) state.currentTurnPromptAcceptedAtMs = incumbentPromptAcceptedAtMs;
+          if (!nativeInputDispatched || isPromptRejectedBeforeProviderEffect(error)
+            || error instanceof OpenCodePromptIdentityUnresolvedError) throw error;
+          throw new OpenCodePromptIdentityUnresolvedError(
+            'OpenCode did not confirm the steer input.', { cause: error },
+          );
+        }
         if (
           error instanceof OpenCodePromptIdentityUnresolvedError
           || error instanceof OpenCodePromptTurnRetiredBeforeDispatchError

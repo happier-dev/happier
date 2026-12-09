@@ -911,6 +911,24 @@ describe('createOpenCodeServerRuntime', () => {
     expect('subscribeRuntimeMessages' in runtime).toBe(false);
   });
 
+  it('keeps the active turn running after an ambiguous steer write', async () => {
+    const client = createClientFixture();
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const operations = await createStartedRuntime({ ctx, harness, client });
+    const runtime = createNativeSessionRuntimeForTest(operations);
+    await runtime.send({ inputIds: ['original'], input: { text: 'Start working' },
+      delivery: { kind: 'newTurn', turnId: 'original-turn' } });
+    const responseLost = new Error('test vendor response lost');
+    vi.mocked(client.sessionPromptAsync).mockRejectedValueOnce(responseLost);
+
+    try {
+      await expect(runtime.send({ inputIds: ['steer'], input: { text: 'Change direction' },
+        delivery: { kind: 'steer', turnId: 'original-turn' } })).resolves.toMatchObject({ status: 'unavailable' });
+      expect(runtime.isTurnInFlight()).toBe(true);
+      expect(runtimeEvents.some(event => event.kind === 'turn-failed' || event.kind === 'turn-cancelled')).toBe(false);
+    } finally { await runtime.dispose(); }
+  });
+
   it('refuses prompt submission before provider work when the host has not begun a turn lifecycle', async () => {
     const client = createClientFixture();
     const runtime = createOpenCodeServerRuntime({

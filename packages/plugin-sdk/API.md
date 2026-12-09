@@ -1543,6 +1543,7 @@
 | `./agents/runtime` | `parseMcpToolWireNameV1` | value | daemon |
 | `./agents/runtime` | `parsePermissionIntentAlias` | value | daemon |
 | `./agents/runtime` | `parseSessionPermissionToolIdentifier` | value | daemon |
+| `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
 | `./agents/runtime` | `readNonBlankOpaqueIdentifier` | value | daemon |
 | `./agents/runtime` | `resolveAcpToolPermissionPolicy` | value | daemon |

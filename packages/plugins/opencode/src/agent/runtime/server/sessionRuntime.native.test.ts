@@ -11,10 +11,12 @@ import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((promiseResolve) => {
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
     resolve = promiseResolve;
+    reject = promiseReject;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function createOperationsFixture() {
@@ -176,7 +178,7 @@ describe('createOpenCodeSessionRuntime', () => {
     ]);
   });
 
-  it('keeps steer terminal evidence behind exact host input acceptance until provider acknowledgement', async () => {
+  it.each(['accepted', 'rejected', 'accepted after incumbent output burst'] as const)('settles an incumbent turn after the steer is %s', async custody => {
     const { runtime, operations, publish } = createRuntime();
     const events: Array<{ kind: string; turnId?: string }> = [];
     runtime.watch((event) => events.push(event));
@@ -196,6 +198,20 @@ describe('createOpenCodeSessionRuntime', () => {
       input: { text: 'Change direction' },
       delivery: { kind: 'steer', turnId: 'turn-1' },
     });
+    if (custody === 'accepted after incumbent output burst') {
+      const { preWatchReplayBufferMaxEvents } = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.p0MeasuredCandidates;
+      for (let index = 0; index <= preWatchReplayBufferMaxEvents; index += 1) {
+        publish({
+          kind: 'transcript-agent-message-committed',
+          sessionId: 'happier-session-child',
+          agentId: 'opencode',
+          localId: `incumbent-message-${index}`,
+          body: { type: 'message', message: `Incumbent output ${index}` },
+          emittedAtMs: 20,
+        });
+      }
+      expect(events.filter(event => event.kind === 'transcript-message-committed')).toHaveLength(preWatchReplayBufferMaxEvents + 1);
+    }
     publish({
       kind: 'turn-complete',
       sessionId: 'happier-session-child',
@@ -205,17 +221,21 @@ describe('createOpenCodeSessionRuntime', () => {
     expect(events.filter((event) => event.kind === 'turn-complete')).toEqual([]);
     expect(events.filter((event) => event.kind === 'input-accepted')).toEqual([]);
 
-    steerAcknowledgement.resolve({
-      providerUserMessageId: 'provider-user-message-steer',
-    });
-    await expect(steering).resolves.toEqual({ status: 'admitted' });
+    if (custody !== 'rejected') {
+      steerAcknowledgement.resolve({ providerUserMessageId: 'provider-user-message-steer' });
+      await expect(steering).resolves.toEqual({ status: 'admitted' });
+    } else {
+      steerAcknowledgement.reject(new Error('Steer refused by OpenCode'));
+      await expect(steering).resolves.toMatchObject({ status: 'rejected' });
+    }
 
     expect(events.filter((event) => (
-      event.kind === 'input-accepted' || event.kind === 'turn-complete'
+      event.kind === 'input-accepted' || event.kind === 'input-rejected' || event.kind === 'turn-complete'
     ))).toEqual([
-      expect.objectContaining({ kind: 'input-accepted' }),
+      expect.objectContaining({ kind: custody === 'rejected' ? 'input-rejected' : 'input-accepted' }),
       expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-1' }),
     ]);
+    expect(operations.cancelTurn).not.toHaveBeenCalled();
   });
 
   it('publishes strict native identity, custody, lifecycle, tool, and transcript events', async () => {

@@ -26,6 +26,7 @@ import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk'
 import { resolveModelDisplayName, type AgentModelDescriptor } from '@happier-dev/plugin-sdk/agents';
 import {
   createAgentSessionPreAdmissionBuffer,
+  publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
   type AgentSessionPreAdmissionBufferResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -123,6 +124,7 @@ type ClaudeTerminalPromptDelivery = {
   inputIds: NativeInputIds;
   delivery: NativeInputAcceptedDelivery;
   decision: ClaudeTerminalPromptDecision | null;
+  replayAllowed: boolean;
 };
 
 type ClaudeNativePromptCustodyOperations =
@@ -587,11 +589,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     if (!delivery || delivery.decision !== null) return;
     delivery.decision = { kind: 'accepted' };
     clearTerminalPromptDelivery(delivery);
-    emit({
-      kind: 'input-accepted',
-      inputIds: delivery.inputIds,
-      delivery: delivery.delivery,
-    });
+    delivery.replayAllowed = publishAgentSessionInputCustody(delivery, { kind: 'accepted' }, emit);
     return delivery.delivery.turnId;
   };
   const rejectTerminalPromptDelivery = (
@@ -603,12 +601,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     const failure = sendFailure('rejected', reason, true);
     delivery.decision = { kind: 'rejected_before_effect', failure };
     clearTerminalPromptDelivery(delivery);
-    emit({
-      kind: 'input-rejected',
-      inputIds: delivery.inputIds,
-      diagnostic: failure.diagnostic,
-      retryable: true,
-    });
+    delivery.replayAllowed = publishAgentSessionInputCustody(delivery, { kind: 'rejected', ...failure }, emit);
   };
   const markTerminalPromptCustodyUnknown = (
     identity: ClaudeUnifiedPromptDeliveryIdentity,
@@ -619,11 +612,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     const failure = sendFailure('unavailable', reason);
     delivery.decision = { kind: 'effect_may_have_occurred', failure };
     clearTerminalPromptDelivery(delivery);
-    emit({
-      kind: 'input-custody-unknown',
-      inputIds: delivery.inputIds,
-      issue: failure.diagnostic,
-    });
+    delivery.replayAllowed = publishAgentSessionInputCustody(delivery, { kind: 'unknown', diagnostic: failure.diagnostic }, emit);
   };
   unifiedPromptAcceptanceOperations?.setOnPromptAcceptedByProvider(acceptTerminalPromptDelivery);
   unifiedPromptAcceptanceOperations?.setOnPromptTerminallyRejectedBeforeProvider(
@@ -646,7 +635,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     const admission = bufferedEvents.admit(event);
     if (admission.status !== 'accepted' && bufferedEventFailure === null) {
       bufferedEventFailure = admission;
-      bufferedEvents.dispose();
     }
   };
   const runtimeAuthServiceId = readClaudeConnectedServiceRuntimeServiceFromEnv(request.launchEnvironment?.values);
@@ -866,6 +854,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
             inputIds: nativeRequest.inputIds,
             delivery: nativeDelivery,
             decision: null,
+            replayAllowed: false,
           }
         : null;
       if (terminalPromptDelivery) {
@@ -874,17 +863,19 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         }
       }
       let submissionOutcome: ClaudeRuntimePromptSubmissionOutcome;
-      try {
-        submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest);
-      } catch (error) {
-        const queued = terminalPromptDelivery?.decision?.kind === 'accepted'
-          ? bufferedEvents?.drain() ?? []
-          : [];
+      const releaseBufferedEvents = (): (() => void) => {
+        const queued = bufferedEvents?.drain() ?? [];
         bufferedEvents?.dispose();
         bufferedEvents = null;
         bufferedEventFailure = null;
+        return () => { for (const event of queued) emit(event); };
+      };
+      try {
+        submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest);
+      } catch (error) {
+        const replay = releaseBufferedEvents();
         if (terminalPromptDelivery?.decision) {
-          for (const event of queued) emit(event);
+          if (terminalPromptDelivery.replayAllowed) replay();
           return terminalPromptDelivery.decision.kind === 'accepted'
             ? { status: 'admitted' }
             : terminalPromptDelivery.decision.failure;
@@ -895,49 +886,31 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           error instanceof Error ? error.message : String(error),
           undefined, undefined, error,
         );
-        emit({ kind: 'input-custody-unknown', inputIds: nativeRequest.inputIds, issue: failure.diagnostic });
+        publishAgentSessionInputCustody(nativeRequest, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
         return failure;
       }
       const admissionFailure = readBufferedEventFailure();
-      const canPublishBufferedEvents = admissionFailure === null
-        && terminalPromptDelivery?.decision?.kind !== 'rejected_before_effect'
-        && terminalPromptDelivery?.decision?.kind !== 'effect_may_have_occurred';
-      const queued = canPublishBufferedEvents ? (bufferedEvents?.drain() ?? []) : [];
-      bufferedEvents?.dispose();
-      bufferedEvents = null;
-      bufferedEventFailure = null;
+      const replay = releaseBufferedEvents();
       if (terminalPromptDelivery?.decision) {
-        for (const event of queued) emit(event);
+        if (terminalPromptDelivery.replayAllowed) replay();
         return terminalPromptDelivery.decision.kind === 'accepted'
           ? { status: 'admitted' }
           : terminalPromptDelivery.decision.failure;
       }
       if (submissionOutcome.kind === 'accepted') {
         if (terminalPromptDelivery) clearTerminalPromptDelivery(terminalPromptDelivery);
-        emit({
-          kind: 'input-accepted',
-          inputIds: nativeRequest.inputIds,
-          delivery: nativeDelivery,
-        });
+        publishAgentSessionInputCustody(nativeRequest, { kind: 'accepted' }, emit, replay);
+        return { status: 'admitted' };
       } else if (submissionOutcome.kind === 'rejected_before_effect') {
         if (terminalPromptDelivery) clearTerminalPromptDelivery(terminalPromptDelivery);
         const retryable = submissionOutcome.retryable ?? true;
         const failure = sendFailure(submissionOutcome.code === 'claude_image_input_unsupported' ? 'unsupported' : 'rejected', submissionOutcome.reason, retryable, submissionOutcome.code, submissionOutcome);
-        emit({
-          kind: 'input-rejected',
-          inputIds: nativeRequest.inputIds,
-          diagnostic: failure.diagnostic,
-          retryable,
-        });
+        publishAgentSessionInputCustody(nativeRequest, { kind: 'rejected', ...failure }, emit, replay);
         return failure;
       } else if (submissionOutcome.kind === 'effect_may_have_occurred') {
         if (terminalPromptDelivery) clearTerminalPromptDelivery(terminalPromptDelivery);
         const failure = sendFailure('unavailable', submissionOutcome.reason, undefined, undefined, submissionOutcome);
-        emit({
-          kind: 'input-custody-unknown',
-          inputIds: nativeRequest.inputIds,
-          issue: failure.diagnostic,
-        });
+        publishAgentSessionInputCustody(nativeRequest, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
         return failure;
       }
       if (admissionFailure !== null && submissionOutcome.kind === 'custody_observed') {
@@ -946,10 +919,10 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           'unavailable',
           `Claude pre-admission event buffer rejected an event (${admissionFailure.status}${admissionFailure.status === 'overflow' ? `:${admissionFailure.reason}` : ''}).`,
         );
-        emit({ kind: 'input-custody-unknown', inputIds: nativeRequest.inputIds, issue: failure.diagnostic });
+        publishAgentSessionInputCustody(nativeRequest, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
         return failure;
       }
-      for (const event of queued) emit(event);
+      replay();
       return { status: 'admitted' };
     },
     async cancel(cancelRequest) {

@@ -3,6 +3,7 @@ import type {
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -832,6 +833,29 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       }),
     ]);
     expect(events.some((event) => event.kind === 'transcript-message-committed')).toBe(false);
+  });
+
+  it('keeps verified input custody when the provider output overflows the pre-admission buffer', async () => {
+    const appServer = createAppServerSession();
+    vi.spyOn(appServer.runtime, 'send').mockImplementationOnce(async () => {
+      const { preWatchReplayBufferMaxEvents } = AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1.p0MeasuredCandidates;
+      for (let index = 0; index <= preWatchReplayBufferMaxEvents; index += 1) {
+        appServer.publish({ kind: 'message-delta', sessionId: 'session-1', turnId: 'turn-1',
+          emittedAtMs: index, delta: { text: 'provider output before acknowledgement' } });
+      }
+      return { status: 'accepted', turnId: 'turn-1' };
+    });
+    const runtime = createCodexNativeAppServerSessionRuntime(appServer.runtime, 'session-1');
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch((event) => events.push(event));
+
+    await expect(runtime.send({ inputIds: ['original'], input: { text: 'Start working' },
+      delivery: { kind: 'newTurn', turnId: 'turn-1' } })).resolves.toEqual({ status: 'admitted' });
+    const custody = events.filter(event => event.kind === 'input-accepted' || event.kind === 'input-custody-unknown');
+    expect(custody).toEqual([expect.objectContaining({ kind: 'input-accepted', inputIds: ['original'] })]);
+    expect(events.findIndex(event => event.kind === 'input-accepted')).toBeLessThan(
+      events.findIndex(event => event.kind === 'message-delta'),
+    );
   });
 
   it('sanitizes pre-admission send rejection while retaining bounded runtime-auth classification', async () => {

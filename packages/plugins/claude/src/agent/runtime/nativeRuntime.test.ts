@@ -2747,6 +2747,29 @@ describe('createClaudeNativeRuntime', () => {
     expect(decisiveKinds).toEqual(['input-accepted', 'turn-failed']);
   });
 
+  it('publishes the incumbent completion after a Claude steer has uncertain custody', async () => {
+    const native = createNativeOperations('session-unknown-steer');
+    const runtime = createTestClaudeNativeRuntime({ openSession: () => ({
+      ...native.runtime,
+      async steerProviderTurn() {
+        native.publish({ kind: 'turn-complete', sessionId: 'session-unknown-steer', turnId: 'turn-1', emittedAtMs: 10 });
+        return { kind: 'effect_may_have_occurred', reason: 'transport disconnected after write attempt' };
+      },
+    }) });
+    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session-unknown-steer', cwd: '/repo' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch((event) => events.push(event));
+    await session.send({ inputIds: ['original'], input: { text: 'Start working' },
+      delivery: { kind: 'newTurn', turnId: 'turn-1' } });
+
+    await expect(session.send({ inputIds: ['steer'], input: { text: 'Change direction' },
+      delivery: { kind: 'steer', turnId: 'turn-1' } })).resolves.toMatchObject({ status: 'unavailable' });
+    expect(events.filter(event => event.kind === 'input-custody-unknown' || event.kind === 'turn-complete')).toEqual([
+      expect.objectContaining({ kind: 'input-custody-unknown', inputIds: ['steer'] }),
+      expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-1' }),
+    ]);
+  });
+
   it('keeps exact transport acceptance monotonic across a later turn failure', async () => {
     const native = createNativeOperations('session-accepted-then-failed');
     const runtime = createTestClaudeNativeRuntime({ openSession: () => native.runtime });

@@ -474,6 +474,7 @@ export { createExecutionRunHostBackendFromConversationRuntime } from '../../agen
 export { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '../../agentRuntime/projections.js';
 export { normalizeAcpPermissionIntent } from '../../agentRuntime/projections.js';
 export { parsePermissionIntentAlias } from '../../agentRuntime/projections.js';
+export { publishAgentSessionInputCustody } from '../../agentRuntime/projections.js';
 export { resolveAcpToolPermissionPolicy } from '../../agentRuntime/projections.js';
 export {
   buildOpenCodeStyleMcpPermissionEntries,

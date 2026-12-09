@@ -23,6 +23,7 @@ import type { SessionAuthService } from '@happier-dev/plugin-sdk/sessions';
 import { createSessionTaskSnapshotPublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import {
   createAgentSessionPreAdmissionBuffer,
+  publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
   type AgentSessionPreAdmissionBufferResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -739,7 +740,6 @@ function createCodexNativeAppServerConversationRuntime(
       const admission = bufferedEvents.admit({ event: mapped, emittedAtMs: event.emittedAtMs });
       if (admission.status !== 'accepted' && bufferedEventFailure === null) {
         bufferedEventFailure = admission;
-        bufferedEvents.dispose();
       }
       return;
     }
@@ -788,12 +788,7 @@ function createCodexNativeAppServerConversationRuntime(
           'rejected',
           'Codex structured input did not match the supported input contract.',
         );
-        emit({
-          kind: 'input-rejected',
-          inputIds: request.inputIds,
-          diagnostic: failure.diagnostic,
-          retryable: failure.retryable,
-        });
+        publishAgentSessionInputCustody(request, { kind: 'rejected', ...failure }, emit);
         return failure;
       }
       const appServerInput = {
@@ -843,7 +838,7 @@ function createCodexNativeAppServerConversationRuntime(
             { ...responseIdentity, ...inputTooLarge, failureCause: readCodexAppServerFailureCause(error),
               ...readBoundedRuntimeAuthDiagnosticDetails(error) },
           );
-          emit({ kind: 'input-rejected', inputIds: request.inputIds, retryable: false, diagnostic: failure });
+          publishAgentSessionInputCustody(request, { kind: 'rejected', retryable: false, diagnostic: failure }, emit);
           return { status: 'rejected', retryable: false, diagnostic: failure };
         }
         const preparationIssue = isCodexAppServerPreTurnFailure(error)
@@ -854,7 +849,7 @@ function createCodexNativeAppServerConversationRuntime(
               ...(preparationIssue.failureCause ? { failureCause: preparationIssue.failureCause } : {}),
               ...readBoundedRuntimeAuthDiagnosticDetails(error) });
           const retryable = isCodexAppServerPreTurnFailure(error) && error.retryable;
-          emit({ kind: 'input-rejected', inputIds: request.inputIds, retryable, diagnostic: failure });
+          publishAgentSessionInputCustody(request, { kind: 'rejected', retryable, diagnostic: failure }, emit);
           return { status: 'rejected', retryable, diagnostic: failure };
         }
         const failure = diagnostic(
@@ -862,50 +857,25 @@ function createCodexNativeAppServerConversationRuntime(
           'Codex send outcome is unknown.',
           { failureCause: readCodexAppServerFailureCause(error), ...readBoundedRuntimeAuthDiagnosticDetails(error) },
         );
-        emit({
-          kind: 'input-custody-unknown',
-          inputIds: request.inputIds,
-          issue: failure,
-        });
+        publishAgentSessionInputCustody(request, { kind: 'unknown', diagnostic: failure }, emit);
         return {
           status: 'unavailable',
           retryable: true,
           diagnostic: failure,
         };
       }
-      const admissionFailure = readBufferedEventFailure();
-      if (admissionFailure !== null) {
-        bufferedEvents?.dispose();
-        bufferedEvents = null;
-        bufferedEventFailure = null;
-        const failure = diagnostic(
-          'codex_send_outcome_unknown',
-          `Codex pre-admission event buffer rejected an event (${admissionFailure.status}${admissionFailure.status === 'overflow' ? `:${admissionFailure.reason}` : ''}).`,
-        );
-        emit({ kind: 'input-custody-unknown', inputIds: request.inputIds, issue: failure });
-        return { status: 'unavailable', retryable: true, diagnostic: failure };
-      }
       const queued = bufferedEvents?.drain() ?? [];
       bufferedEvents?.dispose();
       bufferedEvents = null;
+      bufferedEventFailure = null;
       if (result.status === 'accepted') {
-        emit({
-          kind: 'input-accepted',
-          inputIds: request.inputIds,
-          delivery: request.delivery.kind === 'followUp'
-            ? { kind: 'followUp', turnId: request.delivery.turnId }
-            : request.delivery,
+        publishAgentSessionInputCustody(request, { kind: 'accepted' }, emit, () => {
+          for (const queuedEvent of queued) emit(queuedEvent.event, queuedEvent.emittedAtMs);
         });
-        for (const queuedEvent of queued) emit(queuedEvent.event, queuedEvent.emittedAtMs);
         return { status: 'admitted' };
       }
       const failure = toNativeSendFailure(result.status, result.diagnostic, result);
-      emit({
-        kind: 'input-rejected',
-        inputIds: request.inputIds,
-        diagnostic: failure.diagnostic,
-        retryable: failure.retryable,
-      });
+      publishAgentSessionInputCustody(request, { kind: 'rejected', ...failure }, emit);
       return failure;
     },
     async cancel(request) {

@@ -11,6 +11,7 @@ import type {
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   createAgentSessionPreAdmissionBuffer,
+  publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
   type AgentSessionPreAdmissionBufferResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -316,33 +317,15 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   ): void => {
     if (pendingSend !== pending || pending.custody !== 'pending') return;
     pending.custody = custody;
-    if (custody === 'accepted') {
-      publish({
-        kind: 'input-accepted',
-        inputIds: pending.request.inputIds,
-        delivery: pending.request.delivery,
-      });
+    const outcome = custody === 'accepted' ? { kind: custody } as const
+      : custody === 'unknown' ? { kind: custody, diagnostic: diagnostic(code, message, error) } as const
+        : { kind: custody, diagnostic: diagnostic(code, message, error), retryable: true } as const;
+    publishAgentSessionInputCustody(pending.request, outcome, publish, () => {
       for (const deferred of pending.deferredRuntimeEvents.drain()) {
         publish(deferred.input, deferred.emittedAtMs);
       }
-      pending.deferredRuntimeEvents.dispose();
-      return;
-    }
-    pending.deferredRuntimeEvents.dispose();
-    if (custody === 'unknown') {
-      publish({
-        kind: 'input-custody-unknown',
-        inputIds: pending.request.inputIds,
-        issue: diagnostic(code, message, error),
-      });
-      return;
-    }
-    publish({
-      kind: 'input-rejected',
-      inputIds: pending.request.inputIds,
-      diagnostic: diagnostic(code, message, error),
-      retryable: true,
     });
+    pending.deferredRuntimeEvents.dispose();
   };
   const acquirePendingSend = (request: AgentSessionSendRequest): PendingSend | null => {
     if (pendingSend) return null;
@@ -403,11 +386,10 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         }
       }
     }
-    if (
-      event.kind === 'turn-complete'
+    const isTurnTerminal = event.kind === 'turn-complete'
       || event.kind === 'turn-failed'
-      || event.kind === 'turn-cancelled'
-    ) {
+      || event.kind === 'turn-cancelled';
+    if (isTurnTerminal) {
       if (event.kind === 'turn-complete') {
         latestCompletedTurnId = event.turnId;
       }
@@ -419,9 +401,12 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     }
     const mapped = mapRuntimeEvent(event);
     if (!mapped) return;
-    if (deferUntilCustody) {
+    // The incumbent turn already owns its output. Hold only its terminal
+    // event until the steer receipt so the original input waiter settles last.
+    if (deferUntilCustody?.custody === 'pending'
+      && (deferUntilCustody.request.delivery.kind !== 'steer' || isTurnTerminal)) {
       const deferredRuntimeEvents = deferUntilCustody.deferredRuntimeEvents;
-      if (pendingSend === deferUntilCustody && deferUntilCustody.custody === 'pending') {
+      if (pendingSend === deferUntilCustody) {
         const admission = deferredRuntimeEvents.admit({
           input: mapped,
           emittedAtMs: event.emittedAtMs,
@@ -436,6 +421,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       }
       return;
     }
+    if (deferUntilCustody && deferUntilCustody.request.delivery.kind !== 'steer') return;
     publish(mapped, event.emittedAtMs);
   });
 
@@ -651,6 +637,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
   ) ?? null;
   return {
     runtimeCapabilities: params.runtimeCapabilities,
+    inFlightSteerSupported: true,
     ...(params.prepareTerminalPresentation
       ? { prepareTerminalPresentation: params.prepareTerminalPresentation }
       : {}),

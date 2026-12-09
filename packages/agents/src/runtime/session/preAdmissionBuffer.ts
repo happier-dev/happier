@@ -1,4 +1,42 @@
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
+import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
+
+type InputAccepted = Extract<AgentSessionRuntimeEventV1, { kind: 'input-accepted' }>;
+type InputRejected = Extract<AgentSessionRuntimeEventV1, { kind: 'input-rejected' }>;
+type InputCustodyUnknown = Extract<AgentSessionRuntimeEventV1, { kind: 'input-custody-unknown' }>;
+type InputCustodyEvent = {
+  [Event in InputAccepted | InputRejected | InputCustodyUnknown as Event['kind']]:
+    Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>;
+};
+
+type InputCustody =
+  | Readonly<{ kind: 'accepted' }>
+  | Readonly<{ kind: 'rejected'; diagnostic: InputRejected['diagnostic']; retryable: boolean }>
+  | Readonly<{ kind: 'unknown'; diagnostic: InputCustodyUnknown['issue'] }>;
+
+/** Deliver the receipt before the buffered events. A steer can never revoke the incumbent turn's events. */
+export function publishAgentSessionInputCustody(
+  request: Pick<InputAccepted, 'inputIds' | 'delivery'>,
+  custody: InputCustody,
+  emit: (event: InputCustodyEvent[keyof InputCustodyEvent]) => void,
+  replay?: () => void,
+): boolean {
+  const { inputIds, delivery } = request;
+  switch (custody.kind) {
+    case 'accepted':
+      emit({ kind: 'input-accepted', inputIds, delivery: { kind: delivery.kind, turnId: delivery.turnId } });
+      break;
+    case 'rejected':
+      emit({ kind: 'input-rejected', inputIds, diagnostic: custody.diagnostic, retryable: custody.retryable });
+      break;
+    case 'unknown':
+      emit({ kind: 'input-custody-unknown', inputIds, issue: custody.diagnostic });
+      break;
+  }
+  const replayAllowed = custody.kind === 'accepted' || delivery.kind === 'steer';
+  if (replayAllowed) replay?.();
+  return replayAllowed;
+}
 
 export type AgentSessionPreAdmissionBufferResult =
   | Readonly<{ status: 'accepted' }>
