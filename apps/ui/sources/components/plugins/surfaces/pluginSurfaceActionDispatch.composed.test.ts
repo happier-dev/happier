@@ -1925,6 +1925,7 @@ describe('action.invoke target occurrence through the real current-UI owner', ()
 async function publishManageMachine(
     scope: ActiveServerAccountScopeLifetime['scope'],
     machineId: string = CLIENT_ACTION_ORIGIN.materializationRef.machineId,
+    machine?: Parameters<typeof import('@/dev/testkit/fixtures/machineFixtures').createHydratedPlainMachineFixture>[0]['machine'],
 ) {
     const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -1932,7 +1933,7 @@ async function publishManageMachine(
         machines, machineListByServerId, machineListStatusByServerId } = getStorage().getState();
     onTestFinished(() => getStorage().setState({ profileScope, machineRecordsByServerId, machineDisplayById,
         machinePresenceById, machinePresenceByServerId, machines, machineListByServerId, machineListStatusByServerId }));
-    await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId })]);
+    await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId, machine })]);
 }
 
 describe('cold mounted caller Actions through the executable dispatcher', () => {
@@ -5602,6 +5603,9 @@ describe('Account Action placement through the executable dispatcher', () => {
         });
         await activation.composition.unload();
         if (sessionTarget) {
+            // The Session's Machine comes from the app's own Session read and Machine list.
+            await import('@/sync/syncEngine');
+            await publishManageMachine(accountLifetime.scope, 'provider-machine', { activeAt: Date.now() });
             const { createSessionFixture, createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
             const session = createSessionFixture({ id: 'source-session', encryptionMode: 'plain',
                 metadata: { machineId: 'provider-machine', path: '/source-project' } });
