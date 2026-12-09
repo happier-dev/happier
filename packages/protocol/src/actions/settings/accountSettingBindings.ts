@@ -7,7 +7,8 @@ import { HAPPIER_NOTIFICATION_SOUNDS_BY_EVENT } from '../../account/settings/att
 import { z } from '../../zodRuntimePolicy.js';
 import { readDirectConnectionsEnabled, withDirectConnectionsEnabled, readMachineDirectConnectionChoice, withMachineDirectConnectionChoice } from '../../account/settings/peerMediationPreferencesV1.js';
 import { MachineRetentionDefaultsV1Schema, updateMachineRetentionCategoryPreferenceV1, type MachineRetentionCategoryV1 } from '../../account/settings/machineRetentionDefaultsV1.js';
-import { UI_FEATURE_REGISTRY, listUiFeatureToggleDefinitions, resolveUiFeatureToggleEnabled, buildUiFeatureToggleChange, buildUiFeatureExperimentsChange } from './featurePreferenceMutations.js';
+import type { FeatureId } from '../../features/catalog.js';
+import { listUiFeatureToggleDefinitions, resolveUiFeatureToggleEnabled, buildUiFeatureToggleChange, buildUiFeatureExperimentsChange } from './featurePreferenceMutations.js';
 import { GLASS_PRESETS, GLASS_BLUR_STEPS, GLASS_SURFACE_GROUPS, readGlassTintIntensity, resolveGlassTintSettingsDelta, readGlassMaterials, readGlassPreset, readGlassSurfaceMode, resolveGlassSurfaceModeSettingsDelta, resolveGlassPresetSettingsDelta, resolveGlassIntensitySettingsDelta, resolveGlassSurfaceSettingsDelta, type GlassSurfaceGroup } from './glassPreferenceMutations.js';
 import { buildKeyboardShortcutResetDelta, buildKeyboardShortcutSetDelta, buildKeyboardShortcutToggleDelta } from './keyboardPreferenceMutations.js';
 import { prepareDefaultProviderStateSharingChangeV1, prepareAgentProviderStateSharingChangeV1, AgentProviderStateSharingChangeV1Schema, type ProviderStateSharingMutationServicesV1 } from './providerStateSharingMutations.js';
@@ -303,7 +304,7 @@ export const defaultEnvironmentShowFirstStorage: PortableAccountSettingBindingV1
     mutate: (settings, value) => typeof value === 'boolean' ? { favoriteProfiles: value
         ? [...settings.favoriteProfiles.filter(id => id !== ''), ''] : settings.favoriteProfiles.filter(id => id !== '') } : null,
 };
-export function featureToggleStorage(featureId: keyof typeof UI_FEATURE_REGISTRY): PortableAccountSettingBindingV1 { return { ...owner,
+export function featureToggleStorage(featureId: FeatureId): PortableAccountSettingBindingV1 { return { ...owner,
     read: settings => resolveUiFeatureToggleEnabled(settings, featureId), parse: boolean,
     mutate: (settings, value) => typeof value === 'boolean' ? buildUiFeatureToggleChange(settings, featureId, value) : null,
 }; }
