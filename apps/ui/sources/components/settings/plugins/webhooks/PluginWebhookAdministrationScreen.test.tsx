@@ -24,6 +24,14 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 
+// Device layout is external to this renderer; keep the canonical list adapter real.
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({
+        original: await importOriginal<Record<string, unknown>>(), renderItemLimit: 4,
+    }).module;
+});
+
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
@@ -383,7 +391,7 @@ describe('PluginWebhookAdministrationScreen', () => {
         expect(client.readStatus).toHaveBeenCalledTimes(2);
     });
 
-    it('walks the endpoint cursor so unavailable and unattached endpoints are not hidden after the first page', async () => {
+    it('reads one endpoint page per request and keeps unavailable endpoints reachable through Load more', async () => {
         const client = createClient();
         const fixture = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
         const readStatus = vi.mocked(client.readStatus);
@@ -408,12 +416,85 @@ describe('PluginWebhookAdministrationScreen', () => {
         const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
 
         expect(readStatus).toHaveBeenNthCalledWith(1, { pageSize: 100, deadLetterPageSize: 100 });
+        expect(readStatus).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).not.toContain('source-unattached');
+        await screen.pressByTestIdAsync('settings.plugins.webhooks.loadMore');
         expect(readStatus).toHaveBeenNthCalledWith(2, {
             endpointCursor: fixture.endpoints[0]!.webhookEndpointId,
             pageSize: 100,
             deadLetterPageSize: 0,
         });
         expect(screen.getTextContent()).toContain('source-unattached');
+        expect(screen.findHostByTestId('settings.plugins.webhooks.loadMore')).toBeNull();
+
+        const refreshFirst = createDeferred<Awaited<ReturnType<typeof client.readStatus>>>();
+        readStatus.mockImplementationOnce(() => refreshFirst.promise).mockResolvedValueOnce({
+            ...fixture,
+            endpoints: [{ ...fixture.endpoints[0]!, webhookEndpointId: 'wh_ep_AQECAwQFBgcICQoLDA0ODw', sourceInstanceId: 'source-recovered' }],
+            nextEndpointCursor: null,
+        });
+        screen.pressByTestId('settings.plugins.webhooks.refresh');
+        expect(screen.getTextContent()).toContain('source-unattached');
+        await act(async () => { refreshFirst.resolve({ ...fixture, nextEndpointCursor: fixture.endpoints[0]!.webhookEndpointId }); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('source-recovered'));
+        expect(readStatus).toHaveBeenCalledTimes(4);
+
+        readStatus.mockRejectedValueOnce(new Error('offline'));
+        await screen.pressByTestIdAsync('settings.plugins.webhooks.refresh');
+        expect(screen.getTextContent()).toContain('source-recovered');
+        expect(screen.findHostByTestId('settings.plugins.webhooks.loadError')).not.toBeNull();
+        await screen.unmount();
+    });
+
+    it('sends a complete protocol-sized endpoint page to the virtualized owner without mounting the whole page', async () => {
+        const client = createClient();
+        const fixture = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+        const endpoints = Array.from({ length: 100 }, (_, index) => ({
+            ...fixture.endpoints[0]!, webhookEndpointId: `wh_ep_${index.toString(16).padStart(22, '0')}`,
+        }));
+        const readStatus = vi.mocked(client.readStatus).mockReset().mockResolvedValue({
+            ...fixture, endpoints, nextEndpointCursor: endpoints.at(-1)!.webhookEndpointId,
+        });
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const { VirtualizedItemList } = await import('@/components/ui/lists/VirtualizedItemList');
+        const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+        expect(readStatus).toHaveBeenCalledTimes(1);
+        expect(screen.findByType(VirtualizedItemList).props.data).toHaveLength(101);
+        expect(screen.findAll(node => typeof node.type === 'string'
+            && typeof node.props.testID === 'string' && node.props.testID.endsWith('.revoke'))).toHaveLength(4);
+        await screen.unmount();
+    });
+
+    it('retains the endpoint section while a user operation is pending and releases it after settlement', async () => {
+        const client = createClient();
+        const operation = createDeferred<unknown>();
+        vi.mocked(client.executeAction).mockImplementationOnce(() => operation.promise);
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const { VirtualizedItemList } = await import('@/components/ui/lists/VirtualizedItemList');
+        const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+        const endpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+        await act(async () => { screen.pressByTestId(`settings.plugins.webhooks.endpoint.${endpointId}.revoke`); });
+        await vi.waitFor(() => expect(client.executeAction).toHaveBeenCalled());
+        expect(screen.findByType(VirtualizedItemList).props.retainedItemKeys ?? []).toContain(endpointId);
+        await act(async () => { operation.resolve({ kind: 'revoked', webhookEndpointId: endpointId, revision: 2 }); });
+        await vi.waitFor(() => expect(screen.findByType(VirtualizedItemList).props.retainedItemKeys).not.toContain(endpointId));
+        await screen.unmount();
+    });
+
+    it('does not present another Account’s retained endpoints while its status request is pending', async () => {
+        const client = createClient();
+        const pending = createDeferred<Awaited<ReturnType<typeof client.readStatus>>>();
+        const { useWebhookAdministrationStatus } = await import('./useWebhookAdministrationStatus');
+        function Probe({ accountId }: Readonly<{ accountId: string }>) {
+            const observation = useWebhookAdministrationStatus(client, { serverId: 'home', accountId }, true);
+            return React.createElement('WebhookStatusProbe', { status: observation.status });
+        }
+        const screen = await renderScreen(<Probe accountId="account-one" />);
+        expect(screen.findByType('WebhookStatusProbe').props.status?.endpoints).toHaveLength(1);
+        vi.mocked(client.readStatus).mockImplementationOnce(() => pending.promise);
+        await act(async () => { screen.update(<Probe accountId="account-two" />); });
+        expect(screen.findByType('WebhookStatusProbe').props.status).toBeNull();
+        await screen.unmount();
     });
 
     it('resumes a partial stale-target delivery move from persisted endpoint status', async () => {

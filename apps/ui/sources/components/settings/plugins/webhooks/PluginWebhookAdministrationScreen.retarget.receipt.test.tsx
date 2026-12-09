@@ -5,13 +5,18 @@ import { createPackageAssetArchiveV1, PluginAccountAvailabilityIntentReadRespons
 import { PluginWebhookAccountStatusResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { createDeferred, createMachineFixture, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createRootLayoutFeaturesResponse, renderScreen, reportPopoverContentLayout, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import type { PluginWebhookAdministrationHttpClient } from '@/sync/api/plugins/webhooks/endpointActions';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+// Device layout is external to this renderer; keep the canonical list adapter real.
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>() }).module;
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
@@ -121,14 +126,22 @@ it('refreshes mounted webhook readiness and queue facts after their Home publica
     expect(vi.mocked(client.readStatus).mock.calls.length - beforeGap, 'reconnect webhook reads').toBe(1);
 });
 
-it.each([false, true])('retargets through the current origin and reports a typed conflict (refused=%s)', async refused => {
+it.each([
+    { refused: false, machineCount: 1 },
+    { refused: true, machineCount: 1 },
+    { refused: false, machineCount: 100 },
+])('retargets through the current origin without mounting every target (refused=$refused, machines=$machineCount)', ({ refused, machineCount }) => withPopoverWebGlobals(async () => {
     const pluginId = 'acme.github';
     const serverIdentityId = 'srv_webhook_receipt';
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
     expect(tryWriteServerEnabledBitInPlace(features, 'plugins', true)).toBe(true);
     expect(tryWriteServerEnabledBitInPlace(features, 'plugins.webhooks', true)).toBe(true);
-    const machine = createMachineFixture({ id: 'machine-new', active: true, activeAt: Date.now() });
-    const scope = await account.restore({ serverIdentityId, machines: [machine], features });
+    const machines = Array.from({ length: machineCount }, (_, index) => createMachineFixture({
+        id: index === 0 ? 'machine-new' : `machine-${index}`, active: true, activeAt: Date.now(),
+    }));
+    const machine = machines[0]!;
+    // Choosing an origin crosses the real Action front door as the present user.
+    const scope = await account.restore({ serverIdentityId, machines, features, currentAccount: true });
     const normalizedManifest = { schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Webhook fixture',
         engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {} };
     const archive = createPackageAssetArchiveV1({ manifest: normalizedManifest, files: [] });
@@ -143,12 +156,13 @@ it.each([false, true])('retargets through the current origin and reports a typed
         },
         packageAssets: [], uiArtifacts: [],
     });
-    const materialization = PluginMachineMaterializationV1Schema.parse({
-        serverIdentityId, machineId: machine.id, materializationId: 'materialization-new', pluginId, version: '1.0.0',
+    const materializations = machines.map((machine, index) => PluginMachineMaterializationV1Schema.parse({
+        serverIdentityId, machineId: machine.id, materializationId: index === 0 ? 'materialization-new' : `materialization-${index}`, pluginId, version: '1.0.0',
         archiveDigestSha256: availability.release!.archiveDigestSha256,
         sourceClass: 'registryPackage', portableRelease: true, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
-    });
-    const snapshots = [{ serverIdentityId, machineId: machine.id, materializations: [materialization] }];
+    }));
+    const materialization = materializations[0]!;
+    const snapshots = materializations.map(materialization => ({ serverIdentityId, machineId: materialization.machineId, materializations: [materialization] }));
     const intentReads = [{ pluginId, response: availability }];
     const paths = PluginAvailabilityActionHttpPathsV1;
     account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.materializations.read']}`, {
@@ -161,14 +175,14 @@ it.each([false, true])('retargets through the current origin and reports a typed
     const appliedScope = getActiveServerAccountScope();
     if (!appliedScope || appliedScope.accountId !== scope.accountId) throw new Error('Expected the restored Account scope');
     replacePluginAccountAvailabilityProjection({ scope: appliedScope, snapshot: {
-        availabilityCursor: 1, intentReads, materializations: [materialization], snapshots,
+        availabilityCursor: 1, intentReads, materializations, snapshots,
     } });
     expect(readPluginAccountAvailability(appliedScope).classifyRelease(materialization)).toMatchObject({
         releaseContent: 'matched', validation: { kind: 'admitted' },
     });
     expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId: machine.id })).not.toBeNull();
     const oldTarget = { machineId: 'machine-old', materializationId: 'materialization-old', pluginId };
-    const target = { machineId: machine.id, materializationId: materialization.materializationId, pluginId };
+    let target = { machineId: machine.id, materializationId: materialization.materializationId, pluginId };
     const initialStatus = PluginWebhookAccountStatusResultV1Schema.parse({ endpoints: [{
         webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', revision: 1,
         contribution: { pluginId, localId: 'issues' }, targetMaterialization: oldTarget,
@@ -191,7 +205,36 @@ it.each([false, true])('retargets through the current origin and reports a typed
         vi.mocked(client.readStatus).mockResolvedValue(initialStatus);
         vi.mocked(Modal.alertAsync).mockClear();
     }
-    const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+    const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />, {
+        // Browser anchor geometry is outside Test Renderer.
+        createNodeMock: () => ({ getBoundingClientRect: () => ({ left: 100, top: 100, width: 320, height: 40 }) }),
+    });
+    if (machineCount > 1) {
+        const { PluginMachineExecutionOriginSelectorView } = await import('@/components/settings/machines/PluginMachineExecutionOriginSelector');
+        expect(screen.getTextContent().match(/settingsPlugins.webhookAdministration.selectTarget/gu)).toHaveLength(1);
+        expect(screen.findByType(PluginMachineExecutionOriginSelectorView).props.selection.candidates).toHaveLength(machineCount);
+        const prefix = `settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}.target`;
+        await screen.pressByTestIdAsync(`${prefix}.chip`);
+        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        expect(screen.findHostByTestId(`${prefix}.picker-list`)).not.toBeNull();
+        // The native recycler boundary renders the complete fixture here, proving
+        // the picker keeps even the final choice available to its scroll list.
+        const finalChoice = screen.findHostByTestId(`${prefix}.picker-option:machine-99`);
+        expect(finalChoice).not.toBeNull();
+        expect(Boolean(finalChoice!.props.disabled ?? finalChoice!.props.accessibilityState?.disabled)).toBe(false);
+        // Establish the Action owner's same complete inventory before clicking;
+        // cold Action loading is asynchronous and outside this selection wait.
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        expect(await createDefaultActionExecutor().execute('plugins.execution_origin.list', { pluginId }, {
+            surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
+        })).toMatchObject({ ok: true, result: { status: 'available', candidates: expect.arrayContaining([
+            expect.objectContaining({ origin: expect.objectContaining({ materializationRef: expect.objectContaining({ machineId: 'machine-99' }) }) }),
+        ]) } });
+        await screen.pressByTestIdAsync(`${prefix}.picker-option:machine-99`);
+        await vi.waitFor(() => expect(screen.findByType(PluginMachineExecutionOriginSelectorView).props.selection.selectedOrigin, screen.getTextContent())
+            .toMatchObject({ materializationRef: { machineId: 'machine-99' } }));
+        target = { machineId: 'machine-99', materializationId: 'materialization-99', pluginId };
+    }
     const id = `settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}.retarget`;
     try {
         await vi.waitFor(() => {
@@ -214,9 +257,9 @@ it.each([false, true])('retargets through the current origin and reports a typed
         expect(Boolean(control.props.disabled)).toBe(true);
         const status = screen.findAllByTestId(`settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}.status`)
             .find(node => typeof node.props.subtitle === 'string');
-        expect(status?.props.subtitle).toContain(machine.id);
+        expect(status?.props.subtitle).toContain(target.machineId);
     } finally {
         revalidation.resolve();
         await screen.unmount();
     }
-});
+}));

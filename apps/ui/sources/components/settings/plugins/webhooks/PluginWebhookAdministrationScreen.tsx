@@ -2,7 +2,7 @@ import * as React from 'react';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappyError } from '@/utils/errors/errors';
-import { arePluginMachineExecutionOriginsEqual, arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -11,6 +11,7 @@ import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { Modal } from '@/modal';
@@ -22,37 +23,29 @@ import {
 } from '@/sync/api/plugins/webhooks/endpointActions';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import {
-    composePluginMachineExecutionOriginV1,
     type PluginMachineReleaseClassificationV1,
     type PluginMachineExecutionOriginCandidateV1,
 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { useActivePluginAccountAvailabilityReleaseClassifier } from '@/sync/domains/plugins/availability/projection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { canPublishCatalogReceipt } from '@/sync/store/settings/wholeCatalogReceiptOrdering';
 import { t } from '@/text';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { isWebhookAdministrationHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { WebhookAllowedSenders } from './WebhookAllowedSenders';
+import {
+    useWebhookAdministrationStatus,
+    type WebhookEndpointStatus as EndpointStatus,
+    type WebhookEndpointAcknowledgement as EndpointAcknowledgement,
+    type WebhookDeadLetterStatus as DeadLetterStatus,
+} from './useWebhookAdministrationStatus';
 
-type AccountStatus = Awaited<ReturnType<PluginWebhookAdministrationHttpClient['readStatus']>>;
-type EndpointStatus = AccountStatus['endpoints'][number] & Readonly<{
-    /** A local observation of an acknowledged revoke, never a fabricated server timestamp. */
-    revocationAcknowledged?: true;
-}>;
-type AccountStatusObservation = Omit<AccountStatus, 'endpoints'> & Readonly<{
-    endpoints: readonly EndpointStatus[];
-}>;
-type EndpointAcknowledgement = Readonly<{
-    revision: number;
-    targetMaterialization?: EndpointStatus['targetMaterialization'];
-    credentialRotation?: EndpointStatus['credentialRotation'];
-    revocationAcknowledged?: true;
-}>;
-type DeadLetterStatus = AccountStatus['deadLetters'][number];
 type ReleaseClassifier = (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
+
+type WebhookStatusRow = Readonly<{ kind: 'endpoint'; key: string; endpoint: EndpointStatus }>
+    | Readonly<{ kind: 'delivery'; key: string; delivery: DeadLetterStatus }>;
 
 function describeAutomationAdmissionUnresolved(delivery: DeadLetterStatus): Readonly<{
     totalCount: number;
@@ -111,6 +104,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     statusCurrent: boolean;
     refresh: () => Promise<void>;
     onAcknowledged: (endpointId: string, acknowledgement: EndpointAcknowledgement) => void;
+    onRetentionChange: (key: string, retained: boolean) => void;
 }>) {
     const { endpoint } = props;
     const selection = usePluginMachineExecutionOriginSelection({
@@ -121,6 +115,12 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     const [busyAction, setBusyAction] = React.useState<string | null>(null);
     const [sendersOpen, setSendersOpen] = React.useState(false);
     const previousCredentialVersionId = endpoint.credentialRotation?.previousCredentialVersionId ?? null;
+    // Keep an open editor, pending operation or retry's idempotency key alive offscreen.
+    const retained = sendersOpen || busyAction !== null || operationKeys.current.size > 0;
+    React.useEffect(() => {
+        props.onRetentionChange(endpoint.webhookEndpointId, retained);
+        return () => props.onRetentionChange(endpoint.webhookEndpointId, false);
+    }, [props.onRetentionChange, endpoint.webhookEndpointId, retained]);
 
     const stableOperationKey = React.useCallback((operation: string): string => {
         const existing = operationKeys.current.get(operation);
@@ -340,13 +340,14 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         : null;
     const selectedTargetIsCurrent = selectedTarget !== null
         && arePluginMachineMaterializationRefsEqual(selectedTarget, endpoint.targetMaterialization);
-    const selectableOrigins = selection.candidates.filter((candidate): candidate is PluginMachineExecutionOriginCandidateV1 => (
+    const selectableOrigins = React.useMemo(() => selection.candidates.filter((candidate): candidate is PluginMachineExecutionOriginCandidateV1 => (
         'materialization' in candidate
         &&
         candidate.validation.kind === 'admitted'
         && candidate.releaseContent === 'matched'
         && candidate.materialization.portableRelease
-    ));
+    )), [selection.candidates]);
+    const targetSelection = React.useMemo(() => ({ ...selection, candidates: selectableOrigins }), [selection, selectableOrigins]);
 
     return (
         <ItemGroup
@@ -388,21 +389,21 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     onRevision={acknowledgeSendersRevision}
                 />
             </ExpandableItem>
-            {selectableOrigins.length > 1 ? selectableOrigins.map((candidate) => {
-                const origin = composePluginMachineExecutionOriginV1(candidate.materialization);
-                const selected = selection.selectedOrigin !== null
-                    && arePluginMachineExecutionOriginsEqual(selection.selectedOrigin, origin);
-                return (
-                    <Item
-                        key={`${origin.serverIdentityId}:${origin.materializationRef.machineId}:${origin.materializationRef.materializationId}`}
-                        title={t('settingsPlugins.webhookAdministration.selectTarget')}
-                        subtitle={`${origin.materializationRef.machineId} / ${origin.materializationRef.materializationId}`}
-                        selected={selected}
-                        onPress={() => selection.selectOrigin(origin)}
-                        showChevron={false}
-                    />
-                );
-            }) : null}
+            {selectableOrigins.length > 1 ? (
+                <Item
+                    title={t('settingsPlugins.webhookAdministration.selectTarget')}
+                    mode="info"
+                    showChevron={false}
+                    rightElement={(
+                        <PluginMachineExecutionOriginSelectorView
+                            pluginId={endpoint.contribution.pluginId}
+                            selection={targetSelection}
+                            presentation="chip"
+                            testIDPrefix={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.target`}
+                        />
+                    )}
+                />
+            ) : null}
             <Item
                 testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.retarget`}
                 title={t('settingsPlugins.webhookAdministration.retarget')}
@@ -477,8 +478,13 @@ const WebhookDeadLetterSection = React.memo(function WebhookDeadLetterSection(pr
     client: PluginWebhookAdministrationHttpClient;
     refresh: () => Promise<void>;
     onAcknowledged: (deliveryId: string) => void;
+    onRetentionChange: (key: string, retained: boolean) => void;
 }>) {
     const [busy, setBusy] = React.useState<'replay' | 'discard' | null>(null);
+    React.useEffect(() => {
+        props.onRetentionChange(props.delivery.deliveryId, busy !== null);
+        return () => props.onRetentionChange(props.delivery.deliveryId, false);
+    }, [props.onRetentionChange, props.delivery.deliveryId, busy]);
     const unresolved = describeAutomationAdmissionUnresolved(props.delivery);
     const replay = React.useCallback(async () => {
         setBusy('replay');
@@ -581,67 +587,28 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     // administer and the read would only surface as a load failure.
     const webhooksAvailable = useFeatureEnabled('plugins.webhooks');
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
-    const [status, setStatus] = React.useState<AccountStatusObservation | null>(null);
-    const [loading, setLoading] = React.useState(true);
-    const [error, setError] = React.useState(false);
-    const activeRead = React.useRef<object | null>(null);
-    const observedEndpoints = React.useRef<readonly EndpointStatus[] | undefined>(undefined);
-    const acknowledgeDelivery = React.useCallback((deliveryId: string) => {
-        activeRead.current = null;
-        setLoading(true);
-        setStatus(current => {
-            if (current === null) return current;
-            const deadLetters = current.deadLetters.filter(delivery => delivery.deliveryId !== deliveryId);
-            return deadLetters.length === current.deadLetters.length ? current : { ...current, deadLetters };
-        });
+    const { status, loading, loadingMore, error, refresh, loadMore, acknowledgeDelivery, acknowledgeEndpoint } =
+        useWebhookAdministrationStatus(client, scope, webhooksAvailable);
+    const [retainedItemKeys, setRetainedItemKeys] = React.useState<readonly string[]>([]);
+    const onRetentionChange = React.useCallback((key: string, retained: boolean) => {
+        setRetainedItemKeys(current => current.includes(key) === retained ? current
+            : retained ? [...current, key] : current.filter(value => value !== key));
     }, []);
-    const acknowledgeEndpoint = React.useCallback((endpointId: string, acknowledgement: EndpointAcknowledgement) => {
-        activeRead.current = null;
-        setLoading(true);
-        setStatus(current => current === null ? current : {
-            ...current,
-            endpoints: current.endpoints.map(endpoint => endpoint.webhookEndpointId !== endpointId
-                || !canPublishCatalogReceipt({ current: true, revision: acknowledgement.revision,
-                    retainedRevision: endpoint.revision }) ? endpoint : { ...endpoint, ...acknowledgement }),
-        });
-    }, []);
-    const refresh = React.useCallback(async () => {
-        const request = {};
-        activeRead.current = request;
-        setLoading(true);
-        try {
-            const first = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
-            const endpoints = [...first.endpoints];
-            let cursor = first.nextEndpointCursor;
-            while (cursor) {
-                const next = await client.readStatus({
-                    endpointCursor: cursor,
-                    pageSize: 100,
-                    deadLetterPageSize: 0,
-                });
-                endpoints.push(...next.endpoints);
-                cursor = next.nextEndpointCursor;
-            }
-            if (activeRead.current !== request) return;
-            observedEndpoints.current = endpoints;
-            setStatus({ ...first, endpoints, nextEndpointCursor: null });
-            setError(false);
-        } catch {
-            if (activeRead.current === request) setError(true);
-        } finally {
-            if (activeRead.current === request) setLoading(false);
-        }
-    }, [client]);
-
-    React.useEffect(() => {
-        if (!webhooksAvailable) return;
-        observedEndpoints.current = undefined;
-        const unsubscribe = scope ? subscribeHomeAccountChange(event => {
-            if (isWebhookAdministrationHomeAccountChange(event, observedEndpoints.current)) void refresh();
-        }, { serverIds: [scope.serverId], reconnect: 'refresh' }) : null;
-        void refresh();
-        return () => { activeRead.current = null; unsubscribe?.(); };
-    }, [refresh, webhooksAvailable, scope?.serverId, scope?.accountId]);
+    const rows = React.useMemo<readonly WebhookStatusRow[]>(() => status ? [
+        ...status.endpoints.map(endpoint => ({ kind: 'endpoint' as const, key: endpoint.webhookEndpointId, endpoint })),
+        ...status.deadLetters.map(delivery => ({ kind: 'delivery' as const, key: delivery.deliveryId, delivery })),
+    ] : [], [status?.endpoints, status?.deadLetters]);
+    const statusCurrent = !loading && !error;
+    const renderRow = React.useCallback(({ item }: Readonly<{ item: WebhookStatusRow }>) => item.kind === 'endpoint' ? (
+        <WebhookEndpointSection endpoint={item.endpoint} statusCurrent={statusCurrent}
+            client={client} classifyRelease={classifyRelease} refresh={refresh} onAcknowledged={acknowledgeEndpoint}
+            onRetentionChange={onRetentionChange} />
+    ) : (
+        <WebhookDeadLetterSection delivery={item.delivery} statusCurrent={statusCurrent}
+            client={client} refresh={refresh} onAcknowledged={acknowledgeDelivery} onRetentionChange={onRetentionChange} />
+    ), [scope, statusCurrent, client, classifyRelease, refresh, acknowledgeEndpoint, acknowledgeDelivery, onRetentionChange]);
+    const rowExtraData = React.useMemo(() => ({ scope, statusCurrent, client, classifyRelease }),
+        [scope, statusCurrent, client, classifyRelease]);
 
     if (!webhooksAvailable) {
         return (
@@ -661,61 +628,61 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     }
 
     return (
-        <ItemList style={{ paddingTop: 0 }} testID="settings.plugins.webhooks.screen">
-            <SettingsPageHeader
-                description={t('settingsPlugins.webhookAdministration.footer')}
-                actions={(
-                    <SectionActionButton
-                        testID="settings.plugins.webhooks.refresh"
-                        title={t('common.refresh')}
-                        icon="arrows-clockwise"
-                        onPress={() => { void refresh(); }}
-                        loading={loading}
+        <VirtualizedItemList
+            testID="settings.plugins.webhooks.screen"
+            data={rows}
+            keyExtractor={webhookStatusRowKey}
+            renderItem={renderRow}
+            extraData={rowExtraData}
+            retainedItemKeys={retainedItemKeys}
+            ListHeaderComponent={(
+                <>
+                    <SettingsPageHeader
+                        description={t('settingsPlugins.webhookAdministration.footer')}
+                        actions={(
+                            <SectionActionButton
+                                testID="settings.plugins.webhooks.refresh"
+                                title={t('common.refresh')}
+                                icon="arrows-clockwise"
+                                onPress={() => { void refresh(); }}
+                                loading={loading}
+                            />
+                        )}
                     />
-                )}
-            />
-            {error && !loading ? (
+                    {error && !loading ? (
+                        <ItemGroup>
+                            <Item
+                                testID="settings.plugins.webhooks.loadError"
+                                title={t('settingsPlugins.webhookAdministration.loadError')}
+                                detail={t('common.retry')}
+                                onPress={() => { void refresh(); }}
+                                showChevron={false}
+                            />
+                        </ItemGroup>
+                    ) : null}
+                    {!loading && !error && status?.endpoints.length === 0 ? (
+                        <ItemGroup title={t('settingsPlugins.webhookAdministration.endpointsTitle')}>
+                            <Item
+                                title={t('settingsPlugins.webhookAdministration.emptyTitle')}
+                                subtitle={t('settingsPlugins.webhookAdministration.emptySubtitle')}
+                                mode="info"
+                                showChevron={false}
+                            />
+                        </ItemGroup>
+                    ) : null}
+                </>
+            )}
+            ListFooterComponent={status?.nextEndpointCursor ? (
                 <ItemGroup>
-                    <Item
-                        testID="settings.plugins.webhooks.loadError"
-                        title={t('settingsPlugins.webhookAdministration.loadError')}
-                        detail={t('common.retry')}
-                        onPress={() => { void refresh(); }}
-                        showChevron={false}
-                    />
+                    <Item testID="settings.plugins.webhooks.loadMore" title={t('common.loadMore')}
+                        onPress={() => { void loadMore(); }} loading={loadingMore}
+                        disabled={loading || loadingMore} showChevron={false} />
                 </ItemGroup>
             ) : null}
-            {!loading && !error && status?.endpoints.length === 0 ? (
-                <ItemGroup title={t('settingsPlugins.webhookAdministration.endpointsTitle')}>
-                    <Item
-                        title={t('settingsPlugins.webhookAdministration.emptyTitle')}
-                        subtitle={t('settingsPlugins.webhookAdministration.emptySubtitle')}
-                        mode="info"
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ) : null}
-            {status?.endpoints.map((endpoint) => (
-                <WebhookEndpointSection
-                    key={endpoint.webhookEndpointId}
-                    endpoint={endpoint}
-                    statusCurrent={!loading && !error}
-                    client={client}
-                    classifyRelease={classifyRelease}
-                    refresh={refresh}
-                    onAcknowledged={acknowledgeEndpoint}
-                />
-            ))}
-            {status?.deadLetters.length ? status.deadLetters.map((delivery) => (
-                <WebhookDeadLetterSection
-                    key={delivery.deliveryId}
-                    delivery={delivery}
-                    statusCurrent={!loading && !error}
-                    client={client}
-                    refresh={refresh}
-                    onAcknowledged={acknowledgeDelivery}
-                />
-            )) : null}
-        </ItemList>
+        />
     );
 });
+
+function webhookStatusRowKey(row: WebhookStatusRow): string {
+    return row.key;
+}
