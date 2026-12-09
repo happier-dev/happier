@@ -2,6 +2,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
@@ -331,11 +332,14 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     });
   });
 
-  it('D1-R2 & D1-R8: binds canonical requester-scoped Action broker and enforces command-equivalent approval admission on kind: code', async () => {
+  it('D1-R2 & D1-R8: binds canonical requester-scoped Action broker without fake machines.command.run admission and awaits nested approvals', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
-    const prepareCalls: Array<{ actionId: string; input: unknown; context: unknown }> = [];
+    const prepareCalls: Array<{ actionId: string; input: unknown; context: Record<string, unknown> }> = [];
+    const observedApprovals: Array<{ artifactId: string; actionRequestId: string; actionId?: string; lifecycleWhileWaiting?: string }> = [];
+    const waitForNewWorkAdmission = vi.fn(async () => undefined);
     const coordinator = createTestWorkflowCoordinator({
       store,
+      waitForNewWorkAdmission,
       resolveWorkspace: async () => ({
         ok: true,
         workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
@@ -350,12 +354,14 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
           workflowAuthorization: ctx.authorization,
         } as never),
         observeRun: async () => { throw new Error('unused'); },
+        observeApproval: async ({ artifactId, actionRequestId, actionId }) => {
+          const current = store.list().find((row) => row.blockId === 'check');
+          observedApprovals.push({ artifactId, actionRequestId, actionId, lifecycleWhileWaiting: current?.lifecycle });
+          return { ok: true, result: { updated: true, title: 'Approved title' } };
+        },
         executor: {
-          prepare: async (actionId: string, input: unknown, ctx: unknown) => {
+          prepare: async (actionId: string, input: unknown, ctx: Record<string, unknown>) => {
             prepareCalls.push({ actionId, input, context: ctx });
-            if (actionId === 'machines.command.run') {
-              return { kind: 'ready' as const, invocation: { run: async () => ({ ok: true as const, result: {} }) } };
-            }
             if (actionId === 'action.spec.search') {
               return {
                 kind: 'ready' as const,
@@ -364,6 +370,19 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
                     ok: true as const,
                     result: { actionSpecs: [{ id: 'session.title.set', title: 'Set title' }] },
                   }),
+                },
+              };
+            }
+            if (actionId === 'session.title.set') {
+              return {
+                kind: 'settled' as const,
+                result: {
+                  ok: true as const,
+                  result: {
+                    kind: 'approval_request_created',
+                    artifactId: 'approval-art-1',
+                    actionId: 'session.title.set',
+                  },
                 },
               };
             }
@@ -384,7 +403,11 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
           {
             kind: 'code',
             id: 'check',
-            code: 'const found = await happier.action.spec.search({ query: "session.title.set" }); return { outcome: "continue", firstId: found.actionSpecs[0].id };',
+            code: [
+              'const found = await happier.action.spec.search({ query: "session.title.set" });',
+              'const titled = await happier.session.title.set({ sessionId: "s-1", title: "Approved title" });',
+              'return { outcome: "continue", firstId: found.actionSpecs[0].id, titled };',
+            ].join('\n'),
             timeoutMs: 10_000,
             input: [],
           },
@@ -397,12 +420,24 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
 
     expect(allowed.state).toBe('succeeded');
     if (allowed.state === 'succeeded') {
-      expect(allowed.finalOutput).toEqual({ outcome: 'continue', firstId: 'session.title.set' });
+      expect(allowed.finalOutput).toEqual({
+        outcome: 'continue',
+        firstId: 'session.title.set',
+        titled: { updated: true, title: 'Approved title' },
+      });
     }
-    expect(prepareCalls.some((c) => c.actionId === 'machines.command.run')).toBe(true);
-    expect(prepareCalls.some((c) => c.actionId === 'action.spec.search')).toBe(true);
+    expect(waitForNewWorkAdmission).toHaveBeenCalledTimes(1);
+    expect(prepareCalls.some((c) => c.actionId === 'machines.command.run')).toBe(false);
+    expect(prepareCalls.map((c) => c.actionId)).toEqual(['action.spec.search', 'session.title.set']);
+    expect(observedApprovals).toHaveLength(1);
+    expect(observedApprovals[0]).toMatchObject({
+      artifactId: 'approval-art-1',
+      actionId: 'session.title.set',
+      lifecycleWhileWaiting: 'waiting_for_approval',
+    });
+    expect(observedApprovals[0]!.actionRequestId).toBe(prepareCalls[1]!.context.actionRequestId);
 
-    // Denied command policy prevents Code execution before spawning the worker.
+    // Denied nested approval propagates typed refusal instead of resolving approval_required.
     const deniedStore = createInMemoryWorkflowCoordinatorStore();
     const deniedCoordinator = createTestWorkflowCoordinator({
       store: deniedStore,
@@ -420,12 +455,24 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
           workflowAuthorization: ctx.authorization,
         } as never),
         observeRun: async () => { throw new Error('unused'); },
+        observeApproval: async () => ({
+          ok: false,
+          errorCode: 'approval_denied',
+          error: 'Approval denied by user',
+        }),
         executor: {
           prepare: async (actionId: string) => {
-            if (actionId === 'machines.command.run') {
+            if (actionId === 'session.title.set') {
               return {
                 kind: 'settled' as const,
-                result: { ok: false as const, errorCode: 'policy_denied', error: 'Command execution denied by policy' },
+                result: {
+                  ok: true as const,
+                  result: {
+                    kind: 'approval_request_created',
+                    artifactId: 'approval-art-denied',
+                    actionId: 'session.title.set',
+                  },
+                },
               };
             }
             return { kind: 'ready' as const, invocation: { run: async () => ({ ok: true as const, result: {} }) } };
@@ -445,7 +492,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
           {
             kind: 'code',
             id: 'blocked-code',
-            code: 'return { outcome: "continue" };',
+            code: 'await happier.session.title.set({ sessionId: "s-1", title: "Nope" }); return { outcome: "continue" };',
             timeoutMs: 10_000,
             input: [],
           },
@@ -457,8 +504,198 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
 
     expect(denied).toMatchObject({
       state: 'failed',
-      reason: 'policy_denied',
+      reason: 'approval_denied',
     });
+  });
+
+  it('P0-1: routes code step mcp.* calls through real ActionExecutor tools.call and unwraps success and refusal payloads', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const mcpCalls: Array<{ source: string; tool: string; args: unknown }> = [];
+    const realExecutor = createActionExecutor({
+      sessionToolsCall: async (args) => {
+        mcpCalls.push({ source: args.source, tool: args.tool, args: args.args });
+        if (args.tool === 'delete_issue') {
+          return { ok: false, errorCode: 'policy_denied' };
+        }
+        return { ok: true, result: { issues: [{ id: 'LIN-1', title: 'Fix tools.call' }] } };
+      },
+    });
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+      action: {
+        buildContext: async (ctx) => ({
+          surface: 'cli',
+          authority: 'account_automation',
+          serverId: 'srv-1',
+          workflowRunId: ctx.runId,
+          workflowAuthorization: ctx.authorization,
+        } as never),
+        observeRun: async () => { throw new Error('unused'); },
+        executor: realExecutor,
+      },
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'p0-1-mcp-tools-call-run',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'check-mcp',
+            code: [
+              'const listed = await mcp.linear.search_issues({ query: "tools.call" });',
+              'let deniedCode = null;',
+              'try {',
+              '  await mcp.linear.delete_issue({ id: "LIN-1" });',
+              '} catch (err) {',
+              '  deniedCode = err && typeof err === "object" && "code" in err ? err.code : String(err);',
+              '}',
+              'return { outcome: "continue", issues: listed.issues, deniedCode };',
+            ].join('\n'),
+            timeoutMs: 10_000,
+            input: [],
+          },
+        ],
+        finalOutput: { kind: 'result', producer: { blockId: 'check-mcp', scope: { kind: 'current' } }, path: [] },
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(outcome.state).toBe('succeeded');
+    if (outcome.state === 'succeeded') {
+      expect(outcome.finalOutput).toEqual({
+        outcome: 'continue',
+        issues: [{ id: 'LIN-1', title: 'Fix tools.call' }],
+        deniedCode: 'policy_denied',
+      });
+    }
+    expect(mcpCalls).toEqual([
+      { source: 'linear', tool: 'search_issues', args: { query: 'tools.call' } },
+      { source: 'linear', tool: 'delete_issue', args: { id: 'LIN-1' } },
+    ]);
+  });
+
+  it('P1-6: honors executionSeed (Test step / Pin output) and reports onInvocationSettled for code and finish blocks', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const settledInvocations: Array<{ blockId: string; blockKind?: string; lifecycle: string }> = [];
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      onInvocationSettled: async ({ invocation }) => {
+        settledInvocations.push({
+          blockId: invocation.blockId,
+          blockKind: invocation.blockKind,
+          lifecycle: invocation.lifecycle,
+        });
+      },
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+    });
+
+    const outcome = await coordinator.run({
+      runId: 'p1-6-seed-and-settled-run',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'check',
+            code: 'throw new Error("upstream code must not execute when seeded");',
+            timeoutMs: 10_000,
+            input: [],
+          },
+          {
+            kind: 'finish',
+            id: 'done-quiet',
+            outcome: 'no_work',
+          },
+          {
+            kind: 'code',
+            id: 'transform',
+            code: 'return { outcome: "continue", fromInput: input, fromSteps: steps.check?.summary ?? null };',
+            timeoutMs: 10_000,
+            input: [{ kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['summary'] }],
+          },
+        ],
+        finalOutput: { kind: 'result', producer: { blockId: 'transform', scope: { kind: 'current' } }, path: [] },
+      },
+      executionSeed: {
+        kind: 'test_step',
+        fromOccurrencePath: { blockId: 'transform', scope: [] },
+        mockOutputs: [
+          {
+            occurrencePath: { blockId: 'check', scope: [] },
+            output: { outcome: 'continue', summary: 'pinned-summary' },
+          },
+        ],
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+
+    expect(outcome.state).toBe('succeeded');
+    const transformRow = store.list().find((row) => row.blockId === 'transform');
+    expect(transformRow?.result).toEqual({
+      outcome: 'continue',
+      fromInput: 'pinned-summary',
+      fromSteps: 'pinned-summary',
+    });
+    expect(store.list().map((row) => row.blockId)).toEqual(['transform']);
+    expect(settledInvocations).toEqual([
+      { blockId: 'transform', blockKind: 'code', lifecycle: 'completed' },
+    ]);
+
+    // Also verify onInvocationSettled fires when a code step fails.
+    const failStore = createInMemoryWorkflowCoordinatorStore();
+    const failedSettled: Array<{ blockId: string; lifecycle: string }> = [];
+    const failCoordinator = createTestWorkflowCoordinator({
+      store: failStore,
+      onInvocationSettled: async ({ invocation }) => {
+        failedSettled.push({ blockId: invocation.blockId, lifecycle: invocation.lifecycle });
+      },
+      resolveWorkspace: async () => ({
+        ok: true,
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      }),
+      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+    });
+    const failed = await failCoordinator.run({
+      runId: 'p1-6-code-fail-settled-run',
+      inputs: {},
+      definition: {
+        version: 1,
+        inputs: [],
+        defaults: { agentTarget },
+        blocks: [
+          {
+            kind: 'code',
+            id: 'boom',
+            code: 'throw new Error("kaboom");',
+            timeoutMs: 10_000,
+            input: [],
+          },
+        ],
+      },
+      executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    });
+    expect(failed.state).toBe('failed');
+    expect(failedSettled).toEqual([{ blockId: 'boom', lifecycle: 'failed' }]);
   });
 
   it('D1-R1: consumes observationFingerprint via persistent checkpoint handoff (skip unchanged, bypass, revision change, uncommitted on failure)', async () => {

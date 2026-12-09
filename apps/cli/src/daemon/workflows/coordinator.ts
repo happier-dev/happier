@@ -2097,6 +2097,7 @@ async function executeBlock(
     }
   }
   if (block.kind === 'finish') {
+    if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
     if (current?.lifecycle === 'completed') {
       const persistedSummary = typeof current.reasonMessage === 'string' && current.reasonMessage.length > 0
         ? current.reasonMessage
@@ -2111,6 +2112,7 @@ async function executeBlock(
         summaryText = resolvedSummary.trim();
       }
     }
+    const address = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
     const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
     const admitted = await context.deps.store.ensureIntent({
       key,
@@ -2132,6 +2134,16 @@ async function executeBlock(
         reason: block.outcome,
         ...(summaryText !== undefined ? { reasonMessage: summaryText } : {}),
       });
+      if (context.deps.onInvocationSettled) {
+        const settled = await context.deps.store.readCurrent(address);
+        if (settled && settled.lifecycle === 'completed') {
+          await context.deps.onInvocationSettled({
+            runId: context.runId,
+            invocation: settled,
+            ...(context.signal ? { signal: context.signal } : {}),
+          });
+        }
+      }
     }
     const persistedSummary = admitted.lifecycle === 'completed'
       && typeof admitted.reasonMessage === 'string' && admitted.reasonMessage.length > 0
@@ -2140,221 +2152,200 @@ async function executeBlock(
     throw new WorkflowFinishNoWorkTermination(block.outcome, persistedSummary);
   }
   if (block.kind === 'code') {
+    if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
     await executeLeafWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, async () => {
-      assertWorkflowAbortSignal(context);
-      const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
-      const admitted = await context.deps.store.ensureIntent({
-        key,
-        recordId: context.deps.allocateInvocationRecordId(),
-        acceptedAtMs: Date.now(),
-        runId: context.runId,
-        blockId: block.id,
-        blockKind: 'code',
-        path: { blockId: block.id, scope },
-        attempt: 0,
-        lifecycle: 'running',
-        ...(parentKey ? { parentKey } : {}),
-        memberOrdinal,
-      });
-      if (admitted.lifecycle === 'completed') return;
-      const priorFailure = persistedFailure(admitted, context.automationCause);
-      if (priorFailure) throw priorFailure;
-
-      // Resolve the admitted leaf's selected workspace (never falling back to ambient daemon cwd).
-      const frozenLeaf = context.materializedLeaves.find(
-        (candidate) => candidate.sourceKey === context.sourceKey && candidate.blockId === block.id,
-      );
-      let workspace: WorkflowWorkspaceDescriptorV1;
-      if (frozenLeaf) {
-        const resolvedWs = await resolveLeafWorkspace(
-          { id: block.id },
-          admitted,
-          scope,
-          frame,
-          context,
-        );
-        workspace = resolvedWs.workspace;
-      } else {
-        const resolution = await context.deps.resolveWorkspace({
+      const address = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
+      const prior = context.deps.onInvocationSettled ? await context.deps.store.readCurrent(address) : undefined;
+      try {
+        await context.deps.waitForNewWorkAdmission?.(context.signal);
+        assertWorkflowAbortSignal(context);
+        const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
+        const admitted = await context.deps.store.ensureIntent({
+          key,
+          recordId: context.deps.allocateInvocationRecordId(),
+          acceptedAtMs: Date.now(),
           runId: context.runId,
-          definition: context.definition,
-          step: { id: block.id },
-          invocation: admitted,
-          scope,
-          producerBinding: createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame }),
-          defaultWorkspaceOwner: await context.deps.store.readByLogicalInvocation(context.rootOwnerKey),
-          ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}),
+          blockId: block.id,
+          blockKind: 'code',
+          path: { blockId: block.id, scope },
+          attempt: 0,
+          lifecycle: 'running',
+          ...(parentKey ? { parentKey } : {}),
+          memberOrdinal,
         });
-        workspace = await requireWorkflowWorkspace(resolution, admitted, context);
-      }
+        if (admitted.lifecycle === 'completed') return;
+        const priorFailure = persistedFailure(admitted, context.automationCause);
+        if (priorFailure) throw priorFailure;
 
-      // Build requester-scoped Action context and enforce command-equivalent admission once
-      // before executing arbitrary Code on the selected Machine/Sandbox.
-      let actionContext: WorkflowActionApprovalContext | undefined;
-      if (context.deps.action) {
-        const actionRequestId = createWorkflowActionRequestIdV1({
-          runId: context.runId,
-          logicalInvocationId: admitted.logicalInvocationRecordId ?? admitted.recordId,
-          attempt: admitted.attempt,
-        });
-        const builtContext = await context.holds.track(() => context.deps.action!.buildContext({
-          runId: context.runId,
-          invocationRecordId: admitted.recordId,
-          authorization: context.authorization,
-          source: context.source,
-          workDepth: context.workDepth,
-          workspace,
-          ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
-          ...(context.origin ? { origin: context.origin } : {}),
-          ...(context.automationCause ? { automationCause: context.automationCause } : {}),
-          ...(context.signal ? { signal: context.signal } : {}),
-        }));
-        const rawActionContext: WorkflowActionApprovalContext = { ...builtContext, actionRequestId };
-        actionContext = context.hasApprovedOperation === false
-          ? withWorkflowStepAdmissionWitness(rawActionContext, { kind: 'absent_approved_operation', runId: context.runId })
-          : rawActionContext;
-        const prepared = await context.holds.track(() =>
-          context.deps.action!.executor.prepare(
-            'machines.command.run',
-            {
-              machineId: workspace.machineId,
-              directory: workspace.directory,
-              command: 'happier-workflow-code',
-              args: [block.id],
-            },
-            actionContext!,
-          ),
+        // Resolve the admitted leaf's selected workspace (never falling back to ambient daemon cwd).
+        const frozenLeaf = context.materializedLeaves.find(
+          (candidate) => candidate.sourceKey === context.sourceKey && candidate.blockId === block.id,
         );
-        if (prepared.kind === 'settled') {
-          if (!prepared.result.ok) {
+        let workspace: WorkflowWorkspaceDescriptorV1;
+        if (frozenLeaf) {
+          const resolvedWs = await resolveLeafWorkspace(
+            { id: block.id },
+            admitted,
+            scope,
+            frame,
+            context,
+          );
+          workspace = resolvedWs.workspace;
+        } else {
+          const resolution = await context.deps.resolveWorkspace({
+            runId: context.runId,
+            definition: context.definition,
+            step: { id: block.id },
+            invocation: admitted,
+            scope,
+            producerBinding: createWorkflowProducerBinding({ runId: context.runId, store: context.seed?.results ?? context.deps.store, frame }),
+            defaultWorkspaceOwner: await context.deps.store.readByLogicalInvocation(context.rootOwnerKey),
+            ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}),
+          });
+          workspace = await requireWorkflowWorkspace(resolution, admitted, context);
+        }
+
+        // Build requester-scoped Action context for canonical nested `happier.*` / `mcp.*`
+        // execution and approval observation under the admitted workflow requester.
+        let actionContext: WorkflowActionApprovalContext | undefined;
+        if (context.deps.action) {
+          const actionRequestId = createWorkflowActionRequestIdV1({
+            runId: context.runId,
+            logicalInvocationId: admitted.logicalInvocationRecordId ?? admitted.recordId,
+            attempt: admitted.attempt,
+          });
+          const builtContext = await context.holds.track(() => context.deps.action!.buildContext({
+            runId: context.runId,
+            invocationRecordId: admitted.recordId,
+            authorization: context.authorization,
+            source: context.source,
+            workDepth: context.workDepth,
+            workspace,
+            ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
+            ...(context.origin ? { origin: context.origin } : {}),
+            ...(context.automationCause ? { automationCause: context.automationCause } : {}),
+            ...(context.signal ? { signal: context.signal } : {}),
+          }));
+          const rawActionContext: WorkflowActionApprovalContext = { ...builtContext, actionRequestId };
+          actionContext = context.hasApprovedOperation === false
+            ? withWorkflowStepAdmissionWitness(rawActionContext, { kind: 'absent_approved_operation', runId: context.runId })
+            : rawActionContext;
+        }
+
+        // Populate visible prior completed step/code/action outputs for `steps.<blockId>`
+        // (including seeded/pinned upstream outputs under Test step / Re-run from step X).
+        const stepsContext: Record<string, unknown> = {};
+        const producerBinding = createWorkflowProducerBinding({ runId: context.runId, store: context.seed?.results ?? context.deps.store, frame });
+        let cursorFrame: Frame | undefined = frame;
+        while (cursorFrame) {
+          for (const candidate of cursorFrame.blocks) {
+            if (candidate.id === block.id) break;
+            if (Object.hasOwn(stepsContext, candidate.id)) continue;
+            const resolvedProducer = await producerBinding.resolve({ blockId: candidate.id, scope: { kind: 'current' } });
+            if (resolvedProducer?.lifecycle === 'completed' && resolvedProducer.result !== undefined) {
+              stepsContext[candidate.id] = resolvedProducer.result;
+            }
+          }
+          cursorFrame = cursorFrame.parent;
+        }
+
+        const resolvedInputs = await Promise.all(
+          block.input.map((ref) => resolveWorkflowValueReference(ref, runtime)),
+        );
+        const connection: ScriptToolConnection = context.deps.codeModeConnection
+          ?? (context.deps.action && actionContext
+            ? createWorkflowCodeModeConnection({
+                executor: context.deps.action.executor,
+                context: actionContext,
+                ...(context.deps.action.observeApproval
+                  ? {
+                      observeApproval: async ({ artifactId, actionRequestId: nestedRequestId, actionId, signal }) =>
+                        await context.holds.track(() => context.deps.action!.observeApproval!({
+                          artifactId,
+                          actionRequestId: nestedRequestId,
+                          actionId,
+                          authorization: context.authorization,
+                          signal,
+                        })),
+                    }
+                  : {}),
+                onApprovalStateChange: async (state) => {
+                  await context.deps.store.commitFact({
+                    key: admitted.key,
+                    lifecycle: state,
+                    ...(state === 'waiting_for_approval' ? { reason: 'approval_required' } : {}),
+                  });
+                },
+              })
+            : UNAVAILABLE_WORKFLOW_CODE_MODE_CONNECTION);
+        const codeResult = await runWorkflowCodeStep({
+          code: block.code,
+          connection,
+          placement: context.deps.codeModePlacement ?? 'machine',
+          cwd: workspace.directory,
+          input: resolvedInputs.length === 1 ? resolvedInputs[0] : resolvedInputs,
+          steps: stepsContext,
+          trigger: frame.resultContext.triggerEventValues?.[0] ?? null,
+          timeoutMs: block.timeoutMs,
+          signal: context.signal,
+        });
+        if (!codeResult.ok) {
+          await context.deps.store.commitFact({
+            key: admitted.key,
+            lifecycle: 'failed',
+            reason: codeResult.errorCode,
+            reasonMessage: codeResult.error,
+            ...(codeResult.failureCause ? { failureCause: codeResult.failureCause } : {}),
+          });
+          throw new WorkflowLeafFailure('failed', codeResult.errorCode, true);
+        }
+
+        // Validate Code output against its declared result contract using the ordinary validator.
+        let committedOutput: WorkflowJsonValue = codeResult.output as WorkflowJsonValue;
+        if (block.output?.kind === 'json') {
+          const outputSchema = block.output.schema;
+          if (!isWorkflowJsonObject(outputSchema)) {
             await context.deps.store.commitFact({
               key: admitted.key,
               lifecycle: 'failed',
-              reason: prepared.result.errorCode,
-              reasonMessage: prepared.result.error,
-              ...('failureCause' in prepared.result && prepared.result.failureCause
-                ? { failureCause: prepared.result.failureCause }
-                : {}),
+              reason: 'schema_mismatch',
             });
-            throw new WorkflowLeafFailure('failed', prepared.result.errorCode, true);
+            throw new WorkflowLeafFailure('failed', 'schema_mismatch', true);
           }
-          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(prepared.result.result);
-          if (approval.success) {
+          const validated = validateExecutionRunProfileResult(codeResult.output, { kind: 'json', schema: outputSchema });
+          if (!validated.ok) {
             await context.deps.store.commitFact({
               key: admitted.key,
-              lifecycle: 'waiting_for_approval',
-              reason: 'approval_required',
+              lifecycle: 'failed',
+              reason: 'schema_mismatch',
+              ...('issues' in validated && validated.issues ? { validationIssues: [...validated.issues] } : {}),
             });
-            if (!context.deps.action.observeApproval) {
-              await context.deps.store.commitFact({
-                key: admitted.key,
-                lifecycle: 'failed',
-                reason: 'approval_required',
-              });
-              throw new WorkflowLeafFailure('failed', 'approval_required', true);
-            }
-            const observed = await context.holds.track(() => context.deps.action!.observeApproval!({
-              artifactId: approval.data.artifactId,
-              actionRequestId,
-              actionId: 'machines.command.run',
-              authorization: context.authorization,
-              signal: context.signal ?? new AbortController().signal,
-            }));
-            if (!observed.ok) {
-              await context.deps.store.commitFact({
-                key: admitted.key,
-                lifecycle: 'failed',
-                reason: observed.errorCode,
-                reasonMessage: observed.error,
-                ...('failureCause' in observed && observed.failureCause ? { failureCause: observed.failureCause } : {}),
-              });
-              throw new WorkflowLeafFailure('failed', observed.errorCode, true);
-            }
-            await context.deps.store.commitFact({ key: admitted.key, lifecycle: 'running' });
+            throw new WorkflowLeafFailure('failed', 'schema_mismatch', true);
           }
+          committedOutput = validated.value;
         }
-      }
 
-      // Populate visible prior completed step/code/action outputs for `steps.<blockId>`.
-      const stepsContext: Record<string, unknown> = {};
-      const producerBinding = createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame });
-      let cursorFrame: Frame | undefined = frame;
-      while (cursorFrame) {
-        for (const candidate of cursorFrame.blocks) {
-          if (candidate.id === block.id) break;
-          if (Object.hasOwn(stepsContext, candidate.id)) continue;
-          const resolvedProducer = await producerBinding.resolve({ blockId: candidate.id, scope: { kind: 'current' } });
-          if (resolvedProducer?.lifecycle === 'completed' && resolvedProducer.result !== undefined) {
-            stepsContext[candidate.id] = resolvedProducer.result;
-          }
-        }
-        cursorFrame = cursorFrame.parent;
-      }
-
-      const resolvedInputs = await Promise.all(
-        block.input.map((ref) => resolveWorkflowValueReference(ref, runtime)),
-      );
-      const connection: ScriptToolConnection = context.deps.codeModeConnection
-        ?? (context.deps.action && actionContext
-          ? createWorkflowCodeModeConnection({
-              executor: context.deps.action.executor,
-              context: actionContext,
-            })
-          : UNAVAILABLE_WORKFLOW_CODE_MODE_CONNECTION);
-      const codeResult = await runWorkflowCodeStep({
-        code: block.code,
-        connection,
-        placement: context.deps.codeModePlacement ?? 'machine',
-        cwd: workspace.directory,
-        input: resolvedInputs.length === 1 ? resolvedInputs[0] : resolvedInputs,
-        steps: stepsContext,
-        trigger: frame.resultContext.triggerEventValues?.[0] ?? null,
-        timeoutMs: block.timeoutMs,
-        signal: context.signal,
-      });
-      if (!codeResult.ok) {
+        const advances = canAdvanceCompletedFrontier(block, scope, context, parentKey, memberOrdinal);
         await context.deps.store.commitFact({
           key: admitted.key,
-          lifecycle: 'failed',
-          reason: codeResult.errorCode,
-          reasonMessage: codeResult.error,
-          ...(codeResult.failureCause ? { failureCause: codeResult.failureCause } : {}),
+          lifecycle: 'completed',
+          result: committedOutput,
+          ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
         });
-        throw new WorkflowLeafFailure('failed', codeResult.errorCode, true);
-      }
-
-      // Validate Code output against its declared result contract using the ordinary validator.
-      let committedOutput: WorkflowJsonValue = codeResult.output as WorkflowJsonValue;
-      if (block.output?.kind === 'json') {
-        const outputSchema = block.output.schema;
-        if (!isWorkflowJsonObject(outputSchema)) {
-          await context.deps.store.commitFact({
-            key: admitted.key,
-            lifecycle: 'failed',
-            reason: 'schema_mismatch',
-          });
-          throw new WorkflowLeafFailure('failed', 'schema_mismatch', true);
+      } finally {
+        const alreadyPublished = prior?.lifecycle === 'failed' || prior?.lifecycle === 'cancelled';
+        if (context.deps.onInvocationSettled && !alreadyPublished) {
+          const settled = await context.deps.store.readCurrent(address);
+          if (settled && (!alreadyPublished || settled.recordId !== prior?.recordId)
+            && ['completed', 'failed', 'cancelled'].includes(settled.lifecycle)) {
+            await context.deps.onInvocationSettled({
+              runId: context.runId,
+              invocation: settled,
+              ...(context.signal ? { signal: context.signal } : {}),
+            });
+          }
         }
-        const validated = validateExecutionRunProfileResult(codeResult.output, { kind: 'json', schema: outputSchema });
-        if (!validated.ok) {
-          await context.deps.store.commitFact({
-            key: admitted.key,
-            lifecycle: 'failed',
-            reason: 'schema_mismatch',
-            ...('issues' in validated && validated.issues ? { validationIssues: [...validated.issues] } : {}),
-          });
-          throw new WorkflowLeafFailure('failed', 'schema_mismatch', true);
-        }
-        committedOutput = validated.value;
       }
-
-      const advances = canAdvanceCompletedFrontier(block, scope, context, parentKey, memberOrdinal);
-      await context.deps.store.commitFact({
-        key: admitted.key,
-        lifecycle: 'completed',
-        result: committedOutput,
-        ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
-      });
     });
     return;
   }

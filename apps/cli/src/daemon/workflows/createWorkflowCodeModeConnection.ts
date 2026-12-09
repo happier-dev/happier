@@ -3,7 +3,12 @@ import {
   type ActionExecuteResult,
   type ActionExecutorContext,
 } from '@happier-dev/protocol';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  ActionApprovalRequestCreatedResultSchema,
+  projectActionFailureCauseV1,
+} from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type {
   ScriptToolConnection,
@@ -21,6 +26,13 @@ type WorkflowCodeActionExecutor = Readonly<{
     | Readonly<{ kind: 'settled'; result: ActionExecuteResult }>
   >;
 }>;
+
+type WorkflowCodeApprovalObserver = (params: Readonly<{
+  artifactId: string;
+  actionRequestId: string;
+  actionId: string;
+  signal: AbortSignal;
+}>) => Promise<ActionExecuteResult>;
 
 function toScriptToolResult(result: ActionExecuteResult): ScriptToolResult {
   if (result.ok) {
@@ -44,13 +56,24 @@ function toScriptToolResult(result: ActionExecuteResult): ScriptToolResult {
 export function createWorkflowCodeModeConnection(params: Readonly<{
   executor: WorkflowCodeActionExecutor;
   context: ActionExecutorContext;
+  observeApproval?: WorkflowCodeApprovalObserver;
+  onApprovalStateChange?: (state: 'waiting_for_approval' | 'running') => Promise<void>;
 }>): ScriptToolConnection {
+  let callSequence = 0;
+
   const runAction = async (
     actionId: string,
     input: unknown,
     signal: AbortSignal,
   ): Promise<ScriptToolResult> => {
-    const callContext: ActionExecutorContext = { ...params.context, signal };
+    const callActionRequestId = typeof params.context.actionRequestId === 'string' && params.context.actionRequestId.length > 0
+      ? `${params.context.actionRequestId}:call:${++callSequence}`
+      : undefined;
+    const callContext: ActionExecutorContext = {
+      ...params.context,
+      ...(callActionRequestId ? { actionRequestId: callActionRequestId } : {}),
+      signal,
+    };
     try {
       const builtin = ActionIdSchema.safeParse(actionId);
       const prepared = builtin.success
@@ -70,10 +93,35 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
             return params.executor.prepare('action.invoke', { action: contributed, input }, callContext);
           })();
       const resolved = await prepared;
-      if (resolved.kind === 'settled') {
-        return toScriptToolResult(resolved.result);
+      const outcome: ActionExecuteResult = resolved.kind === 'settled'
+        ? resolved.result
+        : await resolved.invocation.run();
+      const approval = outcome.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result) : null;
+      if (approval?.success) {
+        if (!params.observeApproval) {
+          return {
+            ok: false,
+            errorCode: 'approval_required',
+            error: 'Action requires approval, but approval observation is unavailable.',
+          };
+        }
+        await params.onApprovalStateChange?.('waiting_for_approval');
+        try {
+          const observed = await params.observeApproval({
+            artifactId: approval.data.artifactId,
+            actionRequestId: callActionRequestId ?? approval.data.artifactId,
+            actionId: approval.data.actionId,
+            signal,
+          });
+          signal.throwIfAborted();
+          return toScriptToolResult(observed);
+        } finally {
+          if (!signal.aborted) {
+            await params.onApprovalStateChange?.('running').catch(() => undefined);
+          }
+        }
       }
-      return toScriptToolResult(await resolved.invocation.run());
+      return toScriptToolResult(outcome);
     } catch (error) {
       signal.throwIfAborted();
       return {
@@ -111,8 +159,19 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       if (source === 'happier') {
         return await runAction(tool, args, signal);
       }
-      // Qualified MCP server tool call routed through canonical session.tools.call when available.
-      return await runAction('session.tools.call', { source, tool, args }, signal);
+      // Qualified MCP server tool call routed through canonical `tools.call` (`SESSION_TOOLS_CALL_ACTION_ID_V1`).
+      const outcome = await runAction(SESSION_TOOLS_CALL_ACTION_ID_V1, { source, tool, args }, signal);
+      if (!outcome.ok) return outcome;
+      const parsed = SessionToolsCallOutputV1Schema.safeParse(outcome.result);
+      if (!parsed.success) return outcome;
+      return parsed.data.ok
+        ? { ok: true, result: parsed.data.result }
+        : {
+            ok: false,
+            errorCode: parsed.data.errorCode,
+            error: parsed.data.errorCode,
+            ...(parsed.data.refusalCause ? { failureCause: parsed.data.refusalCause } : {}),
+          };
     },
     close: () => undefined,
   };
