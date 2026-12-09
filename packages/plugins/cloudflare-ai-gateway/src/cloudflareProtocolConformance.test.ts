@@ -37,6 +37,7 @@ const requestHandling = {
   'cf-aig-backoff': 'exponential',
 };
 const routingMetadata = { 'cf-aig-metadata': '{"tier":"trial"}' };
+const responseCacheLifetime = { 'cf-aig-cache-ttl': '3600' };
 
 it.each([
   ['cloudflare-ai-gateway', 'cloudflare-anthropic', 'anthropic'],
@@ -47,7 +48,7 @@ it.each([
   const endpoint = provider.endpointTemplates.find(row => row.id === endpointId);
   if (!endpoint) throw new Error('Expected the Cloudflare provider-native endpoint');
   const providerUrl = `https://gateway.ai.cloudflare.com/v1/account/gateway/${vendor}`;
-  const headers = { ...requestHandling, ...routingMetadata };
+  const headers = { ...requestHandling, ...routingMetadata, ...responseCacheLifetime };
   for (const header of Object.keys(headers)) {
     expect(endpoint.publicHeaderHints?.[header]).toBeDefined();
     expect(endpoint.publicHeaders?.[header]).toBeUndefined();
@@ -72,6 +73,7 @@ it.each(['openai-chat', 'openai-responses', 'anthropic'] as const)('uses the acc
     'cf-aig-provider-sort': 'price',
     ...requestHandling,
     ...routingMetadata,
+    ...responseCacheLifetime,
   };
   const headers = { 'cf-aig-gateway-id': 'gateway', ...routing };
   for (const header of Object.keys(routing)) expect(endpoint.publicHeaderHints?.[header]).toBeDefined();
@@ -148,9 +150,12 @@ it('binds Cloudflare Auto Router on its documented compatibility Chat gateway', 
   const agentTargetKey = `agent:${OPENCODE_MANIFEST.id}/${target.id}`;
   const contributionKey = `${CLOUDFLARE_MANIFEST.id}/${provider.id}`;
   const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/compat';
-  const filters = { 'cf-aig-allowed-models': 'anthropic/*', 'cf-aig-allowed-providers': 'anthropic', ...routingMetadata };
-  expect(endpoint.publicHeaderHints?.['cf-aig-metadata']).toBeDefined();
-  expect(endpoint.publicHeaders?.['cf-aig-metadata']).toBeUndefined();
+  const filters = { 'cf-aig-allowed-models': 'anthropic/*', 'cf-aig-allowed-providers': 'anthropic',
+    ...routingMetadata, ...responseCacheLifetime, 'cf-aig-skip-cache': 'false' };
+  for (const header of [...Object.keys(routingMetadata), ...Object.keys(responseCacheLifetime)]) {
+    expect(endpoint.publicHeaderHints?.[header]).toBeDefined();
+    expect(endpoint.publicHeaders?.[header]).toBeUndefined();
+  }
   const routeConnection = ProviderConnectionV1Schema.parse({ ...connection(), source: { kind: 'contribution', contributionKey },
     endpointOverrides: [{ endpointTemplateId: endpoint.id, baseUrl, publicHeaders: filters }] });
   const effective = resolveEffectiveProviderEndpointV1({ connection: routeConnection, template: endpoint });

@@ -530,6 +530,10 @@ To use a non-default OpenAI key stored in Cloudflare, set
 the public alias from Cloudflare. Leaving it blank keeps
 Cloudflare's default key selection. [Cloudflare stored key aliases](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/)
 
+For a gateway with response caching enabled, set `cf-aig-skip-cache` to `false`
+and optionally set `cf-aig-cache-ttl` in seconds. The TTL follows Cloudflare's
+response-cache limits. [Cloudflare response caching](https://developers.cloudflare.com/ai-gateway/features/caching/#cache-ttl-cf-aig-cache-ttl)
+
 Account Chat is declared at
 `https://api.cloudflare.com/client/v4/accounts/<account>/ai/v1`, with an explicit
 `cf-aig-gateway-id` public header and Authorization bearer token. Its model id

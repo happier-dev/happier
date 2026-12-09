@@ -10,6 +10,7 @@ const publicHeaderHints = {
   'cf-aig-collect-log': 'False suppresses stored gateway logs; upstream retention and exports are separate.',
   'cf-aig-no-wholesale': 'True prevents third-party prepaid credit fallback.',
   'cf-aig-skip-cache': 'True bypasses response caching; upstream prompt caching is separate.',
+  'cf-aig-cache-ttl': 'Response cache lifetime in seconds when Cloudflare caching is enabled.',
   'cf-aig-metadata': 'Non-secret JSON labels for Cloudflare routing conditions, policies, and logs.',
 };
 const requestHandlingHeaderHints = {
