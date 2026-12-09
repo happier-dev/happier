@@ -29,6 +29,7 @@ import {
     ExternalActionRequestEnvelopeSchema,
     type ExternalActionRequestEnvelope,
     type ExternalActionRequestEnvelopeV1,
+    type ExternalActionTargetV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -43,6 +44,8 @@ import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@h
 import type { Encryption } from '@/sync/encryption/encryption';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '../fixtures/machineFixtures';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
+
+type MachineTarget = Extract<ExternalActionTargetV1, { kind: 'machine' }>;
 
 type HomeActionBoundaryInput<T = Parameters<typeof createExternalActionAccountHttpBoundary>[0]> = T extends unknown
     ? Omit<T, 'serverUrl' | 'serverIdentityId' | 'accountId' | 'encryption'> : never;
@@ -126,7 +129,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
     | {
         requesterInvocation?: 'required';
         execute(input: unknown, context: Readonly<{
-            target: Extract<NonNullable<ExternalActionRequestEnvelopeV1['target']>, { kind: 'machine' }>;
+            target: MachineTarget;
             invocation: ExternalActionRequesterInvocationV1;
             /** The actual Home-issued root, consumed by the receiving Protocol executor. */
             authorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
@@ -143,7 +146,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
         /** Ordinary shared-Machine Actions transfer credentials without a plugin invocation. */
         requesterInvocation: 'credentials';
         execute(input: unknown, context: Readonly<{
-            target: Extract<NonNullable<ExternalActionRequestEnvelopeV1['target']>, { kind: 'machine' }>;
+            target: MachineTarget;
             requesterAccountContext: NonNullable<ReturnType<typeof openExternalActionRequesterAccountContextV1>>;
             requestId?: string;
             /** Actual network headers, for policy assertions at the HTTP boundary. */
@@ -158,7 +161,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
          */
         requesterInvocation: 'optional';
         execute(input: unknown, context: Readonly<{
-            target: Extract<NonNullable<ExternalActionRequestEnvelopeV1['target']>, { kind: 'machine' }>;
+            target: MachineTarget;
             invocation?: ExternalActionRequesterInvocationV1;
             /** The same verified Home binding exposed by the required-invocation boundary. */
             authorization?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
@@ -173,7 +176,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
         /** Own Account Actions do not transfer private requester credentials. */
         requesterInvocation: 'none';
         execute(input: unknown, context: Readonly<{
-            target: Extract<NonNullable<ExternalActionRequestEnvelopeV1['target']>, { kind: 'machine' }>;
+            target: MachineTarget;
             requestId?: string;
             /** Actual network headers, for policy assertions at the HTTP boundary. */
             requestHeaders: Headers;
@@ -241,10 +244,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             // Requester operations seal to the installation on both Account modes.
             if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead)) throw new Error('Unexpected external Action fixture Account mode');
             const target = envelope.target;
-            if ((request && request.machineId !== machine.id) || (target?.kind === 'session'
+            if (!target || (request && request.machineId !== machine.id) || (target.kind === 'session'
                 ? !request || target.sessionId !== params.sessionId
-                : target?.kind !== 'machine' || target.machineId !== machine.id)) throw new Error('Unexpected external Action fixture target');
-            const machineTarget = target.kind === 'machine' ? target : { kind: 'machine' as const, machineId: machine.id };
+                : target.kind !== 'machine' || target.machineId !== machine.id)) throw new Error('Unexpected external Action fixture target');
+            const machineTarget: MachineTarget = target.kind === 'machine' ? target : { kind: 'machine', machineId: machine.id };
             if (url.pathname === mintPath) {
                 if (!request) throw new Error('Expected an external Action authorization request');
                 const admittedEnvelope = { actionId: params.actionId, machineId: machine.id, envelope };

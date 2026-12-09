@@ -2122,7 +2122,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ),
   };
   const history = options.definition?.history;
-  let conversationRollback: AgentSessionRuntime['conversationRollback'];
+  let conversationRollback: ReturnType<typeof resolveAgentSessionRollbackControl>;
   const hookDefinition = options.definition?.managedHooks;
   const hookFiles = options.definition?.managedHookFiles;
   let managedSessionHooks: AgentSessionRuntime['managedSessionHooks'];

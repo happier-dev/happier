@@ -1,10 +1,13 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { AgentAcpHistorySession, AgentSessionConversationRollbackRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
 
 import { GROK_ACP_HISTORY } from '../../../../../../packages/plugins/grok/src/agent/acp/historyControls';
 import { createAcpRewindControl } from './createAcpRewindControl';
 
-function createGrokConversationRollbackControl(session: Parameters<typeof createAcpRewindControl>[1]) {
+type RequestExtension = AgentAcpHistorySession['requestExtension'];
+
+function createGrokConversationRollbackControl(session: AgentAcpHistorySession) {
   const rewind = GROK_ACP_HISTORY.rewind;
   if (!rewind) throw new Error('Expected the Grok rewind contribution');
   return createAcpRewindControl(rewind, session);
@@ -12,7 +15,7 @@ function createGrokConversationRollbackControl(session: Parameters<typeof create
 
 describe('ACP rewind control with the Grok contribution', () => {
   it('rewinds once to the selected prompt with conversation_only scope', async () => {
-    const requestExtension = vi.fn(async (methods: readonly string[]) => (
+    const requestExtension = vi.fn<RequestExtension>(async (methods): Promise<JsonValue> => (
       methods[0] === 'x.ai/rewind/points'
         ? { points: [] }
         : { success: true }
@@ -58,7 +61,7 @@ describe('ACP rewind control with the Grok contribution', () => {
     // rollback must proceed -- rejecting it for "not already trimmed" refuses a
     // session identity the Agent itself issued.
     const opaqueProviderSessionId = '  provider\nses/AB+cd==  ';
-    const requestExtension = vi.fn(async (methods: readonly string[]) => (
+    const requestExtension = vi.fn<RequestExtension>(async (methods): Promise<JsonValue> => (
       methods[0] === 'x.ai/rewind/points'
         ? { points: [] }
         : { success: true }
@@ -89,7 +92,7 @@ describe('ACP rewind control with the Grok contribution', () => {
   it('rejects a blank provider session id', async () => {
     const control = createGrokConversationRollbackControl({
       getProviderSessionId: () => '   \n  ',
-      requestExtension: vi.fn(async () => ({ success: true })),
+      requestExtension: vi.fn<RequestExtension>(async () => ({ success: true })),
     });
 
     await expect(control.rollback({
@@ -105,7 +108,7 @@ describe('ACP rewind control with the Grok contribution', () => {
   });
 
   it('uses the observed legacy rewind namespace after a non-destructive probe', async () => {
-    const requestExtension = vi.fn(async (methods: readonly string[]) => {
+    const requestExtension = vi.fn<RequestExtension>(async (methods): Promise<JsonValue> => {
       if (methods[0] === 'x.ai/rewind/points') {
         throw { code: -32601, message: 'Method not found' };
       }
@@ -137,7 +140,7 @@ describe('ACP rewind control with the Grok contribution', () => {
   });
 
   it('does not issue a destructive rewind when neither namespace probe succeeds', async () => {
-    const requestExtension = vi.fn(async () => {
+    const requestExtension = vi.fn<RequestExtension>(async () => {
       throw { code: -32601, message: 'Method not found' };
     });
     const control = createGrokConversationRollbackControl({
@@ -182,7 +185,7 @@ describe('ACP rewind control with the Grok contribution', () => {
       }),
     },
   ])('does not retry destructive rewind after $label', async ({ error }) => {
-    const requestExtension = vi.fn(async (methods: readonly string[]) => {
+    const requestExtension = vi.fn<RequestExtension>(async (methods): Promise<JsonValue> => {
       if (methods[0] === 'x.ai/rewind/points') return { points: [] };
       throw error;
     });
@@ -209,7 +212,7 @@ describe('ACP rewind control with the Grok contribution', () => {
   });
 
   it('does not report rollback applied without an authoritative successful rewind response', async () => {
-    const request = {
+    const request: AgentSessionConversationRollbackRequest = {
       operationId: 'operation-1',
       target: { kind: 'beforeTurn' as const, turnId: 'turn-2' },
       affectedTurns: [{
@@ -219,7 +222,7 @@ describe('ACP rewind control with the Grok contribution', () => {
       providerSessionId: 'grok-session-1',
       runtimeIncarnationId: 'runtime-1',
     };
-    const responseAfterProbe = (response: JsonValue) => vi.fn(async (methods: readonly string[]) => (
+    const responseAfterProbe = (response: JsonValue) => vi.fn<RequestExtension>(async (methods): Promise<JsonValue> => (
       methods[0] === 'x.ai/rewind/points'
         ? { points: [] }
         : response
@@ -246,7 +249,7 @@ describe('ACP rewind control with the Grok contribution', () => {
   });
 
   it('fails closed before a destructive request when the target coordinate is absent or ambiguous', async () => {
-    const requestExtension = vi.fn();
+    const requestExtension = vi.fn<RequestExtension>();
     const control = createGrokConversationRollbackControl({
       getProviderSessionId: () => 'grok-session-1',
       requestExtension,
@@ -273,7 +276,7 @@ describe('ACP rewind control with the Grok contribution', () => {
   });
 
   it('reports an ambiguous destructive transport outcome without retrying', async () => {
-    const requestExtension = vi.fn(async (methods: readonly string[]) => {
+    const requestExtension = vi.fn<RequestExtension>(async (methods): Promise<JsonValue> => {
       if (methods[0] === 'x.ai/rewind/points') return { points: [] };
       throw new Error('connection lost after send');
     });
@@ -301,7 +304,7 @@ describe('ACP rewind control with the Grok contribution', () => {
 
   it('rechecks the provider session after probing and before destructive execution', async () => {
     let providerSessionId = 'grok-session-1';
-    const requestExtension = vi.fn(async () => {
+    const requestExtension = vi.fn<RequestExtension>(async () => {
       providerSessionId = 'grok-session-2';
       return { points: [] };
     });
@@ -331,7 +334,7 @@ describe('ACP rewind control with the Grok contribution', () => {
 
   it('rechecks cancellation after probing and before destructive execution', async () => {
     const controller = new AbortController();
-    const requestExtension = vi.fn(async () => {
+    const requestExtension = vi.fn<RequestExtension>(async () => {
       controller.abort();
       return { points: [] };
     });

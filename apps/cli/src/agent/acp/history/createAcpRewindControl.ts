@@ -81,7 +81,7 @@ export function createAcpRewindControl(
       } catch (error) {
         if (error instanceof RequestError) {
           if (error.code === -32601) return unavailable;
-          const rejection = definition.readRejection?.(error);
+          const rejection = definition.readRejection?.({ code: error.code, data: error.data });
           if (rejection === 'target_unavailable') return noCheckpoint;
           if (rejection === 'busy') return {
             status: 'unavailable', retryable: true,
