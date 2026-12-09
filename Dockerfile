@@ -279,7 +279,7 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY apps/docs ./apps/docs
 COPY apps/ui/sources/assets/fonts ./apps/ui/sources/assets/fonts
-RUN pnpm --filter docs run postinstall:real && pnpm --filter docs run build
+RUN pnpm --filter docs run build
 
 FROM node:${NODE_VERSION}-alpine AS docs
 WORKDIR /repo

@@ -14,6 +14,6 @@ export default defineConfig({
   ])],
   test: {
     include: ['apps/docs/scripts/emailExamples.spec.mjs'],
-    environment: 'node', pool: 'forks', maxWorkers: 1, minWorkers: 1,
+    environment: 'node', pool: 'forks', maxWorkers: 1,
   },
 });

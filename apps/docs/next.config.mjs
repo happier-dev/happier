@@ -25,8 +25,7 @@ const config = {
    * analytics proxy), which is now the Worker script in worker/index.ts. Exporting makes the pages static assets: free and
    * unlimited on the Workers asset layer, with no invocation per page view.
    * `@opennextjs/cloudflare` would have preserved SSR semantics nothing here
-   * uses, and its peer range (`next >=16.2.11`) does not admit the version this
-   * app is pinned to anyway.
+   * uses.
    *
    * WHAT MOVED OUT OF THIS FILE, AND WHY IT CANNOT COME BACK:
    *   - `redirects()` — 2 permanent URL moves. Export drops the hook SILENTLY,
