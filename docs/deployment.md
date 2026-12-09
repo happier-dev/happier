@@ -111,6 +111,9 @@ same single-node store. The configured user needs visibility into its own
 queries in [`system.processes`](https://clickhouse.com/docs/reference/system-tables/processes)
 and [`system.query_log`](https://clickhouse.com/docs/reference/system-tables/query_log).
 An older insert without a provider-enforced deadline still needs a terminal record.
+An event retry uses the same query status check. Once the prior insert can no
+longer write, the retry skips stored rows and carries forward the original
+charge for each row it still needs to send.
 
 After teardown and sharing withdrawal, either Account can erase first. If the
 Environment owner goes first, their Receipts disappear with the Environment

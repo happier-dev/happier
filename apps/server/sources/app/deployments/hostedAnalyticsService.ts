@@ -44,16 +44,18 @@ const inFlightPrefix = (accountId: string, environmentId?: string) =>
 const preparedInsertPrefix = 'prepared:';
 const insertClaimSuperseded = new Error('Hosted Analytics event claim superseded');
 
+function submittedInsert(value: string) {
+    const bounded = /^(\d+):([a-f0-9-]{36})$/u.exec(value);
+    return bounded ? { queryId: bounded[2]!, writeBefore: Number(bounded[1]) } : { queryId: value };
+}
+
 async function revokePreparedInsertsAndReadSubmitted(prefix: string) {
     return inTx(async tx => {
         const key = { startsWith: prefix };
         // Retirement already closed admission. Deleting a prepared claim prevents its promotion to a write.
         await tx.simpleCache.deleteMany({ where: { key, value: { startsWith: preparedInsertPrefix } } });
         const submitted = await tx.simpleCache.findMany({ where: { key }, select: { value: true } });
-        return submitted.map(({ value }) => {
-            const bounded = /^(\d+):([a-f0-9-]{36})$/u.exec(value);
-            return bounded ? { queryId: bounded[2]!, writeBefore: Number(bounded[1]) } : { queryId: value };
-        });
+        return submitted.map(({ value }) => submittedInsert(value));
     }, usageTx);
 }
 
@@ -234,7 +236,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             key: `${prefix}event:${createHash('sha256').update(event.id).digest('hex')}`,
         }));
         const claimKeys = claims.map(claim => claim.key);
-        const unavailableClaim = await inTx(async tx => {
+        async function lockActivePartition(tx: Tx) {
             // The Account fence orders this admission before retirement on every replica.
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, partitionAccountId, 'content');
             const active = await tx.account.findUnique({ where: { id: partitionAccountId }, select: { status: true } });
@@ -243,22 +245,54 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             const environment = await tx.deploymentEnvironment.findUnique({ where: { id: environmentId },
                 select: { deletedAt: true } });
             if (!environment || environment.deletedAt) return refuse(404, 'deployment_unavailable');
-            const submitted = await tx.simpleCache.findFirst({
-                where: { key: { in: claimKeys }, NOT: { value: { startsWith: preparedInsertPrefix } } },
-                select: { key: true },
-            });
-            if (submitted) return storeUnavailable;
-            // A retry can take over a prepared claim. Only the owner that promotes it can charge or insert.
-            await tx.simpleCache.deleteMany({
-                where: { key: { in: claimKeys }, value: { startsWith: preparedInsertPrefix } },
-            });
-            await tx.simpleCache.createMany({ data: claimKeys.map(key => ({ key, value: prepared })) });
             return undefined;
-        }, usageTx);
-        if (unavailableClaim) return unavailableClaim;
+        }
 
-        let submitted: string | undefined;
-        let writeCompleted = false;
+        const claimEvents = (quiescent?: ReadonlySet<string>) => inTx(async tx => {
+            const refusal = await lockActivePartition(tx);
+            if (refusal) return { response: refusal } as const;
+            const previousClaims = await tx.simpleCache.findMany({
+                where: { key: { in: claimKeys } }, select: { key: true, value: true },
+            });
+            const waiting = new Set(previousClaims.flatMap(({ value }) =>
+                value.startsWith(preparedInsertPrefix) || quiescent?.has(value) ? [] : [value]));
+            if (waiting.size) return { waiting } as const;
+            // Keep each quiescent submission as proof of its existing charge until a retry replaces it.
+            const prepaidClaims = new Map(previousClaims.filter(({ value }) => quiescent?.has(value))
+                .map(({ key, value }) => [key, value] as const));
+            const unchargedKeys = claimKeys.filter(key => !prepaidClaims.has(key));
+            if (unchargedKeys.length) {
+                await tx.simpleCache.deleteMany({ where: { key: { in: unchargedKeys }, value: { startsWith: preparedInsertPrefix } } });
+                await tx.simpleCache.createMany({ data: unchargedKeys.map(key => ({ key, value: prepared })) });
+            }
+            return { prepaidClaims } as const;
+        }, usageTx);
+        let admission = await claimEvents();
+        if (admission.waiting) {
+            const waiting = admission.waiting;
+            try {
+                if (!await clickhouse.hasQuiescentInserts([...waiting].map(submittedInsert))) return storeUnavailable;
+            } catch {
+                return storeUnavailable;
+            }
+            admission = await claimEvents(waiting);
+        }
+        if (admission.response) return admission.response;
+        if (!admission.prepaidClaims) return storeUnavailable;
+        const { prepaidClaims } = admission;
+        const submittedClaims = (selected: readonly string[]) => {
+            const groups = new Map<string, string[]>();
+            for (const key of selected) {
+                const value = prepaidClaims.get(key);
+                if (!value) continue;
+                const keys = groups.get(value);
+                if (keys) keys.push(key);
+                else groups.set(value, [key]);
+            }
+            return [...groups].map(([value, keys]) => ({ key: { in: keys }, value }));
+        };
+
+        const cleanup = [{ key: { in: claimKeys }, value: prepared }];
         try {
             let existing: ReadonlySet<string>;
             try {
@@ -266,29 +300,46 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             } catch {
                 return storeUnavailable;
             }
+            if (prepaidClaims.size) {
+                cleanup.push(...submittedClaims(claims.filter(claim => existing.has(claim.event.id)).map(claim => claim.key)));
+            }
             const fresh = claims.filter(claim => !existing.has(claim.event.id));
             if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
             const delta = fresh.length;
             const freshKeys = fresh.map(claim => claim.key);
+            const newCharges = fresh.filter(claim => !prepaidClaims.has(claim.key));
+            const newChargeKeys = newCharges.map(claim => claim.key);
+            const recovered = submittedClaims(freshKeys);
             const writeBefore = Math.ceil((Date.now() + hostedInsertTimeoutMs) / 1000);
             const submission = `${writeBefore}:${queryId}`;
             const charged = await inTx(async tx => {
-                await lockDeploymentEnvironmentInTx(tx, environmentId);
-                // The bucket atomically settles the delta in the same commit that authorizes the insert.
-                const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
-                    0, delta, env, now);
-                if (!allowance.ok) {
-                    return refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
-                        allowance.error, { limit: allowance.limit, current: allowance.current });
+                if (recovered.length) {
+                    // Replacing a prior submission starts a new write. Order it against retirement again.
+                    const refusal = await lockActivePartition(tx);
+                    if (refusal) return refusal;
+                } else {
+                    await lockDeploymentEnvironmentInTx(tx, environmentId);
                 }
-                const limit = allowance.allowance.kind === 'unlimited' ? Infinity
-                    : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
-                const settled = await reserveHostedUsageBucketInTx(tx, {
-                    ...key, accountId, delta, limit, now, settleImmediately: true,
-                });
-                if (!settled.ok) return refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
+                // The bucket atomically settles the delta in the same commit that authorizes the insert.
+                if (newCharges.length) {
+                    const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
+                        0, newCharges.length, env, now);
+                    if (!allowance.ok) {
+                        return refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
+                            allowance.error, { limit: allowance.limit, current: allowance.current });
+                    }
+                    const limit = allowance.allowance.kind === 'unlimited' ? Infinity
+                        : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
+                    const settled = await reserveHostedUsageBucketInTx(tx, {
+                        ...key, accountId, delta: newCharges.length, limit, now, settleImmediately: true,
+                    });
+                    if (!settled.ok) return refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
+                }
                 const promoted = await tx.simpleCache.updateMany({
-                    where: { key: { in: freshKeys }, value: prepared }, data: { value: submission },
+                    where: { OR: [
+                        { key: { in: newChargeKeys }, value: prepared },
+                        ...recovered,
+                    ] }, data: { value: submission },
                 });
                 if (promoted.count !== freshKeys.length) throw insertClaimSuperseded;
                 return undefined;
@@ -297,30 +348,41 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                 throw error;
             });
             if (charged) return charged;
-            submitted = submission;
+
+            const refund = async (chargeKeys: string[], uncertain: boolean) => {
+                if (!chargeKeys.length) return;
+                await inTx(async tx => {
+                    await lockDeploymentEnvironmentInTx(tx, environmentId);
+                    // A late completion may refund only claims it still owns.
+                    const released = await tx.simpleCache.deleteMany({ where: { key: { in: chargeKeys }, value: submission } });
+                    if (!released.count) return;
+                    await releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta: released.count, now });
+                    if (uncertain) {
+                        await tx.simpleCache.create({ data: { key: `${prefix}${queryId}`, value: submission } });
+                    }
+                }, usageTx);
+            };
 
             let accepted: number;
             try {
                 ({ accepted } = await clickhouse.ingest(partition, fresh.map(claim => claim.event), queryId, writeBefore));
-                writeCompleted = true;
             } catch {
                 try {
-                    await inTx(async tx => {
-                        await releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta, now });
-                        // Allow another attempt after refund while retaining the uncertain query for erasure.
-                        const released = await tx.simpleCache.deleteMany({ where: { key: { in: freshKeys }, value: submission } });
-                        if (released.count) {
-                            await tx.simpleCache.create({ data: { key: `${prefix}${queryId}`, value: submission } });
-                        }
-                    }, usageTx);
+                    await refund(newChargeKeys, true);
                 } catch {
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
                 }
                 return storeUnavailable;
             }
-            if (accepted < delta) {
+            if (accepted === delta) {
+                cleanup.push({ key: { in: freshKeys }, value: submission });
+            } else {
                 try {
-                    await inTx(tx => releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta: delta - accepted, now }), usageTx);
+                    // A partial acknowledgement cannot say which charges to refund.
+                    const written = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
+                    cleanup.push({ key: { in: fresh.filter(claim => written.has(claim.event.id)).map(claim => claim.key) },
+                        value: submission });
+                    await refund(newCharges.filter(claim => !written.has(claim.event.id)).map(claim => claim.key), false);
                 } catch {
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
                 }
@@ -328,9 +390,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             return { status: 200, body: { ok: true, accepted } };
         } finally {
             try {
-                await inTx(tx => tx.simpleCache.deleteMany({
-                    where: { key: { in: claimKeys }, value: { in: writeCompleted && submitted ? [prepared, submitted] : [prepared] } },
-                }), usageTx);
+                await inTx(tx => tx.simpleCache.deleteMany({ where: { OR: cleanup } }), usageTx);
             } catch {
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
             }

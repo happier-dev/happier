@@ -644,6 +644,57 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
     });
 
+    it('replays an expired submitted event without a second charge or a refund from the old attempt', async () => {
+        await start();
+        const f = await fixture();
+        const event = [{ id: 'orphaned-submission', name: 'purchase', actorId }];
+        const submit = () => ingest(f, { origin }, event);
+        let started!: () => void;
+        let release!: () => void;
+        const dispatched = new Promise<void>(resolve => { started = resolve; });
+        const suspended = new Promise<void>(resolve => { release = resolve; });
+        onInsert = async () => { onInsert = undefined; started(); await suspended; };
+        const original = submit();
+        await dispatched;
+        const clock = vi.spyOn(Date, 'now');
+        try {
+            expect((await submit()).statusCode).toBe(503);
+            clickhouseNowSeconds += 61;
+            clock.mockReturnValue(clickhouseNowSeconds * 1000);
+            const retry = await submit();
+            expect(retry.statusCode, retry.body).toBe(200);
+            expect(retry.json()).toMatchObject({ ok: true, accepted: 1 });
+        } finally {
+            clock.mockRestore();
+            release();
+            expect((await original).statusCode).toBe(503);
+        }
+        expect(writes).toHaveLength(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
+    it('deduplicates a written event whose process stopped before removing its submitted claim', async () => {
+        await start();
+        const f = await fixture();
+        const event = [{ id: 'written-submission', name: 'purchase', actorId }];
+        const submit = () => ingest(f, { origin }, event);
+        const where = { key: { startsWith: `hosted-analytics.inflight.v1:${f.ownerId}:${f.environmentId}:event:` } };
+        let interruptedClaim!: { key: string; value: string };
+        onInsert = async () => {
+            interruptedClaim = await db.simpleCache.findFirstOrThrow({ where, select: { key: true, value: true } });
+        };
+        expect((await submit()).statusCode).toBe(200);
+        // Restore the exact durable state left by a process exit after ClickHouse committed.
+        await db.simpleCache.create({ data: interruptedClaim });
+        terminalInsertIds.add(lastInsertId);
+        const retry = await submit();
+        expect(retry.statusCode, retry.body).toBe(200);
+        expect(retry.json()).toMatchObject({ ok: true, accepted: 0 });
+        expect(await db.simpleCache.count({ where })).toBe(0);
+        expect(writes).toHaveLength(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {
         await start();
         const f = await fixture();
