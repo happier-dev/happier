@@ -7,7 +7,11 @@ import {
     listActionSpecMcpToolBindings,
     PublicActionIdSchema,
 } from "@happier-dev/protocol/actions/actionSpecs";
-import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import {
+    SESSION_SUBAGENTS_GET_ACTION_ID,
+    SESSION_SUBAGENTS_LIST_ACTION_ID,
+    type ActionId,
+} from "@happier-dev/protocol/actions/actionIds";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
@@ -16,6 +20,7 @@ import {
     MCP_PROTOCOL_VERSION_2025_11_25,
     MCP_PROTOCOL_VERSION_2026_07_28,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 
 import { auth } from "@/app/auth/auth";
 import type { Fastify as AppFastify } from "@/app/api/types";
@@ -214,6 +219,87 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     expect(byName.has(boundToolName), `${boundToolName} in tools/list`).toBe(true);
                 }
             }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("advertises both child reads and dispatches them to the exact parent Session", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const sessionId = crypto.randomUUID();
+        const pat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Child read parity"),
+            grant: ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1,
+                actions: { families: [], ids: [SESSION_SUBAGENTS_LIST_ACTION_ID, SESSION_SUBAGENTS_GET_ACTION_ID] },
+                targets: { sessions: [sessionId], machines: [] },
+            }),
+        });
+        const app = createComposedParityApp(async ({ actionId, envelope, principal }) => ({
+            kind: "response",
+            prepared: prepareExternalActionResponseEnvelopeV1({
+                v: 1,
+                actionId,
+                requestId: envelope.requestId,
+                execution: {
+                    ok: true,
+                    result: { actionId, target: envelope.target, accountId: principal.accountId, input: envelope.v === 1 ? envelope.input : null },
+                },
+            }),
+        }));
+        await app.ready();
+        const mcp = async (method: string, params?: { name: string; arguments: Record<string, string> }, token = pat.token) =>
+            await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: { authorization: `Bearer ${token}` },
+                payload: { jsonrpc: "2.0", id: 1, method, params },
+            });
+        try {
+            const catalog = await mcp("tools/list");
+            expect(catalog.statusCode).toBe(200);
+            const names = new Set(catalog.json().result.tools.map((tool: { name: string }) => tool.name));
+            expect(names.has("sessions_subagents_list")).toBe(true);
+            expect(names.has("sessions_subagents_get")).toBe(true);
+            for (const [actionId, name, args] of [
+                [SESSION_SUBAGENTS_LIST_ACTION_ID, "sessions_subagents_list", { sessionId }],
+                [SESSION_SUBAGENTS_GET_ACTION_ID, "sessions_subagents_get", { sessionId, entryId: "subagent_sidechain:child", toolId: "child" }],
+            ] as const) {
+                const read = await mcp("tools/call", { name, arguments: args });
+                expect(read.statusCode).toBe(200);
+                const result = read.json().result;
+                expect(result?.isError).toBeUndefined();
+                expect(JSON.parse(result.content[0].text)).toEqual({
+                    actionId,
+                    target: { kind: "session", sessionId },
+                    accountId: account.id,
+                    input: args,
+                });
+            }
+            const refused = await mcp("tools/call", { name: "sessions_subagents_get", arguments: {
+                sessionId: crypto.randomUUID(), entryId: "subagent_sidechain:child", toolId: "child",
+            } });
+            expect(refused.statusCode).toBe(200);
+            expect(refused.json().result.isError).toBe(true);
+            expect(JSON.parse(refused.json().result.content[0].text)).toEqual(expect.objectContaining({ errorCode: "credential_scope_denied" }));
+
+            const encryptedAccount = await db.account.create({
+                data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
+            });
+            const encryptedTokenId = crypto.randomUUID();
+            const encryptedPat = await auth.createApiToken({
+                accountId: encryptedAccount.id,
+                tokenId: encryptedTokenId,
+                label: await prepareE2eeAccountApiTokenLabel(encryptedAccount.id, encryptedTokenId, "Child read parity"),
+            });
+            const protectedRead = await mcp("tools/call", { name: "sessions_subagents_get", arguments: {
+                sessionId, entryId: "subagent_sidechain:child", toolId: "child",
+            } }, encryptedPat.token);
+            expect(protectedRead.statusCode).toBe(200);
+            expect(protectedRead.json().result.isError).toBe(true);
+            expect(JSON.parse(protectedRead.json().result.content[0].text)).toEqual(expect.objectContaining({ errorCode: "e2ee_machine_required" }));
         } finally {
             await app.close();
         }

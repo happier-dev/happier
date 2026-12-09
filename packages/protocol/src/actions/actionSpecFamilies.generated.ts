@@ -1594,6 +1594,8 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["subagents_plan_start", "subagents.plan.start"],
   ["subagents_delegate_start", "subagents.delegate.start"],
   ["voice_agent_start", "voice_agent.start"],
+  ["sessions_subagents_list", "sessions.subagents.list"],
+  ["sessions_subagents_get", "sessions.subagents.get"],
   ["sessions_subagents_control", "sessions.subagents.control"],
   ["execution_run_start", "execution.run.start"],
   ["execution_run_list", "execution.run.list"],

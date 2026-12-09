@@ -363,7 +363,10 @@ function createSubagentActionSpecs() {
     description: 'List published child activity and children from one parent Session transcript page. Pass nextBeforeSeq as beforeSeq to find older children.',
     safety: 'safe',
     placements: [],
-    bindings: { rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_LIST },
+    bindings: {
+      mcpToolName: 'sessions_subagents_list',
+      rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_LIST,
+    },
     sideEffectClass: 'read',
     contextualDefaults: { sessionId: 'current_session' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
@@ -392,7 +395,10 @@ function createSubagentActionSpecs() {
     description: 'Read one Session child using the operand returned by list, even when the child has no Session id. Use the returned sidechain id and cursor to read earlier messages through the Session transcript Action.',
     safety: 'safe',
     placements: [],
-    bindings: { rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_GET },
+    bindings: {
+      mcpToolName: 'sessions_subagents_get',
+      rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_GET,
+    },
     sideEffectClass: 'read',
     contextualDefaults: { sessionId: 'current_session' },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
