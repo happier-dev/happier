@@ -2,6 +2,8 @@ import type { HostedVoiceBalance } from "@happier-dev/protocol/voice/hostedVoice
 import { readHostedAccountLimitsInTx, type HostedAccountLimitsResult } from "@/app/plans/accountPlanEntitlement";
 import { parseIntEnv } from "@/config/env";
 import type { Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx } from './voiceMonthlyUsageSql';
 import { readVoicePackBalanceInTx } from "./voicePackLedger";
 import { isVoicePackCheckoutReady, readVoicePacksConfig } from "./voicePacksConfig";
@@ -18,14 +20,20 @@ export function readHostedVoiceProviderDollarCapSeconds(env: NodeJS.ProcessEnv):
 
 export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: string): Promise<number> {
     const { dayStart } = resolveVoiceQuotaWindow(now);
-    const where = { accountId, createdAt: { gte: dayStart } };
+    const { sql, identifier: id } = storageSql();
+    const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
+    const account = accountId === undefined ? sql.empty : sql.sql`AND ${id('accountId')} = ${accountId}`;
+    const today = sql.sql`${id('createdAt')} >= ${sqlite ? dayStart.getTime() : dayStart} ${account}`;
     // The operator's spend cap measures raw provider time, independent of the customer bucket.
-    const [completed, active, expired] = await Promise.all([
-        tx.voiceConversation.aggregate({ where, _sum: { durationSeconds: true } }),
-        tx.voiceSessionLease.aggregate({ where: { ...where, expiresAt: { gt: now }, conversation: null }, _sum: { reservedSeconds: true } }),
-        tx.voiceSessionLease.aggregate({ where: { ...where, expiresAt: { lte: now }, conversation: null }, _sum: { attestedDurationSeconds: true } }),
-    ]);
-    return (completed._sum.durationSeconds ?? 0) + (active._sum.reservedSeconds ?? 0) + (expired._sum.attestedDurationSeconds ?? 0);
+    const [row] = await tx.$queryRaw<Array<{ used: number | bigint }>>(sql.sql`
+        SELECT (SELECT COALESCE(SUM(${id('durationSeconds')}), 0)
+            FROM ${id('VoiceConversation')} WHERE ${today})
+          + (SELECT COALESCE(SUM(CASE WHEN ${id('expiresAt')} > ${sqlite ? now.getTime() : now}
+                THEN ${id('reservedSeconds')} ELSE ${id('attestedDurationSeconds')} END), 0)
+            FROM ${id('VoiceSessionLease')}
+            WHERE ${today} AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
+                WHERE completed.${id('leaseId')} = ${id('VoiceSessionLease')}.${id('id')})) AS ${id('used')}`);
+    return Number(row?.used ?? 0);
 }
 
 export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now: Date,
