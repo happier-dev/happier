@@ -36,7 +36,7 @@ export function importToolSidechain(params: Readonly<{
     try {
       let replay: ReadonlyArray<unknown> = [];
       try {
-        const loaded = await backend.loadSessionWithReplayCapture(remoteSessionId);
+        const loaded = await backend.loadSessionWithReplayCapture(remoteSessionId, { kind: 'detached' });
         if (loaded.sessionId !== remoteSessionId) throw new Error('ACP child replay returned a different provider session');
         replay = loaded.replay;
       } catch (error) {

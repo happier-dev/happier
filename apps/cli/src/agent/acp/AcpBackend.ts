@@ -1781,10 +1781,28 @@ export class AcpBackend implements CatalogAcpBackend {
     }
   }
 
-  async loadSessionWithReplayCapture(sessionId: SessionId): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
+  async loadSessionWithReplayCapture(
+    sessionId: SessionId,
+    options?: Readonly<{ kind: 'detached'; cwd?: string }>,
+  ): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
     const capture = new AcpReplayCapture();
     this.replayCapture = { sessionId, capture };
     try {
+      if (options?.kind === 'detached') {
+        if (this.disposed || this.acpSessionId) {
+          throw new Error('Detached ACP replay requires a connection without an active session');
+        }
+        const selected = readNonBlankOpaqueIdentifier(sessionId);
+        if (!selected) throw new Error('Session ID is required');
+        const { initTimeout } = this.connection
+          ? { initTimeout: this.transport.getInitTimeout() }
+          : await this.createConnectionAndInitialize({ operationId: randomUUID() });
+        await this.loadSessionOnCurrentConnection(selected, initTimeout, {
+          method: 'load',
+          cwd: options.cwd,
+        });
+        return { sessionId: selected, replay: capture.finalize() };
+      }
       const result = await this.loadSession(sessionId);
       return { ...result, replay: capture.finalize() };
     } finally {
