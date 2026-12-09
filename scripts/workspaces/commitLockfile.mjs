@@ -7,10 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../../apps/stack/scripts/utils/proc/package_manager_cache.mjs';
 import { isPublicRuntimeImportDiagnostic } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
-import { assertCommitGateDisk } from './commitGateScratch.mjs';
-import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 
 export const DEPENDENCY_INPUT = /(^|\/)package\.json$|^pnpm-lock\.yaml$|^pnpm-workspace\.yaml$|(^|\/)\.npmrc$|^patches\/|^\.pnpmfile\.cjs$/;
 const DRIFT = ['ERR_PNPM_OUTDATED_LOCKFILE', 'ERR_PNPM_LOCKFILE_CONFIG_MISMATCH', 'ERR_PNPM_PATCH'];
@@ -36,26 +33,7 @@ function untrackedImporters(git, rev) {
   return importers.filter(dir => !tracked.has(packagePath(dir)));
 }
 
-function offlineStoreNote(dir, assertStoreDisk) {
-  const env = { ...process.env, CI: '1' };
-  try {
-    assertStoreDisk(env, dir);
-  } catch (error) {
-    return `HSTACK_PNPM_STORE_CHECK_UNAVAILABLE: ${error.code ?? 'disk observation failed'}`;
-  }
-  applyPackageManagerCachePaths(env, env.HAPPIER_STACK_PM_CACHE_BASE_DIR);
-  const args = ['install', '--offline', '--frozen-lockfile', '--prod=false', '--ignore-scripts', '--package-import-method=hardlink'];
-  const pnpm = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(args, { preferPath: true }), { pnpmArgs: args });
-  const run = spawnSync(pnpm.command, pnpm.args, { cwd: dir, env, encoding: 'utf8', maxBuffer: 1 << 28,
-    windowsVerbatimArguments: pnpm.windowsVerbatimArguments });
-  if (run.status === 0) return '';
-  if (/ERR_PNPM_NO_OFFLINE_(?:TARBALL|META)\b/u.test(`${run.stdout}\n${run.stderr}`)) {
-    return 'HSTACK_PNPM_STORE_REFRESH_REQUIRED: refresh the controller pnpm store for this lockfile before offline lane installs';
-  }
-  return `HSTACK_PNPM_STORE_CHECK_UNAVAILABLE: pnpm ended with ${run.error?.code ?? run.signal ?? run.status}`;
-}
-
-function frozen(repo, rev, assertStoreDisk) {
+function frozen(repo, rev) {
   const git = (...args) => execFileSync('git', args, { cwd: repo, maxBuffer: 2 ** 31 });
   const files = git('ls-tree', '-r', '--name-only', '-z', rev).toString().split('\0')
     .filter(path => path && DEPENDENCY_INPUT.test(path) && !`/${path}`.includes('/node_modules/'));
@@ -67,7 +45,7 @@ function frozen(repo, rev, assertStoreDisk) {
       { cwd: dir, encoding: 'utf8', env: { ...process.env, CI: '1' }, maxBuffer: 1 << 28 });
     if (run.error?.code === 'ENOENT') return { status: 'unavailable', detail: 'pnpm not on PATH' };
     if (run.error) throw run.error;
-    if (run.status === 0) return { status: 'ok', detail: assertStoreDisk ? offlineStoreNote(dir, assertStoreDisk) : '' };
+    if (run.status === 0) return { status: 'ok' };
     const out = `${run.stdout}${run.stderr}`.replaceAll(dir, '<candidate>');
     // pnpm's reason block: the error code, then '* in importers[...]' and its wrapped '* N dependencies ...' lines.
     const lines = [];
@@ -91,7 +69,7 @@ function changedCommitDependencyInputs({ repo, base, tree }) {
 }
 
 /** Report newly introduced lockfile drift. A frozen check without a verdict must be retried. */
-export function commitLockfile({ repo, base, tree, assertStoreDisk = assertCommitGateDisk, checkOfflineStore = process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1' }) {
+export function commitLockfile({ repo, base, tree }) {
   const changedInputs = changedCommitDependencyInputs({ repo, base, tree });
   if (!changedInputs.length) {
     return { findings: [], note: 'the packet changes no dependency input' };
@@ -106,8 +84,8 @@ export function commitLockfile({ repo, base, tree, assertStoreDisk = assertCommi
     });
     if (findings.length) return { findings, note: '' };
   }
-  const candidate = frozen(repo, tree, checkOfflineStore && changedInputs.includes('pnpm-lock.yaml') ? assertStoreDisk : undefined);
-  if (candidate.status === 'ok') return { findings: [], note: candidate.detail || 'the candidate passes pnpm’s frozen check' };
+  const candidate = frozen(repo, tree);
+  if (candidate.status === 'ok') return { findings: [], note: 'the candidate passes pnpm’s frozen check' };
   if (candidate.status === 'no-lockfile') {
     if (git(['ls-tree', '--name-only', base, '--', 'pnpm-lock.yaml']).trim()) {
       return { findings: ['candidate removed pnpm-lock.yaml'], note: '' };

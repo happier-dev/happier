@@ -116,7 +116,7 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
     if (imports.findings.length) return refusal('local import closure', imports.findings);
   }
   if (paths.some(row => DEPENDENCY_INPUT.test(row.path))) {
-    const lockfile = commitLockfile({ repo, base, tree, checkOfflineStore: false });
+    const lockfile = commitLockfile({ repo, base, tree });
     if (lockfile.findings.length) return refusal('lockfile', lockfile.findings);
   }
   // Path status uses --no-renames, so a rename is a deletion and an addition.
