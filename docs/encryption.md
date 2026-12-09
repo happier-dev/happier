@@ -6811,6 +6811,15 @@ The stored Artifact blob remains encrypted. A settled Run or revoked grant
 returns 404. Home acquires only the explicitly selected, consented Cloud
 credential for that requester; it cannot open an Account-key E2EE credential.
 
+After post-quantum writer activation, Home publishes the configured Growth
+worker X-Wing draft-11 public key to authenticated clients. The CLI and UI use
+the shared OTHER envelope with the Artifact purpose, and Home admits the
+current worker's key ID. The worker's seed stays on the worker. When the current
+worker public key is unavailable, new media handoff preparation fails with
+`growth_worker_recipient_unavailable`. The worker dispatches stored envelopes
+by their parsed suite so occurrences queued before activation can still open
+with the configured classical recipient.
+
 The development API mounts `/v1/growth/media-delivery`. The issuer accepts an
 admitted Artifact revision, its opened worker key, and the occurrence and attempt
 cancel signals. The Growth worker's Social publishing helper issues the URL

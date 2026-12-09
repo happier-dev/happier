@@ -322,8 +322,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         const resource = await account.readArtifactPublicLinkResource(args.artifactId, signal, { prepareRecipientKeys: false });
                         if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
                         const recipient = await account.readScheduledMediaRecipient(signal);
-                        handoff.prepared(prepareScheduledMediaKeyHandoff({ handoff, accountId: account.accountId,
-                            artifact: { ...resource, body: document.body }, recipient, randomBytes: getRandomBytes }));
+                        const prepared = await prepareScheduledMediaKeyHandoff({ handoff, accountId: account.accountId,
+                            artifact: { ...resource, body: document.body }, recipient, randomBytes: getRandomBytes });
+                        signal?.throwIfAborted();
+                        handoff.prepared(prepared);
                     }
                     if ((capture || opened) && isAddressedArtifactReadAllowedV1(document)) {
                         const read = account.retainArtifactBinaryRead(artifact);

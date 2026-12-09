@@ -40,6 +40,16 @@ Search Console sync now starts only through scheduled Automation admission.
 The unused inline `POST /v1/growth/sites/:siteId/gsc-sync` endpoint is
 removed in unreleased 0.3. Existing Search Console row reads stay available.
 
+## Scheduled Cloud Social media keys (unreleased 0.3)
+
+Load matching clients, Home and Growth workers when activating X-Wing
+scheduled media writes. The handoff retains its fields, with the envelope
+suite and recipient key ID identifying the configured worker key. Current
+workers read queued classical handoffs using the previous worker public and
+secret configuration until those occurrences settle. Home accepts classical
+handoffs for new writes before activation and X-Wing handoffs after activation.
+There is no released 0.2 reader of scheduled Cloud Social media handoffs.
+
 ## Session reverse Action routing (unreleased 0.3)
 
 The fixed Session reverse-RPC method replaces per-Session method names in place.

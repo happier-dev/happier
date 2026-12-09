@@ -9,6 +9,8 @@ import type { CloudAutomationClaim } from '@/app/automations/automationCloudClai
 import { openScheduledArtifactKey, readAdmittedScheduledArtifactBlob } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { createHostedGrowthStore, type CloudScheduledSocialPost } from '@/app/growth/growthStore';
 import { openAdmittedGrowthMediaBytes, type AdmittedGrowthMedia } from '@/app/growth/growthMediaDelivery';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { readConfiguredGrowthWorkerRecipientSecret } from '@/app/growth/growthWorkerRecipient';
 import type { AdmittedJobMedia } from '@/app/growth/hostedGrowthMediaDelivery';
 import { warn } from '@/utils/logging/log';
@@ -30,7 +32,11 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
     const { claim, signal } = input;
     if (claim.jobKind !== 'social_publish' || !claim.scheduledPostId) throw refusal('scheduled_occurrence_mismatch');
     const store = createHostedGrowthStore(claim.requesterAccountId);
-    const recipient = readConfiguredGrowthWorkerRecipientSecret(input.env);
+    let legacyWorker: ReturnType<typeof readConfiguredGrowthWorkerRecipientSecret> | undefined;
+    let xWingWorker: ReturnType<typeof readConfiguredGrowthWorkerRecipientSecret> | undefined;
+    const readWorkerRecipient = (tag: ScheduledMediaWorkerRecipientTag) => tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
+        ? (legacyWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env))
+        : (xWingWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env));
     const grants: DeliveryGrant[] = [];
     const providerHttp = createFetchPluginHttpRuntime(globalThis.fetch);
     let providerId: string | undefined;
@@ -60,7 +66,7 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
                     signal.throwIfAborted();
                     const admitted = claim.mediaHandoffs.find(row => row.handoff.binding.artifactId === attachment.artifactId
                         && row.handoff.binding.revision === attachment.artifactRevision?.bodyVersion);
-                    if (!admitted || !recipient || !attachment.sha256 || !attachment.size || !attachment.mimeType
+                    if (!admitted || !attachment.sha256 || !attachment.size || !attachment.mimeType
                         || admitted.handoff.binding.requesterAccountId !== claim.requesterAccountId
                         || admitted.handoff.binding.teamId !== claim.teamId
                         || admitted.handoff.binding.scheduledPostId !== claim.scheduledPostId
@@ -69,8 +75,8 @@ export async function executeClaimedScheduledSocial(input: Readonly<{
                         throw refusal('artifact_content_unavailable');
                     }
                     const { handoff, ownerAccountId, storedSizeBytes } = admitted;
-                    const key = openScheduledArtifactKey({ handoff, expectedBinding: handoff.binding,
-                        workerRecipientKeyId: recipient.recipientKeyId, workerSecretKey: recipient.secretKey });
+                    const key = await openScheduledArtifactKey({ handoff, expectedBinding: handoff.binding, readWorkerRecipient });
+                    signal.throwIfAborted();
                     if (!key) throw refusal('artifact_content_unavailable');
                     const mediaDescriptor = { mime: attachment.mimeType, sha256: attachment.sha256,
                         sizeBytes: attachment.size, storedSizeBytes };

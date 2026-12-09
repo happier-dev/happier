@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeScheduledArtifactBindingTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeScheduledArtifactBindingTag, type ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { encodeBase64 } from 'privacy-kit';
@@ -13,19 +16,27 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { completeArtifactBlobCandidateCustodyInTx, prepareArtifactBlobWrite } from './artifactBlobService';
 import { admitScheduledArtifactBlobInTx, openScheduledArtifactKey, readAdmittedScheduledArtifactBlob } from './scheduledArtifactBlobCustody';
-import { readConfiguredGrowthWorkerRecipientPublic } from '@/app/growth/growthWorkerRecipient';
+import { readConfiguredGrowthWorkerRecipientPublic, readConfiguredGrowthWorkerRecipientSecret } from '@/app/growth/growthWorkerRecipient';
 
 let harness: LightSqliteHarness;
 beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-scheduled-artifact-custody-',
     initEncrypt: true, initFiles: true }); }, 180_000);
 afterAll(async () => { await harness?.close(); });
+afterEach(() => vi.unstubAllEnvs());
 
 it('admits only an exact encrypted Artifact and opens its key for the bound worker occurrence', async () => {
     const ownerKeys = tweetnacl.box.keyPair();
     const workerKeys = tweetnacl.box.keyPair();
     const otherWorkerKeys = tweetnacl.box.keyPair();
+    const seed = tweetnacl.randomBytes(32);
+    const xWingWorker = pqcWriterActivationEnabled ? await createXWingDraft11Recipient(seed) : null;
     const dataKey = tweetnacl.randomBytes(32);
-    process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY = encodeBase64(workerKeys.publicKey);
+    vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY', encodeBase64(workerKeys.publicKey));
+    vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY', encodeBase64(workerKeys.secretKey));
+    if (xWingWorker) {
+        vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
+        vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_SEED', encodeBase64(seed));
+    }
     const recipientKeyId = readConfiguredGrowthWorkerRecipientPublic()!.recipientKeyId;
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
     const stranger = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
@@ -46,13 +57,23 @@ it('admits only an exact encrypted Artifact and opens its key for the bound work
     });
     const binding = { requesterAccountId: owner.id, teamId: null, scheduledPostId: randomUUID(), scheduledAt: 123456,
         artifactId, revision: artifact.bodyVersion, blobId, recipientKeyId, provider: 'instagram' } as const;
-    const handoff = { binding, bindingTag: computeScheduledArtifactBindingTag(dataKey, binding),
+    const legacyBinding = { ...binding, recipientKeyId: computeSha256HexDigest(workerKeys.publicKey) };
+    const legacy = { binding: legacyBinding, bindingTag: computeScheduledArtifactBindingTag(dataKey, legacyBinding),
         keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
-        recipientPublicKey: workerKeys.publicKey, randomBytes: tweetnacl.randomBytes })) };
+            recipientPublicKey: workerKeys.publicKey, randomBytes: tweetnacl.randomBytes })) };
+    const handoff = xWingWorker ? { binding, bindingTag: computeScheduledArtifactBindingTag(dataKey, binding),
+        keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'other', dataKey,
+            recipientPublicKey: xWingWorker.publicKey, randomBytes: tweetnacl.randomBytes, kem: await loadXWingDraft11() })) } : legacy;
     const admit = (value: typeof handoff, maxStoredBytes = ciphertext.length, maxPlaintextBytes = plaintext.length) =>
         inTx(tx => admitScheduledArtifactBlobInTx(tx, value, { maxStoredBytes, maxPlaintextBytes }));
 
     expect(await admit(handoff)).toMatchObject({ ok: true, ownerAccountId: owner.id, storedSizeBytes: ciphertext.length });
+    if (xWingWorker) {
+        expect(await admit({ ...legacy, binding })).toEqual({ ok: false, error: 'artifact_content_unavailable' });
+        vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', undefined);
+        expect(await admit(handoff)).toEqual({ ok: false, error: 'growth_worker_recipient_unavailable' });
+        vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
+    }
     expect(await admit(handoff, ciphertext.length - 1)).toEqual({ ok: false, error: 'artifact_media_too_large' });
     expect(await admit(handoff, ciphertext.length, plaintext.length - 1))
         .toEqual({ ok: false, error: 'artifact_media_too_large' });
@@ -77,22 +98,22 @@ it('admits only an exact encrypted Artifact and opens its key for the bound work
     expect(await admit({ ...handoff, binding: { ...binding, recipientKeyId: 'other-worker' } }))
         .toEqual({ ok: false, error: 'artifact_recipient_mismatch' });
 
-    expect(openScheduledArtifactKey({ handoff, expectedBinding: binding,
-        workerRecipientKeyId: binding.recipientKeyId, workerSecretKey: workerKeys.secretKey })).toEqual(dataKey);
+    const readWorkerRecipient = (tag: ScheduledMediaWorkerRecipientTag) => readConfiguredGrowthWorkerRecipientSecret(tag);
+    expect(await openScheduledArtifactKey({ handoff, expectedBinding: binding, readWorkerRecipient })).toEqual(dataKey);
+    expect(await openScheduledArtifactKey({ handoff: legacy, expectedBinding: legacyBinding, readWorkerRecipient })).toEqual(dataKey);
     const relabeledBinding = { ...binding, scheduledPostId: randomUUID() };
-    expect(openScheduledArtifactKey({ handoff: { ...handoff, binding: relabeledBinding },
-        expectedBinding: relabeledBinding,
-        workerRecipientKeyId: binding.recipientKeyId, workerSecretKey: workerKeys.secretKey })).toBeNull();
-    expect(openScheduledArtifactKey({ handoff: { ...handoff, bindingTag: encodeBase64(new Uint8Array(32)) }, expectedBinding: binding,
-        workerRecipientKeyId: binding.recipientKeyId, workerSecretKey: workerKeys.secretKey })).toBeNull();
+    expect(await openScheduledArtifactKey({ handoff: { ...handoff, binding: relabeledBinding },
+        expectedBinding: relabeledBinding, readWorkerRecipient })).toBeNull();
+    expect(await openScheduledArtifactKey({ handoff: { ...handoff, bindingTag: encodeBase64(new Uint8Array(32)) },
+        expectedBinding: binding, readWorkerRecipient })).toBeNull();
     for (const changed of [
         { requesterAccountId: stranger.id }, { teamId: randomUUID() }, { scheduledPostId: randomUUID() },
         { scheduledAt: binding.scheduledAt + 1 }, { artifactId: randomUUID() }, { revision: binding.revision + 1 },
         { blobId: randomUUID() }, { recipientKeyId: 'another-worker' }, { provider: 'threads' as const },
-    ]) expect(openScheduledArtifactKey({ handoff, expectedBinding: { ...binding, ...changed },
-        workerRecipientKeyId: binding.recipientKeyId, workerSecretKey: workerKeys.secretKey })).toBeNull();
-    expect(openScheduledArtifactKey({ handoff, expectedBinding: binding,
-        workerRecipientKeyId: binding.recipientKeyId, workerSecretKey: otherWorkerKeys.secretKey })).toBeNull();
+    ]) expect(await openScheduledArtifactKey({ handoff, expectedBinding: { ...binding, ...changed }, readWorkerRecipient })).toBeNull();
+    vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY', encodeBase64(otherWorkerKeys.secretKey));
+    vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_SEED', encodeBase64(tweetnacl.randomBytes(32)));
+    expect(await openScheduledArtifactKey({ handoff, expectedBinding: binding, readWorkerRecipient })).toBeNull();
 
     expect(await readAdmittedScheduledArtifactBlob({ ownerAccountId: owner.id, artifactId, blobId, revision: 3 }))
         .toEqual({ ok: true, ciphertext });
@@ -100,5 +121,4 @@ it('admits only an exact encrypted Artifact and opens its key for the bound work
         .toEqual({ ok: false, error: 'artifact_not_found' });
     expect(await readAdmittedScheduledArtifactBlob({ ownerAccountId: owner.id, artifactId, blobId, revision: 4 }))
         .toEqual({ ok: false, error: 'artifact_content_unavailable' });
-    delete process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY;
 });

@@ -128,9 +128,11 @@ export function createCliArtifactActions(params: Readonly<{
               if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
               const recipient = await params.store.readScheduledMediaRecipient({ signal,
                 ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
-              handoff.prepared(prepareScheduledMediaKeyHandoff({ handoff,
+              const prepared = await prepareScheduledMediaKeyHandoff({ handoff,
                 accountId: args.context.externalActionExecutionAuthorization?.binding.accountId ?? args.context.runtimeAccountId ?? '',
-                artifact: { ...resource, body: artifact.body }, recipient, randomBytes: getRandomBytes }));
+                artifact: { ...resource, body: artifact.body }, recipient, randomBytes: getRandomBytes });
+              signal?.throwIfAborted();
+              handoff.prepared(prepared);
             }
             if (artifact && result?.bytes) opened?.(artifact.artifactId, result.bytes);
             return { artifact };

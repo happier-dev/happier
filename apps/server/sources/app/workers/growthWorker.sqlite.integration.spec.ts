@@ -9,7 +9,9 @@ import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from 'privacy-kit';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeScheduledArtifactBindingTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 
@@ -132,6 +134,7 @@ describe('Growth worker SQLite execution', () => {
     });
     afterEach(async () => {
         await worker?.stop();
+        vi.unstubAllEnvs();
         vi.restoreAllMocks();
     });
     afterAll(async () => { await harness?.close(); });
@@ -654,7 +657,17 @@ describe('Growth worker SQLite execution', () => {
         await worker.stop();
         const ownerKeys = tweetnacl.box.keyPair();
         const workerKeys = tweetnacl.box.keyPair();
-        process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY = encodeBase64(workerKeys.publicKey);
+        const seed = tweetnacl.randomBytes(32);
+        const xWingWorker = pqcWriterActivationEnabled ? await createXWingDraft11Recipient(seed) : null;
+        const workerEnv = xWingWorker ? {
+            HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY: encodeBase64(xWingWorker.publicKey),
+            HAPPIER_GROWTH_WORKER_XWING_SEED: encodeBase64(seed),
+        } : {
+            HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: encodeBase64(workerKeys.publicKey),
+            HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: encodeBase64(workerKeys.secretKey),
+        };
+        if (xWingWorker) vi.stubEnv('HAPPIER_GROWTH_WORKER_XWING_PUBLIC_KEY', encodeBase64(xWingWorker.publicKey));
+        else vi.stubEnv('HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY', encodeBase64(workerKeys.publicKey));
         const recipient = readConfiguredGrowthWorkerRecipientPublic()!;
         const owner = await db.account.create({ data: { plan: 'pro', encryptionMode: 'e2ee',
             ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
@@ -674,12 +687,14 @@ describe('Growth worker SQLite execution', () => {
             blob: { blobId, content: { t: 'encrypted', c: encodeBase64(encrypted) } },
         })).toMatchObject({ ok: true });
         const due = new Date(Date.now() - 1_000);
-        const binding = { requesterAccountId: owner.id, teamId: null, scheduledPostId,
-            scheduledAt: due.getTime(), artifactId, revision: 1, blobId,
-            recipientKeyId: recipient.recipientKeyId, provider: 'instagram' };
-        const handoff = { binding, bindingTag: computeScheduledArtifactBindingTag(key, binding),
-            keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key,
-                recipientPublicKey: workerKeys.publicKey, randomBytes: tweetnacl.randomBytes })) };
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const handoff = await prepareScheduledMediaKeyHandoff({
+            handoff: { request: { requesterAccountId: owner.id, teamId: null, scheduledPostId,
+                scheduledAt: due.getTime(), artifactId, revision, provider: 'instagram' }, prepared: () => {} },
+            accountId: owner.id, recipient, randomBytes: tweetnacl.randomBytes,
+            artifact: { artifactId, revision, encryptionMode: 'e2ee', dataKey: key,
+                body: { blobId, mime: 'image/jpeg', sizeBytes: image.length, sha256 } },
+        });
         const admitted = await inTx(tx => admitScheduledArtifactBlobInTx(tx, handoff,
             { maxStoredBytes: 4096, maxPlaintextBytes: 4096 }));
         expect(admitted).toMatchObject({ ok: true, ownerAccountId: owner.id });
@@ -731,9 +746,7 @@ describe('Growth worker SQLite execution', () => {
             return new Response(JSON.stringify({ permalink: 'https://instagram.com/p/ig-post-1' }), { status: 200 });
         });
         try {
-            worker = execution.startGrowthWorker({ env: { ...env,
-                HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: encodeBase64(workerKeys.publicKey),
-                HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: encodeBase64(workerKeys.secretKey) } });
+            worker = execution.startGrowthWorker({ env: { ...env, ...workerEnv } });
             expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
             await vi.waitFor(async () => {
@@ -745,7 +758,6 @@ describe('Growth worker SQLite execution', () => {
             expect(mediaUrl).toBeDefined();
             expect((await api.inject({ method: 'GET', url: mediaUrl!.pathname + mediaUrl!.search })).statusCode).toBe(404);
         } finally {
-            delete process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY;
             await api.close();
         }
     });

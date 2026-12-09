@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isLegacyEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ScheduledArtifactKeyHandoffSchema, verifyScheduledArtifactBindingTag,
-    type ScheduledArtifactBinding, type ScheduledArtifactKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ScheduledArtifactKeyHandoffSchema, scheduledMediaWorkerRecipientTag, verifyScheduledArtifactBindingTag,
+    type ScheduledArtifactBinding, type ScheduledArtifactKeyHandoff, type ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { SESSION_DATA_KEY_NONCE_BYTES, SESSION_DATA_KEY_TAG_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { decodeBase64 } from 'privacy-kit';
 
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { Tx } from '@/storage/inTx';
@@ -11,7 +12,7 @@ import { resolveResourceGrantAccessInTx } from '@/app/teams/resourceGrantAccess'
 import { openArtifactBlobBytes } from './artifactBlobService';
 import { artifactVisibleWhere } from './artifactClassification';
 import { artifactGrantStorageAdapter } from './artifactGrantStorageAdapter';
-import { readConfiguredGrowthWorkerRecipientPublic } from '@/app/growth/growthWorkerRecipient';
+import { readConfiguredGrowthWorkerRecipientPublic, type GrowthWorkerRecipientSecret } from '@/app/growth/growthWorkerRecipient';
 
 export { ScheduledArtifactKeyHandoffSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 export type { ScheduledArtifactBinding, ScheduledArtifactKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
@@ -26,11 +27,10 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
 > {
     const parsed = ScheduledArtifactKeyHandoffSchema.safeParse(handoff);
     if (!parsed.success) return { ok: false, error: 'artifact_content_unavailable' };
-    const { binding } = parsed.data;
-    let envelope;
-    try { envelope = decodeBase64(handoff.keyEnvelope); }
-    catch { return { ok: false, error: 'artifact_content_unavailable' }; }
-    if (!isLegacyEncryptedDataKeyEnvelopeV1(envelope)) return { ok: false, error: 'artifact_content_unavailable' };
+    const { binding, keyEnvelope } = parsed.data;
+    if (readEncryptedDataKeyEnvelopeV1Base64Tag(keyEnvelope) !== scheduledMediaWorkerRecipientTag) {
+        return { ok: false, error: 'artifact_content_unavailable' };
+    }
     const recipient = readConfiguredGrowthWorkerRecipientPublic();
     if (!recipient) return { ok: false, error: 'growth_worker_recipient_unavailable' };
     if (binding.recipientKeyId !== recipient.recipientKeyId) return { ok: false, error: 'artifact_recipient_mismatch' };
@@ -69,21 +69,22 @@ export async function admitScheduledArtifactBlobInTx(tx: Tx, handoff: ScheduledA
 }
 
 /** The worker opens only the envelope stored on the admitted occurrence. */
-export function openScheduledArtifactKey(input: Readonly<{
+export async function openScheduledArtifactKey(input: Readonly<{
     handoff: ScheduledArtifactKeyHandoff;
     expectedBinding: ScheduledArtifactBinding;
-    workerRecipientKeyId: string;
-    workerSecretKey: Uint8Array;
-}>): Uint8Array | null {
+    readWorkerRecipient: (tag: ScheduledMediaWorkerRecipientTag) => Promise<GrowthWorkerRecipientSecret | null>;
+}>): Promise<Uint8Array | null> {
     if (!ScheduledArtifactKeyHandoffSchema.safeParse(input.handoff).success
-        || input.handoff.binding.recipientKeyId !== input.workerRecipientKeyId
         || !isDeepStrictEqual(input.handoff.binding, input.expectedBinding)) return null;
-    let envelope;
-    try { envelope = parseEncryptedDataKeyEnvelopeV1(decodeBase64(input.handoff.keyEnvelope)); }
-    catch { return null; }
+    const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(input.handoff.keyEnvelope);
     if (!envelope) return null;
-    const key = openEncryptedDataKeyEnvelopeV1({ envelope: envelope.encryptedDataKey,
-        recipientSecretKeyOrSeed: input.workerSecretKey });
+    const tag = envelope[0];
+    if (tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
+    const worker = await input.readWorkerRecipient(tag);
+    if (!worker || worker.tag !== tag || input.handoff.binding.recipientKeyId !== worker.recipientKeyId) return null;
+    const key = worker.tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
+        ? openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: worker.secretKey })
+        : openEncryptedDataKeyEnvelopeV1({ envelope, recipient: worker.recipient, kem: await loadXWingDraft11(), purpose: 'artifact' });
     return key && verifyScheduledArtifactBindingTag(key, input.handoff.binding, input.handoff.bindingTag) ? key : null;
 }
 
