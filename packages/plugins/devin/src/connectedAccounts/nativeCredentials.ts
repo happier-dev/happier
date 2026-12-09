@@ -47,7 +47,7 @@ export function parseDevinNativeCredentials(value: unknown): DevinNativeCredenti
 }
 
 /** One pure codec; the existing native-home owner writes and cleans the returned bytes. */
-export function serializeDevinSelectedCredentials(credential: DevinNativeCredential): Uint8Array {
+export function serializeDevinSelectedCredentials(credential: Pick<DevinNativeCredential, 'token' | 'apiServerUrl' | 'metadata'>): Uint8Array {
   const record = { windsurf_api_key: credential.token, api_server_url: credential.apiServerUrl, ...credential.metadata };
   return new TextEncoder().encode(Object.entries(record).map(([key, value]) => `${key} = ${JSON.stringify(value)}\n`).join(''));
 }

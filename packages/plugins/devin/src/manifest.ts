@@ -1,6 +1,7 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { devinNativeConnectedAccountRuntime } from './connectedAccounts/nativeRuntime.js';
+import { DEVIN_PERSONAL_ACCESS_TOKEN_KEY, DEVIN_PERSONAL_ACCESS_TOKEN_MODE } from './connectedAccounts/runtime.js';
 import { DEVIN_CONNECTED_ACCOUNT_LAUNCH, DEVIN_NATIVE_PURPOSE } from './agent/connectedAccount.js';
 import { devinAccountAuthentication } from './connectedAccounts/account.js';
 
@@ -18,8 +19,7 @@ const {
   ...DEVIN_AGENT_SETTINGS_DECLARATION
 } = DEVIN_AGENT_SETTINGS_CONTRIBUTION;
 
-/** The session and enterprise seat credentials Devin stores; a Session transcript masks both. */
-const DEVIN_SECRET_CREDENTIAL_KEYS = ['sessionToken', 'seatToken'] as const;
+const DEVIN_SECRET_CREDENTIAL_KEYS = ['sessionToken', 'seatToken', DEVIN_PERSONAL_ACCESS_TOKEN_KEY] as const;
 
 export const DEVIN_PLUGIN = definePlugin({
   id: 'happier.agent.devin',
@@ -74,6 +74,15 @@ export const DEVIN_PLUGIN = definePlugin({
               { id: 'seatToken', title: 'Enterprise seat credential', secret: true, schema: { type: 'string', minLength: 1 } },
               { id: 'apiServerUrl', title: 'API server URL', secret: false, schema: { type: 'string', minLength: 1 } },
             ],
+          }, {
+            id: DEVIN_PERSONAL_ACCESS_TOKEN_MODE, kind: 'manual', title: 'Personal access token', outcomeReconciliation: 'none',
+            secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
+            setup: {
+              url: 'https://docs.devin.ai/api-reference/personal-access-tokens',
+              checklist: ['Create a personal access token in Devin under Settings → Devin API → PATs.'],
+              createKeyTitle: 'Read personal access token instructions',
+            },
+            fields: [{ id: DEVIN_PERSONAL_ACCESS_TOKEN_KEY, title: 'Personal access token', secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
             id: 'native-import', kind: 'manual', title: 'Import native login', credentialOrigin: 'native_import',
             browserReachability: 'unreachable', outcomeReconciliation: 'none',

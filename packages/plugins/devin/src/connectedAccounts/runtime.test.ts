@@ -32,6 +32,35 @@ function context(status = 200, payload: unknown = { token: 'eyJ.fake.session' },
 }
 const completion = { code: 'fake-code', callbackUrl: 'http://localhost:53100/callback', state: 'fake-state', pkceVerifier: 'fake-verifier' };
 describe('Devin connected account through registered plugin', () => {
+  it('connects a personal access token and delivers it only to the native Devin launch', async () => {
+    const owner = await runtime();
+    const declaration = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors?.find(service => service.id === 'devin-account');
+    expect(declaration?.authentication?.modes).toContainEqual(expect.objectContaining({
+      id: 'personal-access-token', kind: 'manual', secretCredentialKeys: expect.arrayContaining(['personalAccessToken']),
+      fields: [expect.objectContaining({ id: 'personalAccessToken', secret: true })],
+    }));
+    const mode = owner.authentication.modes['personal-access-token'];
+    if (mode?.kind !== 'manual') throw new Error('Missing personal access token mode');
+    const { ctx, credentials, requests } = context(200, undefined, { user_id: 'devin-user' });
+    const token = 'cog_fake-pat';
+    expect(await mode.complete({ fields: { personalAccessToken: 'devin-session-token$fake' } }, ctx))
+      .toMatchObject({ status: 'rejected' });
+    expect(credentials.values.size).toBe(0);
+    expect(await mode.complete({ fields: { personalAccessToken: token } }, ctx))
+      .toMatchObject({ status: 'connected', credentialKind: 'token' });
+    const read = { ...ctx, credentials, account: { service: ctx.service, accountId: 'fake-account' } } as Parameters<ConnectedAccountRuntime['status']>[0];
+    expect(await owner.status(read)).toMatchObject({ status: 'connected', credentialKind: 'token' });
+    const native = await owner.materialize({ kind: 'files', fileIds: ['devin/credentials.toml'] }, read);
+    if (native.kind !== 'files') throw new Error('Expected native Devin credentials');
+    expect(new TextDecoder().decode(native.files['devin/credentials.toml'])).toContain(`windsurf_api_key = "${token}"`);
+    await expect(owner.materialize({ kind: 'httpHeaders', origin: 'https://server.codeium.com', headerNames: ['authorization'] }, read))
+      .rejects.toMatchObject({ code: 'unsupported' });
+    await expect(owner.materialize({ kind: 'environment', keys: ['DEVIN_API_KEY'] }, read))
+      .rejects.toMatchObject({ code: 'unsupported' });
+    expect(await owner.testConnection?.(read)).toEqual({ status: 'ok' });
+    expect(requests).toEqual([expect.objectContaining({ url: 'https://api.devin.ai/v3/self', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } })]);
+  });
+
   it('keeps the confirmed upstream user and organization separate from the saved grant identity', async () => {
     const owner = await runtime();
     const mode = owner.authentication.modes['browser-session'];
