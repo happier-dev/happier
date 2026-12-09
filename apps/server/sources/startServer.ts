@@ -320,7 +320,13 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             readStored: () => readStoredHomeSettingsForStartup(),
             log: (line) => log({ module: 'home-settings' }, line),
         }), process.env);
-        if (isCloudPlansCatalog(process.env)) {
+        const cloudCatalog = isCloudPlansCatalog(process.env);
+        if (cloud && !cloudCatalog) {
+            throw Object.assign(new Error('Happier Cloud requires HAPPIER_PLANS__CONFIG=cloud'), {
+                code: 'cloud_plans_catalog_required',
+            });
+        }
+        if (cloudCatalog) {
             const [{ readHostedVoiceProviderDollarCapSeconds }, { assertCloudBillingStartup }] = await Promise.all([
                 import('@/app/voice/hostedVoiceQuota'),
                 import('@/app/plans/assertCloudBillingStartup'),

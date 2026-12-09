@@ -101,6 +101,24 @@ describe("startServer DB provider selection", () => {
         })).rejects.toThrow("voice_provider_dollar_cap_required");
     });
 
+    it("refuses a JSON plan override on the trusted Cloud deployment", async () => {
+        const catalog = HAPPIER_CLOUD_PLANS_CATALOG_V1.config;
+        const plans = catalog.plans.map(plan => ({ ...plan,
+            limits: { ...plan.limits, sessionRetentionDays: 1 },
+        }));
+        await expect(startServerHarness.start("full", {
+            SERVER_ROLE: "api",
+            HAPPIER_DB_PROVIDER: "postgres",
+            HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev",
+            HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: { id: "signing", secret: "signing-key" } }),
+            HAPPIER_SERVER_STORAGE_KEYRING: JSON.stringify({ active: { id: "storage", secret: "storage-key" } }),
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...catalog, plans }),
+            HAPPIER_FEATURE_VOICE__ENABLED: "false",
+        })).rejects.toMatchObject({ code: "cloud_plans_catalog_required" });
+        const { startApi } = await import("@/app/api/api");
+        expect(startApi).not.toHaveBeenCalled();
+    });
+
     it("refuses Cloud billing startup when a configured provider has no product mapping", async () => {
         await expect(startServerHarness.start("full", {
             SERVER_ROLE: "api",

@@ -8,7 +8,7 @@ let harness: LightSqliteHarness;
 beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'public-plans-' }); }, 120_000);
 afterAll(async () => { await harness.close(); });
 
-it('serves code-owned prices with live Home limits to an anonymous caller, then disappears when plans are disabled', async () => {
+it('serves the configured Home prices and limits anonymously, then disappears when plans are disabled', async () => {
     harness.resetEnv();
     process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
         ...HAPPIER_CLOUD_PLANS_CATALOG_V1.config,
@@ -24,10 +24,10 @@ it('serves code-owned prices with live Home limits to an anonymous caller, then 
         const enabled = await app.inject({ method: 'GET', url: '/v1/plans' });
         expect(enabled.statusCode).toBe(200);
         expect(enabled.headers['cache-control']).toContain('stale-while-revalidate');
-        expect(enabled.json()).toMatchObject({ v: 1, teams: { freeSeats: 4, seatPrices: [{ amountMinor: 2400 }] }, plans: [
-            { id: 'lite', prices: [{ amountMinor: 299 }] },
-            { id: 'plus', prices: [{ amountMinor: 699 }] },
-            { id: 'pro', limits: { pinnedSessions: 42 }, prices: [{ amountMinor: 1900 }] },
+        expect(enabled.json()).toMatchObject({ v: 1, teams: { freeSeats: 4, seatPrices: [{ amountMinor: 1 }] }, plans: [
+            { id: 'lite', prices: [{ amountMinor: 1 }] },
+            { id: 'plus', prices: [{ amountMinor: 1 }] },
+            { id: 'pro', limits: { pinnedSessions: 42 }, prices: [{ amountMinor: 1 }] },
         ] });
         expect(enabled.body).not.toContain('polarProductId');
         expect(enabled.body).not.toContain('accountId');

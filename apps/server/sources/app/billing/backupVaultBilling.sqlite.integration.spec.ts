@@ -151,6 +151,9 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
 
         const env = {
             ...VAULT_BILLING_ENV,
+            HAPPIER_BACKUP_VAULT__CONFIG: JSON.stringify({ v: 1, tiers: [
+                { ...VAULT_TIERS[0], amountMinor: 600 }, VAULT_TIERS[1],
+            ] }),
             HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES: String(BASE_STORAGE_BYTES),
             HAPPIER_BACKUP_VAULT__B2: JSON.stringify({
                 v: 1, endpoint: "https://s3.us-east-005.backblazeb2.com", region: "us-east-005",
@@ -172,13 +175,13 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             const offers = await app.inject({ method: "GET", url: "/v1/account/plan", headers });
             expect(offers.statusCode, offers.body).toBe(200);
             expect(offers.json().offers.backupVault).toEqual([
-                { offerId: "backup_vault:vault_100gb", storageBytes: 100 * GB, amountMinor: 500, currency: "usd" },
+                { offerId: "backup_vault:vault_100gb", storageBytes: 100 * GB, amountMinor: 600, currency: "usd" },
                 { offerId: "backup_vault:vault_500gb", storageBytes: 500 * GB, amountMinor: 1500, currency: "usd" },
             ]);
             const publicPlans = await app.inject({ method: "GET", url: "/v1/plans" });
             expect(publicPlans.statusCode, publicPlans.body).toBe(200);
             expect(publicPlans.json().addOns.backupVault).toEqual([
-                { storageGb: 100, amountMinor: 500, interval: "month", currency: "usd" },
+                { storageGb: 100, amountMinor: 600, interval: "month", currency: "usd" },
                 { storageGb: 500, amountMinor: 1500, interval: "month", currency: "usd" },
             ]);
 

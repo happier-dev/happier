@@ -31,7 +31,7 @@ const PublicPlansResponseSchema = z.object({
     })),
 });
 
-/** Public Cloud price catalog with the Home's current limits; never reads an Account. */
+/** The Home's published prices and current limits for anonymous callers. */
 export function registerPublicPlansRoute(app: Fastify): void {
     app.get('/v1/plans', {
         schema: { response: { 200: PublicPlansResponseSchema, 404: z.object({ error: z.literal('not_found') }) } },
@@ -40,17 +40,17 @@ export function registerPublicPlansRoute(app: Fastify): void {
         if (!isServerFeatureEnabledForRequest('plans', env)) return reply.code(404).send({ error: 'not_found' });
         const limits = resolveLimitTable(env);
         if (!limits.ok) return reply.code(404).send({ error: 'not_found' });
-        const catalog = HAPPIER_CLOUD_PLANS_CATALOG_V1.config;
-        const plans = [...limits.plans.values()].map(configured => {
-            const catalogPlan = catalog.plans.find(plan => plan.id === configured.id);
-            return { id: configured.id, name: configured.name, limits: configured.limits,
-                prices: catalogPlan?.prices.map(({ interval, amountMinor, currency }) => ({ interval, amountMinor, currency })) ?? [] };
-        });
-        const teams = limits.config?.teams && catalog.teams ? {
-            freeSeats: limits.config.teams.freeSeats,
-            limitsFromPlanId: limits.config.teams.limitsFromPlanId,
-            hostedAnalyticsEventsPerMonthPooled: limits.config.teams.hostedAnalyticsEventsPerMonthPooled,
-            seatPrices: catalog.teams.seatPrices.map(({ interval, amountMinor, currency }) => ({ interval, amountMinor, currency })),
+        const monthlyPrices = (prices: readonly { interval: string; amountMinor: number; currency: string }[]) => prices
+            .filter(({ interval }) => interval === 'month')
+            .map(({ amountMinor, currency }) => ({ interval: 'month' as const, amountMinor, currency }));
+        const plans = [...limits.plans.values()].map(({ id, name, limits: planLimits, prices }) =>
+            ({ id, name, limits: planLimits, prices: monthlyPrices(prices) }));
+        const teamConfig = limits.config?.teams;
+        const teams = teamConfig ? {
+            freeSeats: teamConfig.freeSeats,
+            limitsFromPlanId: teamConfig.limitsFromPlanId,
+            hostedAnalyticsEventsPerMonthPooled: teamConfig.hostedAnalyticsEventsPerMonthPooled,
+            seatPrices: monthlyPrices(teamConfig.seatPrices),
         } : null;
         const voiceConfig = readVoicePacksConfig(env);
         const vaultConfig = readBackupVaultCheckoutCatalog(env);
@@ -60,9 +60,9 @@ export function registerPublicPlansRoute(app: Fastify): void {
             pack.minutes === catalogAddOns.voicePack.minutes && pack.amountMinor === catalogAddOns.voicePack.amountMinor
             && pack.currency === catalogAddOns.voicePack.currency)
             ? catalogAddOns.voicePack : null;
-        const backupVault = vaultConfig.ok ? catalogAddOns.backupVault.filter(offer => vaultConfig.config?.tiers.some(tier =>
-            tier.storageBytes === offer.storageGb * 1_000_000_000 && tier.amountMinor === offer.amountMinor
-            && tier.currency === offer.currency)) : [];
+        const backupVault = vaultConfig.ok ? vaultConfig.config?.tiers.map(({ storageBytes, amountMinor, currency }) => ({
+            storageGb: storageBytes / 1_000_000_000, amountMinor, currency, interval: 'month',
+        })) ?? [] : [];
         const extraManagedServer = limits.config?.alwaysOn ? catalogAddOns.extraManagedServer : null;
         const extraServerMonitors = polar?.webhookSecret
             && limits.config?.alwaysOn?.serverMonitors.amountMinor === catalogAddOns.extraServerMonitors.amountMinor
