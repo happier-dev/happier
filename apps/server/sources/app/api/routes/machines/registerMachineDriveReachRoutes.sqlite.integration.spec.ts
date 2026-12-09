@@ -70,11 +70,17 @@ describe('registerMachineDriveReachRoutes (canonical Home-domain Actions)', () =
                 token: string,
             ) => {
                 const bound = bindHomeDomainActionHttpRequestV1(actionId, input);
+                if (bound.method !== 'GET' && bound.method !== 'PUT') {
+                    throw new Error(`Unexpected Drive Reach Action method: ${bound.method}`);
+                }
                 return app.inject({
-                    method: bound.method as 'GET' | 'PUT',
+                    method: bound.method,
                     url: bound.path,
-                    headers: { authorization: `Bearer ${token}` },
-                    ...(bound.body !== undefined ? { payload: bound.body } : {}),
+                    headers: {
+                        authorization: `Bearer ${token}`,
+                        ...(bound.body !== undefined ? { 'content-type': 'application/json' } : {}),
+                    },
+                    ...(bound.body !== undefined ? { payload: JSON.stringify(bound.body) } : {}),
                 });
             };
 
