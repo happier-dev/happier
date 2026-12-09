@@ -1,31 +1,25 @@
-import { z } from 'zod/mini';
 import {
-  AutomationAccountCurrentnessWitnessV1Schema,
+  OpenedAutomationArmV1Schema, projectWorkflowMaterializationLaunchFacts, serializeRestrictedWorkflowRunClaimPlaintext,
+} from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import {
   type AutomationAccountCurrentnessWitnessV1,
   type AvailableE2eeAutomationAccountEncryptionV1,
 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
-  AutomationArmingResourceV1Schema,
   type AccountArmedWorkflowGrantV1,
-  type MachineAutomationRunSecretGrantV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
-import { MachineSessionSecretGrantContentV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import {
   WorkflowRunRecipientCensusResponseV1Schema,
-  WorkflowRunRecipientKeyEnvelopesV1Schema,
 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
-  projectWorkflowMaterializationLaunchFacts,
   readWorkflowMaterializationAccountSettings,
-  WorkflowMaterializationLaunchFactsSchema,
 } from '@/session/actions/workflowMaterializationHost';
 import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 
@@ -40,56 +34,6 @@ export type RestrictedWorkflowRunFrozenInputs = Readonly<{
   triggerDefinitionEnvelope: string | null;
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
 }>;
-
-const selectedResourceSchema = z.strictObject({
-  resource: AutomationArmingResourceV1Schema,
-  content: MachineSessionSecretGrantContentV1Schema,
-});
-
-const openedArmSchema = z.strictObject({ v: z.literal(1), resources: z.array(selectedResourceSchema) });
-const scopedClaimPlaintextSchema = z.strictObject({
-  v: z.literal(1),
-  accountId: z.string().check(z.minLength(1)),
-  automationId: z.string().check(z.minLength(1)),
-  templateVersion: z.number().check(z.int(), z.positive()),
-  armingGrantId: z.uuid(),
-  runId: z.string().check(z.minLength(1)),
-  automationRunId: z.string().check(z.minLength(1)),
-  accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
-  definition: AutomationStoredWorkflowDefinitionV2ReadSchema,
-  triggerEvidence: z.nullable(StrictJsonValueSchema),
-  triggerDefinition: z.nullable(StrictJsonValueSchema),
-  resources: z.array(selectedResourceSchema),
-  launchFacts: WorkflowMaterializationLaunchFactsSchema,
-  runDataKey: z.string().check(z.refine(value => readCanonicalPaddedBase64DecodedLength(value) === 32)),
-  recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
-});
-
-export type RestrictedWorkflowFirstStart = Readonly<
-  Omit<z.infer<typeof scopedClaimPlaintextSchema>, 'runDataKey'> & { runDataKey: Uint8Array }
->;
-
-/** Called only after the installed registration's origin and X-Wing box have verified. */
-export function readRestrictedWorkflowRunClaimPlaintext(
-  plaintext: Uint8Array,
-  scope: Omit<MachineAutomationRunSecretGrantV1, 'sealedContent' | 'v'>,
-): RestrictedWorkflowFirstStart | null {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext));
-  } catch {
-    return null;
-  }
-  const parsed = scopedClaimPlaintextSchema.safeParse(raw);
-  if (!parsed.success) return null;
-  const { runDataKey, ...claim } = parsed.data;
-  if (claim.accountId !== scope.accountId || claim.automationId !== scope.automationId
-    || claim.templateVersion !== scope.templateVersion || claim.armingGrantId !== scope.armingGrantId
-    || claim.runId !== scope.runId || claim.automationRunId !== scope.automationRunId || claim.runId !== claim.automationRunId
-    || claim.accountCurrentness.mode !== 'e2ee' || claim.recipientKeyEnvelopes.length !== 1
-    || claim.recipientKeyEnvelopes[0]?.recipientAccountId !== scope.accountId) return null;
-  return { ...claim, runDataKey: decodeBase64(runDataKey) };
-}
 
 function rearmRequired(): Error {
   return Object.assign(new Error('automation_rearm_required'), { code: 'automation_rearm_required' });
@@ -119,7 +63,7 @@ export async function prepareRestrictedWorkflowRunClaimPlaintext(input: Readonly
   } catch {
     throw rearmRequired();
   }
-  const arm = openedArmSchema.safeParse(rawArm);
+  const arm = OpenedAutomationArmV1Schema.safeParse(rawArm);
   if (!arm.success
     || !sameStrictJsonValue(arm.data.resources.map(item => item.resource), grant.resources)
     || arm.data.resources.some(({ resource, content }) =>
@@ -170,14 +114,14 @@ export async function prepareRestrictedWorkflowRunClaimPlaintext(input: Readonly
     census: census.data, randomBytes: input.randomBytes });
   if (prepared.runCrypto.mode !== 'e2ee') throw rearmRequired();
   try {
-    return new TextEncoder().encode(JSON.stringify(scopedClaimPlaintextSchema.parse({
+    return serializeRestrictedWorkflowRunClaimPlaintext({
       v: 1,
       runId, automationRunId, accountId: grant.accountId, automationId: grant.automationId,
       templateVersion: grant.templateVersion, armingGrantId: grant.armingGrantId, accountCurrentness: witness,
       definition: definition.data, triggerEvidence, triggerDefinition, launchFacts, resources: arm.data.resources,
-      runDataKey: encodeBase64(prepared.runCrypto.runDataKey),
+      runDataKey: prepared.runCrypto.runDataKey,
       recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,
-    })));
+    });
   } finally {
     prepared.runCrypto.runDataKey.fill(0);
   }

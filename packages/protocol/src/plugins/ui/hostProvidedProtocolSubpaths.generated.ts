@@ -819,6 +819,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/automations/automationActionSpecsV1',
     '@happier-dev/protocol/automations/automationActionTriggerV1',
     '@happier-dev/protocol/automations/automationApiV3',
+    '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1',
     '@happier-dev/protocol/automations/automationColumnBoundsV1',
     '@happier-dev/protocol/automations/automationConversationAdmitRefusalReasonsV1',
     '@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1',

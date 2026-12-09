@@ -1,7 +1,5 @@
-import { z } from 'zod/mini';
-import { SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { SessionAgentStartAllowListsV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
+import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import type { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -102,27 +100,6 @@ export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
     readLaunchProfile: async () => null,
     readWorkflowDefinition: async () => null,
   });
-}
-
-type LaunchSettings = Pick<AccountSettings,
-  'sessionAgentSpawnPolicyV1' | 'workDepthLimit' | 'sessionAgentStartAllowListsV1'>;
-
-function requireCompleteSettingsObject<T extends z.ZodMiniObject>(schema: T) {
-  // A sealed launch projection carries every fact. Stored Account settings can still use their defaults.
-  return z.pipe(z.record(z.string(), z.unknown()).check(z.refine(value =>
-    Object.keys(schema.shape).every(key => Object.hasOwn(value, key)))), schema);
-}
-
-export const WorkflowMaterializationLaunchFactsSchema = z.strictObject({
-  policy: requireCompleteSettingsObject(SessionAgentSpawnPolicyV1StrictSchema),
-  workDepthLimit: z.number().check(z.int(), z.nonnegative()),
-  allowLists: requireCompleteSettingsObject(SessionAgentStartAllowListsV1StrictSchema),
-});
-export type WorkflowMaterializationLaunchFacts = z.infer<typeof WorkflowMaterializationLaunchFactsSchema>;
-
-export function projectWorkflowMaterializationLaunchFacts(settings: LaunchSettings): WorkflowMaterializationLaunchFacts {
-  return { policy: settings.sessionAgentSpawnPolicyV1, workDepthLimit: settings.workDepthLimit,
-    allowLists: settings.sessionAgentStartAllowListsV1 };
 }
 
 export async function readWorkflowMaterializationAccountSettings(input: Readonly<{

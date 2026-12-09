@@ -8,7 +8,7 @@ import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { LiveWorkListenerV1 } from '../lifecycle/managedActivity';
 import type { AutomationClaimClient } from '../automation/automationClaimClient';
 import type { WorkflowClaimCoordinationResult } from './production';
-import { readRestrictedWorkflowRunClaimPlaintext } from './restrictedWorkflowRunClaimPlaintext';
+import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowClaimForCoordination } from './worker';
 
 type RunGrant = NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;

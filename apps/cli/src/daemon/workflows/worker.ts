@@ -4,7 +4,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
-import type { RestrictedWorkflowFirstStart } from './restrictedWorkflowRunClaimPlaintext';
+import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 
 /**
  * Origin-neutral claim seam shared by Automation and direct Workflow Runs.

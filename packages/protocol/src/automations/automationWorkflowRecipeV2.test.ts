@@ -1,4 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { AccountSettingsSchema } from '../account/settings/accountSettings.js';
+import { encodeBase64 } from '../crypto/base64.js';
+import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
+import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
+import {
+  projectWorkflowMaterializationLaunchFacts,
+  readArmedWorkflowRunMaterialV1,
+  serializeArmedWorkflowRunMaterialV1,
+} from './automationArmedWorkflowMaterialV1.js';
+
 
 import {
   AutomationStoredWorkflowDefinitionRecipeV2Schema,
@@ -42,6 +52,32 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     },
     triggerEvidence: null,
   };
+
+  it('opens delegated Run material only for the exact arm and preset', async () => {
+    const scope = {
+      homeId: 'srv_arm-test', accountId: 'account-1', automationId: 'automation-1',
+      templateVersion: 4, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', presetId: 'preset-1',
+    };
+    const publicKey = await deriveAccountXWingDraft11PublicKey(new Uint8Array(32).fill(17));
+    const ownerWriteRecipient = { kind: 'other' as const, publicKey: encodeBase64(publicKey),
+      bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) };
+    const material = {
+      v: 1 as const, scope, definition: recipe.workflow.v,
+      launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
+      runKeyCensus: { ownerAccountId: scope.accountId,
+        ownerAccountCurrentness: { mode: 'e2ee' as const, version: 2, contentKeyFingerprint: 'account-content-root' },
+        ownerWriteRecipient },
+      scopedPreset: { homeId: scope.homeId, id: scope.presetId, revision: 3, setupRevision: 1,
+        content: { v: 1 as const, name: 'Hosted job preset', setup: { scripts: [{ body: 'echo setup', affects: 'none' as const }] } } },
+    };
+    const bytes = serializeArmedWorkflowRunMaterialV1(material);
+    expect(readArmedWorkflowRunMaterialV1(bytes, scope)).toEqual(material);
+    expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, presetId: 'other-preset' })).toBeNull();
+    expect(readArmedWorkflowRunMaterialV1(bytes, { ...scope, templateVersion: 5 })).toBeNull();
+    expect(() => serializeArmedWorkflowRunMaterialV1({
+      ...material, runKeyCensus: { ...material.runKeyCensus, ownerAccountId: 'other-account' },
+    })).toThrow();
+  });
 
   it('stores the canonical definition inside the incumbent private Automation envelope', () => {
     expect(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse(recipe)).toEqual(recipe);
