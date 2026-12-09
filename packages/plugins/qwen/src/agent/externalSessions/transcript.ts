@@ -49,8 +49,8 @@ const knownSystem = new Set(['chat_compression', 'slash_command', 'ui_telemetry'
   'background_task_completed', 'cron', 'mid_turn_user_message', 'realtime_message', 'custom_title', 'parent_session', 'rewind',
   'agent_bootstrap', 'agent_launch_prompt', 'agent_retry', 'agent_session_ready', 'file_history_snapshot', 'session_source', 'session_model',
   'omni_recall', 'session_execution_engine', 'session_approval_mode', 'branch_checkpoint', 'goal_state', 'goal_runtime', 'goal_turn_end',
-  'turn_result', 'turn_attempt', 'user_text_elements']);
-// ChatRecord in the pinned v0.25.3 writer. Metadata bags remain opaque: only
+  'turn_result', 'turn_attempt', 'user_text_elements', 'permission_context_snapshot']);
+// ChatRecord in the native v0.25.3 and v0.29 writers. Metadata bags remain opaque: only
 // declared display bodies are projected, and newly added fields make coverage partial.
 const recordFields = new Set(['daemonPromptId', 'uuid', 'parentUuid', 'sessionId', 'timestamp', 'type', 'subtype', 'provenance',
   'goalContext', 'backgroundTurn', 'deliveredTurn', 'cwd', 'version', 'gitBranch', 'promptId', 'message', 'usageMetadata', 'model',
@@ -140,7 +140,9 @@ function parseNativeRecord(value: unknown, sessionId: string):
   | Readonly<{ kind: 'unsupported' }>
   | Readonly<{ kind: 'record'; record: NativeRecord; parts: unknown[]; partial: boolean }> {
   if (!isRecord(value)) return { kind: 'partial' };
-  if (value.version !== '0.25.3') return { kind: 'unsupported' };
+  if (typeof value.version !== 'string' || (value.version !== '0.25.3' && !/^0\.29\.\d+$/u.test(value.version))) {
+    return { kind: 'unsupported' };
+  }
   const partial = hasUnknownFields(value, recordFields) || (isRecord(value.message) && hasUnknownFields(value.message, messageFields));
   if (typeof value.uuid !== 'string' || !value.uuid || (value.parentUuid !== null && typeof value.parentUuid !== 'string')
     || value.sessionId !== sessionId || typeof value.timestamp !== 'string'
@@ -157,10 +159,9 @@ function parseNativeRecord(value: unknown, sessionId: string):
   return { kind: 'record', record, parts, partial };
 }
 
-/** Pinned native dialect: QwenLM/qwen-code@b28b0d948 (v0.25.3),
- * transcript-records.ts#prepareTranscriptRecords. The final conversation UUID
- * selects the active parent chain. Repeated UUIDs are streaming fragments.
- * Compression payloads replace model context, never the visible transcript. */
+/** Qwen's final conversation UUID selects the active parent chain. Repeated
+ * UUIDs are streaming fragments. Permission snapshots link adjacent records
+ * in that chain, but their model-facing parts never enter the visible transcript. */
 export async function readQwenTranscript(file: QwenFile, signal: AbortSignal): Promise<QwenTranscript> {
   signal.throwIfAborted();
   const info = await stat(file.path, { bigint: true });

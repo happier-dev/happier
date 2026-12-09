@@ -31,6 +31,42 @@ async function fixture() {
   return { root, chats, path, kit, reader: reader as AgentExternalSessionsContribution, request };
 }
 
+describe('Qwen v0.29.7 native reader', () => {
+  it('browses, imports and follows two captured turns without exposing permission context', async () => {
+    // Captured from Qwen Code 0.29.7 against a loopback model, then resumed
+    // using --continue. Only the temporary workspace path was normalized.
+    const capture = await readFile(new URL('./__fixtures__/qwen-0.29.7.jsonl', import.meta.url), 'utf8');
+    const newline = capture.split(/(?<=\n)/);
+    const firstTurn = newline.slice(0, 10).join('');
+    const secondTurn = newline.slice(10).join('');
+    const remoteSessionId = JSON.parse(newline[0]!).sessionId as string;
+    const f = await fixture();
+    try {
+      const currentPath = join(f.chats, `${remoteSessionId}.jsonl`);
+      await writeFile(currentPath, firstTurn);
+      const request = { ...f.request, remoteSessionId, ripgrep: undefined! };
+      expect.soft(await f.reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'Reader capture reply 1.' }))
+        .toMatchObject({ ok: true, value: { contentCoverage: 'complete', candidates: [{ remoteSessionId }] } });
+      expect.soft(await f.reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'Effective permissions' }))
+        .toMatchObject({ ok: true, value: { contentCoverage: 'complete', candidates: [] } });
+      expect.soft(await f.reader.resolveLinkIdentity(request)).toMatchObject({ ok: true, value: { remoteSessionId } });
+      const firstPage = await f.reader.pageTranscript({ ...request, direction: 'older' });
+      expect.soft(firstPage).toMatchObject({ ok: true, value: { hasMore: false, items: [
+        { raw: { role: 'user', content: { text: 'Reader capture question 1.' } } },
+        { raw: { role: 'agent', content: { data: { message: 'Reader capture reply 1.' } } } },
+      ] } });
+      if (!firstPage.ok || !firstPage.value.tailCursor) throw new Error('Expected the first native turn to have a tail');
+      expect(firstPage.value.truncated).toBeUndefined();
+      await appendFile(currentPath, secondTurn);
+      expect(await f.reader.readAfterTranscript({ ...request, cursor: firstPage.value.tailCursor }))
+        .toMatchObject({ ok: true, value: { outcome: 'advanced', hasMore: false, items: [
+          { raw: { role: 'user', content: { text: 'Reader capture question 2.' } } },
+          { raw: { role: 'agent', content: { data: { message: 'Reader capture reply 2.' } } } },
+        ] } });
+    } finally { await f.kit.dispose(); }
+  });
+});
+
 describe('Qwen v0.25.3 native reader', () => {
   it('preserves the scanner diagnostic for malformed UTF-8 in the page and tail', async () => {
     const f = await fixture();

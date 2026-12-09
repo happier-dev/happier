@@ -167,7 +167,7 @@ This matrix applies to **0.3 development**, not a released stable build. Every s
 | Antigravity | Native JSONL history, with source-wide change observation. |
 | OpenCode | Decoded messages from its native client; requires an available endpoint. |
 | Gemini | CLI v0.64.0 JSONL recordings and legacy JSON; patches, checkpoints and inclusive rewinds select visible history. |
-| Qwen Code | CLI v0.25.3 JSONL, including archived chats; active-parent replay and streaming fragments preserve visible text across compression. |
+| Qwen Code | CLI v0.25.3 and v0.29.x JSONL, including archived chats. Search follows the active conversation branch across compression and excludes permission snapshots. |
 | Copilot | Event-v1 history; transient deltas and model-only compaction data are excluded. |
 | Droid | Schema-2 history characterized from CLI 0.170.0; follows the visible active parent chain. |
 | CodeBuddy | CLI 2.170.0 JSONL, including native replay and rewind. |
