@@ -30,6 +30,8 @@ import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/
 import { createCustomAcpAgentRuntime } from '../../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KILO_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kilo/src/manifest';
+import { createDroidAgentRuntime } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
+import { PLUGIN_MANIFEST as DROID_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/droid/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { projectCodeBuddyTerminalEvidence } from '../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures';
@@ -80,7 +82,7 @@ import {
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
-import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
+import { evaluateNativeForkEligibility, readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
 import { createAgentSessionTurnInvariant } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
@@ -366,7 +368,7 @@ function writePublicComposerAgent(dir: string): string {
                       loadSession: true,
                       sessionCapabilities: { list: {}, fork: {}, close: {}, delete: {} },
                     }
-                  : scenario === 'session-open-capabilities'
+                  : scenario === 'session-open-capabilities' || scenario === 'retained-native-fork'
                     ? {
                         loadSession: true,
                         sessionCapabilities: { fork: {} },
@@ -686,6 +688,16 @@ function writePublicComposerAgent(dir: string): string {
               }, 10);
             }
           } else if (request.method === 'session/fork') {
+            if (scenario === 'retained-native-fork') {
+              const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
+              if (request.params.sessionId !== retained.id) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Unknown source session' } });
+                continue;
+              }
+              writeFileSync(join(request.params.cwd, 'native-fork.json'), JSON.stringify({
+                id: 'provider-forked', previousInput: retained.previousInput,
+              }));
+            }
             ok(request.id, { sessionId: 'provider-forked' });
           } else if (request.method === 'session/list') {
             ok(request.id, {
@@ -816,6 +828,14 @@ function writePublicComposerAgent(dir: string): string {
               send({ jsonrpc: '2.0', method: 'session/update', params: {
                 sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'next', options: [] }] },
               } });
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'retained-native-fork') {
+              const child = JSON.parse(readFileSync(join(request.params.cwd ?? process.cwd(), 'native-fork.json'), 'utf8'));
+              if (sessionId !== child.id) {
+                send({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Unknown fork child' } });
+                continue;
+              }
+              update(sessionId, child.previousInput);
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'request-transform') {
               const text = request.params.prompt?.find((block) => block?.type === 'text')?.text;
@@ -5829,6 +5849,62 @@ describe('createPublicAcpSession', () => {
         subscription.dispose();
         await session.dispose();
       }
+    });
+  });
+
+  it.each([
+    { agentId: 'kilo', manifest: KILO_PLUGIN_MANIFEST, createRuntime: createKiloAgentRuntime },
+    { agentId: 'droid', manifest: DROID_PLUGIN_MANIFEST, createRuntime: createDroidAgentRuntime },
+  ])('opens a negotiated $agentId fork of a retained session and replies from the child history', async ({ agentId, manifest, createRuntime }) => {
+    await withTempDir('happier-native-acp-fork-', async (dir) => {
+      const fixture = createFixture(dir, 'retained-native-fork');
+      const { signal } = fixture.dependencies;
+      const pluginId = manifest.id;
+      const agent = PluginAgentContributionV2Schema.parse(manifest.contributes.agents?.find(agent => agent.id === agentId));
+      const sessionId = 'happier-child';
+      const providerSessionId = 'provider-parent';
+      const previousInput = `Retained ${agentId} marker`;
+      await writeFile(path.join(dir, 'native-session.json'), JSON.stringify({ id: providerSessionId, previousInput }));
+      const factory = await createRuntime({ plugin: { id: pluginId, version: manifest.version },
+        agent: { id: agent.id }, signal });
+      if (!factory.sessions) throw new Error(`${agentId} Session factory missing`);
+      const services = createUnavailablePluginServices();
+      const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
+        protocols: { acp: {
+          open: (request, options) => createPublicAcpSession(request, {
+            ...options, transport: fixture.options.transport,
+          }, { ...fixture.dependencies, agentId: agent.id, pluginId }),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+        } },
+      });
+      try {
+        expect(evaluateNativeForkEligibility({
+          agentId: agent.id, metadata: { flavor: agent.id }, forkPoint: { type: 'latest' },
+          sessionCapabilities: agent.capabilities.sessions, requireSessionOpen: true,
+        })).toEqual({ strategy: 'native' });
+        const session = await factory.sessions.open({
+          kind: 'fork', sessionId, cwd: dir,
+          source: { sessionId: 'happier-parent', providerSessionId, cwd: dir },
+          configuration: AgentSessionConfigurationSnapshotV1Schema.parse({
+            mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+            permissionIntent: { value: 'default', updatedAtMs: 0 },
+            options: {},
+          }),
+        }, context.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => events.push(event));
+        try {
+          expect(session.runtimeCapabilities?.sessionCapabilities?.sessionFork).toMatchObject({
+            conversation: 'supported', fromMessage: 'unsupported', protocol: 'acp',
+          });
+          await session.send({ inputIds: ['fork-turn'], input: { text: 'What marker was retained?' },
+            delivery: { kind: 'newTurn', turnId: 'fork-turn' } });
+          await collectUntil(events, 'turn-complete');
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'provider-forked' }));
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: previousInput }));
+        } finally { subscription.dispose(); await session.dispose(); }
+      } finally { await context.dispose(); }
     });
   });
 

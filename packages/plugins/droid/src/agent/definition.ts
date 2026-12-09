@@ -16,7 +16,7 @@ export const AGENT_DEFINITION = Object.freeze({
       // session, but publishes no session-listing surface, so this stays
       // unsupported until a live `session/list` round trip proves otherwise.
       sessionListing: 'unsupported',
-      sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+      sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
       sessionRollback: { conversation: 'unsupported' },
     },
     handoff: { vendorStateTransfer: 'unsupported' },
