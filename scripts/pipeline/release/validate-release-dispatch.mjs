@@ -31,6 +31,31 @@ function csv(value, label) {
   return values;
 }
 
+/** Root dispatch policy: dev cannot carry standard-release intent or overrides.
+ * @param {Record<string, unknown>} inputs
+ */
+export function validateReleaseEntryInputs(inputs) {
+  if (inputs.channel !== 'dev') {
+    if (text(inputs.channel) && inputs.channel !== 'production') throw new Error('Unsupported release channel.');
+    if (!OPERATION.test(text(inputs.hmaint_operation_id)) || !ATTEMPT.test(text(inputs.hmaint_attempt_id))) {
+      throw new Error('Non-dev dispatch requires hmaint operation and attempt fields.');
+    }
+    if (text(inputs.source_ref)) throw new Error('source_ref is only supported for dev.');
+    return;
+  }
+  const allowed = new Set(['channel', 'source_ref', 'ci_run_id', 'resume_run_id']);
+  const neutral = { validation_profile: 'integrated', ui_expo_action: 'none', desktop_mode: 'none' };
+  for (const [key, value] of Object.entries(inputs)) {
+    if (allowed.has(key) || value === '' || value === false || value == null || neutral[key] === value) continue;
+    throw new Error(`Manual dev does not accept ${key}.`);
+  }
+  const source = text(inputs.source_ref), ci = text(inputs.ci_run_id), resume = text(inputs.resume_run_id);
+  if (source && !SHA.test(source)) throw new Error('Dev source_ref must be an exact lowercase 40-character SHA.');
+  if (source && !ci) throw new Error('Dev source_ref requires its canonical ci_run_id.');
+  if (ci && !/^[1-9][0-9]*$/u.test(ci)) throw new Error('Dev ci_run_id must be a positive run ID.');
+  if (resume && !/^[1-9][0-9]*$/u.test(resume)) throw new Error('Dev resume_run_id must be a positive run ID.');
+}
+
 /** @param {string} action */
 export function resolveReleasePromotionSourceBranch(action) {
   return action === 'release preview to main' || action === 'reset main from preview' ? 'preview' : 'dev';

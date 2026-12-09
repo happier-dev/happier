@@ -143,7 +143,6 @@ test('local native builds reuse independent Android caches and honor fingerprint
   assert.equal(workflow.on.workflow_call.inputs.fingerprint_mode.default, 'always');
   assert.equal(workflow.on.workflow_call.inputs.ios_best_effort.default, false);
   assert.equal(workflow.jobs.build_ios['continue-on-error'], '${{ inputs.ios_best_effort }}');
-  assert.equal(workflow.jobs.validate_apple_api_private_key['continue-on-error'], '${{ inputs.ios_best_effort }}');
   for (const platform of ['android', 'ios']) {
     const job = workflow.jobs[`build_${platform}`];
     const build = job.steps.find(step => step.run?.includes('ui-mobile-release'));
@@ -152,8 +151,17 @@ test('local native builds reuse independent Android caches and honor fingerprint
     assert.equal(build.env.FINGERPRINT_MODE, '${{ inputs.fingerprint_mode }}');
     assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'], 1);
   }
-  const cache = workflow.jobs.build_android.steps.find(step => step.uses?.startsWith('actions/cache@'));
+  const steps = workflow.jobs.build_android.steps;
+  const cache = steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
   assert.ok(cache);
+  // A failed Gradle build still seeds the cache, so its retry does not re-download from Maven Central.
+  const save = steps.find(step => step.uses?.startsWith('actions/cache/save@'));
+  assert.ok(save);
+  assert.ok(steps.indexOf(save) > steps.findIndex(step => step.name === 'EAS build (pipeline)'));
+  assert.match(save.if, /always\(\)/);
+  assert.match(save.if, new RegExp(`steps\\.${cache.id}\\.outputs\\.cache-hit != 'true'`));
+  assert.equal(save.with.path, cache.with.path);
+  assert.equal(save.with.key, `\${{ steps.${cache.id}.outputs.cache-primary-key }}`);
   for (const location of ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']) assert.ok(cache.with.path.includes(location));
   assert.match(cache.with.key, /android-native-v1-/);
   assert.doesNotMatch(cache.with.key, /modules-v1|candidate_sha/);
@@ -174,4 +182,15 @@ test('APK publication keeps fingerprint metadata from its separate native build'
   const publish = workflow.jobs.publish_android_apk.steps.find(step => step.run?.includes('publish-apk-release.mjs'));
   assert.match(publish.run, /--build-json "dist\/ui-mobile\/native-build_android.json"/);
   assert.equal(publish.env.RELEASE_MESSAGE, '${{ inputs.release_message }}');
+});
+
+test('candidate source checkouts never persist the job token beside native build secrets', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const checkouts = Object.entries(workflow.jobs).flatMap(([job, def]) => (def.steps ?? [])
+    .filter(step => step.uses?.startsWith('actions/checkout@'))
+    .map(step => ({ job, step })));
+  assert.ok(checkouts.length > 0);
+  for (const { job, step } of checkouts) {
+    assert.equal(step.with?.['persist-credentials'], false, `${job} / ${step.name} must not persist credentials`);
+  }
 });

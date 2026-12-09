@@ -16,11 +16,11 @@ import {
   resolveRollingPrerelease,
   resolveRollingReleaseLabel,
   resolveRollingReleaseTagSuffix,
-  resolveRollingVersionSuffix,
 } from './lib/public-release-rings.mjs';
 import { withCurrentVersionLine } from './lib/rolling-release-notes.mjs';
 import {
   normalizeRollingBaseVersion,
+  resolveRollingPublishVersion,
   resolveRollingRecoveryVersion,
 } from './lib/rolling-version-allocation.mjs';
 import { resolveGitHubRepoSlug } from '../github/resolve-github-repo-slug.mjs';
@@ -58,24 +58,6 @@ function resolveAutoBool(value, name, autoValue) {
  */
 function withinRepo(repoRoot, rel) {
   return path.resolve(repoRoot, rel);
-}
-
-/**
- * @param {string} version
- */
-function normalizeBase(version) {
-  const m = String(version ?? '').trim().match(/^(\d+)\.(\d+)\.(\d+)/);
-  if (!m) fail(`Invalid ui version: ${version}`);
-  return `${m[1]}.${m[2]}.${m[3]}`;
-}
-
-/**
- * @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel
- */
-function computeUiVersion(channel, baseVersion) {
-  if (channel === 'stable') return baseVersion;
-  const base = normalizeBase(baseVersion);
-  return `${base}-${resolveRollingVersionSuffix(channel)}`;
 }
 
 function validateExactUiWebPublishVersion(channel, baseVersion, version) {
@@ -243,14 +225,23 @@ async function main() {
           env: process.env,
         })
       ).version
-    : (() => {
+    : await (async () => {
         const packageJson = JSON.parse(fs.readFileSync(withinRepo(repoRoot, 'apps/ui/package.json'), 'utf8'));
         const rawBaseVersion = requestedBaseVersion || String(packageJson.version ?? '').trim();
         const baseVersion = normalizeRollingBaseVersion(rawBaseVersion);
         if (baseVersion !== rawBaseVersion) fail(`UI-web base version must be exact canonical semver: ${rawBaseVersion}`);
-        return explicitVersion
-          ? validateExactUiWebPublishVersion(channel, baseVersion, explicitVersion)
-          : computeUiVersion(channel, baseVersion);
+        if (explicitVersion) return validateExactUiWebPublishVersion(channel, baseVersion, explicitVersion);
+        return (
+          await resolveRollingPublishVersion({
+            repoRoot,
+            productId: 'ui-web',
+            channel,
+            baseVersion,
+            publishSurface: 'github',
+            dryRun,
+            env: process.env,
+          })
+        ).version;
       })();
 
   console.log(`[pipeline] ui-web: channel=${formatPublicReleaseChannel(channel)} version=${uiVersion}`);

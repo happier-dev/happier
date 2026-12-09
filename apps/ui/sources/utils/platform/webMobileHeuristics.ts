@@ -59,6 +59,15 @@ export function isWebMobileHost(): boolean {
     return isCoarsePrimaryPointerEnvironment();
 }
 
+/** Browser running on Windows, used to offer PowerShell commands instead of POSIX shell ones. */
+export function isWindowsWebHost(): boolean {
+    if (Platform.OS !== 'web') return false;
+    const nav = readNavigator();
+    if (nav?.userAgentData?.platform === 'Windows') return true;
+    const ua = typeof nav?.userAgent === 'string' ? nav.userAgent : '';
+    return /Windows NT/i.test(ua);
+}
+
 /**
  * True when the host's PRIMARY pointer cannot hover (phone/tablet touch).
  *

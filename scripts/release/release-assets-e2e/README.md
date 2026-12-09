@@ -162,8 +162,9 @@ node scripts/release/release-assets-e2e/desktop-setup.mjs --desktop-artifact <de
   - it runs only for a **production** build, because the upgrade scenario's pinned predecessor
     exists only there; otherwise the job succeeds with a `desktop-setup skipped` notice naming the
     reason (`no pinned <channel> predecessor for the upgrade scenario`);
-  - the CLI is the release's candidate `cli-v<candidate_cli_version>` (forwarded by `release.yml`
-    → `promote-ui.yml`, and `nightly-dev.yml`); a desktop-only release (no CLI candidate) installs
+  - the CLI is the release's candidate `cli-v<candidate_cli_version>` (forwarded through
+    `release.yml` → `release-channel.yml` and the selected desktop publication path);
+    a desktop-only release (no CLI candidate) installs
     the published `cli-stable` instead, pinned once to its immutable `cli-v<version>`
     (`--cli-channel stable`; the resolved tag is recorded in `summary.json`), which is what users
     of that desktop would get.

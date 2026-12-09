@@ -21,6 +21,7 @@ import {
     resolvePreferredPublicReleaseRingLabelForCurrentApp,
 } from '@/sync/runtime/currentAppVariant';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isWindowsWebHost } from '@/utils/platform/webMobileHeuristics';
 
 import type { SessionGettingStartedDecisionKind } from './gettingStartedModel';
 import type { SessionGettingStartedViewModel } from './gettingStartedModel';
@@ -253,6 +254,7 @@ function buildCliInstallCommand(options?: Readonly<{ suppressAutomaticSetup?: bo
         distTagOverride: config.cliNpmDistTag,
         channelOverride: resolvePreferredPublicReleaseRingLabelForCurrentApp(),
         suppressAutomaticSetup: options?.suppressAutomaticSetup,
+        shell: isWindowsWebHost() ? 'powershell' : 'posix',
     });
 }
 
