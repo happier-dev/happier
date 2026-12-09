@@ -153,18 +153,50 @@ describe('local capture SDK launch contribution', () => {
    f.close();
   }
  });
- it.each(['declared', 'authored'] as const)('opens the Worktree OTLP listener with a %s service name', async nameSource => {
+ it.each<{
+  scenario: string;
+  environment: Record<string, string>;
+  serviceName?: string;
+  defaults: Record<string, string>;
+  replacements: Record<string, string>;
+ }>([
+  {
+   scenario: 'qualified service name and authored attributes',
+   environment: { OTEL_RESOURCE_ATTRIBUTES: 'team=local, label=a%2Cb%3Dc,happier.worktree.id.previous=old' },
+   serviceName: 'web',
+   defaults: { OTEL_SERVICE_NAME: 'project/worktree:web' },
+   replacements: { OTEL_RESOURCE_ATTRIBUTES: 'team=local, label=a%2Cb%3Dc,happier.worktree.id.previous=old,happier.worktree.id=worktree' },
+  },
+  {
+   scenario: 'authored service name and worktree ID',
+   environment: { OTEL_SERVICE_NAME: 'custom', OTEL_RESOURCE_ATTRIBUTES: 'team=local, happier.worktree.id =custom-id' },
+   serviceName: 'web', defaults: {}, replacements: {},
+  },
+  {
+   scenario: 'no declared service label or resource attributes',
+   environment: {}, serviceName: undefined,
+   defaults: { OTEL_SERVICE_NAME: 'project/worktree', OTEL_RESOURCE_ATTRIBUTES: 'happier.worktree.id=worktree' },
+   replacements: {},
+  },
+  {
+   scenario: 'empty authored resource attributes',
+   environment: { OTEL_RESOURCE_ATTRIBUTES: '' }, serviceName: 'web',
+   defaults: { OTEL_SERVICE_NAME: 'project/worktree:web' },
+   replacements: { OTEL_RESOURCE_ATTRIBUTES: 'happier.worktree.id=worktree' },
+  },
+ ])('opens the Worktree OTLP listener with $scenario', async ({ environment, serviceName, defaults, replacements }) => {
   const f = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(f.db);
   const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
   const slot = await listener(); await slot.close();
   const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
-  const supplied = { ...input({ OTEL_RESOURCE_ATTRIBUTES: 'team=local', ...(nameSource === 'authored' ? { OTEL_SERVICE_NAME: 'custom' } : {}) }), serviceName: 'web' };
+  const supplied = { ...input(environment), serviceName };
   const result = await contribution.prepare({ ...supplied,
    async requestListenerPorts(keys) { expect(keys).toEqual(['otlp']); return { kind: 'ready', assignment: { ports: [], listenerPorts: { otlp: slot.port } } }; } });
   try {
    expect(result.kind).toBe('replace'); if (result.kind !== 'replace') throw new Error('Expected OTLP listener');
-   expect(result.defaults).toEqual({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${slot.port}`, OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf', ...(nameSource === 'declared' ? { OTEL_SERVICE_NAME: 'web' } : {}) });
+   expect.soft(result.defaults).toEqual({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${slot.port}`, OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf', ...defaults });
+   expect(result.replacements).toEqual(replacements);
    expect((await fetch(`${result.defaults!.OTEL_EXPORTER_OTLP_ENDPOINT}/v1/traces`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
   } finally { if (result.kind === 'replace') await result.release(); f.close(); }
  });

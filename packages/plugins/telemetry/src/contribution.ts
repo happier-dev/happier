@@ -105,13 +105,27 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
    return warning;
   }
   const defaults: Record<string, string> = {};
+  const replacements = { ...lease.replacements };
   if (localOtlp && lease.endpoint) {
    defaults.OTEL_EXPORTER_OTLP_ENDPOINT = lease.endpoint;
    if (environment.OTEL_EXPORTER_OTLP_PROTOCOL === undefined) defaults.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/protobuf';
-   if (environment.OTEL_SERVICE_NAME === undefined && input.serviceName) defaults.OTEL_SERVICE_NAME = input.serviceName;
-   if (environment.OTEL_RESOURCE_ATTRIBUTES === undefined) defaults.OTEL_RESOURCE_ATTRIBUTES = `happier.worktree.id=${input.workspace.id}`;
+   if (environment.OTEL_SERVICE_NAME === undefined) {
+    const worktreeName = `${input.project.projectId}/${input.workspace.id}`;
+    defaults.OTEL_SERVICE_NAME = input.serviceName ? `${worktreeName}:${input.serviceName}` : worktreeName;
+   }
+   const worktreeAttributeKey = 'happier.worktree.id';
+   const worktreeAttribute = `${worktreeAttributeKey}=${encodeURIComponent(input.workspace.id)}`;
+   const authoredAttributes = environment.OTEL_RESOURCE_ATTRIBUTES;
+   if (authoredAttributes === undefined) {
+    defaults.OTEL_RESOURCE_ATTRIBUTES = worktreeAttribute;
+   } else if (!authoredAttributes.split(',').some(attribute => {
+    const separator = attribute.indexOf('=');
+    return separator > 0 && attribute.slice(0, separator).trim() === worktreeAttributeKey;
+   })) {
+    replacements.OTEL_RESOURCE_ATTRIBUTES = authoredAttributes ? `${authoredAttributes},${worktreeAttribute}` : worktreeAttribute;
+   }
   }
-  return { kind: 'replace', replacements: lease.replacements, defaults, ...(warning ? { warning } : {}),
+  return { kind: 'replace', replacements, defaults, ...(warning ? { warning } : {}),
    async release() { controller.abort(); await lease.release(); } };
  } };
 }
