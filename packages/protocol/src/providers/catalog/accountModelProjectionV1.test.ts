@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../plugins/deepseek/src/provider/contribution.js';
+import { KILO_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../plugins/kilo/src/provider/contribution.js';
 import { ProviderContributionV1Schema } from '../contributions/v1.js';
 import { ProviderConnectionV1Schema } from '../connections/v1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '../connections/connectionRowsV1.js';
@@ -28,6 +29,31 @@ const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [conn
 const request = { agentTargetKey, mode: 'management' as const };
 
 describe('Account Provider model projection', () => {
+  it('offers the native Kilo Responses route when the Account has the selected credential slot', () => {
+    const contributionKey = 'happier.agent.kilo/kilo-gateway';
+    const kiloConnection = ProviderConnectionV1Schema.parse({ ...connection, id: 'pc_kilo',
+      source: { kind: 'contribution', contributionKey } });
+    const definition = ProviderContributionV1Schema.parse(KILO_GATEWAY_PROVIDER_CONTRIBUTION);
+    const model = { id: 'vendor/private-model', name: 'Private', addedAt: 2 };
+    const project = (bindings: typeof catalog.secretBindingsByConnectionId) => projectAccountProviderModelsV1({
+      catalog: { ...catalog, connections: [kiloConnection], manualModelsByConnectionId: { [kiloConnection.id]: [model] },
+        secretBindingsByConnectionId: bindings },
+      definitions: [{ contributionKey, definition, provenance: 'first_party' }],
+      agent: { ...agent, acceptsProtocols: ['openai-responses'],
+        credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{ protocol: 'openai-responses',
+          destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } }] } },
+      request: { agentTargetKey: 'agent:happier.agent.pi/pi', sourceConnectionId: kiloConnection.id },
+    });
+    const account = project({ [kiloConnection.id]: { account: { apiKey: 'secret-account' } } });
+    expect(account).toMatchObject({ status: 'success', groups: [{ rows: [
+      { ref: { modelId: model.id }, confidence: 'account_unverified', compatibility: { confirmed: false } },
+    ] }] });
+    for (const bindings of [{}, { [kiloConnection.id]: { byMachineId: { 'machine-a': { apiKey: 'secret-machine' } } } },
+      { [kiloConnection.id]: { account: { billingKey: 'secret-billing' } } }]) {
+      expect(project(bindings)).toMatchObject({ status: 'success', groups: [] });
+    }
+  });
+
   it('does not offer Provider effort that the model explicitly disables', () => {
     const model = { id: 'disabled', name: 'Disabled', capabilities: { reasoningControls: 'unsupported' as const },
       modelOptions: [{ id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high',

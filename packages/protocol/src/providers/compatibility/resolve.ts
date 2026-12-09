@@ -202,6 +202,11 @@ export type ResolveProviderBindingCompatibilityInputV1 = Readonly<{
   compatibilityOverrides?: readonly ProviderCompatibilityOverrideV1[];
 }>;
 
+type ProviderBindingCredentialObservation = Readonly<{
+  /** Presence of the selected saved slot. Credential admission remains with the executor. */
+  runtimeCredentialConfigured?: boolean;
+}>;
+
 type ProviderBindingSourceCompatibilityInputV1 = Omit<ResolveProviderBindingCompatibilityInputV1, 'endpoints'> & Readonly<{
   endpoints: readonly Pick<ProviderEndpointTemplateV1, 'id' | 'protocol' | 'capabilities' | 'modelIdPattern'>[];
 }>;
@@ -375,11 +380,8 @@ function candidateCredentialProjection(
 }
 
 export function resolveProviderBindingCompatibilityWithFingerprintV1(
-  { runtimeCredentialConfigured = false, ...params }: ResolveProviderBindingCompatibilityInputV1 & Readonly<{
-    adapterVersion: number;
-    /** A binding configured on the selected Machine. Credential admission remains with the executor. */
-    runtimeCredentialConfigured?: boolean;
-  }>,
+  { runtimeCredentialConfigured = false, ...params }: ResolveProviderBindingCompatibilityInputV1
+    & ProviderBindingCredentialObservation & Readonly<{ adapterVersion: number }>,
 ): Readonly<{
   result: ProviderBindingCompatibilityV1;
   compatibilityFingerprint: string;
@@ -399,11 +401,12 @@ export function resolveProviderBindingCompatibilityFromSourceFactsV1(
 
 /** Portable compatibility does not attest an executable adapter or its confirmation. */
 export function resolveProviderBindingDeclarationCompatibilityV1(
-  params: ResolveProviderBindingCompatibilityInputV1,
+  { runtimeCredentialConfigured = false, ...params }: ResolveProviderBindingCompatibilityInputV1
+    & ProviderBindingCredentialObservation,
 ): Readonly<{ result: ProviderBindingCompatibilityV1; compatibilityFingerprint: string }> {
   return resolveCompatibilityWithFingerprint({ ...params,
     endpoints: params.endpoints.map(endpoint => ProviderEndpointTemplateV1Schema.parse(endpoint)),
-  }, null);
+  }, null, runtimeCredentialConfigured);
 }
 
 function resolveCompatibilityWithFingerprint(

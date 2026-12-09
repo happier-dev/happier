@@ -19,6 +19,7 @@ import { canonicalizeProviderContributionKeyV1 } from '../contributionIdentityV1
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
 import { DaemonProviderModelProjectionGroupV1Schema } from '../../rpc/providers.js';
 import { hasProviderExperimentalConfirmation, type ProviderManualModelV1 } from '../settings/v1.js';
+import { readSavedSecretSlotBindingIdAtScopeV1 } from '../settings/operationsV1.js';
 import { projectProviderModelReasoningForAgent } from './reasoningEffort.js';
 import { resolveEffectiveProviderEndpointV1 } from '../connections/effectiveEndpointV1.js';
 
@@ -144,6 +145,11 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
     const source = connection.source.kind === 'custom' ? connection.source.template : declaration?.definition;
     if (!source) continue;
     const merged = mergeAccountConnectionCatalog(source, readOwnRecordValue(input.catalog.manualModelsByConnectionId, connection.id));
+    const runtimeCredentialConfigured = connection.deployment.kind === 'external'
+      && source.credential?.required === false
+      && readSavedSecretSlotBindingIdAtScopeV1(
+        readOwnRecordValue(input.catalog.secretBindingsByConnectionId, connection.id), null, source.credential.slotId,
+      ) !== null;
     const endpoints = source.endpointTemplates.map(endpoint => {
       const effective = resolveEffectiveProviderEndpointV1({ connection, template: endpoint });
       return effective.baseUrl ? { ...endpoint, baseUrl: effective.baseUrl, requiresEndpointOverride: undefined,
@@ -167,7 +173,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
         descriptor: projectProviderModelReasoningForAgent(row.descriptor, agent), sources: row.sources, confidence: 'account_unverified',
         presentation: {
           compatibility: resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: request.agentTargetKey,
-            endpoints, credential: source.credential, agent, model: row.descriptor,
+            endpoints, credential: source.credential, runtimeCredentialConfigured, agent, model: row.descriptor,
             ...(declaration ? { compatibilityOverrides: declaration.definition.compatibilityOverrides } : {}) }),
           endpointHealth: null, catalog: { stale: row.stale === true }, loadState: 'unknown',
         },
