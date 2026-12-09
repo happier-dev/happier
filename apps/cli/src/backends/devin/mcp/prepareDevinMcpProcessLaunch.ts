@@ -249,14 +249,20 @@ export async function prepareDevinMcpProcessLaunch(params: Readonly<{
       JSON.stringify({ ...userConfig, mcpServers: mergedServers }),
     );
 
+    const env: Record<string, string> = { [configEnvironmentKey]: overlayRoot };
+    const { GH_CONFIG_DIR, XDG_CONFIG_HOME, APPDATA } = params.processEnv;
+    // Keep gh's original config path when the overlay changes its native default.
+    if (!GH_CONFIG_DIR && (platform !== 'win32' || !XDG_CONFIG_HOME)) {
+      if (platform === 'win32' && APPDATA) {
+        env.GH_CONFIG_DIR = join(APPDATA, 'GitHub CLI');
+      } else {
+        const ghConfigRoot = XDG_CONFIG_HOME || join(resolveHomeDirFromEnvironment(params.processEnv, platform), '.config');
+        env.GH_CONFIG_DIR = join(ghConfigRoot, 'gh');
+      }
+    }
+
     return {
-      env: {
-        [configEnvironmentKey]: overlayRoot,
-        // gh inherits Devin's XDG override when invoked from its terminal.
-        ...(platform !== 'win32' && !params.processEnv.GH_CONFIG_DIR
-          ? { GH_CONFIG_DIR: join(sourcePaths.configRoot, 'gh') }
-          : {}),
-      },
+      env,
       cleanup: async () => {
         await rm(overlayRoot, { recursive: true, force: true });
       },

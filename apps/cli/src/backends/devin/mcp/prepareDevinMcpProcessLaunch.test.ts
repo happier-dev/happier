@@ -180,6 +180,27 @@ describe('prepareDevinMcpProcessLaunch', () => {
     });
   });
 
+  it('preserves the Windows GitHub CLI config when Devin overlays APPDATA', async () => {
+    await withTempDir('happier-devin-gh-config-', async (root) => {
+      const processEnv = { USERPROFILE: root, APPDATA: join(root, 'roaming') };
+      const mcpServers = { happier: { command: 'happier-mcp' } };
+
+      for (const [env, expected] of [
+        [processEnv, join(processEnv.APPDATA, 'GitHub CLI')],
+        [{ ...processEnv, APPDATA: '' }, join(root, '.config', 'gh')],
+        [{ ...processEnv, XDG_CONFIG_HOME: join(root, 'xdg') }, undefined],
+      ] as const) {
+        const prepared = await prepareDevinMcpProcessLaunch({ cwd: root, platform: 'win32', processEnv: env, mcpServers });
+        try {
+          expect(prepared.env.APPDATA).not.toBe(env.APPDATA);
+          expect(prepared.env.GH_CONFIG_DIR).toBe(expected);
+        } finally {
+          await prepared.cleanup();
+        }
+      }
+    });
+  });
+
   it('fails loudly when the user MCP config is malformed', async () => {
     await withTempDir('happier-devin-user-config-', async (userConfigRoot) => {
       const paths = resolveDevinConfigPaths({ HOME: userConfigRoot, XDG_CONFIG_HOME: userConfigRoot });
