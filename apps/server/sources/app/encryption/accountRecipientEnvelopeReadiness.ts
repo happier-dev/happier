@@ -207,6 +207,26 @@ export async function readClassicalRecipientForEnvelopeWriteInTx(
     return recipient ? deriveAccountRecipientEnvelopeReadinessFromRow(recipient) : null;
 }
 
+export async function readClassicalRecipientsForEnvelopeWriteBatchInTx(
+    tx: Tx,
+    recipientAccountIds: readonly string[],
+): Promise<ReadonlyMap<string, AccountRecipientEnvelopeReadiness>> {
+    const result = new Map<string, AccountRecipientEnvelopeReadiness>();
+    const uniqueIds = [...new Set(recipientAccountIds)];
+    if (uniqueIds.length === 0) return result;
+    const filter = classicalRecipientEnvelopeWriteFilter();
+    for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const recipients = await tx.account.findMany({
+            where: { id: { in: [...ids] }, ...filter },
+            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+        });
+        for (const recipient of recipients) {
+            result.set(recipient.id, deriveAccountRecipientEnvelopeReadinessFromRow(recipient));
+        }
+    }
+    return result;
+}
+
 export type MachineInstallationRecipientReadiness =
     | Readonly<{ status: "available"; recipient: MachineInstallationRecipientV1; installationXWingPublicKey: Uint8Array }>
     | Readonly<{ status: "unavailable"; reason: "switch_off" | "machine_unavailable" | "installation_unbound" }>;

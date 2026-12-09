@@ -17,9 +17,6 @@ import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
 const SAME_FOLDER_WORKTREE_SCOPE = Object.freeze({ isDataReady: true, sessions: true });
-const selectReadySessions = (state: { isDataReady: boolean; sessions: Record<string, import("@/sync/domains/state/storageTypes").Session> }) => (
-    state.isDataReady ? state.sessions : null
-);
 
 const styles = StyleSheet.create(theme => ({
     row: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8 },
@@ -37,13 +34,16 @@ export function SameFolderWorktreeHint(props: Readonly<{
     quickCreateWorktreeRef: React.MutableRefObject<(() => void) | null>;
     sameFolderSelectedRef: React.MutableRefObject<(() => void) | null>;
 }>) {
-    // Select only the ready sessions map so getSessionStatus inside hasWorkingSessionInSameFolder
-    // cannot transitively capture sessionMessages on the storage proxy during live streaming.
-    const readySessions = useStorage(selectReadySessions, SAME_FOLDER_WORKTREE_SCOPE);
-    const working = React.useMemo(() => readySessions !== null && hasWorkingSessionInSameFolder({
-        sessions: Object.values(readySessions), serverId: props.serverId, machineId: props.machineId,
-        path: props.path, machineHomeDir: props.machineHomeDir, machinePlatform: props.machinePlatform,
-    }), [readySessions, props.serverId, props.machineId, props.path, props.machineHomeDir, props.machinePlatform]);
+    // Select only the primitive working boolean under the explicit ready+sessions scope so
+    // getSessionStatus cannot transitively capture sessionMessages during live streaming, and
+    // unrelated session updates never re-render this component or allocate Object.values().
+    const selectWorking = React.useCallback((state: { isDataReady: boolean; sessions: Record<string, import("@/sync/domains/state/storageTypes").Session> }) => (
+        state.isDataReady && hasWorkingSessionInSameFolder({
+            sessions: state.sessions, serverId: props.serverId, machineId: props.machineId,
+            path: props.path, machineHomeDir: props.machineHomeDir, machinePlatform: props.machinePlatform,
+        })
+    ), [props.serverId, props.machineId, props.path, props.machineHomeDir, props.machinePlatform]);
+    const working = useStorage(selectWorking, SAME_FOLDER_WORKTREE_SCOPE);
     const refs = useProjectAccountWorkspaceRefs(working);
     const projectRef = React.useMemo(() => {
         const matching = (refs ?? []).filter(ref => !isManagedWorkspaceRefV2(ref)

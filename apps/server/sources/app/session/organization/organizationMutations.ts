@@ -1,6 +1,6 @@
 import { countAccountPinsInTx, readSessionPinLimitInTx } from "./sessionPinLimit";
 import type { ResourceSpaceMembershipMutationV1 } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
-import { resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
+import { resolveArtifactAccessBatchInTx, resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
 import { getArtifactTeamResourceStoredKindsV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_ORGANIZATION_MAX_FOLDERS, SESSION_ORGANIZATION_MAX_LABELS, SESSION_ORGANIZATION_MAX_TAGS } from '@happier-dev/protocol/sessions/organization/constants';
 import { type CreateOrUpdateSessionOrganizationFolderRequest, type CreateOrUpdateSessionOrganizationTagRequest, type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationLabelRequest, type DeleteSessionOrganizationTagRequest, type ImportLegacySessionOrganizationRequest, type ImportLegacySessionOrganizationResponse, type MoveSessionFolderAssignmentsResponse, type ReorderSessionOrganizationRequest, type SetSessionPinRequest, type MutateSessionTagAssignmentsRequest, type UpsertSessionOrganizationLabelRequest } from '@happier-dev/protocol/sessions/organization/mutations';
@@ -26,6 +26,7 @@ import {
 } from "./folderIdentity";
 import {
     acquireSessionOrganizationMutationAdmissionInTx,
+    bumpSessionOrganizationCheckpoint,
     markBulkSessionFolderAssignmentsChanged,
     markSessionFolderAssignmentChanged,
     markSessionOrganizationChanged,
@@ -468,6 +469,39 @@ type SetSessionAttentionStandingResult = Readonly<{ standing: ReturnType<typeof 
  * push. The Sessions that did change share one publication and one badge refresh. The refresh
  * itself is `afterTx`-scheduled, so a rolled-back enclosing transaction never emits one.
  */
+type StoredSessionAttentionStandingRow = Readonly<{
+    sessionId: string;
+    standing: boolean;
+    remindAt: Date | null;
+    standingBeforeReminder: boolean | null;
+    updatedAt: Date;
+}>;
+
+const SESSION_ATTENTION_STANDING_SELECT = {
+    sessionId: true,
+    standing: true,
+    remindAt: true,
+    standingBeforeReminder: true,
+    updatedAt: true,
+} as const;
+
+async function readSessionAttentionStandingsInTx(
+    tx: SessionOrganizationTx,
+    accountId: string,
+    sessionIds: readonly string[],
+): Promise<Map<string, StoredSessionAttentionStandingRow>> {
+    const standings = new Map<string, StoredSessionAttentionStandingRow>();
+    const uniqueIds = [...new Set(sessionIds)];
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const rows = await tx.sessionAttentionStanding.findMany({
+            where: { accountId, sessionId: { in: [...chunk] } },
+            select: SESSION_ATTENTION_STANDING_SELECT,
+        });
+        for (const row of rows) standings.set(row.sessionId, row);
+    }
+    return standings;
+}
+
 export async function setSessionAttentionStandingsInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
     sessionIds: readonly string[];
@@ -476,146 +510,224 @@ export async function setSessionAttentionStandingsInTx(tx: SessionOrganizationTx
 }>): Promise<SetSessionAttentionStandingResult[]> {
     // Reminder read-state publication needs the full Session audience at entry.
     await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId, params.sessionIds);
-    // The request is shared, so every Session takes the same branch and needs the same set read.
+    const inChunks = async (ids: readonly string[], write: (chunk: string[]) => Promise<unknown>) => {
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 5 })) {
+            await write([...chunk]);
+        }
+    };
     const clears = params.request.standing === null || params.request.remindAt === null;
-    const accessible = clears ? await readAccessibleOrganizationSessionIdsInTx(tx, params) : undefined;
-    const visible = clears ? undefined : await readVisibleUnarchivedOrganizationSessionsInTx(tx, params);
-    const changed: string[] = [];
-    const results: SetSessionAttentionStandingResult[] = [];
-    for (const sessionId of params.sessionIds) {
-        const outcome = await applySessionAttentionStandingInTx(tx, { ...params, sessionId,
-            accessible: accessible?.has(sessionId) ?? false, visible: visible?.get(sessionId) });
-        if (outcome.changed) changed.push(sessionId);
-        results.push(outcome.result);
-    }
-    if (changed.length > 0) {
-        await markSessionAttentionStandingChangedInTx(tx, { accountId: params.accountId, scope: "attentionStandings", sessionIds: changed });
-    }
-    return results;
-}
+    if (clears) {
+        const accessible = await readAccessibleOrganizationSessionIdsInTx(tx, params);
+        const accessibleIds = [...new Set(params.sessionIds.filter((id) => accessible.has(id)))];
+        const existing = await readSessionAttentionStandingsInTx(tx, params.accountId, accessibleIds);
 
-/** One Session's standing write under the caller's admission and set reads; the caller publishes. */
-async function applySessionAttentionStandingInTx(tx: SessionOrganizationTx, params: Readonly<{
-    accountId: string;
-    sessionId: string;
-    request: SetSessionAttentionStandingRequest;
-    authentication: SessionAccessAuthentication;
-    accessible: boolean;
-    visible: Readonly<{ agentStateVersion: number }> | undefined;
-}>): Promise<Readonly<{ result: SetSessionAttentionStandingResult; changed: boolean }>> {
-    const unchanged = (result: SetSessionAttentionStandingResult) => ({ result, changed: false });
-    const written = (result: SetSessionAttentionStandingResult) => ({ result, changed: true });
-    if ((params.request.standing === null || params.request.remindAt === null) && !params.accessible) {
-        return unchanged({ error: "session-not-found" });
-    }
-    if (params.request.standing === null) {
-        const deleted = await tx.sessionAttentionStanding.deleteMany({
-            where: { accountId: params.accountId, sessionId: params.sessionId },
-        });
-        return deleted.count === 0 ? unchanged({ standing: null }) : written({ standing: null });
-    }
+        if (params.request.standing === null) {
+            const toDelete = accessibleIds.filter((id) => existing.has(id));
+            if (toDelete.length > 0) {
+                await inChunks(toDelete, (chunk) => tx.sessionAttentionStanding.deleteMany({
+                    where: { accountId: params.accountId, sessionId: { in: chunk } },
+                }));
+                await markSessionAttentionStandingChangedInTx(tx, {
+                    accountId: params.accountId, scope: "attentionStandings", sessionIds: toDelete,
+                });
+            }
+            return params.sessionIds.map((sessionId): SetSessionAttentionStandingResult => (
+                accessible.has(sessionId) ? { standing: null } : { error: "session-not-found" }
+            ));
+        }
 
-    if (params.request.remindAt === null) {
-        const existingReminder = await tx.sessionAttentionStanding.findUnique({
-            where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-            select: { sessionId: true, standing: true, remindAt: true, standingBeforeReminder: true, updatedAt: true },
-        });
-        if (!existingReminder) {
-            return unchanged({ standing: null });
+        // params.request.remindAt === null
+        const toDelete: string[] = [];
+        const toRestoreTrue: string[] = [];
+        const toRestoreFalse: string[] = [];
+        for (const sessionId of accessibleIds) {
+            const row = existing.get(sessionId);
+            if (!row || !row.remindAt) continue;
+            if (row.standingBeforeReminder === null) toDelete.push(sessionId);
+            else if (row.standingBeforeReminder) toRestoreTrue.push(sessionId);
+            else toRestoreFalse.push(sessionId);
         }
-        if (!existingReminder.remindAt) {
-            return unchanged({ standing: mapSessionAttentionStanding(existingReminder) });
+        if (toDelete.length > 0) {
+            await inChunks(toDelete, (chunk) => tx.sessionAttentionStanding.deleteMany({
+                where: { accountId: params.accountId, sessionId: { in: chunk } },
+            }));
         }
-        if (existingReminder.standingBeforeReminder === null) {
-            await tx.sessionAttentionStanding.deleteMany({
-                where: { accountId: params.accountId, sessionId: params.sessionId },
+        if (toRestoreTrue.length > 0) {
+            await inChunks(toRestoreTrue, (chunk) => tx.sessionAttentionStanding.updateMany({
+                where: { accountId: params.accountId, sessionId: { in: chunk } },
+                data: { standing: true, remindAt: null, standingBeforeReminder: null },
+            }));
+        }
+        if (toRestoreFalse.length > 0) {
+            await inChunks(toRestoreFalse, (chunk) => tx.sessionAttentionStanding.updateMany({
+                where: { accountId: params.accountId, sessionId: { in: chunk } },
+                data: { standing: false, remindAt: null, standingBeforeReminder: null },
+            }));
+        }
+        const restoredIds = [...toRestoreTrue, ...toRestoreFalse];
+        const restored = restoredIds.length > 0
+            ? await readSessionAttentionStandingsInTx(tx, params.accountId, restoredIds)
+            : new Map<string, StoredSessionAttentionStandingRow>();
+        const deletedSet = new Set(toDelete);
+        const changed = [...toDelete, ...restoredIds];
+        if (changed.length > 0) {
+            await markSessionAttentionStandingChangedInTx(tx, {
+                accountId: params.accountId, scope: "attentionStandings", sessionIds: changed,
             });
-            return written({ standing: null });
         }
-
-        const restoredStanding = await tx.sessionAttentionStanding.update({
-            where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-            data: {
-                standing: existingReminder.standingBeforeReminder,
-                remindAt: null,
-                standingBeforeReminder: null,
-            },
-            select: { sessionId: true, standing: true, remindAt: true, updatedAt: true },
+        return params.sessionIds.map((sessionId): SetSessionAttentionStandingResult => {
+            if (!accessible.has(sessionId)) return { error: "session-not-found" };
+            if (deletedSet.has(sessionId)) return { standing: null };
+            const restoredRow = restored.get(sessionId);
+            if (restoredRow) return { standing: mapSessionAttentionStanding(restoredRow) };
+            const row = existing.get(sessionId);
+            return { standing: row ? mapSessionAttentionStanding(row) : null };
         });
-        return written({ standing: mapSessionAttentionStanding(restoredStanding) });
     }
 
-    if (!params.visible) {
-        return unchanged({ error: "session-not-found" });
-    }
-    if (params.request.expectedAgentStateVersion !== undefined
-        && params.visible.agentStateVersion !== params.request.expectedAgentStateVersion) {
-        return unchanged({ error: SESSION_ATTENTION_CHANGED });
+    const visible = await readVisibleUnarchivedOrganizationSessionsInTx(tx, params);
+    const eligibleIds: string[] = [];
+    const seenEligible = new Set<string>();
+    const errorOutcomes = new Map<string, SetSessionAttentionStandingResult>();
+    for (const sessionId of params.sessionIds) {
+        if (seenEligible.has(sessionId) || errorOutcomes.has(sessionId)) continue;
+        const row = visible.get(sessionId);
+        if (!row) {
+            errorOutcomes.set(sessionId, { error: "session-not-found" });
+            continue;
+        }
+        if (params.request.expectedAgentStateVersion !== undefined
+            && row.agentStateVersion !== params.request.expectedAgentStateVersion) {
+            errorOutcomes.set(sessionId, { error: SESSION_ATTENTION_CHANGED });
+            continue;
+        }
+        seenEligible.add(sessionId);
+        eligibleIds.push(sessionId);
     }
 
-    const existingStanding = await tx.sessionAttentionStanding.findUnique({
-        where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-        select: { id: true, sessionId: true, standing: true, remindAt: true, standingBeforeReminder: true, updatedAt: true },
-    });
-    if (
-        typeof params.request.standing === "boolean"
-        && existingStanding?.remindAt === null
-        && existingStanding.standing === params.request.standing
-    ) {
-        return unchanged({ standing: mapSessionAttentionStanding(existingStanding) });
-    }
+    const existing = eligibleIds.length > 0
+        ? await readSessionAttentionStandingsInTx(tx, params.accountId, eligibleIds)
+        : new Map<string, StoredSessionAttentionStandingRow>();
+
     if (typeof params.request.remindAt === "number") {
-        // The read-state owner, rather than cursor-row existence, decides whether
-        // this Account is currently tracked. An unfollowed collaborator may
-        // retain an inert historical row; setting a reminder is still valid and
-        // must not turn that row back into tracking.
-        const read = await applyViewerReadCursorOperationInTx(tx, {
-            accountId: params.accountId,
-            sessionId: params.sessionId,
-            operation: { kind: "mark-read" },
-            authentication: params.authentication,
-        });
-        if (!read.ok && read.error !== "session-not-tracked") {
-            return unchanged({ error: "session-not-found" });
+        const remindAtDate = new Date(params.request.remindAt);
+        const toCreate: string[] = [];
+        const toUpdateNull: string[] = [];
+        const toUpdateTrue: string[] = [];
+        const toUpdateFalse: string[] = [];
+        const changed: string[] = [];
+        for (const sessionId of eligibleIds) {
+            // The read-state owner, rather than cursor-row existence, decides whether
+            // this Account is currently tracked. An unfollowed collaborator may
+            // retain an inert historical row; setting a reminder is still valid and
+            // must not turn that row back into tracking.
+            const read = await applyViewerReadCursorOperationInTx(tx, {
+                accountId: params.accountId,
+                sessionId,
+                operation: { kind: "mark-read" },
+                authentication: params.authentication,
+            });
+            if (!read.ok && read.error !== "session-not-tracked") {
+                errorOutcomes.set(sessionId, { error: "session-not-found" });
+                continue;
+            }
+            changed.push(sessionId);
+            const row = existing.get(sessionId);
+            if (!row) {
+                toCreate.push(sessionId);
+            } else {
+                const nextBefore = row.remindAt ? row.standingBeforeReminder : row.standing;
+                if (nextBefore === null) toUpdateNull.push(sessionId);
+                else if (nextBefore) toUpdateTrue.push(sessionId);
+                else toUpdateFalse.push(sessionId);
+            }
         }
+        for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 8 })) {
+            await tx.sessionAttentionStanding.createMany({
+                data: chunk.map((sessionId) => ({
+                    accountId: params.accountId,
+                    sessionId,
+                    standing: false,
+                    remindAt: remindAtDate,
+                    standingBeforeReminder: null,
+                })),
+            });
+        }
+        if (toUpdateNull.length > 0) {
+            await inChunks(toUpdateNull, (chunk) => tx.sessionAttentionStanding.updateMany({
+                where: { accountId: params.accountId, sessionId: { in: chunk } },
+                data: { remindAt: remindAtDate, standingBeforeReminder: null },
+            }));
+        }
+        if (toUpdateTrue.length > 0) {
+            await inChunks(toUpdateTrue, (chunk) => tx.sessionAttentionStanding.updateMany({
+                where: { accountId: params.accountId, sessionId: { in: chunk } },
+                data: { remindAt: remindAtDate, standingBeforeReminder: true },
+            }));
+        }
+        if (toUpdateFalse.length > 0) {
+            await inChunks(toUpdateFalse, (chunk) => tx.sessionAttentionStanding.updateMany({
+                where: { accountId: params.accountId, sessionId: { in: chunk } },
+                data: { remindAt: remindAtDate, standingBeforeReminder: false },
+            }));
+        }
+        const written = changed.length > 0
+            ? await readSessionAttentionStandingsInTx(tx, params.accountId, changed)
+            : new Map<string, StoredSessionAttentionStandingRow>();
+        if (changed.length > 0) {
+            await markSessionAttentionStandingChangedInTx(tx, {
+                accountId: params.accountId, scope: "attentionStandings", sessionIds: changed,
+            });
+        }
+        return params.sessionIds.map((sessionId): SetSessionAttentionStandingResult => {
+            const err = errorOutcomes.get(sessionId);
+            if (err) return err;
+            return { standing: mapSessionAttentionStanding(written.get(sessionId)!) };
+        });
     }
 
-    const standing = typeof params.request.remindAt === "number"
-        ? await tx.sessionAttentionStanding.upsert({
-            where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-            create: {
+    // typeof params.request.standing === "boolean"
+    const targetStanding = params.request.standing!;
+    const toCreate: string[] = [];
+    const toUpdate: string[] = [];
+    for (const sessionId of eligibleIds) {
+        const row = existing.get(sessionId);
+        if (row && row.remindAt === null && row.standing === targetStanding) continue;
+        if (row) toUpdate.push(sessionId);
+        else toCreate.push(sessionId);
+    }
+    for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 8 })) {
+        await tx.sessionAttentionStanding.createMany({
+            data: chunk.map((sessionId) => ({
                 accountId: params.accountId,
-                sessionId: params.sessionId,
-                standing: false,
-                remindAt: new Date(params.request.remindAt),
-                standingBeforeReminder: null,
-            },
-            update: {
-                remindAt: new Date(params.request.remindAt),
-                standingBeforeReminder: existingStanding?.remindAt
-                    ? existingStanding.standingBeforeReminder
-                    : existingStanding?.standing ?? null,
-            },
-            select: { sessionId: true, standing: true, remindAt: true, updatedAt: true },
-        })
-        : await tx.sessionAttentionStanding.upsert({
-            where: { accountId_sessionId: { accountId: params.accountId, sessionId: params.sessionId } },
-            create: {
-                accountId: params.accountId,
-                sessionId: params.sessionId,
-                standing: params.request.standing!,
+                sessionId,
+                standing: targetStanding,
                 remindAt: null,
                 standingBeforeReminder: null,
-            },
-            update: {
-                standing: params.request.standing!,
-                remindAt: null,
-                standingBeforeReminder: null,
-            },
-            select: { sessionId: true, standing: true, remindAt: true, updatedAt: true },
+            })),
         });
-
-    return written({ standing: mapSessionAttentionStanding(standing) });
+    }
+    if (toUpdate.length > 0) {
+        await inChunks(toUpdate, (chunk) => tx.sessionAttentionStanding.updateMany({
+            where: { accountId: params.accountId, sessionId: { in: chunk } },
+            data: { standing: targetStanding, remindAt: null, standingBeforeReminder: null },
+        }));
+    }
+    const changed = [...toCreate, ...toUpdate];
+    const written = changed.length > 0
+        ? await readSessionAttentionStandingsInTx(tx, params.accountId, changed)
+        : new Map<string, StoredSessionAttentionStandingRow>();
+    if (changed.length > 0) {
+        await markSessionAttentionStandingChangedInTx(tx, {
+            accountId: params.accountId, scope: "attentionStandings", sessionIds: changed,
+        });
+    }
+    return params.sessionIds.map((sessionId): SetSessionAttentionStandingResult => {
+        const err = errorOutcomes.get(sessionId);
+        if (err) return err;
+        const row = written.get(sessionId) ?? existing.get(sessionId)!;
+        return { standing: mapSessionAttentionStanding(row) };
+    });
 }
 
 export async function setSessionAttentionStandingInTx(tx: SessionOrganizationTx, params: Readonly<{
@@ -984,9 +1096,29 @@ export async function setWorkflowFolderAssignmentsInTx(tx: SessionOrganizationTx
         });
         for (const row of rows) workflows.add(row.id);
     }
+    const readableWorkflows = workflows.size > 0
+        ? await resolveArtifactAccessBatchInTx(tx, { actorAccountId: params.accountId, artifactIds: [...workflows] })
+        : new Map();
+    const readableIds = folderValid
+        ? [...new Set(params.entityIds.filter((entityId) => readableWorkflows.has(entityId)))]
+        : [];
+    const existingFolderByEntityId = new Map<string, string>();
+    for (const chunk of portableQueryChunks({ values: readableIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        const rows = await tx.organizationFolderAssignment.findMany({
+            where: { accountId: params.accountId, entityKind: 'workflow', entityId: { in: [...chunk] } },
+            select: { entityId: true, folderId: true },
+        });
+        for (const row of rows) existingFolderByEntityId.set(row.entityId, row.folderId);
+    }
+
+    const toDelete: string[] = [];
+    const toUpdate: string[] = [];
+    const toCreate: string[] = [];
+    const changedIds: string[] = [];
+    const effectiveFolderByEntityId = new Map<string, string | null>(existingFolderByEntityId);
     const results: SetWorkflowFolderAssignmentResult[] = [];
     for (const entityId of params.entityIds) {
-        if (!workflows.has(entityId) || !await resolveArtifactAccessInTx(tx, { actorAccountId: params.accountId, artifactId: entityId })) {
+        if (!readableWorkflows.has(entityId)) {
             results.push({ error: 'workflow-not-found' });
             continue;
         }
@@ -994,16 +1126,58 @@ export async function setWorkflowFolderAssignmentsInTx(tx: SessionOrganizationTx
             results.push({ error: 'invalid-folder' });
             continue;
         }
-        const key = { accountId: params.accountId, entityKind: 'workflow', entityId };
-        const where = { accountId_entityKind_entityId: key };
-        const previousFolderId = (await tx.organizationFolderAssignment.findUnique({ where, select: { folderId: true } }))?.folderId ?? null;
+        const previousFolderId = effectiveFolderByEntityId.get(entityId) ?? null;
         if (previousFolderId !== params.folderId) {
-            if (params.folderId === null) await tx.organizationFolderAssignment.delete({ where });
-            else await tx.organizationFolderAssignment.upsert({ where, create: { ...key, folderId: params.folderId },
-                update: { folderId: params.folderId } });
-            await markSessionOrganizationChanged(tx, { accountId: params.accountId, scope: 'folderAssignments', resourceIds: [entityId] });
+            if (params.folderId === null) {
+                toDelete.push(entityId);
+            } else if (previousFolderId !== null) {
+                toUpdate.push(entityId);
+            } else {
+                toCreate.push(entityId);
+            }
+            changedIds.push(entityId);
+            effectiveFolderByEntityId.set(entityId, params.folderId);
         }
         results.push({ entityKind: 'workflow', entityId, folderId: params.folderId, previousFolderId });
+    }
+
+    if (toDelete.length > 0) {
+        for (const chunk of portableQueryChunks({ values: toDelete, bindingsPerValue: 1, fixedBindings: 4 })) {
+            await tx.organizationFolderAssignment.deleteMany({
+                where: { accountId: params.accountId, entityKind: 'workflow', entityId: { in: [...chunk] } },
+            });
+        }
+    }
+    if (toUpdate.length > 0 && params.folderId !== null) {
+        for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 1, fixedBindings: 5 })) {
+            await tx.organizationFolderAssignment.updateMany({
+                where: { accountId: params.accountId, entityKind: 'workflow', entityId: { in: [...chunk] } },
+                data: { folderId: params.folderId },
+            });
+        }
+    }
+    if (toCreate.length > 0 && params.folderId !== null) {
+        for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 4 })) {
+            await tx.organizationFolderAssignment.createMany({
+                data: chunk.map((entityId) => ({
+                    accountId: params.accountId,
+                    entityKind: 'workflow',
+                    entityId,
+                    folderId: params.folderId!,
+                })),
+            });
+        }
+    }
+    if (changedIds.length > 0) {
+        await bumpSessionOrganizationCheckpoint(tx, params.accountId);
+        for (const entityId of changedIds) {
+            await markSessionOrganizationChanged(tx, {
+                accountId: params.accountId,
+                scope: 'folderAssignments',
+                resourceIds: [entityId],
+                skipCheckpointBump: true,
+            });
+        }
     }
     return results;
 }

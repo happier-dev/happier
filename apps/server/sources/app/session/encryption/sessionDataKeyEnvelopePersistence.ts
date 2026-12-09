@@ -303,6 +303,39 @@ export async function writeSessionDataKeyEnvelopeInTx(
     return { ok: true };
 }
 
+/**
+ * Batch-write initial recipient envelopes for a newborn Session whose grant
+ * transition already announces the affected Accounts. Validates every envelope
+ * against the same tag contract before inserting in portable chunks.
+ */
+export async function writeNewbornSessionDataKeyEnvelopesInTx(
+    tx: Tx,
+    params: Readonly<{
+        sessionId: string;
+        entries: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>[];
+        suite?: 'self' | 'other';
+    }>,
+): Promise<SessionDataKeyEnvelopeWriteResult> {
+    if (params.entries.length === 0) return { ok: true };
+    const expectedTag = params.suite === 'self' ? ENCRYPTED_DATA_KEY_SELF_TAG
+        : params.suite === 'other' ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+    for (const entry of params.entries) {
+        if (readEncryptedDataKeyEnvelopeV1Tag(entry.encryptedDataKey) !== expectedTag) {
+            return { ok: false, error: "invalid_envelope" };
+        }
+    }
+    for (const chunk of portableQueryChunks({ values: params.entries, bindingsPerValue: 3, fixedBindings: 0 })) {
+        await tx.sessionDataKeyEnvelope.createMany({
+            data: chunk.map((entry) => ({
+                sessionId: params.sessionId,
+                recipientAccountId: entry.recipientAccountId,
+                encryptedDataKey: Buffer.from(entry.encryptedDataKey),
+            })),
+        });
+    }
+    return { ok: true };
+}
+
 async function persistSessionDataKeyEnvelopeInTx(tx: Tx, params: SessionDataKeyEnvelopeWrite): Promise<void> {
     const encryptedDataKey = Buffer.from(params.encryptedDataKey);
     await tx.sessionDataKeyEnvelope.upsert({

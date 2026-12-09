@@ -3,7 +3,7 @@ import { resolveStructuralSessionAccessForAccountsInTx } from "./sessionAccess";
 import { decodeBase64 } from "privacy-kit";
 import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
 import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
-import { readClassicalRecipientForEnvelopeWriteInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { readClassicalRecipientForEnvelopeWriteInTx, readClassicalRecipientsForEnvelopeWriteBatchInTx, readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { admitDirectSessionRecipientEnvelope, type DirectSessionRecipientEnvelopeAdmission, type DirectSessionRecipientEnvelopeError } from "@/app/session/encryption/sessionDataKeyEnvelopeAdmission";
 import { inTx, type Tx } from "@/storage/inTx";
 import { ShareAccessLevel, TeamSessionCreationPolicy } from "@/storage/prisma";
@@ -14,6 +14,7 @@ import { markAccountsChanged, type AccountChangePublication } from "@/app/change
 import {
     hasProtectedSessionOwnerEnvelopeInTx,
     readSessionDataKeyEnvelopeInTx,
+    writeNewbornSessionDataKeyEnvelopesInTx,
     writeSessionDataKeyEnvelopeInTx,
 } from "@/app/session/encryption/sessionDataKeyEnvelopePersistence";
 import {
@@ -30,6 +31,7 @@ import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransi
 import type { SessionAccountCursorLockOptions } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import {
     resolveShareSubjectInTx,
+    resolveShareSubjectsInTx,
     validateShareAccountSubjectIdentity,
     type ShareSubject,
     type ShareSubjectError,
@@ -350,41 +352,112 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
         accountEnvelopeInput?: unknown;
     }> = [];
     const envelopeWrites = new Map<string, Uint8Array<ArrayBuffer>>();
-    for (const grant of grants) {
-        const subject = await resolveSessionGrantSubjectInTx(tx, {
+    if (grants.length > 1) {
+        const batchSubjects = await resolveShareSubjectsInTx(tx, {
             actorAccountId: params.creatorAccountId,
             resourceOwnerAccountId: session.accountId,
-            subject: grant.subject,
+            subjects: grants.map((grant) => grant.subject),
             hasExistingGrant: false,
-            authentication: params.authentication,
-            admittedPrimaryTeamId: primaryTeam?.id,
         });
-        if (!subject.ok) return { ok: false, error: subject.error };
-        const value = normalizeGrantValue(grant);
-        const accountEnvelopeInput = grant.subject.kind === "account" && "accountEnvelopeInput" in grant
-            ? grant.accountEnvelopeInput
-            : undefined;
-        if (subject.subject.kind === "account") {
-            if (sessionEncryptionMode === "plain") {
-                if (accountEnvelopeInput !== undefined) {
-                    return { ok: false, error: "data_key_not_required" };
-                }
-            } else {
-                const recipientReadiness = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.subject.accountId);
-                if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
-                const admission = admitDirectSessionRecipientEnvelope({
-                    sessionEncryptionMode,
-                    recipientReadiness,
-                    hasExistingEnvelope: false,
-                    input: accountEnvelopeInput,
+        const nonPrimaryTeamIds = [
+            ...new Set(batchSubjects.flatMap(({ eligibility }) => (
+                eligibility.ok && eligibility.subject.kind === "team" && eligibility.subject.teamId !== primaryTeam?.id
+                    ? [eligibility.subject.teamId]
+                    : []
+            ))),
+        ];
+        const attachmentTeamsById = new Map<string, Readonly<{ id: string; authenticationPolicy: unknown }>>();
+        for (const chunk of portableQueryChunks({ values: nonPrimaryTeamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.team.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, authenticationPolicy: true },
+            });
+            for (const row of rows) attachmentTeamsById.set(row.id, row);
+        }
+        const e2eeAccountIds = sessionEncryptionMode === "e2ee"
+            ? batchSubjects.flatMap(({ eligibility }) => (
+                eligibility.ok && eligibility.subject.kind === "account" ? [eligibility.subject.accountId] : []
+            ))
+            : [];
+        const recipientReadinessById = e2eeAccountIds.length > 0
+            ? await readClassicalRecipientsForEnvelopeWriteBatchInTx(tx, e2eeAccountIds)
+            : new Map();
+        for (let index = 0; index < grants.length; index += 1) {
+            const grant = grants[index]!;
+            const resolution = batchSubjects[index]!.eligibility;
+            if (!resolution.ok) return { ok: false, error: `session_access_${resolution.error}` };
+            const subject = resolution.subject;
+            if (subject.kind === "team" && subject.teamId !== primaryTeam?.id) {
+                const team = attachmentTeamsById.get(subject.teamId);
+                if (!team) return { ok: false, error: "session_access_subject_not_found" };
+                const error = await qualifySessionAttachmentTeamInTx(tx, {
+                    accountId: params.creatorAccountId, team, authentication: params.authentication,
                 });
-                if (admission.outcome === "rejected") return { ok: false, error: admission.error };
-                if (admission.outcome === "write") {
-                    envelopeWrites.set(subject.subject.accountId, decodeBase64(admission.encryptedDataKey));
+                if (error) return { ok: false, error };
+            }
+            const value = normalizeGrantValue(grant);
+            const accountEnvelopeInput = grant.subject.kind === "account" && "accountEnvelopeInput" in grant
+                ? grant.accountEnvelopeInput
+                : undefined;
+            if (subject.kind === "account") {
+                if (sessionEncryptionMode === "plain") {
+                    if (accountEnvelopeInput !== undefined) {
+                        return { ok: false, error: "data_key_not_required" };
+                    }
+                } else {
+                    const recipientReadiness = recipientReadinessById.get(subject.accountId) ?? null;
+                    if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
+                    const admission = admitDirectSessionRecipientEnvelope({
+                        sessionEncryptionMode,
+                        recipientReadiness,
+                        hasExistingEnvelope: false,
+                        input: accountEnvelopeInput,
+                    });
+                    if (admission.outcome === "rejected") return { ok: false, error: admission.error };
+                    if (admission.outcome === "write") {
+                        envelopeWrites.set(subject.accountId, decodeBase64(admission.encryptedDataKey));
+                    }
                 }
             }
+            resolved.push({ subject, grant: value, accountEnvelopeInput });
         }
-        resolved.push({ subject: subject.subject, grant: value, accountEnvelopeInput });
+    } else {
+        for (const grant of grants) {
+            const subject = await resolveSessionGrantSubjectInTx(tx, {
+                actorAccountId: params.creatorAccountId,
+                resourceOwnerAccountId: session.accountId,
+                subject: grant.subject,
+                hasExistingGrant: false,
+                authentication: params.authentication,
+                admittedPrimaryTeamId: primaryTeam?.id,
+            });
+            if (!subject.ok) return { ok: false, error: subject.error };
+            const value = normalizeGrantValue(grant);
+            const accountEnvelopeInput = grant.subject.kind === "account" && "accountEnvelopeInput" in grant
+                ? grant.accountEnvelopeInput
+                : undefined;
+            if (subject.subject.kind === "account") {
+                if (sessionEncryptionMode === "plain") {
+                    if (accountEnvelopeInput !== undefined) {
+                        return { ok: false, error: "data_key_not_required" };
+                    }
+                } else {
+                    const recipientReadiness = await readClassicalRecipientForEnvelopeWriteInTx(tx, subject.subject.accountId);
+                    if (!recipientReadiness) return { ok: false, error: "recipient_key_unavailable" };
+                    const admission = admitDirectSessionRecipientEnvelope({
+                        sessionEncryptionMode,
+                        recipientReadiness,
+                        hasExistingEnvelope: false,
+                        input: accountEnvelopeInput,
+                    });
+                    if (admission.outcome === "rejected") return { ok: false, error: admission.error };
+                    if (admission.outcome === "write") {
+                        envelopeWrites.set(subject.subject.accountId, decodeBase64(admission.encryptedDataKey));
+                    }
+                }
+            }
+            resolved.push({ subject: subject.subject, grant: value, accountEnvelopeInput });
+        }
     }
     const primaryTeamGrant = resolved.find(
         (item) => item.subject.kind === "team" && item.subject.teamId === session.primaryTeamId,
@@ -450,27 +523,28 @@ export async function applyInitialSessionAccessInTx(
     const effectiveAt = resolved.some(item => item.subject.kind !== "account")
         ? await readTransactionDatabaseTime(tx) : undefined;
     const directShares: SessionAccessDirectShareRow[] = [];
+    const directGrantRows: Array<Readonly<{
+        accountId: string;
+        data: Prisma.SessionGrantCreateManyInput;
+    }>> = [];
+    const directEnvelopeEntries: Array<Readonly<{ recipientAccountId: string; encryptedDataKey: Uint8Array }>> = [];
     const collectiveGrantRows: Prisma.SessionGrantCreateManyInput[] = [];
     for (const item of resolved) {
         if (item.subject.kind === "account") {
-            directShares.push(projectDirectSessionGrant(await tx.sessionGrant.create({
-                data: { principalKind: 'account',
+            directGrantRows.push({
+                accountId: item.subject.accountId,
+                data: {
+                    principalKind: 'account',
                     sessionId: params.sessionId,
                     createdByAccountId: params.creatorAccountId,
                     accountId: item.subject.accountId,
                     accessLevel: item.grant.accessLevel as ShareAccessLevel,
                     canApprovePermissions: item.grant.canApprovePermissions,
                 },
-            })));
+            });
             const encryptedDataKey = envelopeWrites.get(item.subject.accountId);
             if (encryptedDataKey) {
-                const envelopeWrite = await writeSessionDataKeyEnvelopeInTx(tx, {
-                    sessionId: params.sessionId,
-                    recipientAccountId: item.subject.accountId,
-                    encryptedDataKey,
-                    markRecipientChanged: false,
-                });
-                if (!envelopeWrite.ok) throw new Error("Admitted session recipient envelope failed persistence validation");
+                directEnvelopeEntries.push({ recipientAccountId: item.subject.accountId, encryptedDataKey });
             }
         } else if (item.subject.kind === "team") {
             collectiveGrantRows.push({
@@ -493,6 +567,48 @@ export async function applyInitialSessionAccessInTx(
                 canApprovePermissions: item.grant.canApprovePermissions,
                 effectiveAt,
             });
+        }
+    }
+    if (directGrantRows.length === 1) {
+        const single = directGrantRows[0]!;
+        directShares.push(projectDirectSessionGrant(await tx.sessionGrant.create({ data: single.data })));
+    } else if (directGrantRows.length > 1) {
+        for (const chunk of portableQueryChunks({ values: directGrantRows, bindingsPerValue: 10, fixedBindings: 0 })) {
+            await tx.sessionGrant.createMany({ data: chunk.map((row) => row.data) });
+        }
+        const createdByAccountId = new Map<string, SessionGrant>();
+        for (const chunk of portableQueryChunks({
+            values: directGrantRows.map((row) => row.accountId),
+            bindingsPerValue: 1,
+            fixedBindings: 3,
+        })) {
+            const rows = await tx.sessionGrant.findMany({
+                where: { principalKind: 'account', sessionId: params.sessionId, accountId: { in: [...chunk] } },
+            });
+            for (const row of rows) {
+                if (row.accountId) createdByAccountId.set(row.accountId, row);
+            }
+        }
+        for (const item of directGrantRows) {
+            const created = createdByAccountId.get(item.accountId);
+            if (created) directShares.push(projectDirectSessionGrant(created));
+        }
+    }
+    if (directEnvelopeEntries.length > 1 && params.newborn) {
+        const envelopeWrite = await writeNewbornSessionDataKeyEnvelopesInTx(tx, {
+            sessionId: params.sessionId,
+            entries: directEnvelopeEntries,
+        });
+        if (!envelopeWrite.ok) throw new Error("Admitted session recipient envelope failed persistence validation");
+    } else {
+        for (const entry of directEnvelopeEntries) {
+            const envelopeWrite = await writeSessionDataKeyEnvelopeInTx(tx, {
+                sessionId: params.sessionId,
+                recipientAccountId: entry.recipientAccountId,
+                encryptedDataKey: entry.encryptedDataKey,
+                markRecipientChanged: false,
+            });
+            if (!envelopeWrite.ok) throw new Error("Admitted session recipient envelope failed persistence validation");
         }
     }
     if (collectiveGrantRows.length > 0) {

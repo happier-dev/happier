@@ -3,20 +3,36 @@ import { getSessionStatus } from '@/utils/sessions/sessionUtils';
 import { readSessionFolder } from '@/utils/sessions/recentPaths';
 import { pathsAreSameWorktree } from '@/components/sessions/new/modules/worktreePathComparison';
 
-/** The Session status and path owners decide whether the selected local checkout is busy. */
-export function hasWorkingSessionInSameFolder(input: Readonly<{
-    sessions: readonly Session[];
+type SameFolderWorkingTarget = Readonly<{
     serverId?: string | null;
     machineId: string;
     path: string;
     machineHomeDir: string | null;
     machinePlatform: string | null;
+}>;
+
+function isWorkingSessionInSameFolder(session: Session | undefined, input: SameFolderWorkingTarget): boolean {
+    if (!session) return false;
+    if (input.serverId && session.serverId && session.serverId !== input.serverId) return false;
+    if (getSessionStatus(session).bucket !== 'working') return false;
+    const folder = readSessionFolder(session, true);
+    return folder?.machineId === input.machineId
+        && pathsAreSameWorktree(folder.path, input.path, input.machineHomeDir, input.machinePlatform);
+}
+
+/** The Session status and path owners decide whether the selected local checkout is busy. */
+export function hasWorkingSessionInSameFolder(input: SameFolderWorkingTarget & Readonly<{
+    sessions: readonly Session[] | Readonly<Record<string, Session | undefined>>;
 }>): boolean {
-    return input.sessions.some(session => {
-        if (input.serverId && session.serverId && session.serverId !== input.serverId) return false;
-        if (getSessionStatus(session).bucket !== 'working') return false;
-        const folder = readSessionFolder(session, true);
-        return folder?.machineId === input.machineId
-            && pathsAreSameWorktree(folder.path, input.path, input.machineHomeDir, input.machinePlatform);
-    });
+    if (Array.isArray(input.sessions)) {
+        for (let i = 0; i < input.sessions.length; i += 1) {
+            if (isWorkingSessionInSameFolder(input.sessions[i], input)) return true;
+        }
+        return false;
+    }
+    const record = input.sessions as Readonly<Record<string, Session | undefined>>;
+    for (const key in record) {
+        if (isWorkingSessionInSameFolder(record[key], input)) return true;
+    }
+    return false;
 }

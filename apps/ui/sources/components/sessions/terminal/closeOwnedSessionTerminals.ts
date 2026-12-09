@@ -60,9 +60,13 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
         ...(batchConfirmed ? { presentUserConfirmation: { actionId: 'machines.terminal.close' as const } } : {}),
         ...(input.signal ? { signal: input.signal } : {}) });
     try {
+        const resolvedList = await Promise.all(
+            owned.map((terminal) => resolveSessionTerminalRequest(input.scopeId, terminal)),
+        );
         const identities: { machineId: string; terminalKey: string; member: SessionTerminalMemberV1; request: DaemonTerminalEnsureRequest }[] = [];
-        for (const terminal of owned) {
-            const resolved = await resolveSessionTerminalRequest(input.scopeId, terminal);
+        for (let index = 0; index < owned.length; index += 1) {
+            const terminal = owned[index]!;
+            const resolved = resolvedList[index];
             if (!resolved || !resolved.isCurrent() || !isCurrent()) return failed('terminal_target_unavailable');
             identities.push({ machineId: resolved.machineId, terminalKey: resolved.terminalKey, member: terminal, request: resolved.request });
         }
@@ -118,26 +122,44 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
         const lists = new Map<string, Awaited<ReturnType<typeof machineTerminalList>>>();
         const closable: { machineId: string; terminalId: string; terminalKey: string; member: SessionTerminalMemberV1 }[] = [];
         await Promise.all(identities.map((identity) => awaitPendingMachineTerminalCreation(identity.machineId, identity.terminalKey, { serverId, accountId, signal: input.signal })));
+        const uniqueCensusTargets: Array<{ censusKey: string; machineId: string; queryWorkspace: DaemonTerminalEnsureRequest['workspace'] }> = [];
+        const seenCensusKeys = new Set<string>();
+        for (const identity of identities) {
+            const queryWorkspace = project ? identity.request.workspace : undefined;
+            const censusKey = JSON.stringify([identity.machineId, queryWorkspace ?? null]);
+            if (seenCensusKeys.has(censusKey)) continue;
+            seenCensusKeys.add(censusKey);
+            uniqueCensusTargets.push({ censusKey, machineId: identity.machineId, queryWorkspace });
+        }
+        if (input.signal?.aborted) return failed('action_cancelled');
+        if (!isCurrent()) return failed('terminal_scope_unavailable');
+        const censusOutcomes = await Promise.all(uniqueCensusTargets.map(async (target) => {
+            if (project) {
+                // Private Project discovery needs the same requester Account
+                // carrier as open/return; raw Machine Use cannot read its rows.
+                const result = await execute('machines.terminal.list', { serverId, machineId: target.machineId,
+                    ...(target.queryWorkspace ? { workspace: target.queryWorkspace } : {}) }, actionContext());
+                if (!result.ok) return { ok: false as const, errorCode: result.errorCode ?? result.error };
+                const parsed = z.nullable(DaemonTerminalListResponseV1Schema).safeParse(result.result);
+                if (!parsed.success) return { ok: false as const, errorCode: 'terminal_invalid_response' };
+                return { ok: true as const, list: parsed.data };
+            }
+            return { ok: true as const, list: await machineTerminalList(target.machineId, {
+                serverId, accountId, signal: input.signal,
+            }) };
+        }));
+        if (input.signal?.aborted) return failed('action_cancelled');
+        if (!isCurrent()) return failed('terminal_scope_unavailable');
+        for (let i = 0; i < uniqueCensusTargets.length; i += 1) {
+            const outcome = censusOutcomes[i]!;
+            if (!outcome.ok) return failed(outcome.errorCode);
+            lists.set(uniqueCensusTargets[i]!.censusKey, outcome.list);
+        }
         for (const identity of identities) {
             if (input.signal?.aborted) return failed('action_cancelled');
             if (!isCurrent()) return failed('terminal_scope_unavailable');
             const queryWorkspace = project ? identity.request.workspace : undefined;
             const censusKey = JSON.stringify([identity.machineId, queryWorkspace ?? null]);
-            if (!lists.has(censusKey)) {
-                if (project) {
-                    // Private Project discovery needs the same requester Account
-                    // carrier as open/return; raw Machine Use cannot read its rows.
-                    const result = await execute('machines.terminal.list', { serverId, machineId: identity.machineId,
-                        ...(queryWorkspace ? { workspace: queryWorkspace } : {}) }, actionContext());
-                    if (!result.ok) return failed(result.errorCode ?? result.error);
-                    const parsed = z.nullable(DaemonTerminalListResponseV1Schema).safeParse(result.result);
-                    if (!parsed.success) return failed('terminal_invalid_response');
-                    lists.set(censusKey, parsed.data);
-                } else lists.set(censusKey, await machineTerminalList(identity.machineId, {
-                    serverId, accountId, signal: input.signal,
-                }));
-            }
-            if (!isCurrent()) return failed('terminal_scope_unavailable');
             const list = lists.get(censusKey);
             if (list && !list.ok) return failed(list.errorCode);
             const terminalId = list?.ok
@@ -163,23 +185,33 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             if (!confirmed) return failed('approval_canceled');
             batchConfirmed = true;
         }
-        for (const terminal of closable) {
-            if (input.signal?.aborted) return failed('action_cancelled');
-            if (!isCurrent()) return failed('terminal_scope_unavailable');
+        const closeOne = async (terminal: typeof closable[number]): Promise<string | null> => {
+            if (input.signal?.aborted) return 'action_cancelled';
+            if (!isCurrent()) return 'terminal_scope_unavailable';
             let outcome;
             if (project) {
                 const result = await execute('machines.terminal.close', { serverId, machineId: terminal.machineId,
                     terminalId: terminal.terminalId }, actionContext());
-                if (!result.ok) return failed(result.errorCode ?? result.error);
+                if (!result.ok) return result.errorCode ?? result.error;
                 const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
                 // A pending close has not stopped the process; retain its member
                 // until approval settles and the next census proves absence.
-                if (pending.success) return failed(pending.data.kind);
+                if (pending.success) return pending.data.kind;
                 const parsed = DaemonTerminalCloseResponseSchema.safeParse(result.result);
-                if (!parsed.success) return failed('terminal_invalid_response');
+                if (!parsed.success) return 'terminal_invalid_response';
                 outcome = parsed.data;
             } else outcome = await machineTerminalClose(terminal.machineId, { terminalId: terminal.terminalId }, { serverId, accountId, signal: input.signal });
-            if (!outcome.ok) return failed(outcome.errorCode);
+            return outcome.ok ? null : outcome.errorCode;
+        };
+        if (!project || batchConfirmed) {
+            const errors = await Promise.all(closable.map(closeOne));
+            const firstError = errors.find((errorCode): errorCode is string => errorCode !== null);
+            if (firstError) return failed(firstError);
+        } else {
+            for (const terminal of closable) {
+                const errorCode = await closeOne(terminal);
+                if (errorCode) return failed(errorCode);
+            }
         }
         if (!isCurrent()) return failed('terminal_scope_unavailable');
         for (const identity of identities) replaceTerminalSurfaceState(identity.terminalKey, createEmptyTerminalSurfaceState());

@@ -124,13 +124,32 @@ export async function readManagedCheckoutAccountUse(input: Readonly<{
     for (;;) {
       const page = await input.fetchPage(cursor);
       if (page.membershipUnavailableReason) return true;
+      const toProbe: string[] = [];
       for (const session of page.sessions) {
         if (session.id === input.sessionId) continue;
         if (!session.computerMachineBinding) return true;
         if (session.computerMachineBinding.machineId !== input.machineId) continue;
         if (!input.managedId || !input.readManagedId) return true;
-        const otherManagedId = await input.readManagedId(session.id);
-        if (!otherManagedId || otherManagedId === input.managedId) return true;
+        toProbe.push(session.id);
+      }
+      if (toProbe.length > 0 && input.readManagedId) {
+        const readManagedId = input.readManagedId;
+        let nextIndex = 0;
+        let matched = false;
+        const workerCount = Math.min(READ_MANAGED_ID_CONCURRENCY, toProbe.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          for (;;) {
+            if (matched) return;
+            const index = nextIndex++;
+            if (index >= toProbe.length) return;
+            const otherManagedId = await readManagedId(toProbe[index]!);
+            if (!otherManagedId || otherManagedId === input.managedId) {
+              matched = true;
+              return;
+            }
+          }
+        }));
+        if (matched) return true;
       }
       if (!page.hasNext) return false;
       if (!page.nextCursor || seen.has(page.nextCursor)) return true;
