@@ -20,6 +20,7 @@ import { SessionWorkStateV1Schema, readDisplayableSessionWorkStateV1 } from '@ha
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { NativeSubagentControlRequestV1Schema } from '@happier-dev/protocol/sessions/subagents';
+import { ManagedSessionHookRequestV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import type { Metadata } from '@/api/types';
@@ -42,6 +43,7 @@ import {
 } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 
 export type SessionRuntimeControls = {
+  manageSessionHooks?: ReturnType<typeof import('@/session/actions/externalSessions/pluginSessionHookManagementHost').createManagedSessionHookControl>;
   controlNativeSubagent?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionRuntime['controlNativeSubagent'];
   openAgentTerminalPresentation?: import('@/agent/runtime/session/loop/terminalRemoteModeRuntime').HostSessionTerminalRemoteModeLoop['openAgentTerminalPresentation'];
   readExecutionRunRolePolicy?: (request: import('@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc').SessionExecutionRunRolePolicyRequestV1) =>
@@ -298,6 +300,14 @@ export function registerSessionControlHandlers(
     }>) => Promise<unknown> | unknown) | null;
   }>,
 ): void {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS, async (raw: unknown, context) => {
+    const parsed = ManagedSessionHookRequestV1Schema.safeParse(raw);
+    if (!parsed.success) return invalidInput();
+    const control = opts.sessionRuntimeControls?.manageSessionHooks;
+    return control ? await control(parsed.data, { signal: context?.signal })
+      : { ok: false, diagnostic: { code: 'unsupported', retryable: false } };
+  });
+
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL, async (raw: unknown, context) => {
     const parsed = NativeSubagentControlRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();

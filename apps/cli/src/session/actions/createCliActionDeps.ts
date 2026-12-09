@@ -53,7 +53,7 @@ import { createCliPendingActionDeps } from '@/session/services/cliPendingActionD
 import { createCliLocalServiceActionDeps } from './cliActionDeps/localServices';
 import { createCliSimulatorRuntimeActionExecute } from './cliActionDeps/simulator';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SESSION_SUBAGENTS_CONTROL_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { createCliControlActionDeps } from '@/session/services/cliControlActionDeps';
 import { createCliPluginAdministrationActionDeps } from './cliActionDeps/pluginAdministration';
@@ -811,7 +811,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const { pluginInstallApprovalChangeServices, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry } = pluginAdministrationDeps;
   const approvalActionDeps = createCliApprovalActionDeps(params, { approvalsStore, managedMachineReferences, normalizeStringValue, pluginInstallApprovalChangeServices, readRecord, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry });
   const artifactApprovalStore = approvalActionDeps.artifactApprovalStore;
-  const { sessionRpcAuthority, readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc } = createCliSessionActionTransport(params, { callMachineAction, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome });
+  const { sessionRpcAuthority, readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc } = createCliSessionActionTransport(params, { callMachineAction, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome });
 
 
   const resolveSessionSpawnAgentInventorySelection: NonNullable<
@@ -2376,17 +2376,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionActivityGet: awarenessDeps.sessionActivityGet,
     sessionRecentMessagesGet: transcriptDeps.sessionRecentMessagesGet,
 
-    subagentsControl: async ({ sessionId, ...request }, context) => {
-      const method = SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL;
-      if (sessionId === params.sessionId && params.invokeBoundSessionRpc) {
-        const origin = context.authority === 'present_user' ? undefined : readSessionActionRpcOrigin(method, context);
-        return await params.invokeBoundSessionRpc(method, request, context.signal, origin);
-      }
-      const transport = await resolveTransportForSession(sessionId, context.signal, { context, actionId: SESSION_SUBAGENTS_CONTROL_ACTION_ID });
-      if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code };
-      if (transport.sessionId !== sessionId) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
-      return await callSessionActionRpc(transport, method, request, context);
-    },
+    subagentsControl: ({ sessionId, ...request }, context) =>
+      callLiveSessionActionRpc(sessionId, SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL, request, context, SESSION_SUBAGENTS_CONTROL_ACTION_ID),
+    manageSessionHooks: ({ sessionId, ...request }, context) =>
+      callLiveSessionActionRpc(sessionId, SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS, request, context, MANAGED_SESSION_HOOKS_ACTION_ID_V1),
 
     ...createCliSubagentActionDeps({
       subagentsList: async (...args) => {

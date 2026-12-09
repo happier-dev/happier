@@ -12,6 +12,66 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+import { createManagedSessionHookControl } from '@/session/actions/externalSessions/pluginSessionHookManagementHost';
+
+it('lists and toggles only the hooks of the opened Grok Session over vendor ACP', async () => {
+  await withTempDir('grok-session-hooks-', async directory => {
+    const script = writeAcpTestAgentScript({ dir: directory, fileName: 'grok-hooks.mjs', source: `
+      import { createInterface } from 'node:readline';
+      let disabled = false;
+      for await (const line of createInterface({ input: process.stdin })) {
+        const {id, method, params} = JSON.parse(line);
+        if (id === undefined) continue;
+        let result = {};
+        if (method === 'initialize') result = {protocolVersion:1, agentCapabilities:{}, authMethods:[{id:'cached_token',name:'Subscription'}]};
+        if (method === 'session/new') result = {sessionId:'native-hook-session'};
+        if (method.startsWith('_x.ai/hooks/') && params.sessionId !== 'native-hook-session') throw new Error('Wrong native Session');
+        if (method === '_x.ai/hooks/list') result = {projectTrusted:true, hooks:[{
+          name:'global/check:pre_tool_use[0].hooks[0]', sourceDir:'/fixture/hooks', event:'pre_tool_use', disabled,
+          command:'/fixture/private-command', pinned:false,
+        }]};
+        if (method === '_x.ai/hooks/action') {
+          if (params.action.hook_name !== 'global/check:pre_tool_use[0].hooks[0]' || params.action.type !== 'disable') throw new Error('Wrong vendor action');
+          disabled = true;
+          result = {status:'success', message:'disabled', requiresReload:false, requiresRestart:false};
+        }
+        process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+'\\n');
+      }
+    ` });
+    const signal = new AbortController().signal;
+    const publications = createNativeAgentSessionPublications({ agentId: 'grok', session: null,
+      signal, isCurrent: () => true, supportsInFlightSteer: false });
+    const dependencies: PublicAcpComposerDependencies = {
+      pluginId: PLUGIN_MANIFEST.id, agentId: 'grok', signal, isCurrent: () => true,
+      systemTools: { resolve: async () => ({ toolId: 'grok-cli', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
+      interactions: { async request() { throw new Error('Unexpected interaction'); } },
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: publications.services.models, modes: publications.services.modes,
+    };
+    const agent = PluginAgentContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.agents?.find(value => value.id === 'grok'));
+    const sessionId = 'grok-hook-session';
+    const context = createAcpSessionRuntimeContextFixture({ agent, pluginId: PLUGIN_MANIFEST.id,
+      sessionId, directory, signal, publications,
+      protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies),
+        async openExecutionRunV1() { throw new Error('Unexpected finite request'); } } } });
+    try {
+      const factory = await createGrokAgentRuntime({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version }, agent: { id: 'grok' }, signal });
+      const session = await factory.sessions!.open({ kind: 'create', sessionId, cwd: directory,
+        launchEnvironment: { values: { GROK_CONNECTED_ACCOUNT_MODE: 'subscription' }, unset: [] } }, context.context);
+      try {
+        expect(session.managedSessionHooks).toBeDefined();
+        const control = createManagedSessionHookControl({ sessionId, operations: session.managedSessionHooks! });
+        const hookId = 'global/check:pre_tool_use[0].hooks[0]';
+        const initial = await control({ operation: 'list' });
+        expect(initial).toMatchObject({ ok: true, sessionId, hooks: [{ id: hookId, enabled: true, scope: 'user' }] });
+        expect(JSON.stringify(initial)).not.toContain('/fixture/private-command');
+        await expect(control({ operation: 'set_enabled', hookId, enabled: false }))
+          .resolves.toMatchObject({ ok: true, sessionId, hookId, enabled: false, restartRequired: false });
+        await expect(control({ operation: 'list' })).resolves.toMatchObject({ ok: true, hooks: [{ id: hookId, enabled: false }] });
+      } finally { await session.dispose(); }
+    } finally { publications.dispose(); await context.dispose(); }
+  });
+});
 
 it.each([
   { mode: 'subscription', configChoices: false, catalogPresent: true },

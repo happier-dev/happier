@@ -21,6 +21,7 @@ export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 = 'execution.run.ensure_or_start' as const;
 export const PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 = 'plugins.sessionHooks.install' as const;
+export const MANAGED_SESSION_HOOKS_ACTION_ID_V1 = 'session.hooks.manage' as const;
 export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent.get' as const;
 export const SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 = 'session.handoff.prepare_target' as const;
 export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spawn.connected_services.list' as const;
@@ -1134,6 +1135,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   plugin_dev_loop: [
     ...PLUGIN_DEV_LOOP_ACTION_IDS_V1,
+    MANAGED_SESSION_HOOKS_ACTION_ID_V1,
     'plugins.sessionHooks.status.get',
     PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1,
     'plugins.sessionHooks.disable',

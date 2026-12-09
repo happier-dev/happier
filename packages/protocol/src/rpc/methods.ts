@@ -674,6 +674,7 @@ export const SESSION_RPC_METHODS = {
   SESSION_USAGE_LIMIT_CHECK_NOW: 'session.usageLimit.checkNow',
   SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT: 'session.usageLimit.consumeResetCredit',
   SESSION_TERMINAL_COMPOSER_CLEAR: 'session.terminalComposer.clear',
+  SESSION_MANAGED_HOOKS: 'session.managedHooks.v1',
   /** `happier attach` viewers of the Session's Agent terminal (PTY terminal host); see protocol `terminal/input`. */
   SESSION_AGENT_TERMINAL_OPEN: 'session.agentTerminal.open',
   SESSION_AGENT_TERMINAL_READ: 'session.agentTerminal.read',

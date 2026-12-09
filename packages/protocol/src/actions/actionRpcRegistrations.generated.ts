@@ -337,6 +337,7 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["artifact.folders.move",{"rpcMethod":"artifact.folders.move","mcpToolName":"artifact_folders_move","voiceClientToolName":"artifact_folders_move"}],
     ["artifact.folders.delete",{"rpcMethod":"artifact.folders.delete","mcpToolName":"artifact_folders_delete","voiceClientToolName":"artifact_folders_delete"}],
     ["artifact.folder.set",{"rpcMethod":"artifact.folder.set","mcpToolName":"artifact_folder_set","voiceClientToolName":"artifact_folder_set"}],
+    ["session.hooks.manage",{"mcpToolName":"session_hooks_manage","rpcMethod":"session.managedHooks.v1"}],
     ["plugins.sessionHooks.status.get",{"rpcMethod":"daemon.plugins.sessionHooks.status.get"}],
     ["plugins.sessionHooks.install",{"rpcMethod":"daemon.plugins.sessionHooks.install"}],
     ["plugins.sessionHooks.disable",{"rpcMethod":"daemon.plugins.sessionHooks.disable"}],

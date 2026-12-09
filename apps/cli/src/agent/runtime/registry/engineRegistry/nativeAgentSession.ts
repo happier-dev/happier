@@ -119,6 +119,7 @@ import { configuration as happierConfiguration } from '@/configuration';
 import { readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { buildActiveTerminalHostHandleFromMetadata } from '@/terminal/runtime/terminalMetadata';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
+import { createManagedSessionHookControl } from '@/session/actions/externalSessions/pluginSessionHookManagementHost';
 import { decideExecutionRunRolePolicy } from '@/agent/runtime/bridges/executionRun/rolePolicy';
 import {
     createProviderBindingLaunchMaterializationCleanup,
@@ -3650,8 +3651,21 @@ export function createNativeAgentSessionOperations(
             return await compaction.compact!(request, options);
         }
         : undefined;
+    const manageHooks = session.managedSessionHooks && createManagedSessionHookControl({
+        sessionId: expectedSessionId,
+        operations: session.managedSessionHooks,
+    });
     const operations: PluginRuntimeHookOperations = Object.freeze({
         ...directHostControls,
+        ...(manageHooks ? {
+            manageSessionHooks: async (request, options) => {
+                if (activeControlUnavailable()) return { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } } as const;
+                const signal = options?.signal
+                    ? AbortSignal.any([options.signal, directFacets.context.signal])
+                    : directFacets.context.signal;
+                return await manageHooks(request, { signal });
+            },
+        } : {}),
         ...(session.controlNativeSubagent ? {
             controlNativeSubagent: async (request, options) => {
                 if (activeControlUnavailable()) return { status: 'unavailable' as const };

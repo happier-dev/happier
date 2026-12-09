@@ -4,6 +4,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { createAcpProviderJournalFollower, createAcpProviderJournalReader } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createPublicProviderTurns } from './providerTurns';
+import { createAcpManagedSessionHooks } from './managedSessionHooks';
 import { requestAcpProcessFork } from './processFork';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -2102,7 +2103,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // and propagates incomplete cleanup.
     void Promise.resolve(session.dispose()).catch(() => undefined);
   };
-  const historySession: Parameters<typeof createAcpRewindControl>[1] = {
+  const extensionSession: Parameters<typeof createAcpRewindControl>[1] = {
     getProviderSessionId: () => providerSessionId,
     requestExtension: async (methods, params, requestOptions) => AgentRuntimeJsonValueV1Schema.parse(
       await requestAcpHistoryExtension({
@@ -2117,8 +2118,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   const history = options.definition?.history;
   const providerRollback = history?.rewind
-    ? createAcpRewindControl(history.rewind, historySession)
-    : history?.createConversationRollback?.(historySession);
+    ? createAcpRewindControl(history.rewind, extensionSession)
+    : history?.createConversationRollback?.(extensionSession);
+  const hookDefinition = options.definition?.managedHooks;
+  const managedSessionHooks = !executionRunRequest && hookDefinition
+    ? createAcpManagedSessionHooks(hookDefinition, extensionSession)
+    : undefined;
   const conversationRollback = resolveAgentSessionRollbackControl(providerRollback, true);
   const synchronizeDelegatedMode = async (
     sessionId: string,
@@ -2362,6 +2367,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       },
     } : {}),
     ...(conversationRollback ? { conversationRollback } : {}),
+    ...(managedSessionHooks ? { managedSessionHooks } : {}),
     get runtimeCapabilities() {
       const capabilities = backend.getNegotiatedSessionCapabilities();
       const historyForkSupported = isHistoryForkSupported();

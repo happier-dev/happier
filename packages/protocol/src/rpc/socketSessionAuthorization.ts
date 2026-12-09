@@ -1,4 +1,4 @@
-import { SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../actions/actionIds.js';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../actions/actionIds.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 import type { SocketRpcSessionReadAuthorizationContext, SocketRpcSessionWriteAuthorizationContext } from './socket.js';
@@ -81,6 +81,7 @@ type DeclaredSessionRpcAuthority = SocketRpcSessionWriteAuthorityV1 | (
 const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_COMPACT]: { authority: 'submitAgentInput', actionId: 'session.compact', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_WORKFLOW_STEP_WITHDRAW]: 'sessionOwner',
+  [SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS]: { authority: 'sessionOwner', actionId: MANAGED_SESSION_HOOKS_ACTION_ID_V1 },
   [SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL]: { authority: 'submitAgentInput', actionId: SESSION_SUBAGENTS_CONTROL_ACTION_ID },
   [SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND]: { authority: 'submitAgentInput', actionId: 'session.message.send' },
   [SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1]: 'sessionOwner',

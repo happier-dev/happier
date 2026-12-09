@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 } from './actionIds.js';
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
@@ -558,6 +558,7 @@ import { DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CHE
 import { checkDeploySuggestionV1 } from '../deployments/suggestions/deploySuggestionsV1.js';
 import { isInternalActionId } from './pluginActionSurface.js';
 import {
+  ManagedSessionHookActionInputV1Schema,
   PluginSessionHookInstallActionInputV1Schema,
   PluginSessionHookInstallProposalInputV1Schema,
   PluginSessionHookInstallationMutationActionInputV1Schema,
@@ -5586,6 +5587,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           pluginId: pluginCaller.pluginId,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
+      }
+
+      if (actionId === MANAGED_SESSION_HOOKS_ACTION_ID_V1) {
+        if (!deps.manageSessionHooks) {
+          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        }
+        const result = await deps.manageSessionHooks(parsed.data as z.infer<typeof ManagedSessionHookActionInputV1Schema>, ctx);
+        return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
 
       if (

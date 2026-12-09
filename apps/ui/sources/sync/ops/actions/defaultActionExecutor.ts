@@ -3526,6 +3526,11 @@ function deferActionPort<T>(create: () => T): () => T {
       method: SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL, payload: request,
     }, accountContext?.accountLifetime.scope),
 
+    manageSessionHooks: ({ sessionId, ...request }, context) => actionSessionRpc({
+      sessionId, serverId: accountContext?.serverId ?? context.serverId, signal: context.signal,
+      method: SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS, payload: request,
+    }, accountContext?.accountLifetime.scope),
+
     sessionTerminalComposerClear: async ({ sessionId, expectedStateAtMs, serverId }) =>
       await actionSessionRpc({
         sessionId,

@@ -184,6 +184,15 @@ export type PluginDevLoopActionInputById = {
         logId?: string | undefined;
         limit?: number | undefined;
     };
+    readonly "session.hooks.manage": {
+        operation: 'list';
+        sessionId: string;
+    } | {
+        operation: 'set_enabled';
+        hookId: string;
+        enabled: boolean;
+        sessionId: string;
+    };
     readonly "plugins.sessionHooks.status.get": {
         intent: 'install_preview';
         agent: {
@@ -310,6 +319,34 @@ export type PluginDevLoopActionResultById = {
     readonly "plugins.list": ActionDtoShape_192a687154f098b5;
     readonly "plugins.change.status": ActionDtoShape_192a687154f098b5;
     readonly "plugins.logs.read": ActionDtoShape_192a687154f098b5;
+    readonly "session.hooks.manage": {
+        ok: false;
+        diagnostic: {
+            code: 'canceled' | 'hook_not_found' | 'operation_failed' | 'outcome_unknown' | 'permission_denied' | 'session_unavailable' | 'unsupported';
+            retryable: boolean;
+        };
+    } | {
+        ok: true;
+        operation: 'list';
+        sessionId: string;
+        hooks: {
+            id: string;
+            name: string;
+            event: string;
+            source: string;
+            scope: 'managed' | 'plugin' | 'session' | 'unknown' | 'user' | 'workspace';
+            enabled: boolean;
+            policyReadOnly: boolean;
+            restartRequired: boolean;
+        }[];
+    } | {
+        ok: true;
+        operation: 'set_enabled';
+        sessionId: string;
+        hookId: string;
+        enabled: boolean;
+        restartRequired: boolean;
+    };
     readonly "plugins.sessionHooks.status.get": ActionDtoShape_69cbb45836d196dd | {
         ok: true;
         rows: {

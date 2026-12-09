@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 } from '../actionIds.js';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 } from '../actionIds.js';
 import { PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS, PLUGIN_SESSION_HOOK_INSTALL_INPUT_FIELDS,
   PLUGIN_SESSION_HOOK_INSTALL_PROPOSAL_INPUT_FIELDS, PLUGIN_SESSION_HOOK_MUTATION_INPUT_FIELDS } from './pluginSessionHookInputHints.js';
 import { requirePluginBindingCaller } from './pluginPermissions.js';
@@ -8,10 +8,16 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { PLUGIN_SESSION_HOOK_STATUS_INVENTORY_DEFAULT_LIMIT, PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_ROWS, PluginSessionHookInstallActionInputV1Schema, PluginSessionHookInstallInputV1Schema, PluginSessionHookInstallResponseV1Schema, PluginSessionHookInstallationMutationActionInputV1Schema, PluginSessionHookInstallationMutationInputV1Schema, PluginSessionHookStatusActionInputV1Schema, PluginSessionHookStatusInputV1Schema, PluginSessionHookStatusResponseV1Schema, PluginSessionHookToggleResponseV1Schema, PluginSessionHookUninstallResponseV1Schema } from '../../sessions/external/hookManagementV1.js';
-import { RPC_METHODS } from '../../rpc/methods.js';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '../../rpc/methods.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { PluginSessionHookInstallProposalInputV1Schema } from '../../sessions/external/hookManagementV1.js';
+import { ManagedSessionHookActionInputV1Schema, ManagedSessionHookRequestV1Schema, ManagedSessionHookResultV1Schema, PluginSessionHookInstallProposalInputV1Schema } from '../../sessions/external/hookManagementV1.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
+import { resolveSessionDriveMachineRuntimeDemandV1 } from '../executor/sessionScope.js';
+
+function isManagedHookToggle(input: unknown): boolean {
+  const parsed = ManagedSessionHookActionInputV1Schema.safeParse(input);
+  return parsed.success && parsed.data.operation === 'set_enabled';
+}
 
 const installProposal = {
   inputSchema: PluginSessionHookInstallProposalInputV1Schema,
@@ -85,6 +91,44 @@ export const PluginSessionHookRpcSurfaceBinding = {
 
 function createPluginSessionHookManagementActionSpecsV1() {
   return [
+  {
+    id: MANAGED_SESSION_HOOKS_ACTION_ID_V1,
+    executionPlacement: 'session',
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
+    originalExecution: { daemonIngressSurfaces: [] },
+    title: 'Manage Session hooks',
+    description: 'List the current Agent hooks for a managed Session or enable or disable one reported hook.',
+    safety: 'safe',
+    safetyForInput: input => isManagedHookToggle(input) ? 'danger' : 'safe',
+    approval: { result: 'optional', flow: 'deferred' },
+    approvalPolicy: { agentDefaultForInput: isManagedHookToggle, uiConfirmationForInput: isManagedHookToggle },
+    sideEffectClass: 'write',
+    placements: [],
+    bindings: {
+      mcpToolName: 'session_hooks_manage',
+      rpcMethod: SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS,
+    },
+    surfaceBindings: {
+      rpc: {
+        inputSchema: ManagedSessionHookRequestV1Schema,
+        decodeInput: (value: unknown) => value,
+        outputSchema: ManagedSessionHookResultV1Schema,
+        encodeOutput: (value: unknown) => value,
+      },
+    },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    inputSchema: ManagedSessionHookActionInputV1Schema,
+    outputSchema: ManagedSessionHookResultV1Schema,
+    inputHints: { fields: [
+      { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+      { path: 'operation', title: 'Operation', widget: 'select', required: true, options: [
+        { value: 'list', label: 'List' }, { value: 'set_enabled', label: 'Set enabled' },
+      ] },
+      { path: 'hookId', title: 'Hook id', widget: 'text' },
+      { path: 'enabled', title: 'Enabled', widget: 'boolean' },
+    ] },
+  },
   {
     id: 'plugins.sessionHooks.status.get', executionPlacement: 'machine', cli: { commands: [] }, approval: {result: 'required'},
     title: 'Get Agent session-hook status inventory',

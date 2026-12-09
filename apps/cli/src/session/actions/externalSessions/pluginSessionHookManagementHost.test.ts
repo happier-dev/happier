@@ -30,9 +30,58 @@ import {
     createPluginSessionHookManagementActionExecutor,
 } from './pluginSessionHookManagementActionExecutor';
 import {
+    createManagedSessionHookControl,
     createPluginSessionHookManagementHost,
     type PluginSessionHookManagementHostDependencies,
 } from './pluginSessionHookManagementHost';
+
+describe('managed Session hook control', () => {
+    it('reports the live Session inventory without returning executable commands', async () => {
+        const effects = [{
+            id: 'user:commit-review', name: 'Commit review', event: 'Stop',
+            source: 'settings.json', scope: 'user' as const, enabled: true,
+            policyReadOnly: false, restartRequired: false, command: 'secret-bearing command',
+        }];
+        const control = createManagedSessionHookControl({
+            sessionId: 'live-session',
+            operations: {
+                list: async () => ({ ok: true, hooks: effects }),
+                setEnabled: async () => { throw new Error('unexpected vendor mutation'); },
+            },
+        });
+        await expect(control({ operation: 'list' })).resolves.toEqual({
+            ok: true, operation: 'list', sessionId: 'live-session',
+            hooks: [{
+                id: 'user:commit-review', name: 'Commit review', event: 'Stop',
+                source: 'settings.json', scope: 'user', enabled: true,
+                policyReadOnly: false, restartRequired: false,
+            }],
+        });
+    });
+
+    it('preserves the vendor policy refusal and the accepted toggle effect', async () => {
+        const seen: Array<{ hookId: string; enabled: boolean }> = [];
+        const control = createManagedSessionHookControl({
+            sessionId: 'live-session',
+            operations: {
+                list: async () => { throw new Error('a toggle must not read the inventory'); },
+                setEnabled: async request => {
+                    seen.push({ hookId: request.hookId, enabled: request.enabled });
+                    if (request.hookId === 'managed:enforced') {
+                        return { ok: false, diagnostic: { code: 'permission_denied', retryable: false } };
+                    }
+                    return { ok: true, enabled: request.enabled, restartRequired: true };
+                },
+            },
+        });
+        await expect(control({ operation: 'set_enabled', hookId: 'managed:enforced', enabled: false }))
+            .resolves.toEqual({ ok: false, diagnostic: { code: 'permission_denied', retryable: false } });
+        await expect(control({ operation: 'set_enabled', hookId: 'user:commit-review', enabled: false }))
+            .resolves.toEqual({ ok: true, operation: 'set_enabled', sessionId: 'live-session',
+                hookId: 'user:commit-review', enabled: false, restartRequired: true });
+        expect(seen).toEqual([{ hookId: 'managed:enforced', enabled: false }, { hookId: 'user:commit-review', enabled: false }]);
+    });
+});
 
 const transportMocks = vi.hoisted(() => ({
     revokeDurableCredential: vi.fn(async () => undefined),

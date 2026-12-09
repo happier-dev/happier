@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
 import { resolveActionCatalogSurfaceProjection } from './actionCatalog.js';
@@ -39,6 +40,31 @@ function createDeps() {
 }
 
 describe('createActionExecutor (plugin session hooks)', () => {
+  it.each(['ui', 'cli', 'mcp', 'api'] as const)('returns the typed managed Session hook outcome on %s', async surface => {
+    const outcome = { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } };
+    const executor = createActionExecutor({
+      ...createDeps(),
+      manageSessionHooks: async () => outcome,
+    } as unknown as ActionExecutorDeps);
+    await expect(executor.execute(MANAGED_SESSION_HOOKS_ACTION_ID_V1, {
+      sessionId: 'live-session', operation: 'list',
+    }, { surface, authority: 'present_user' })).resolves.toEqual({ ok: true, result: outcome });
+  });
+
+  it('carries an admitted managed Session hook toggle to the Session and preserves the vendor policy refusal', async () => {
+    const outcome = { ok: false, diagnostic: { code: 'permission_denied', retryable: false } } as const;
+    const toggle = vi.fn(async () => outcome);
+    const confirm = vi.fn(async () => true);
+    const executor = createActionExecutor({ manageSessionHooks: toggle, presentUserActionConfirmation: confirm });
+    const input = { sessionId: 'live-session', operation: 'set_enabled', hookId: 'managed:enforced', enabled: false };
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'server-one', runtimeAccountId: 'account-one' } as const;
+    await expect(executor.execute(MANAGED_SESSION_HOOKS_ACTION_ID_V1, input, context))
+      .resolves.toEqual({ ok: true, result: outcome });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(toggle).toHaveBeenCalledWith(input, expect.objectContaining({ surface: 'ui' }));
+  });
+
   it.each(['agent', 'mcp'] as const)('presents the exact Machine hook preview for a %s install proposal', async surface => {
     const actionId = 'plugins.sessionHooks.install';
     const agent = { pluginId: 'author.example', localId: 'codex' };

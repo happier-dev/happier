@@ -6,6 +6,8 @@ import type {
 } from '@happier-dev/agents';
 import type { AgentTerminalLaunchPlan, AgentTerminalLaunchRequest } from './surfaces.js';
 import type { NativeSubagentControlRequestV1, NativeSubagentControlResultV1 } from '@happier-dev/protocol/sessions/subagents';
+import type { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { PluginDevLoopActionInputById, PluginDevLoopActionResultById } from '../actions/dtos/pluginDevLoopActionDtos.generated.js';
 import type { AgentSessionCatalogChangedEventV1, AgentSessionIdleCompactionPreferenceV1, AgentUsageObservedPayloadV1, AssistantMessagePhaseV1 } from './sessionProtocolTypes.js';
 export type { AgentSessionIdleCompactionPreferenceV1 } from './sessionProtocolTypes.js';
 
@@ -21,6 +23,12 @@ export type {
   AgentSessionCompactionIdleCapability,
   PluginAgentSessionCompactionCapabilityV2,
 } from './sessionProtocolTypes.js';
+
+type ManagedSessionHookActionInput = PluginDevLoopActionInputById[typeof MANAGED_SESSION_HOOKS_ACTION_ID_V1];
+type ManagedSessionHookActionResult = PluginDevLoopActionResultById[typeof MANAGED_SESSION_HOOKS_ACTION_ID_V1];
+type ManagedSessionHookFailure = Extract<ManagedSessionHookActionResult, { ok: false }>;
+type ManagedSessionHookInventoryRow = Extract<ManagedSessionHookActionResult, { operation: 'list' }>['hooks'][number];
+type ManagedSessionHookToggleInput = Omit<Extract<ManagedSessionHookActionInput, { operation: 'set_enabled' }>, 'sessionId'>;
 
 /** Agent-owned runtime identity carried across host-owned session lifecycle. */
 export type RuntimeDescriptorV1 = Readonly<{
@@ -952,6 +960,21 @@ export interface AgentSessionRuntime extends Disposable {
     request: NativeSubagentControlRequestV1,
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<NativeSubagentControlResultV1>;
+  /** Vendor hook configuration effective for this runtime instance. */
+  managedSessionHooks?: Readonly<{
+    list(options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedSessionHookFailure | Readonly<{
+      ok: true;
+      hooks: readonly ManagedSessionHookInventoryRow[];
+    }>>;
+    setEnabled(
+      request: ManagedSessionHookToggleInput,
+      options?: Readonly<{ signal?: AbortSignal }>,
+    ): Promise<ManagedSessionHookFailure | Readonly<{
+      ok: true;
+      enabled: boolean;
+      restartRequired: boolean;
+    }>>;
+  }>;
   cancel?(
     request: Readonly<{
       turnId: string;

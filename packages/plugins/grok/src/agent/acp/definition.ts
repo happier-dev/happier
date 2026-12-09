@@ -23,6 +23,7 @@ import {
 } from './questions.js';
 import { projectGrokGeneratedMedia } from './generatedMedia.js';
 import { GROK_ACP_HISTORY } from './historyControls.js';
+import { GROK_ACP_MANAGED_HOOKS } from './managedHooks.js';
 import { GROK_PROMPT_USAGE } from './usage.js';
 import {
   createGrokSessionNotificationObserver,
@@ -40,6 +41,7 @@ export function buildGrokAcpRuntimeDefinition(
     permissions: { scope: 'session' as const },
     parameterizedModelPicker: true,
     acceptsVerifiedImageInput: true,
+    managedHooks: GROK_ACP_MANAGED_HOOKS,
     toolNameInference: createAcpToolNameInferencePreset(),
     toolUpdates: {
       minInProgressIntervalMs: 250,

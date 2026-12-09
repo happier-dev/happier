@@ -79,6 +79,7 @@ export type CliSessionActionTransport = Readonly<{
   callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null, authority?: SessionRpcAuthority) => Promise<unknown>;
   readSessionActionRpcOrigin: (method: string, context: ActionExecutorContext) => SessionActionRpcOriginV1;
   callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
+  callLiveSessionActionRpc: (sessionId: string, method: string, input: unknown, context: ActionExecutorContext, actionId: ActionId) => Promise<unknown>;
   dispatchSessionLifecycleHookEvent: (event: Readonly<{
     eventId: SessionBridgeLifecycleHookEventIdV1;
     happySessionId: string;
@@ -435,5 +436,21 @@ export function createCliSessionActionTransport(
     }
     return await callSessionRpcForTransport(transport, method, request, signal);
   };
-  return { sessionRpcAuthority: createSessionRpcAuthority(params), readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc };
+  const callLiveSessionActionRpc = async (
+    sessionId: string,
+    method: string,
+    request: unknown,
+    context: ActionExecutorContext,
+    actionId: ActionId,
+  ): Promise<unknown> => {
+    if (sessionId === params.sessionId && params.invokeBoundSessionRpc) {
+      const origin = context.authority === 'present_user' ? undefined : readSessionActionRpcOrigin(method, context);
+      return await params.invokeBoundSessionRpc(method, request, context.signal, origin);
+    }
+    const transport = await resolveTransportForSession(sessionId, context.signal, { context, actionId });
+    if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code };
+    if (transport.sessionId !== sessionId) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
+    return await callSessionActionRpc(transport, method, request, context);
+  };
+  return { sessionRpcAuthority: createSessionRpcAuthority(params), readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc };
 }

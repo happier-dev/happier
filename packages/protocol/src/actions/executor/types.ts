@@ -2874,6 +2874,10 @@ export type ActionExecutorDeps = Readonly<{
     expectedStateAtMs?: number;
     serverId?: string | null;
   }>) => Promise<unknown>;
+  manageSessionHooks?: (
+    input: import('../../sessions/external/hookManagementV1.js').ManagedSessionHookActionInputV1,
+    context: ActionExecutorContext,
+  ) => Promise<unknown>;
   sessionPendingInputInterruptAndRun?: (args: Readonly<{
     sessionId: string;
     localId: string;

@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 
 import { PluginSessionHookInstallPreviewV1Schema, PluginSessionHookInstallResponseV1Schema, PluginSessionHookToggleResponseV1Schema, PluginSessionHookUninstallResponseV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
+import {
+    ManagedSessionHookInventoryRowV1Schema,
+    type ManagedSessionHookRequestV1,
+    type ManagedSessionHookResultV1,
+} from '@happier-dev/protocol/sessions/external/hookManagementV1';
+import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import type { PluginContributionIdentityV1, PluginDiagnosticDataV1, PluginSessionHookInstallInputV1, PluginSessionHookInstallPreviewV1, PluginSessionHookInstallResponseV1, PluginSessionHookInstallationMutationInputV1, PluginSessionHookInstallationStatusV1, PluginSessionHookStatusInputV1, PluginSessionHookStatusResponseV1, PluginSessionHookToggleResponseV1, PluginSessionHookUninstallResponseV1 } from '@happier-dev/protocol';
 import {
@@ -43,6 +49,38 @@ type RuntimeRegistryLease = Readonly<{
     registry: ResolvedExecutablePluginRuntimeRegistry;
     release(): Promise<void>;
 }>;
+
+type ManagedSessionHookOptions = Readonly<{ signal?: AbortSignal }>;
+
+/** Bind provider effects to the live Session that owns its runtime instance. */
+export function createManagedSessionHookControl(input: Readonly<{
+    sessionId: string;
+    operations: NonNullable<AgentSessionRuntime['managedSessionHooks']>;
+}>): (request: ManagedSessionHookRequestV1, options?: ManagedSessionHookOptions) => Promise<ManagedSessionHookResultV1> {
+    return async (request, options) => {
+        const { sessionId, operations } = input;
+        if (options?.signal?.aborted) {
+            return { ok: false, diagnostic: { code: 'canceled', retryable: false } };
+        }
+        try {
+            if (request.operation === 'list') {
+                const result = await operations.list(options);
+                if (!result.ok) return result;
+                const hooks = result.hooks.map(hook => ManagedSessionHookInventoryRowV1Schema.parse(hook));
+                return { ok: true, operation: 'list', sessionId, hooks };
+            }
+            const result = await operations.setEnabled(request, options);
+            if (!result.ok) return result;
+            return { ok: true, operation: 'set_enabled', sessionId, hookId: request.hookId,
+                enabled: result.enabled, restartRequired: result.restartRequired };
+        } catch {
+            return { ok: false, diagnostic: {
+                code: request.operation === 'list' ? 'operation_failed' : 'outcome_unknown',
+                retryable: false,
+            } };
+        }
+    };
+}
 
 export type PluginSessionHookManagementHostDependencies = Readonly<{
     acquireRuntimeRegistryLease(): Promise<RuntimeRegistryLease>;

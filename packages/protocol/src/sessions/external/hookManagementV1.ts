@@ -22,6 +22,66 @@ export const PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_SERIALIZED_BYTES = 4 * 102
 
 const textEncoder = new TextEncoder();
 const BoundedIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(512)));
+
+const managedHookListRequest = () => ({ operation: z.literal('list') });
+const managedHookToggleRequest = () => ({
+  operation: z.literal('set_enabled'),
+  hookId: BoundedIdSchema,
+  enabled: z.boolean(),
+});
+
+export const ManagedSessionHookRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+  z.strictObject(managedHookListRequest()),
+  z.strictObject(managedHookToggleRequest()),
+]));
+
+export const ManagedSessionHookActionInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+  z.strictObject({ sessionId: BoundedIdSchema, ...managedHookListRequest() }),
+  z.strictObject({ sessionId: BoundedIdSchema, ...managedHookToggleRequest() }),
+]));
+
+export const ManagedSessionHookInventoryRowV1Schema = lazyZodSchema(() => z.object({
+  id: BoundedIdSchema,
+  name: z.string(),
+  event: z.string(),
+  source: z.string(),
+  scope: z.enum(['session', 'workspace', 'user', 'managed', 'plugin', 'unknown']),
+  enabled: z.boolean(),
+  policyReadOnly: z.boolean(),
+  restartRequired: z.boolean(),
+}));
+
+export const ManagedSessionHookFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false),
+  diagnostic: z.strictObject({
+    code: z.enum(['unsupported', 'session_unavailable', 'hook_not_found', 'permission_denied', 'canceled', 'operation_failed', 'outcome_unknown']),
+    retryable: z.boolean(),
+  }),
+}));
+
+export const ManagedSessionHookResultV1Schema = lazyZodSchema(() => z.union([
+  ManagedSessionHookFailureV1Schema,
+  z.strictObject({
+    ok: z.literal(true),
+    operation: z.literal('list'),
+    sessionId: BoundedIdSchema,
+    hooks: z.array(ManagedSessionHookInventoryRowV1Schema),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    operation: z.literal('set_enabled'),
+    sessionId: BoundedIdSchema,
+    hookId: BoundedIdSchema,
+    enabled: z.boolean(),
+    restartRequired: z.boolean(),
+  }),
+]));
+
+export type ManagedSessionHookRequestV1 = z.infer<typeof ManagedSessionHookRequestV1Schema>;
+export type ManagedSessionHookActionInputV1 = z.infer<typeof ManagedSessionHookActionInputV1Schema>;
+export type ManagedSessionHookInventoryRowV1 = z.infer<typeof ManagedSessionHookInventoryRowV1Schema>;
+export type ManagedSessionHookFailureV1 = z.infer<typeof ManagedSessionHookFailureV1Schema>;
+export type ManagedSessionHookResultV1 = z.infer<typeof ManagedSessionHookResultV1Schema>;
 const PreviewIdSchema = lazyZodSchema(() => z.string().check(z.regex(/^hook-install-preview:v1:[0-9a-f]{64}$/u)));
 const PreviewBoundedIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(512), z.refine((value) => !value.includes('\u0000'), 'must be NUL-free')));
 const PreviewNativeEventNameSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(128), z.refine((value) => !value.includes('\u0000'), 'must be NUL-free')));

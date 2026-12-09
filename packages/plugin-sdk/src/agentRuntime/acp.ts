@@ -38,6 +38,14 @@ export type AgentAcpHistorySession = Readonly<{
   ): Promise<JsonValue>;
 }>;
 
+type ManagedSessionHooks = NonNullable<AgentSessionRuntime['managedSessionHooks']>;
+
+type AgentAcpHookOperation<Input, Result> = Readonly<{
+  methods: readonly [string, ...string[]];
+  buildParams(input: Input): JsonValue;
+  readResult(response: JsonValue, input: Input): Result;
+}>;
+
 export type AgentAcpRewindDefinition = Readonly<{
   modes: readonly SessionRollbackMode[];
   prepare(input: Readonly<{
@@ -265,6 +273,14 @@ export type AgentAcpTerminalEvidence =
   | Readonly<{ kind: 'prompt_response'; stopReason: string; meta: JsonValue | null }>;
 
 export type AgentAcpRuntimeDefinition = Readonly<{
+  /** Vendor wire codecs for this ACP connection's managed Session hooks. */
+  managedHooks?: Readonly<{
+    list: AgentAcpHookOperation<Readonly<{ providerSessionId: string }>, Awaited<ReturnType<ManagedSessionHooks['list']>>>;
+    setEnabled?: AgentAcpHookOperation<
+      Readonly<{ providerSessionId: string; hookId: string; enabled: boolean }>,
+      Awaited<ReturnType<ManagedSessionHooks['setEnabled']>>
+    >;
+  }>;
   permissions?: Readonly<{
     /** Native child requests use the root session; the provider settles the requesting tool. */
     scope?: 'session';

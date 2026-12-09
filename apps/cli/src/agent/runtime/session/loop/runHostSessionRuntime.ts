@@ -4241,6 +4241,8 @@ async function runHostedSessionRuntime(
         ? { readExecutionRunRolePolicy: nativeRuntime.readExecutionRunRolePolicy.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.controlNativeSubagent === 'function'
         ? { controlNativeSubagent: nativeRuntime.controlNativeSubagent.bind(nativeRuntime) } : {}),
+      ...(typeof nativeRuntime.manageSessionHooks === 'function'
+        ? { manageSessionHooks: nativeRuntime.manageSessionHooks.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.refreshGoal === 'function' ? { refreshGoal: nativeRuntime.refreshGoal.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.setGoal === 'function' ? { setGoal: nativeRuntime.setGoal.bind(nativeRuntime) } : {}),
       ...(typeof nativeRuntime.clearGoal === 'function' ? { clearGoal: nativeRuntime.clearGoal.bind(nativeRuntime) } : {}),
