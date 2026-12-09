@@ -333,7 +333,7 @@ describe('managed Machine detail', () => {
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         storage.setState({ machineListByServerId: { [serverId]: [
             createMachineFixture({ id: controller.machineId, installationId: controller.installationId, isShared: true, access }),
-            createMachineFixture({ id: 'shared-guest', isShared: true, access }),
+            createMachineFixture({ id: 'shared-guest', isShared: true, access, managedMachineRef: { homeId, managedId: machine.id } }),
         ] } });
         setRuntimeFetch(async input => {
             const path = new URL(String(input)).pathname;
@@ -347,8 +347,10 @@ describe('managed Machine detail', () => {
             ? <ManagedEnrolledMachineSections serverId={target.id} enrolledMachineId="shared-guest" />
             : <ManagedMachineDetail serverId={target.id} managedId={machine.id} />);
         try {
-            await flushHookEffects({ cycles: 30 });
-            expect(screen.findByTestId('managed-machine.detail')).not.toBeNull();
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.tree.findByType(ManagedMachineSections).props.machine).toEqual(machine);
+            });
             expect(screen.findByTestId('managed-machine.start')).toBeNull();
             expect(screen.findByTestId('managed-machine.stop')).toBeNull();
             expect(screen.findByTestId('managed-machine.delete')).toBeNull();
@@ -388,7 +390,8 @@ describe('managed Machine detail', () => {
                 prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
-        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'member-guest' })] } });
+        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'member-guest',
+            managedMachineRef: { homeId, managedId: machine.id } })] } });
         setRuntimeFetch(async input => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -399,8 +402,10 @@ describe('managed Machine detail', () => {
         });
         const screen = await renderScreen(<ManagedEnrolledMachineSections serverId={target.id} enrolledMachineId="member-guest" />);
         try {
-            await flushHookEffects({ cycles: 30 });
-            expect(screen.findByTestId('managed-machine.detail')).not.toBeNull();
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.tree.findByType(ManagedMachineSections).props.machine).toEqual(machine);
+            });
             expect(screen.findByTestId('managed-machine.stop')).toBeNull();
             expect(screen.findByTestId('managed-machine.resize')).toBeNull();
             expect(screen.findByTestId('managed-machine.remove')).toBeNull();
@@ -754,7 +759,8 @@ describe('managed Machine detail', () => {
             resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { resourceId: 'native-id' } },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
-        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'deleted-guest' })] } });
+        const enrolled = createMachineFixture({ id: 'deleted-guest', managedMachineRef: { homeId, managedId: machine.id } });
+        storage.setState({ machineListByServerId: { [serverId]: [enrolled] } });
         const request: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> = async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -762,9 +768,10 @@ describe('managed Machine detail', () => {
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'owner' });
             if (path === '/v1/machines') return Response.json(machine.allocation === 'confirmed-absent' ? []
-                : [createPlainMachineRowFixture({ id: 'deleted-guest', accountId: 'owner' })]);
+                : [createPlainMachineRowFixture({ id: 'deleted-guest', accountId: 'owner', machine: enrolled })]);
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-                id => createPlainMachineRowFixture({ id, accountId: 'owner' }));
+                id => id === enrolled.id && machine.allocation === 'confirmed-absent' ? null
+                    : createPlainMachineRowFixture({ id, accountId: 'owner', ...(id === enrolled.id ? { machine: enrolled } : {}) }));
             if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
             if (path === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
             return createEmptyAccountBootstrapHttpResponse(path, init);
@@ -2713,8 +2720,9 @@ describe('managed Machine detail', () => {
     });
     it.each(['offline', 'missing', 'missing-local', 'missing-nonmanager', 'wrong-schema', 'wrong-placement',
         'unsupported-platform', ...providerRefusalCases] as const)('offers Move only with current authority and a same-credential destination (%s)', async controllerState => {
-        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-move-candidates.test', scope: 'tab' });
-        await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_move');
+        const homeId = `srv_managed_move_${controllerState}`;
+        const target = await upsertAndActivateServer({ serverUrl: `https://managed-move-${controllerState}.test`, scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests(
             controllerState === 'missing-nonmanager' ? 'viewer' : 'owner', { currentAccount: true }) });
         const refusal = providerRefusalCases.find(code => code === controllerState);
@@ -2739,7 +2747,7 @@ describe('managed Machine detail', () => {
         const credential = { purpose: { consumer: provider, purpose: 'native-compute' },
             account: { service: { pluginId: 'custom.credentials', localId: 'cloud' }, accountId: 'same-cloud-account' } };
         const launch: ManagedMachineFullV1['launch'] = { provider, credentials: [credential], schemaVersion: 1, name: 'Managed cloud', choices: {} };
-        const machine: ManagedMachineFullV1 = { id: 'move-managed', homeId: 'srv_managed_move', custodianAccountId: 'owner', launch,
+        const machine: ManagedMachineFullV1 = { id: 'move-managed', homeId, custodianAccountId: 'owner', launch,
             controller, allocation: 'bound', creationState: 'active', resource: { contributionRef: provider, schemaVersion: 1, value: {} },
             desired: 'start', desiredWhen: 'now', intentRevision: 9, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location, stoppedBilling: 'billed' },
@@ -2758,7 +2766,7 @@ describe('managed Machine detail', () => {
         let blockedRecovered = false;
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
-            expect(url.origin).toBe('https://managed-move-candidates.test');
+            expect(url.origin).toBe(target.serverUrl);
             const machines = managedControllerReadBatch(machine, url, init, controllers);
             if (machines) return machines;
             const authorization = managedControllerAuthorization(machine, url, init, controllers);
@@ -2893,6 +2901,7 @@ describe('managed Machine detail', () => {
             access: { custodian: { accountId: 'foreign-owner', displayName: 'Foreign owner' },
                 role: authority === 'guest' || creatorOnly ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
         }), ...(authority === 'guest' ? [createMachineFixture({ id: 'guest', installationId: 'guest-installation', updatedAt: Date.now(),
+            managedMachineRef: { homeId: 'srv_managed_delete', managedId: 'delete-reviewed' },
             access: { custodian: { accountId: 'foreign-owner', displayName: 'Foreign owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         })] : [])]);
         if (authority === 'controller') {
@@ -3053,8 +3062,10 @@ describe('managed Machine detail', () => {
         // (creator-canceled); a Use member who did not create it still has no Delete.
         if (authority === 'guest' || authority === 'canceled-absent') {
             // OWNER-RULINGS 2026-10-31: Use has no Machine-wide resource controls.
-            await flushHookEffects({ cycles: 30 });
-            expect(screen.findByTestId('managed-machine.detail')).not.toBeNull();
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.tree.findByType(ManagedMachineSections).props.machine).toEqual(machine);
+            });
             expect(screen.findByTestId('managed-machine.delete')).toBeNull();
             expect(screen.findByTestId('managed-machine.progress:deleteNow')).toBeNull();
             expect(nativeRequests).toEqual([]);
@@ -3276,6 +3287,7 @@ describe('managed Machine detail', () => {
             id: controller.machineId, installationId: controller.installationId, updatedAt: Date.now(),
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         }), ...(basis === 'enrolled-activation-failure' || basis === 'enrolled-retention-failure' || incomplete ? [createMachineFixture({ id: 'enrolled-guest', installationId: 'guest-installation',
+            managedMachineRef: { homeId, managedId: 'boot-managed' },
             active: incomplete, activeAt: 1, updatedAt: Date.now(),
             presenceProtocolVersion: 1,
             daemonState: { status: 'running', startupSource: 'background-service', serviceManaged: true },
@@ -4957,6 +4969,7 @@ describe('managed Machine detail', () => {
             installationId: controller.installationId, updatedAt: Date.now(),
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } }),
         createMachineFixture({ id: 'joined-machine', installationId: 'joined-installation', updatedAt: Date.now(),
+            managedMachineRef: { homeId, managedId: 'setup-retry' },
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })]);
         const machine = ManagedMachineFullV1Schema.parse({ id: 'setup-retry', homeId, custodianAccountId: 'owner', controller,
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build guest', choices: {} },
