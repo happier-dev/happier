@@ -1,6 +1,7 @@
 import { listVoiceCredentialSavedSecretReferences } from '@/voice/credentials/accountVoiceCredential';
 import * as React from 'react';
 import type { Href } from 'expo-router';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
@@ -32,6 +33,8 @@ import {
     getVoiceSessionEndedAttempt,
     subscribeToVoiceSessionEndedAttempt,
     getVoiceSessionRestartTarget,
+    getVoiceSessionSnapshot,
+    subscribeToVoiceSessionSnapshot,
     type VoiceSessionEndedAttempt,
 } from '@/voice/session/voiceSessionStore';
 import { useNavigationFocusReturn } from '@/utils/navigation/useNavigationFocusReturn';
@@ -52,7 +55,6 @@ import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindi
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
-import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
 import { resolveVoiceMicCaptureActive } from '@/voice/session/resolveVoiceMicCaptureActive';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { canVoiceAdapterStartNewConversation, getVoiceAdapterRegistry, resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
@@ -71,6 +73,7 @@ import { VoiceConversationActionOutputSchemas, type VoiceConversationActionId } 
 import { createFrontDoorUiActionExecutor, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { isVoiceAttemptHomeUnreachable, projectVoiceAttemptPresentation } from './projectVoiceAttemptPresentation';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachineError';
 import type { VoiceAttemptPresentation } from '@happier-dev/protocol/voice/attemptPresentation';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
@@ -226,8 +229,12 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const ownsVoiceRuntime = resolveDesktopWindowContext().role === 'primary';
     const router = useRouter();
     const navigateWithFocusReturn = useNavigationFocusReturn();
-    const snap = useVoiceSessionSnapshot();
-    const expectedAttempt = getVoiceSessionPresentedAttemptId();
+    const readAttempt = useShallow(() => {
+        const { hostedLeaseWarningMinutes: _warning, errorEffectAttempted: _effect, agentRuntime: _runtime, ...controls } = getVoiceSessionSnapshot();
+        return { ...controls, expectedAttempt: getVoiceSessionPresentedAttemptId() };
+    });
+    const snap = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
+    const { expectedAttempt } = snap;
     const inputSourceActive = useVoiceInputSourceActive();
     const voice = useSetting('voice');
     /*
@@ -253,15 +260,15 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const presentedEnded = snap.status === 'disconnected' ? ended : null;
     const currentAccountScope = useActiveServerAccountScope();
     const voiceSettingsV1 = useSetting('voiceSettingsV1');
-    const secrets = useSetting('secrets');
     const credentialEntry = voiceProviderRegistry.get(providerId);
     const hasCredentialSlot = credentialEntry?.kind === 'voice.conversation-provider.v1' && Boolean(credentialEntry.declaration?.credentials);
+    const secrets = useSettingsSelector(settings => hasCredentialSlot ? settings.secrets : null, hasCredentialSlot ? ['secrets'] : []);
     const connectedPurposes = useConnectedAccountCatalog('purposes', currentAccountScope,
         { enabled: hasCredentialSlot }, selectPurposeValue);
     const savedSecretReferences = useSavedSecretReferenceResolver({
         scope: hasCredentialSlot ? currentAccountScope : null, includeMaterial: false,
-        refs: listVoiceCredentialSavedSecretReferences({ entries: credentialEntry ? [credentialEntry] : [],
-            settings: { voiceSettingsV1, secrets }, connectedPurposes }),
+        refs: credentialEntry && secrets ? listVoiceCredentialSavedSecretReferences({ entries: [credentialEntry],
+            settings: { voiceSettingsV1, secrets }, connectedPurposes }) : [],
     });
     const { executeValue, isCurrent } = useMountedActionExecution(currentAccountScope);
     const commandBridge = useCurrentUiContextCommandBridge();

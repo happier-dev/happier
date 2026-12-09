@@ -1820,6 +1820,23 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     );
   }
 
+  it('updates the controls for mute without rendering for minute warnings', async () => {
+    const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+    const snapshot = {
+      adapterId: 'happier_voice', sessionId: 'voice-history', status: 'connected', mode: 'listening', canStop: true,
+    } as const satisfies VoiceSessionSnapshot;
+    const rendered = vi.fn();
+    const hook = await renderControl(snapshot, rendered);
+    try {
+      rendered.mockClear();
+      await act(async () => { setVoiceSessionSnapshot({ ...snapshot, hostedLeaseWarningMinutes: 2 }); });
+      expect(rendered).not.toHaveBeenCalled();
+      await act(async () => { setVoiceSessionSnapshot({ ...snapshot, hostedLeaseWarningMinutes: 2, micMuted: true }); });
+      expect(hook.getCurrent().muted).toBe(true);
+      expect(rendered).toHaveBeenCalled();
+    } finally { await hook.unmount(); }
+  });
+
   it('keeps a connected call with no reported phase live and clocks its original attempt start', async () => {
     const { getVoiceSessionAttemptStartedAt, setVoiceSessionSnapshot } =
       await import('@/voice/session/voiceSessionStore');
