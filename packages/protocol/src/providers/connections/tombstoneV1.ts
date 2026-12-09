@@ -11,3 +11,17 @@ export const ProviderConnectionTombstoneV1Schema = lazyZodSchema(() => z.strictO
   deletedAt: z.number().check(z.nonnegative()),
 }));
 export type ProviderConnectionTombstoneV1 = z.infer<typeof ProviderConnectionTombstoneV1Schema>;
+
+/** Projects the display-only tombstone for this exact connection. */
+export function projectProviderConnectionTombstoneV1(
+  tombstones: readonly ProviderConnectionTombstoneV1[],
+  connectionId: string,
+) {
+  const tombstone = tombstones.find(entry => entry.id === connectionId);
+  return tombstone ? {
+    connectionId: tombstone.id,
+    contributionKey: tombstone.contributionKey,
+    lastDisplayName: tombstone.lastDisplayName,
+    deletedAt: tombstone.deletedAt,
+  } : null;
+}

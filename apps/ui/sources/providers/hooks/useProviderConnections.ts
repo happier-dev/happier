@@ -115,9 +115,12 @@ export function useProviderConnections(input: Readonly<{
     const answeredCatalog = accountMatchesScope && catalogAdmission?.data
         && state.catalog?.cryptoAdmission?.contentPublicKeyFingerprint === catalogAdmission.cryptoAdmission?.contentPublicKeyFingerprint
         ? state.catalog?.data ?? null : null;
-    // Remote refreshes leave an editor's draft basis alone. A local write's
-    // producer-set ACK revision advances every reader immediately, without a describe.
+    const accountTombstones = catalogAdmission?.data?.connectionTombstones;
+    const deletedConnectionIds = React.useMemo(() => new Set(accountTombstones?.map(entry => entry.id)), [accountTombstones]);
+    // Remote refreshes leave an editor's draft basis alone until its connection is deleted.
+    // A local write's ACK revision advances every reader immediately, without a describe.
     const catalog = !catalogAdmission?.data ? null : input.connectionId && answeredCatalog
+        && !deletedConnectionIds.has(input.connectionId)
         && state.catalog?.acknowledgedRevision === catalogAdmission.acknowledgedRevision
         ? answeredCatalog : catalogAdmission.data;
     React.useEffect(() => {
@@ -140,17 +143,19 @@ export function useProviderConnections(input: Readonly<{
                 && checked.displayNameMode === row.displayNameMode ? checked
                 : { ...checked, revision: row.revision, displayName: row.displayName, displayNameMode: row.displayNameMode };
         });
-        // A Machine answer can also carry its own observed rows. Keep their
-        // captured configuration, but never resurrect a check the owner retired.
+        // Preserve Machine-only rows whose IDs the Account has not deleted.
         const machineBasis = stateMatchesScope && state.accountAnswered ? state.data : cachedMachine;
         for (const row of machineBasis?.connections ?? []) {
             const checked = checks.get(row.connectionId);
-            if (!checked) continue;
+            if (!checked || deletedConnectionIds.has(row.connectionId)) continue;
             connections.push(row.runtime === checked.runtime && row.probeObservationIdentity === checked.probeObservationIdentity
                 ? row : { ...row, runtime: checked.runtime, probeObservationIdentity: checked.probeObservationIdentity });
         }
-        return { ...(cachedMachine ?? baseData), connections };
-    }, [baseData, cachedMachine, state.accountAnswered, state.data, stateMatchesScope]);
+        const deletedConnection = baseData.deletedConnection
+            ?? (connections.length === 0 ? cachedMachine?.deletedConnection ?? null : null);
+        return { ...(cachedMachine ?? baseData), connections,
+            ...(input.connectionId !== undefined ? { deletedConnection } : {}) };
+    }, [baseData, cachedMachine, deletedConnectionIds, input.connectionId, state.accountAnswered, state.data, stateMatchesScope]);
     const error = resolution.kind === 'unavailable' ? createProviderErrorV1('provider_authorization_changed')
         : stateMatchesScope ? state.error : null;
     const machineError = stateMatchesScope ? state.machineError ?? null : null;

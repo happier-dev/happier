@@ -964,6 +964,12 @@ describe('shared Provider Account Action producer', () => {
     expect(await row.execute(parseProviderActionRequestV1('providers.connections.delete', { action: 'delete', connectionId: connection.id }), {}))
       .toMatchObject({ ok: true, result: { deletedConnectionId: connection.id } });
     expect(row.catalog.connections).toEqual([]);
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.describe', { connectionId: connection.id }), {}))
+      .toMatchObject({ ok: true, result: { connections: [], deletedConnection: {
+        connectionId: connection.id, contributionKey: 'missing.provider/source', lastDisplayName: 'Renamed', deletedAt: 10,
+      } } });
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.describe', { connectionId: 'pc_never' }), {}))
+      .toMatchObject({ ok: true, result: { connections: [], deletedConnection: null } });
   });
 
   it('returns a create CAS refusal without replay and never replays an uncertain receipt', async () => {

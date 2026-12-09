@@ -6,6 +6,7 @@ import { providerEndpointPolicySecurityFactsV1 } from '@happier-dev/protocol/pro
 import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { projectAvailableProviderContributionsV1, projectProviderCredentialBindingViewV1, projectProviderManagedConnectedAccountPurposeV1 as projectManagedConnectedAccountPurpose } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
 import { describeAccountProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { projectProviderConnectionTombstoneV1 } from '@happier-dev/protocol/providers/connections/tombstoneV1';
 import type { ProviderErrorV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
 
 import {
@@ -397,9 +398,6 @@ export async function describeProviderConnections(
     managedStartAvailable: installation.managedStartAvailable
       && deps.startManagedProviderRuntime !== undefined,
   }));
-  const deletedConnection = input.connectionId === undefined
-    ? undefined
-    : settings.connectionTombstones.find((entry) => entry.id === input.connectionId) ?? null;
   return {
     status: 'success', connections: views, available,
     discoveryCandidates: [...discoveryCandidates],
@@ -410,14 +408,7 @@ export async function describeProviderConnections(
     diagnosticsTruncated: false,
     availableTruncated: false,
     ...(input.connectionId !== undefined ? {
-      deletedConnection: deletedConnection
-        ? {
-            connectionId: deletedConnection.id,
-            contributionKey: deletedConnection.contributionKey,
-            lastDisplayName: deletedConnection.lastDisplayName,
-            deletedAt: deletedConnection.deletedAt,
-          }
-        : null,
+      deletedConnection: projectProviderConnectionTombstoneV1(settings.connectionTombstones, input.connectionId),
     } : {}),
   };
 }

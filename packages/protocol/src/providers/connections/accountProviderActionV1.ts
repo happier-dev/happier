@@ -16,6 +16,7 @@ import { addProviderConnectionV1, bindProviderConnectionSecretV1,
 import type { ProviderSettingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
+import { projectProviderConnectionTombstoneV1 } from './tombstoneV1.js';
 import { composeProviderSettingsV1, splitProviderSettingsV1, type ProviderConnectionsCatalogV1,
   type ProviderConnectionsCatalogSnapshotV1 } from './connectionRowsV1.js';
 import { DaemonProviderConnectionViewV1Schema, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
@@ -207,6 +208,7 @@ export function describeAccountProviderConnectionsV1(catalog: ProviderConnection
   return { status: 'success', connections: settings.connections.filter(connection => !connectionId || connection.id === connectionId)
     .map(connection => describeAccountProviderConnectionV1(settings, connection, definitions, options)),
     available: projectAvailableProviderContributionsV1({ connections: settings.connections, definitions }),
+    ...(connectionId !== undefined ? { deletedConnection: projectProviderConnectionTombstoneV1(settings.connectionTombstones, connectionId) } : {}),
     discoveryCandidates: [], discoveryCandidatesTruncated: false, localInstallations: [], diagnosticsTruncated: false, diagnostics: [], availableTruncated: false };
 }
 

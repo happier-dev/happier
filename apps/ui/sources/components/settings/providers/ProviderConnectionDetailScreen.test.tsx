@@ -519,6 +519,22 @@ describe('ProviderConnectionDetailScreen', () => {
         }
     });
 
+    it('shows the saved name and deleted explanation on a connection deep link without a Machine', async () => {
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connectionTombstones: [{ v: 1, id: 'pc_deleted', contributionKey: null, lastDisplayName: 'Deleted Work', deletedAt: 2 }],
+        });
+        await account.restore({ accountId: 'account-deleted-detail', catalog, machines: [] });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, null);
+
+        const screen = await renderScreen(<ProviderConnectionDetailScreen connectionId="pc_deleted" />);
+        await waitForHomeGovernance(() => expect(findComposite(screen, 'provider-connection-not-found', 'title')?.props.title)
+            .toBe('Deleted Work'));
+        expect(findComposite(screen, 'provider-connection-not-found', 'description')?.props.description)
+            .toBe('settingsProviders.detail.deletedDescription');
+        expect(providerHarness.state.requests).toEqual([]);
+    });
+
     it('uses Account shown and total catalog counts in the header and Models row without a machine', async () => {
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_count',
             source: { kind: 'custom', template: buildCustomProviderTemplate({

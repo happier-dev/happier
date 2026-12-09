@@ -159,6 +159,28 @@ describe('ProviderSettingsIndex', () => {
         });
     });
 
+    it('does not resurrect a deleted Account connection from the selected Machine list', async () => {
+        route.params = { setting: 'providers.custom' };
+        const machine = createMachineFixture({ id: 'machine-a', kind: 'persistent', activeAt: Date.now() });
+        await account.publishMachines(account.serverId, [machine]);
+        await account.selectMachine(account.serverId, machine.id);
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connectionTombstones: [{ v: 1, id: 'pc_deleted', contributionKey: null, lastDisplayName: 'Deleted Work', deletedAt: 2 }],
+        });
+        account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } },
+        });
+        providerRpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () =>
+            createProviderConnectionsDescribeFixture({ connections: [
+                createProviderConnectionViewFixture({ connectionId: 'pc_deleted', contributionKey: null, displayName: 'Deleted Work' }),
+                createProviderConnectionViewFixture({ connectionId: 'pc_machine_only', contributionKey: null, displayName: 'Machine only' }),
+            ] }));
+
+        const screen = await renderScreenWithHappierUi(<ProviderSettingsIndex />, 'split');
+        await vi.waitFor(() => expect(screen.findHostByTestId('settings-provider-connection:pc_machine_only')).not.toBeNull());
+        expect(screen.findHostByTestId('settings-provider-connection:pc_deleted')).toBeNull();
+    });
+
     it.each(['populated', 'empty', 'error'] as const)('shows pending Account data in the detail pane then %s, without a machine', async (result) => {
         const pending = createDeferred<void>();
         releaseRead = pending.resolve;
