@@ -84,14 +84,59 @@ pub async fn desktop_download_cache_create(
     state.create(&std::env::temp_dir().join("happier-downloads"), &name)
 }
 
+/// Decodes `[u32 LE path_utf8_len][path UTF-8 bytes][raw payload bytes]` without copying payload bytes.
+#[cfg(desktop)]
+fn decode_write_frame(frame: &[u8]) -> Result<(&str, &[u8]), String> {
+    let malformed = || "desktop_download_cache_write received a malformed write frame".to_owned();
+    let path_len = frame
+        .get(..4)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(|bytes| u32::from_le_bytes(bytes) as usize)
+        .ok_or_else(malformed)?;
+    let body_start = 4_usize.checked_add(path_len).ok_or_else(malformed)?;
+    let path_bytes = frame.get(4..body_start).ok_or_else(malformed)?;
+    let path = std::str::from_utf8(path_bytes).map_err(|_| malformed())?;
+    Ok((path, &frame[body_start..]))
+}
+
+/// Dispatches raw binary IPC frames directly, while keeping postMessage JSON-array and legacy object fallbacks.
+#[cfg(desktop)]
+fn dispatch_write_body(
+    state: &DesktopDownloadsState,
+    body: &tauri::ipc::InvokeBody,
+) -> Result<(), String> {
+    match body {
+        tauri::ipc::InvokeBody::Raw(frame) => {
+            let (path, payload) = decode_write_frame(frame)?;
+            state.write(path, payload)
+        }
+        tauri::ipc::InvokeBody::Json(value) => {
+            if value.is_array() {
+                let frame: Vec<u8> = serde_json::from_value(value.clone())
+                    .map_err(|error| format!("desktop_download_cache_write expects a write frame: {error}"))?;
+                let (path, payload) = decode_write_frame(&frame)?;
+                state.write(path, payload)
+            } else {
+                #[derive(serde::Deserialize)]
+                struct LegacyWritePayload {
+                    path: String,
+                    bytes: Vec<u8>,
+                }
+                let legacy: LegacyWritePayload = serde_json::from_value(value.clone())
+                    .map_err(|error| format!("desktop_download_cache_write expects a write frame: {error}"))?;
+                state.write(&legacy.path, &legacy.bytes)
+            }
+        }
+    }
+}
+
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn desktop_download_cache_write(
     state: tauri::State<'_, DesktopDownloadsState>,
-    path: String,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
-    state.write(&path, &bytes)
+    dispatch_write_body(&state, request.body())
 }
 
 #[cfg(desktop)]
@@ -159,5 +204,34 @@ mod tests {
         std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
         state.remove(&path).unwrap();
         assert!(!Path::new(&path).exists());
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn writes_raw_binary_frame_and_json_fallbacks_and_rejects_malformed_frames() {
+        let root = tempfile::tempdir().unwrap();
+        let state = DesktopDownloadsState::default();
+        let path = state.create(root.path(), "report-ü.pdf").unwrap();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        frame.extend_from_slice(path.as_bytes());
+        frame.extend_from_slice(&[0, 127, 255]);
+        dispatch_write_body(&state, &tauri::ipc::InvokeBody::Raw(frame.clone())).unwrap();
+        // macOS postMessage fallback serializes Uint8Array as a JSON number array.
+        let array_body = serde_json::Value::Array(frame.iter().map(|&b| serde_json::Value::from(b)).collect());
+        dispatch_write_body(&state, &tauri::ipc::InvokeBody::Json(array_body)).unwrap();
+        // Legacy object payload stays compatible.
+        dispatch_write_body(
+            &state,
+            &tauri::ipc::InvokeBody::Json(serde_json::json!({ "path": path, "bytes": [42] })),
+        )
+        .unwrap();
+        state.close(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [0, 127, 255, 0, 127, 255, 42]);
+        // Malformed frames fail closed.
+        assert!(dispatch_write_body(&state, &tauri::ipc::InvokeBody::Raw(vec![1, 2])).is_err());
+        assert!(dispatch_write_body(&state, &tauri::ipc::InvokeBody::Raw(vec![99, 0, 0, 0, b'a'])).is_err());
+        assert!(dispatch_write_body(&state, &tauri::ipc::InvokeBody::Raw(vec![2, 0, 0, 0, 0xff, 0xfe])).is_err());
+        state.remove(&path).unwrap();
     }
 }

@@ -330,16 +330,21 @@ struct HostedArtifactInner {
     views: HashMap<String, HostedArtifactView>,
 }
 
+#[derive(Default)]
+struct CacheAccessOrderState {
+    cached: Option<(PathBuf, u64)>,
+}
+
 pub struct DesktopHostedArtifactState {
     inner: Arc<Mutex<HostedArtifactInner>>,
-    cache_write_lock: Mutex<()>,
+    cache_write_lock: Arc<Mutex<CacheAccessOrderState>>,
 }
 
 impl Default for DesktopHostedArtifactState {
     fn default() -> Self {
         Self {
             inner: Arc::new(Mutex::new(HostedArtifactInner::default())),
-            cache_write_lock: Mutex::new(()),
+            cache_write_lock: Arc::new(Mutex::new(CacheAccessOrderState::default())),
         }
     }
 }
@@ -1229,14 +1234,40 @@ fn scan_cache_entries(root: &Path) -> Result<Vec<CacheEntryOnDisk>, String> {
     Ok(entries)
 }
 
-fn next_cache_access_order(root: &Path) -> Result<u64, String> {
-    scan_cache_entries(root)?
+fn max_cache_access_order_on_disk(root: &Path) -> Result<u64, String> {
+    Ok(scan_cache_entries(root)?
         .into_iter()
         .map(|entry| entry.last_accessed_order)
         .max()
-        .unwrap_or(0)
+        .unwrap_or(0))
+}
+
+fn next_cache_access_order_in_state_with(
+    state: &mut CacheAccessOrderState,
+    root: &Path,
+    scan_max: impl FnOnce(&Path) -> Result<u64, String>,
+) -> Result<u64, String> {
+    if let Some((cached_root, last_order)) = state.cached.as_mut() {
+        if cached_root.as_path() == root {
+            let next = last_order
+                .checked_add(1)
+                .ok_or_else(|| "hosted Artifact cache access order exhausted".to_string())?;
+            *last_order = next;
+            return Ok(next);
+        }
+    }
+    let next = scan_max(root)?
         .checked_add(1)
-        .ok_or_else(|| "hosted Artifact cache access order exhausted".to_string())
+        .ok_or_else(|| "hosted Artifact cache access order exhausted".to_string())?;
+    state.cached = Some((root.to_path_buf(), next));
+    Ok(next)
+}
+
+fn next_cache_access_order_in_state(
+    state: &mut CacheAccessOrderState,
+    root: &Path,
+) -> Result<u64, String> {
+    next_cache_access_order_in_state_with(state, root, max_cache_access_order_on_disk)
 }
 
 fn replace_manifest(directory: &Path, manifest: &CacheManifest) -> Result<(), String> {
@@ -1683,104 +1714,124 @@ fn describe_cache_resource_with_access(
 }
 
 #[tauri::command]
-pub fn desktop_hosted_artifact_cache_read(
+pub async fn desktop_hosted_artifact_cache_read(
     app: AppHandle,
     state: State<'_, DesktopHostedArtifactState>,
     input: CacheReadRequest,
 ) -> Result<Option<CacheReadResult>, String> {
-    let _write_guard = state
-        .cache_write_lock
-        .lock()
-        .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+    let cache_write_lock = Arc::clone(&state.cache_write_lock);
     let root = cache_root(&app)?;
-    let access_order = next_cache_access_order(&root)?;
-    read_cache_record_with_access(
-        &root,
-        &input.locator,
-        &input.identity_key_hash,
-        access_order,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut order_state = cache_write_lock
+            .lock()
+            .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+        let access_order = next_cache_access_order_in_state(&mut order_state, &root)?;
+        read_cache_record_with_access(
+            &root,
+            &input.locator,
+            &input.identity_key_hash,
+            access_order,
+        )
+    })
+    .await
+    .map_err(|error| format!("hosted Artifact cache read task failed: {error}"))?
 }
 
 #[tauri::command]
-pub fn desktop_hosted_artifact_cache_write(
+pub async fn desktop_hosted_artifact_cache_write(
     app: AppHandle,
     state: State<'_, DesktopHostedArtifactState>,
     input: CacheWriteRequest,
 ) -> Result<CacheWriteDisposition, String> {
-    let _write_guard = state
-        .cache_write_lock
-        .lock()
-        .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+    let cache_write_lock = Arc::clone(&state.cache_write_lock);
+    let inner = Arc::clone(&state.inner);
     let root = cache_root(&app)?;
-    let access_order = next_cache_access_order(&root)?;
-    let protected_locators = state
-        .inner
-        .lock()
-        .map_err(|_| "hosted Artifact registry lock poisoned".to_string())?
-        .registrations
-        .values()
-        .filter_map(|registration| match &registration.storage {
-            RegisteredArtifactStorage::Persistent { locator, .. } => Some(locator.clone()),
-            RegisteredArtifactStorage::CurrentLoad { .. } => None,
-        })
-        .collect::<HashSet<_>>();
-    write_cache_record_with_budget_protecting(
-        &root,
-        &input,
-        DESKTOP_CACHE_BUDGET_BYTES,
-        access_order,
-        &protected_locators,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut order_state = cache_write_lock
+            .lock()
+            .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+        let access_order = next_cache_access_order_in_state(&mut order_state, &root)?;
+        let protected_locators = inner
+            .lock()
+            .map_err(|_| "hosted Artifact registry lock poisoned".to_string())?
+            .registrations
+            .values()
+            .filter_map(|registration| match &registration.storage {
+                RegisteredArtifactStorage::Persistent { locator, .. } => Some(locator.clone()),
+                RegisteredArtifactStorage::CurrentLoad { .. } => None,
+            })
+            .collect::<HashSet<_>>();
+        write_cache_record_with_budget_protecting(
+            &root,
+            &input,
+            DESKTOP_CACHE_BUDGET_BYTES,
+            access_order,
+            &protected_locators,
+        )
+    })
+    .await
+    .map_err(|error| format!("hosted Artifact cache write task failed: {error}"))?
 }
 
 #[tauri::command]
-pub fn desktop_hosted_artifact_cache_describe(
+pub async fn desktop_hosted_artifact_cache_describe(
     app: AppHandle,
     state: State<'_, DesktopHostedArtifactState>,
     input: CacheDescribeRequest,
 ) -> Result<Option<CacheResourceDescription>, String> {
-    let _write_guard = state
-        .cache_write_lock
-        .lock()
-        .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+    let cache_write_lock = Arc::clone(&state.cache_write_lock);
     let root = cache_root(&app)?;
-    let access_order = next_cache_access_order(&root)?;
-    describe_cache_resource_with_access(&root, &input, access_order)
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut order_state = cache_write_lock
+            .lock()
+            .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+        let access_order = next_cache_access_order_in_state(&mut order_state, &root)?;
+        describe_cache_resource_with_access(&root, &input, access_order)
+    })
+    .await
+    .map_err(|error| format!("hosted Artifact cache describe task failed: {error}"))?
 }
 
 #[tauri::command]
-pub fn desktop_hosted_artifact_cache_remove(
+pub async fn desktop_hosted_artifact_cache_remove(
     app: AppHandle,
     state: State<'_, DesktopHostedArtifactState>,
     input: CacheRemoveRequest,
 ) -> Result<(), String> {
-    let _write_guard = state
-        .cache_write_lock
-        .lock()
-        .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+    let cache_write_lock = Arc::clone(&state.cache_write_lock);
     let root = cache_root(&app)?;
-    let directory = artifact_directory(&root, &input.locator)?;
-    retire_artifact_cache_directory_with(
-        &root,
-        &directory,
-        remove_cache_directory_if_present_within,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write_guard = cache_write_lock
+            .lock()
+            .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+        let directory = artifact_directory(&root, &input.locator)?;
+        retire_artifact_cache_directory_with(
+            &root,
+            &directory,
+            remove_cache_directory_if_present_within,
+        )
+    })
+    .await
+    .map_err(|error| format!("hosted Artifact cache remove task failed: {error}"))?
 }
 
 #[tauri::command]
-pub fn desktop_hosted_artifact_cache_remove_account(
+pub async fn desktop_hosted_artifact_cache_remove_account(
     app: AppHandle,
     state: State<'_, DesktopHostedArtifactState>,
     input: CacheRemoveAccountRequest,
 ) -> Result<(), String> {
-    let _write_guard = state
-        .cache_write_lock
-        .lock()
-        .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+    let cache_write_lock = Arc::clone(&state.cache_write_lock);
     let root = cache_root(&app)?;
-    let directory = account_directory(&root, &input.namespace, &input.account_key_hash)?;
-    retire_account_cache_directory_with(&root, &directory, remove_cache_directory_if_present_within)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write_guard = cache_write_lock
+            .lock()
+            .map_err(|_| "hosted Artifact cache write lock poisoned".to_string())?;
+        let directory = account_directory(&root, &input.namespace, &input.account_key_hash)?;
+        retire_account_cache_directory_with(&root, &directory, remove_cache_directory_if_present_within)
+    })
+    .await
+    .map_err(|error| format!("hosted Artifact cache account remove task failed: {error}"))?
 }
 
 fn registered_artifact_from_input(
@@ -4596,5 +4647,29 @@ mod tests {
         assert_eq!(protocol_response.status().as_u16(), 404);
         assert!(deletion_rejected);
         assert!(redirected_directory_survived);
+    }
+
+    #[test]
+    fn cache_access_order_state_scans_disk_once_per_root_and_monotonically_increments() {
+        let root_a = tempfile::tempdir().unwrap();
+        let root_b = tempfile::tempdir().unwrap();
+        let mut order_state = CacheAccessOrderState::default();
+        let mut scans = 0usize;
+        for expected in 11..=20u64 {
+            let order = next_cache_access_order_in_state_with(&mut order_state, root_a.path(), |_| {
+                scans += 1;
+                Ok(10)
+            })
+            .unwrap();
+            assert_eq!(order, expected);
+        }
+        assert_eq!(scans, 1, "same cache root must scan disk once and increment in O(1)");
+        let other = next_cache_access_order_in_state_with(&mut order_state, root_b.path(), |_| {
+            scans += 1;
+            Ok(50)
+        })
+        .unwrap();
+        assert_eq!(other, 51);
+        assert_eq!(scans, 2, "a different cache root must rescan once");
     }
 }
