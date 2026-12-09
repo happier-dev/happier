@@ -11,24 +11,41 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
   openBoxBundleWithSecretKey, sealBoxBundle, isValidBoxBundlePublicKey } from '@happier-dev/protocol/crypto/boxBundle';
 
-const recipient = { v: z.literal(1), machineId: z.string().check(z.minLength(1)), installationId: z.string().check(z.minLength(1)) };
 type InstalledWorkspaceRouting = WorkspaceSyncSourceWriterTargetRoutingV1 | WorkspaceSyncSourceRoutingV1 | WorkspaceSyncSeedRoutingV1 | WorkspaceSyncTargetRoutingV1;
-const installedRouting = z.union([WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceRoutingV1Schema,
-  WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema]);
-const requestEnvelope = z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_request_v1'), ciphertext: z.string().check(z.minLength(1)) });
-const responseEnvelope = z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_response_v1'), ciphertext: z.string().check(z.minLength(1)) });
-const requestContent = z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_request_v1'), method: z.string().check(z.minLength(1)),
-  routing: installedRouting, replyPublicKey: z.string().check(z.minLength(1)), rpc: z.unknown() });
-const responseContent = z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_response_v1'), method: z.string().check(z.minLength(1)),
-  routing: installedRouting, rpc: z.unknown() });
+
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+const WORKSPACE_SYNC_REQUEST_KIND = 'workspace_sync_target_request_v1';
+
+let cachedSchemas: ReturnType<typeof buildSchemas> | undefined;
+
+function buildSchemas() {
+  const recipient = { v: z.literal(1), machineId: z.string().check(z.minLength(1)), installationId: z.string().check(z.minLength(1)) };
+  const installedRouting = z.union([WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceRoutingV1Schema,
+    WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema]);
+  return {
+    requestEnvelope: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_request_v1'), ciphertext: z.string().check(z.minLength(1)) }),
+    responseEnvelope: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_response_v1'), ciphertext: z.string().check(z.minLength(1)) }),
+    requestContent: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_request_v1'), method: z.string().check(z.minLength(1)),
+      routing: installedRouting, replyPublicKey: z.string().check(z.minLength(1)), rpc: z.unknown() }),
+    responseContent: z.strictObject({ ...recipient, kind: z.literal('workspace_sync_target_response_v1'), method: z.string().check(z.minLength(1)),
+      routing: installedRouting, rpc: z.unknown() }),
+  };
+}
+
+function getSchemas() {
+  cachedSchemas ??= buildSchemas();
+  return cachedSchemas;
+}
+
 const entropy = (length: number) => new Uint8Array(randomBytes(length));
 
 /** Only this new private carrier selects installed-key decoding; ordinary Account RPC is unchanged. */
 export function isWorkspaceSyncTargetInstalledContent(value: unknown): boolean {
-  if (typeof value !== 'string') return false;
+  if (typeof value !== 'string' || !value.includes(WORKSPACE_SYNC_REQUEST_KIND)) return false;
   try {
     const parsed: unknown = JSON.parse(value);
-    return !!parsed && typeof parsed === 'object' && 'kind' in parsed && parsed.kind === 'workspace_sync_target_request_v1';
+    return !!parsed && typeof parsed === 'object' && 'kind' in parsed && parsed.kind === WORKSPACE_SYNC_REQUEST_KIND;
   } catch { return false; }
 }
 
@@ -39,21 +56,24 @@ export function createWorkspaceSyncTargetContent(input: Readonly<{
   routing: InstalledWorkspaceRouting;
 }>): SocketRpcContent {
   const replySeed = entropy(32);
+  const replyPublicKeyBase64 = encodeBase64(deriveBoxPublicKeyFromSeed(replySeed), 'base64url');
+  const replySecretKey = deriveBoxSecretKeyFromSeed(replySeed);
   const destination = { machineId: input.destination.machineId, installationId: input.destination.installationId };
   const publicKey = deriveBoxPublicKeyFromEd25519PublicKey(decodeBase64(input.destination.installationPublicKey, 'base64url'));
+  const { requestContent, responseEnvelope, responseContent } = getSchemas();
   return { mode: 'e2ee', cipher: {
     encryptRaw: async rpc => JSON.stringify({ v: 1, kind: 'workspace_sync_target_request_v1', ...destination,
       ciphertext: encodeBase64(sealBoxBundle({ recipientPublicKey: publicKey, randomBytes: entropy,
-        plaintext: new TextEncoder().encode(JSON.stringify(requestContent.parse({ v: 1,
+        plaintext: UTF8_ENCODER.encode(JSON.stringify(requestContent.parse({ v: 1,
           kind: 'workspace_sync_target_request_v1', ...destination, method: input.method, routing: input.routing,
-          replyPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(replySeed), 'base64url'), rpc }))) }), 'base64url') }),
+          replyPublicKey: replyPublicKeyBase64, rpc }))) }), 'base64url') }),
     decryptRaw: async ciphertext => {
       try {
         const outer = responseEnvelope.parse(JSON.parse(ciphertext));
         if (outer.machineId !== destination.machineId || outer.installationId !== destination.installationId) return null;
-        const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(outer.ciphertext, 'base64url'), recipientSecretKey: deriveBoxSecretKeyFromSeed(replySeed) });
+        const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(outer.ciphertext, 'base64url'), recipientSecretKey: replySecretKey });
         if (!opened) return null;
-        const inner = responseContent.parse(JSON.parse(new TextDecoder().decode(opened)));
+        const inner = responseContent.parse(JSON.parse(UTF8_DECODER.decode(opened)));
         return inner.machineId === destination.machineId && inner.installationId === destination.installationId
           && inner.method === input.method && isDeepStrictEqual(inner.routing, input.routing) ? inner.rpc : null;
       } catch { return null; }
@@ -70,12 +90,14 @@ export function openWorkspaceSyncTargetContent(input: Readonly<{
   routing: InstalledWorkspaceRouting;
 }>): SocketRpcContent | null {
   try {
+    const { requestEnvelope, requestContent, responseContent } = getSchemas();
     const outer = requestEnvelope.parse(JSON.parse(input.ciphertext));
     if (outer.machineId !== input.machineId || outer.installationId !== input.installation.installationId) return null;
+    const installationSecretKey = deriveBoxSecretKeyFromSeed(decodeBase64(input.installation.privateKey, 'base64url').subarray(0, 32));
     const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(outer.ciphertext, 'base64url'),
-      recipientSecretKey: deriveBoxSecretKeyFromSeed(decodeBase64(input.installation.privateKey, 'base64url').subarray(0, 32)) });
+      recipientSecretKey: installationSecretKey });
     if (!opened) return null;
-    const inner = requestContent.parse(JSON.parse(new TextDecoder().decode(opened)));
+    const inner = requestContent.parse(JSON.parse(UTF8_DECODER.decode(opened)));
     if (inner.machineId !== outer.machineId || inner.installationId !== outer.installationId
       || inner.method !== input.method || !isDeepStrictEqual(inner.routing, input.routing)) return null;
     const replyPublicKey = decodeBase64(inner.replyPublicKey, 'base64url');
@@ -87,9 +109,9 @@ export function openWorkspaceSyncTargetContent(input: Readonly<{
           const frame = requestEnvelope.parse(JSON.parse(ciphertext));
           if (frame.machineId !== outer.machineId || frame.installationId !== outer.installationId) return null;
           const bytes = openBoxBundleWithSecretKey({ bundle: decodeBase64(frame.ciphertext, 'base64url'),
-            recipientSecretKey: deriveBoxSecretKeyFromSeed(decodeBase64(input.installation.privateKey, 'base64url').subarray(0, 32)) });
+            recipientSecretKey: installationSecretKey });
           if (!bytes) return null;
-          const continued = requestContent.parse(JSON.parse(new TextDecoder().decode(bytes)));
+          const continued = requestContent.parse(JSON.parse(UTF8_DECODER.decode(bytes)));
           return continued.machineId === outer.machineId && continued.installationId === outer.installationId
             && continued.method === input.method && isDeepStrictEqual(continued.routing, input.routing)
             && continued.replyPublicKey === inner.replyPublicKey ? continued.rpc : null;
@@ -98,7 +120,7 @@ export function openWorkspaceSyncTargetContent(input: Readonly<{
       encryptRaw: async rpc => JSON.stringify({ v: 1, kind: 'workspace_sync_target_response_v1',
         machineId: outer.machineId, installationId: outer.installationId,
         ciphertext: encodeBase64(sealBoxBundle({ recipientPublicKey: replyPublicKey, randomBytes: entropy,
-          plaintext: new TextEncoder().encode(JSON.stringify(responseContent.parse({ v: 1,
+          plaintext: UTF8_ENCODER.encode(JSON.stringify(responseContent.parse({ v: 1,
             kind: 'workspace_sync_target_response_v1', machineId: outer.machineId, installationId: outer.installationId,
             method: input.method, routing: input.routing, rpc }))) }), 'base64url') }),
     } };

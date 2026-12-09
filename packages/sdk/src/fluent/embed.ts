@@ -7,6 +7,8 @@ import type { ActionExecutionOptions } from '../types.js';
 import type { HappierMachineSessions, HappierSession, HappierSessionListInput, HappierSessions } from './sessions.js';
 import type { PublicActionResultById } from '../actions/generated.js';
 
+const utf8Encoder = new TextEncoder();
+
 /** Routing and creation bounds come only from the parent API-token grant. */
 export type HappierEmbedActionOptions = Readonly<Omit<ActionExecutionOptions, 'target'>>;
 export type HappierEmbedOptions = Readonly<{ signal?: AbortSignal }>;
@@ -215,7 +217,7 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
           // visible at the next renewal or reload, not through a second polling/read path.
           const projection = EmbedSessionOptionsV1Schema.parse({ v: 1, sessionId,
             owner: projectComposerOptionsInputV1(owner.ownerMetadata.runtime, childGrant) });
-          plaintext = new TextEncoder().encode(JSON.stringify(projection));
+          plaintext = utf8Encoder.encode(JSON.stringify(projection));
           sessionOptions = encodeBase64(sealBoxBundle({ plaintext, recipientPublicKey: publicKey, randomBytes }), 'base64url');
         }
         const sessionKey = dataKey === undefined ? undefined : encodeBase64(

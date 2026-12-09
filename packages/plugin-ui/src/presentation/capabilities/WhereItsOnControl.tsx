@@ -440,6 +440,7 @@ function SentenceText(
 
 const NAME_OPEN = '\u0003';
 const NAME_CLOSE = '\u0004';
+const WHOLE_NAME_SPLIT_RE = new RegExp(`${NAME_OPEN}(.*?)${NAME_CLOSE}`);
 // Web only (the text is CSS): a name is one unit, so the sentence wraps before it, never inside it. A name wider
 // than the line (a generated host name) breaks inside its own box rather than running out of the card.
 // The portable style has no inline-block or overflow-wrap; react-native-web still receives them.
@@ -516,7 +517,7 @@ function ConsequenceLine(
     .split(marker);
   const withWholeNames = (text: string): React.ReactNode =>
     text
-      .split(new RegExp(`${NAME_OPEN}(.*?)${NAME_CLOSE}`))
+      .split(WHOLE_NAME_SPLIT_RE)
       .map((part, index) =>
         index % 2 === 1 ? (
           <Text

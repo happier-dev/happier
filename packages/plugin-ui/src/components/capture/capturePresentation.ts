@@ -88,12 +88,27 @@ export function captureSeverityTone(severity: number | null | undefined): 'dange
 }
 
 const CAPTURE_CLOCK_FORMATTER_CACHE_MAX = 32;
+let captureDateTimeFormatCtor: typeof Intl.DateTimeFormat | undefined;
 const captureClockFormatters = new Map<string, Intl.DateTimeFormat>();
+const captureTimeFormatters = new Map<string, Intl.DateTimeFormat>();
 
-function getCaptureClockFormatter(locale: string): Intl.DateTimeFormat {
+function resolveCaptureDateTimeFormatCtor(): typeof Intl.DateTimeFormat | null {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (captureDateTimeFormatCtor !== Ctor) {
+    captureDateTimeFormatCtor = Ctor;
+    captureClockFormatters.clear();
+    captureTimeFormatters.clear();
+  }
+  return Ctor;
+}
+
+function getCaptureClockFormatter(locale: string): Intl.DateTimeFormat | null {
+  const Ctor = resolveCaptureDateTimeFormatCtor();
+  if (!Ctor) return null;
   let formatter = captureClockFormatters.get(locale);
   if (formatter) return formatter;
-  formatter = new Intl.DateTimeFormat(locale, {
+  formatter = new Ctor(locale, {
     hour: 'numeric',
     minute: '2-digit',
     second: '2-digit',
@@ -107,9 +122,34 @@ function getCaptureClockFormatter(locale: string): Intl.DateTimeFormat {
   return formatter;
 }
 
+function getCaptureTimeFormatter(locale: string): Intl.DateTimeFormat | null {
+  const Ctor = resolveCaptureDateTimeFormatCtor();
+  if (!Ctor) return null;
+  let formatter = captureTimeFormatters.get(locale);
+  if (formatter) return formatter;
+  formatter = new Ctor(locale, {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  if (captureTimeFormatters.size >= CAPTURE_CLOCK_FORMATTER_CACHE_MAX) {
+    const oldest = captureTimeFormatters.keys().next().value;
+    if (oldest !== undefined) captureTimeFormatters.delete(oldest);
+  }
+  captureTimeFormatters.set(locale, formatter);
+  return formatter;
+}
+
 /** A log line's own clock, to the millisecond, in the reader's locale. */
 export function captureClockOf(locale: string, at: number): string {
-  return getCaptureClockFormatter(locale).format(at);
+  const formatter = getCaptureClockFormatter(locale);
+  return formatter ? formatter.format(at) : new Date(at).toISOString();
+}
+
+/** A query or trace timestamp, to the second, in the reader's locale. */
+export function captureTimeOf(locale: string, at: number): string {
+  const formatter = getCaptureTimeFormatter(locale);
+  return formatter ? formatter.format(at) : new Date(at).toISOString();
 }
 
 /**
@@ -133,13 +173,20 @@ export function requestLabelOf(summary: DatabaseCaptureSummaryV1): string {
 }
 
 const CAPTURE_SHARE_FORMATTER_CACHE_MAX = 64;
+let captureNumberFormatCtor: typeof Intl.NumberFormat | undefined;
 const captureShareFormatters = new Map<string, Intl.NumberFormat>();
 
-function getCaptureShareFormatter(locale: string | undefined, maxFractionDigits: 0 | 1): Intl.NumberFormat {
+function getCaptureShareFormatter(locale: string | undefined, maxFractionDigits: 0 | 1): Intl.NumberFormat | null {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  if (captureNumberFormatCtor !== Ctor) {
+    captureNumberFormatCtor = Ctor;
+    captureShareFormatters.clear();
+  }
   const key = `${locale ?? ''}\0${maxFractionDigits}`;
   let formatter = captureShareFormatters.get(key);
   if (formatter) return formatter;
-  formatter = new Intl.NumberFormat(locale, {
+  formatter = new Ctor(locale, {
     maximumFractionDigits: maxFractionDigits,
     minimumFractionDigits: 0,
   });
@@ -153,7 +200,10 @@ function getCaptureShareFormatter(locale: string | undefined, maxFractionDigits:
 
 export function formatCaptureShare(value: number | null, locale?: string): string {
   if (value === null || !Number.isFinite(value)) return '—';
-  return `${getCaptureShareFormatter(locale, value < 0.1 ? 1 : 0).format(value * 100)}%`;
+  const maxFractionDigits = value < 0.1 ? 1 : 0;
+  const formatter = getCaptureShareFormatter(locale, maxFractionDigits);
+  const pct = value * 100;
+  return `${formatter ? formatter.format(pct) : pct.toFixed(maxFractionDigits)}%`;
 }
 
 const TIGHT_BEFORE = new Set(['.', ',', ')', ']', ';', ':']);
@@ -168,15 +218,22 @@ const SPACED_BEFORE_PAREN = new Set(['and', 'as', 'by', 'exists', 'from', 'in', 
  * fingerprint key; this reads it as SQL: no space around `.`, `::` and inside brackets, none before `,`, and a call's
  * parenthesis against its name. Comparison operators stay together and quoted names keep their own spaces.
  */
+const SQL_SHAPE_TOKEN_RE = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|\S+/g;
+const SQL_IDENT_RE = /^[A-Za-z_][\w$]*$/;
+
 export function displayDatabaseStatementShape(shape: string): string {
-    const tokens = shape.match(/"(?:[^"]|"")*"|`(?:[^`]|``)*`|\S+/g) ?? [];
-    let text = '';
-    tokens.forEach((token, index) => {
-        const previous = tokens[index - 1];
-        const tight = previous === undefined || TIGHT_BEFORE.has(token) || TIGHT_AFTER.has(previous)
-            || COMPOUND_COMPARISONS.has(previous + token)
-            || (token === '(' && /^[A-Za-z_][\w$]*$/.test(previous) && !SPACED_BEFORE_PAREN.has(previous.toLowerCase()));
-        text += (tight ? '' : ' ') + token;
-    });
+    const tokens = shape.match(SQL_SHAPE_TOKEN_RE);
+    if (!tokens || tokens.length === 0) return '';
+    let text = tokens[0]!;
+    for (let index = 1; index < tokens.length; index += 1) {
+        const token = tokens[index]!;
+        const previous = tokens[index - 1]!;
+        const prevChar = previous.length === 1 ? previous.charCodeAt(0) : 0;
+        const tight = TIGHT_BEFORE.has(token)
+            || TIGHT_AFTER.has(previous)
+            || ((prevChar === 60 || prevChar === 62 || prevChar === 33) && COMPOUND_COMPARISONS.has(previous + token))
+            || (token === '(' && SQL_IDENT_RE.test(previous) && !SPACED_BEFORE_PAREN.has(previous.toLowerCase()));
+        text += tight ? token : ` ${token}`;
+    }
     return text;
 }

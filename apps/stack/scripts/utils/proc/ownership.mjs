@@ -49,6 +49,41 @@ function parseEnvBindingNeedle(needle) {
 }
 
 const ENV_BINDING_BOUNDARY = String.raw`[\s\x00]`;
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const PID_DIR_RE = /^\d+$/;
+const PS_LINE_PID_RE = /^(\d+)\s+/;
+
+function compileNeedleMatcher(needle) {
+  const rawNeedle = String(needle ?? '').trim();
+  if (!rawNeedle) return () => false;
+  const binding = parseEnvBindingNeedle(rawNeedle);
+  if (!binding) return (haystack) => haystack.includes(rawNeedle);
+  const literal = `${binding.name}=${binding.value}`;
+  const pattern = new RegExp(`(?:^|${ENV_BINDING_BOUNDARY})${escapeRegExp(binding.name)}=${escapeRegExp(binding.value)}(?:${ENV_BINDING_BOUNDARY}|$)`);
+  return (haystack) => haystack.includes(literal) && pattern.test(haystack);
+}
+
+function compileEnvBindingNameMatcher(name) {
+  const envName = String(name ?? '').trim();
+  if (!ENV_NAME_RE.test(envName)) return () => false;
+  const literal = `${envName}=`;
+  const pattern = new RegExp(`(?:^|${ENV_BINDING_BOUNDARY})${escapeRegExp(envName)}=`);
+  return (haystack) => haystack.includes(literal) && pattern.test(haystack);
+}
+
+function compileQueryMatcher(needles, bindingNames = []) {
+  if (needles.length === 0 && bindingNames.length === 0) return null;
+  const matchers = [
+    ...needles.map(compileNeedleMatcher),
+    ...bindingNames.map(compileEnvBindingNameMatcher),
+  ];
+  return (haystack) => {
+    for (let index = 0; index < matchers.length; index += 1) {
+      if (!matchers[index](haystack)) return false;
+    }
+    return true;
+  };
+}
 
 export function textContainsNeedle(text, needle) {
   const haystack = String(text ?? '');
@@ -56,6 +91,7 @@ export function textContainsNeedle(text, needle) {
   if (!rawNeedle) return false;
   const binding = parseEnvBindingNeedle(rawNeedle);
   if (!binding) return haystack.includes(rawNeedle);
+  if (!haystack.includes(`${binding.name}=${binding.value}`)) return false;
   const pattern = new RegExp(`(?:^|${ENV_BINDING_BOUNDARY})${escapeRegExp(binding.name)}=${escapeRegExp(binding.value)}(?:${ENV_BINDING_BOUNDARY}|$)`);
   return pattern.test(haystack);
 }
@@ -63,21 +99,14 @@ export function textContainsNeedle(text, needle) {
 export function textContainsEnvBindingName(text, name) {
   const haystack = String(text ?? '');
   const envName = String(name ?? '').trim();
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envName)) return false;
+  if (!ENV_NAME_RE.test(envName)) return false;
+  if (!haystack.includes(`${envName}=`)) return false;
   return new RegExp(`(?:^|${ENV_BINDING_BOUNDARY})${escapeRegExp(envName)}=`).test(haystack);
 }
 
 export function readStackProcessKindFromEnvLine(line) {
   const match = String(line ?? '').match(/(?:^|[\s\x00])HAPPIER_STACK_PROCESS_KIND=([^\s\x00]+)/);
   return match ? String(match[1] ?? '').trim() : '';
-}
-
-function textContainsAllNeedles(text, needles) {
-  return needles.every((needle) => textContainsNeedle(text, needle));
-}
-
-function textContainsAllEnvBindingNames(text, names) {
-  return names.every((name) => textContainsEnvBindingName(text, name));
 }
 
 async function readLinuxProcEnviron(pid, { signal } = {}) {
@@ -98,52 +127,74 @@ async function readLinuxProcCmdline(pid, { signal } = {}) {
   }
 }
 
-async function listLinuxProcPidsWithEnvNeedles(needles) {
-  if (process.platform !== 'linux') return null;
-  const ns = normalizeNeedles(needles);
-  if (ns.length === 0) return [];
-  try {
-    const entries = await readdir('/proc', { withFileTypes: true });
-    const pids = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (!/^\d+$/.test(entry.name)) continue;
-      const pid = Number(entry.name);
-      if (!Number.isFinite(pid) || pid <= 1) continue;
-      // eslint-disable-next-line no-await-in-loop
-      const envText = await readLinuxProcEnviron(pid);
-      if (!envText) continue;
-      if (textContainsAllNeedles(envText, ns)) {
-        pids.push(pid);
-      }
-    }
-    return Array.from(new Set(pids));
-  } catch {
-    return null;
-  }
+function resolveProcScanConcurrency() {
+  const configured = Number(process.env.UV_THREADPOOL_SIZE);
+  return Number.isInteger(configured) && configured > 0 ? Math.max(4, configured) : 4;
 }
 
-async function listLinuxProcPidsWithEnvNeedlesAndEnvBindingNames(needles, bindingNames) {
-  if (process.platform !== 'linux') return null;
-  const ns = normalizeNeedles(needles);
-  const names = normalizeNeedles(bindingNames);
-  if (ns.length === 0 && names.length === 0) return [];
+async function scanLinuxProcEnvQueries(
+  compiledQueries,
+  {
+    readdirImpl = readdir,
+    readLinuxProcEnvironImpl = readLinuxProcEnviron,
+    signal,
+  } = {},
+) {
+  const activeIndices = [];
+  for (let i = 0; i < compiledQueries.length; i += 1) {
+    if (compiledQueries[i] !== null) activeIndices.push(i);
+  }
+  const results = compiledQueries.map(() => []);
+  if (activeIndices.length === 0) return results;
   try {
-    const entries = await readdir('/proc', { withFileTypes: true });
-    const pids = [];
+    const entries = await readdirImpl('/proc', { withFileTypes: true });
+    const candidatePids = [];
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      if (!/^\d+$/.test(entry.name)) continue;
+      if (!PID_DIR_RE.test(entry.name)) continue;
       const pid = Number(entry.name);
       if (!Number.isFinite(pid) || pid <= 1) continue;
-      // eslint-disable-next-line no-await-in-loop
-      const envText = await readLinuxProcEnviron(pid);
-      if (!envText) continue;
-      if (textContainsAllNeedles(envText, ns) && textContainsAllEnvBindingNames(envText, names)) {
-        pids.push(pid);
+      candidatePids.push(pid);
+    }
+    if (candidatePids.length === 0) return results;
+    const perPidMatches = new Array(candidatePids.length);
+    const workerCount = Math.min(resolveProcScanConcurrency(), candidatePids.length);
+    let nextIndex = 0;
+    const worker = async () => {
+      for (;;) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= candidatePids.length) return;
+        const pid = candidatePids[index];
+        const envText = await readLinuxProcEnvironImpl(pid, signal ? { signal } : undefined);
+        if (!envText) continue;
+        let matched = null;
+        for (let k = 0; k < activeIndices.length; k += 1) {
+          const queryIndex = activeIndices[k];
+          if (compiledQueries[queryIndex](envText)) {
+            if (matched === null) matched = [queryIndex];
+            else matched.push(queryIndex);
+          }
+        }
+        if (matched !== null) perPidMatches[index] = matched;
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    const seenByQuery = compiledQueries.map(() => new Set());
+    for (let i = 0; i < candidatePids.length; i += 1) {
+      const matched = perPidMatches[i];
+      if (!matched) continue;
+      const pid = candidatePids[i];
+      for (let k = 0; k < matched.length; k += 1) {
+        const queryIndex = matched[k];
+        const seen = seenByQuery[queryIndex];
+        if (!seen.has(pid)) {
+          seen.add(pid);
+          results[queryIndex].push(pid);
+        }
       }
     }
-    return Array.from(new Set(pids));
+    return results;
   } catch {
     return null;
   }
@@ -152,39 +203,46 @@ async function listLinuxProcPidsWithEnvNeedlesAndEnvBindingNames(needles, bindin
 export function parsePsPidCommandOutputForNeedles(output, needles) {
   const ns = normalizeNeedles(needles);
   if (ns.length === 0) return [];
+  const matches = compileQueryMatcher(ns);
+  if (!matches) return [];
 
   const text = String(output ?? '');
   const pids = [];
+  const seen = new Set();
   for (const line of text.split('\n')) {
-    if (!textContainsAllNeedles(line, ns)) continue;
-    const m = line.trim().match(/^(\d+)\s+/);
+    if (!matches(line)) continue;
+    const m = line.trim().match(PS_LINE_PID_RE);
     if (!m) continue;
     const pid = Number(m[1]);
-    if (Number.isFinite(pid) && pid > 1) {
+    if (Number.isFinite(pid) && pid > 1 && !seen.has(pid)) {
+      seen.add(pid);
       pids.push(pid);
     }
   }
-  return Array.from(new Set(pids));
+  return pids;
 }
 
 export function parsePsPidCommandOutputForNeedlesAndEnvBindingNames(output, needles, bindingNames) {
   const ns = normalizeNeedles(needles);
   const names = normalizeNeedles(bindingNames);
   if (ns.length === 0 && names.length === 0) return [];
+  const matches = compileQueryMatcher(ns, names);
+  if (!matches) return [];
 
   const text = String(output ?? '');
   const pids = [];
+  const seen = new Set();
   for (const line of text.split('\n')) {
-    if (!textContainsAllNeedles(line, ns)) continue;
-    if (!textContainsAllEnvBindingNames(line, names)) continue;
-    const m = line.trim().match(/^(\d+)\s+/);
+    if (!matches(line)) continue;
+    const m = line.trim().match(PS_LINE_PID_RE);
     if (!m) continue;
     const pid = Number(m[1]);
-    if (Number.isFinite(pid) && pid > 1) {
+    if (Number.isFinite(pid) && pid > 1 && !seen.has(pid)) {
+      seen.add(pid);
       pids.push(pid);
     }
   }
-  return Array.from(new Set(pids));
+  return pids;
 }
 
 export async function listPsPidsForEnvQueries(
@@ -192,6 +250,8 @@ export async function listPsPidsForEnvQueries(
   {
     platform = process.platform,
     runCaptureImpl = runCapture,
+    readdirImpl = readdir,
+    readLinuxProcEnvironImpl = readLinuxProcEnviron,
     timeoutMs,
     signal,
   } = {},
@@ -203,16 +263,10 @@ export async function listPsPidsForEnvQueries(
   if (normalizedQueries.length === 0) return [];
   if (platform === 'win32') return normalizedQueries.map(() => []);
   if (platform === 'linux') {
-    const results = [];
-    for (const query of normalizedQueries) {
-      // Linux reads /proc directly and does not incur the system-wide macOS ps snapshot cost.
-      // eslint-disable-next-line no-await-in-loop
-      const pids = query.bindingNames.length > 0
-        ? await listLinuxProcPidsWithEnvNeedlesAndEnvBindingNames(query.needles, query.bindingNames)
-        : await listLinuxProcPidsWithEnvNeedles(query.needles);
-      results.push(Array.isArray(pids) ? pids : []);
-    }
-    return results;
+    // Scan /proc once across all queries with concurrent environ reads instead of repeating serial full-proc walks.
+    const compiledQueries = normalizedQueries.map((query) => compileQueryMatcher(query.needles, query.bindingNames));
+    const scanned = await scanLinuxProcEnvQueries(compiledQueries, { readdirImpl, readLinuxProcEnvironImpl, signal });
+    return Array.isArray(scanned) ? scanned : normalizedQueries.map(() => []);
   }
 
   // macOS process/environment enumeration is expensive under load. Capture it exactly once and

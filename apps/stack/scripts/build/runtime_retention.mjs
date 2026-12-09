@@ -69,29 +69,34 @@ async function resolveCreatedAtOrMtime(targetPath, rawCreatedAt) {
 async function collectValidRuntimeSnapshots({ stackBaseDir, removeInvalid = false }) {
   const runtimePaths = resolveStackRuntimePaths({ stackBaseDir });
   const snapshotIds = await listChildDirectories(runtimePaths.buildsDir);
-  const validSnapshots = [];
-  const removedEntries = [];
-
-  for (const snapshotId of snapshotIds) {
+  const inspected = await Promise.all(snapshotIds.map(async (snapshotId) => {
     const snapshotDir = join(runtimePaths.buildsDir, snapshotId);
     const manifest = await readRuntimeManifest({ manifestPath: join(snapshotDir, 'manifest.json') });
     const validation = validateRuntimeManifest(manifest, { requiredComponents: [] });
     if (!validation.ok) {
       if (removeInvalid) {
         await rm(snapshotDir, { recursive: true, force: true });
-        removedEntries.push(snapshotId);
+        return { kind: 'removed', id: snapshotId };
       }
-      continue;
+      return { kind: 'invalid' };
     }
-    validSnapshots.push({
-      id: snapshotId,
-      dir: snapshotDir,
-      manifest: validation.manifest,
-      createdAt: await resolveCreatedAtOrMtime(snapshotDir, manifest?.createdAt),
-      referencedSnapshotIds: normalizeReferencedSnapshotIds(manifest),
-    });
+    return {
+      kind: 'valid',
+      snapshot: {
+        id: snapshotId,
+        dir: snapshotDir,
+        manifest: validation.manifest,
+        createdAt: await resolveCreatedAtOrMtime(snapshotDir, manifest?.createdAt),
+        referencedSnapshotIds: normalizeReferencedSnapshotIds(manifest),
+      },
+    };
+  }));
+  const validSnapshots = [];
+  const removedEntries = [];
+  for (const item of inspected) {
+    if (item.kind === 'valid') validSnapshots.push(item.snapshot);
+    else if (item.kind === 'removed') removedEntries.push(item.id);
   }
-
   return { validSnapshots, removedEntries };
 }
 
@@ -108,21 +113,17 @@ export async function collectExternalRuntimeSnapshotReferences({ producerStackBa
   if (!normalizedProducerBaseDir || !storageRoot) return [];
   const producerStackName = basename(normalizedProducerBaseDir);
   const stackNames = await listChildDirectories(storageRoot);
-  const references = [];
-
-  for (const consumerStackName of stackNames) {
-    if (consumerStackName === producerStackName) continue;
+  const candidates = stackNames.filter((consumerStackName) => consumerStackName !== producerStackName);
+  const inspected = await Promise.all(candidates.map(async (consumerStackName) => {
     const consumerBaseDir = join(storageRoot, consumerStackName);
     const pointer = await readRuntimePointer({
       currentPath: resolveStackRuntimePaths({ stackBaseDir: consumerBaseDir }).currentPath,
     });
-    if (String(pointer?.producerStackName ?? '').trim() !== producerStackName) continue;
+    if (String(pointer?.producerStackName ?? '').trim() !== producerStackName) return null;
     const snapshotId = String(pointer?.snapshotId ?? '').trim();
-    if (!snapshotId) continue;
-    references.push({ consumerStackName, snapshotId });
-  }
-
-  return references;
+    return snapshotId ? { consumerStackName, snapshotId } : null;
+  }));
+  return inspected.filter(Boolean);
 }
 
 export async function assertRuntimeProducerCanBeRemoved({ producerStackBaseDir, stacksStorageRoot }) {
@@ -147,18 +148,17 @@ async function collectRetainedRuntimeSnapshots({
   removeInvalid = false,
 }) {
   const runtimePaths = resolveStackRuntimePaths({ stackBaseDir });
-  const { validSnapshots, removedEntries } = await collectValidRuntimeSnapshots({
-    stackBaseDir,
-    removeInvalid,
-  });
+  const [{ validSnapshots, removedEntries }, externalReferences, activePointer] = await Promise.all([
+    collectValidRuntimeSnapshots({ stackBaseDir, removeInvalid }),
+    collectExternalRuntimeSnapshotReferences({
+      producerStackBaseDir: stackBaseDir,
+      stacksStorageRoot: externalReferenceStorageRoot,
+    }),
+    readRuntimePointer({ currentPath: runtimePaths.currentPath }),
+  ]);
   const snapshotById = new Map(validSnapshots.map((snapshot) => [snapshot.id, snapshot]));
   const keep = new Set((preserveSnapshotIds ?? []).map((value) => String(value ?? '').trim()).filter(Boolean));
-  const externalReferences = await collectExternalRuntimeSnapshotReferences({
-    producerStackBaseDir: stackBaseDir,
-    stacksStorageRoot: externalReferenceStorageRoot,
-  });
   for (const reference of externalReferences) keep.add(reference.snapshotId);
-  const activePointer = await readRuntimePointer({ currentPath: runtimePaths.currentPath });
   const activeSnapshotId = String(activePointer?.snapshotId ?? '').trim();
 
   for (const snapshotId of [...keep]) {
@@ -216,24 +216,30 @@ async function collectRetainedComponentArtifactFingerprints({
     fingerprintsByComponent.set(normalizedComponent, fingerprints);
   };
 
+  const artifactsRoot = resolveStackArtifactsDir({ stackBaseDir });
+  const uniqueReads = new Map();
   for (const snapshot of validSnapshots) {
     if (!keep.has(snapshot.id)) continue;
     for (const component of ['web', 'server', 'daemon']) {
       const artifactFingerprint = snapshot.manifest.components?.[component]?.artifactFingerprint;
       if (!artifactFingerprint) continue;
-      remember(component, artifactFingerprint);
-      const artifactDir = join(
-        resolveStackArtifactsDir({ stackBaseDir }),
-        component,
-        String(artifactFingerprint),
-      );
-      const artifactManifest = await readArtifactManifest({ artifactDir });
-      const validation = validateArtifactManifest(artifactManifest);
-      if (!validation.ok || validation.manifest.component !== component) continue;
-      const supportReference = readComponentArtifactSupportReference(validation.manifest);
-      if (supportReference) {
-        remember(supportReference.supportComponent, supportReference.artifactFingerprint);
+      const fingerprintStr = String(artifactFingerprint);
+      remember(component, fingerprintStr);
+      const readKey = `${component}\0${fingerprintStr}`;
+      if (!uniqueReads.has(readKey)) {
+        uniqueReads.set(readKey, { component, artifactDir: join(artifactsRoot, component, fingerprintStr) });
       }
+    }
+  }
+  const supportReferences = await Promise.all([...uniqueReads.values()].map(async ({ component, artifactDir }) => {
+    const artifactManifest = await readArtifactManifest({ artifactDir });
+    const validation = validateArtifactManifest(artifactManifest);
+    if (!validation.ok || validation.manifest.component !== component) return null;
+    return readComponentArtifactSupportReference(validation.manifest);
+  }));
+  for (const supportReference of supportReferences) {
+    if (supportReference) {
+      remember(supportReference.supportComponent, supportReference.artifactFingerprint);
     }
   }
 
@@ -261,11 +267,9 @@ async function pruneRuntimeSnapshotsUnderLock({ stackBaseDir, keepCount, preserv
     removeInvalid: true,
   });
 
-  for (const snapshot of validSnapshots) {
-    if (keep.has(snapshot.id)) continue;
-    await rm(snapshot.dir, { recursive: true, force: true });
-    removedEntries.push(snapshot.id);
-  }
+  const removableSnapshots = validSnapshots.filter((snapshot) => !keep.has(snapshot.id));
+  await Promise.all(removableSnapshots.map((snapshot) => rm(snapshot.dir, { recursive: true, force: true })));
+  for (const snapshot of removableSnapshots) removedEntries.push(snapshot.id);
 
   return {
     keptSnapshotIds: validSnapshots.filter((snapshot) => keep.has(snapshot.id)).map((snapshot) => snapshot.id),
@@ -294,12 +298,14 @@ export async function pruneComponentArtifacts({
 async function pruneComponentArtifactsContents({ stackBaseDir, component, keepCount, runtimeSnapshotKeepCount, externalReferenceStorageRoot, unusedArtifactProcRoot, dryRun }) {
   const normalizedComponent = String(component ?? '').trim();
   const componentDir = join(resolveStackArtifactsDir({ stackBaseDir }), normalizedComponent);
-  const artifactIds = await listChildDirectories(componentDir);
-  const retainedFingerprintsByComponent = await collectRetainedComponentArtifactFingerprints({
-    stackBaseDir,
-    runtimeSnapshotKeepCount,
-    externalReferenceStorageRoot,
-  });
+  const [artifactIds, retainedFingerprintsByComponent] = await Promise.all([
+    listChildDirectories(componentDir),
+    collectRetainedComponentArtifactFingerprints({
+      stackBaseDir,
+      runtimeSnapshotKeepCount,
+      externalReferenceStorageRoot,
+    }),
+  ]);
   const referencedFingerprints = retainedFingerprintsByComponent.get(normalizedComponent) ?? new Set();
   const keep = new Set(referencedFingerprints);
   const validArtifacts = [];
@@ -307,29 +313,39 @@ async function pruneComponentArtifactsContents({ stackBaseDir, component, keepCo
   const eligibleIds = [];
   const entries = dryRun ? [] : null;
 
-  for (const artifactId of artifactIds) {
+  const inspectedArtifacts = await Promise.all(artifactIds.map(async (artifactId) => {
     // atomic_dir_swap owns private staging/rollback directories until commit.
     // They are not published artifacts and may belong to a concurrent build.
     const artifactDir = join(componentDir, artifactId);
     if (artifactId.startsWith('.tmp.') || artifactId.startsWith('.backup.')) {
-      entries?.push({ component: normalizedComponent, fingerprint: artifactId, directory: artifactDir, disposition: 'keep', reason: 'publication_in_progress' });
-      continue;
+      return { kind: 'in_progress', artifactId, artifactDir };
     }
     const manifest = await readArtifactManifest({ artifactDir });
     const validation = validateArtifactManifest(manifest);
     if (!validation.ok) {
+      return { kind: 'invalid', artifactId, artifactDir };
+    }
+    return {
+      kind: 'valid',
+      artifact: {
+        id: artifactId,
+        dir: artifactDir,
+        createdAt: await resolveCreatedAtOrMtime(artifactDir, manifest?.createdAt),
+      },
+    };
+  }));
+  for (const item of inspectedArtifacts) {
+    if (item.kind === 'in_progress') {
+      entries?.push({ component: normalizedComponent, fingerprint: item.artifactId, directory: item.artifactDir, disposition: 'keep', reason: 'publication_in_progress' });
+    } else if (item.kind === 'invalid') {
       // The snapshot graph owns references even when this artifact's own
       // manifest is damaged or missing. Validation cannot withdraw that reference.
-      const referenced = referencedFingerprints.has(artifactId);
-      if (!referenced) eligibleIds.push(artifactId);
-      entries?.push({ component: normalizedComponent, fingerprint: artifactId, directory: artifactDir, disposition: referenced ? 'keep' : 'candidate', reason: referenced ? 'retained_snapshot_reference' : 'invalid_manifest' });
-      continue;
+      const referenced = referencedFingerprints.has(item.artifactId);
+      if (!referenced) eligibleIds.push(item.artifactId);
+      entries?.push({ component: normalizedComponent, fingerprint: item.artifactId, directory: item.artifactDir, disposition: referenced ? 'keep' : 'candidate', reason: referenced ? 'retained_snapshot_reference' : 'invalid_manifest' });
+    } else {
+      validArtifacts.push(item.artifact);
     }
-    validArtifacts.push({
-      id: artifactId,
-      dir: artifactDir,
-      createdAt: await resolveCreatedAtOrMtime(artifactDir, manifest?.createdAt),
-    });
   }
 
   validArtifacts.sort(sortNewestFirst);
@@ -365,10 +381,8 @@ async function pruneComponentArtifactsContents({ stackBaseDir, component, keepCo
       else keep.add(artifactId);
     }
   } else {
-    for (const artifactId of eligibleIds) {
-      await rm(join(componentDir, artifactId), { recursive: true, force: true });
-      removedEntries.push(artifactId);
-    }
+    await Promise.all(eligibleIds.map((artifactId) => rm(join(componentDir, artifactId), { recursive: true, force: true })));
+    for (const artifactId of eligibleIds) removedEntries.push(artifactId);
   }
 
   return {

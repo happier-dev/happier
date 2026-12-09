@@ -8,7 +8,7 @@ import { Collection, type CollectionAnatomy, type CollectionDetailHeader, type C
 import { usePluginTranslation } from '../PluginUiProvider.js';
 import { Stack } from '../Layout.js';
 import { Text } from '../Text.js';
-import { displayDatabaseStatementShape } from './capturePresentation.js';
+import { captureTimeOf, displayDatabaseStatementShape } from './capturePresentation.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const summaryKey = (item: DatabaseCaptureSummaryV1) => item.id;
@@ -195,14 +195,9 @@ export function CaptureQueries(
   const text = usePluginTranslation();
   const { locale } = props;
   const { facts, shape } = React.useMemo(() => {
-    const time = new Intl.DateTimeFormat(locale, {
-      hour: 'numeric',
-      minute: '2-digit',
-      second: '2-digit',
-    });
     return {
       facts: (item: DatabaseCaptureSummaryV1) =>
-        [item.serviceName || null, time.format(item.at)]
+        [item.serviceName || null, captureTimeOf(locale, item.at)]
           .filter((part): part is string => part !== null)
           .join(' · '),
       shape: (item: DatabaseCaptureSummaryV1) => {

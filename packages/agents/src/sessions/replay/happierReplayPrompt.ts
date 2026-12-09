@@ -2150,8 +2150,10 @@ export function buildHappierReplayPromptFromDialog(params: Readonly<{
  * Applied to replay seed text only, never to the user's message.
  */
 export function makeHappierReplaySlashCommandsInert(seedText: string, commands: ReadonlyArray<string>): string {
-  if (commands.length === 0) return seedText;
-  return seedText.replace(promptSlashCommandsRunAnywherePattern(commands), '/\u2060');
+  if (commands.length === 0 || !seedText.includes('/')) return seedText;
+  const pattern = promptSlashCommandsRunAnywherePattern(commands);
+  pattern.lastIndex = 0;
+  return seedText.replace(pattern, '/\u2060');
 }
 
 /**
@@ -2160,13 +2162,25 @@ export function makeHappierReplaySlashCommandsInert(seedText: string, commands: 
  * neutralizes; null when none would run.
  */
 export function findPromptSlashCommandRunAnywhere(text: string, commands: ReadonlyArray<string>): string | null {
-  if (commands.length === 0) return null;
-  const match = promptSlashCommandsRunAnywherePattern(commands).exec(text);
+  if (commands.length === 0 || !text.includes('/')) return null;
+  const pattern = promptSlashCommandsRunAnywherePattern(commands);
+  pattern.lastIndex = 0;
+  const match = pattern.exec(text);
   return match?.[1] ?? null;
 }
 
+let lastSlashCommandsKey: string | null = null;
+let lastSlashCommandsPattern: RegExp | null = null;
+
 /** A slash opening the text or following whitespace or an escaped newline, then one of `commands` as a whole token. */
 function promptSlashCommandsRunAnywherePattern(commands: ReadonlyArray<string>): RegExp {
+  const key = commands.join('\0');
+  if (key === lastSlashCommandsKey && lastSlashCommandsPattern !== null) {
+    return lastSlashCommandsPattern;
+  }
   const names = [...commands].sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return new RegExp(`(?<=^|\\s|\\\\n)\\/(?=(${names.join('|')})(?:\\s|\\\\n|$))`, 'gu');
+  const pattern = new RegExp(`(?<=^|\\s|\\\\n)\\/(?=(${names.join('|')})(?:\\s|\\\\n|$))`, 'gu');
+  lastSlashCommandsKey = key;
+  lastSlashCommandsPattern = pattern;
+  return pattern;
 }

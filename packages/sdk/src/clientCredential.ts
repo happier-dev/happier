@@ -38,6 +38,7 @@ export function createClientCredential(token: string) {
   // Shared Machine material lives only while an invocation uses it, so the next
   // invocation sees recipient readiness and rotation from the current projection.
   const activeSharedMaterial = new Map<ProtectedActionMaterial, number>();
+  let rotatedContentKeyFingerprintPromise: Promise<string | undefined> | undefined;
   let disposed = false;
 
   const getMaterial = (retrieve: () => Promise<unknown>) => {
@@ -121,10 +122,17 @@ export function createClientCredential(token: string) {
       resolved.material.machineKey.fill(0);
     }
   };
-  const rotatedContentKeyFingerprint = async () => {
-    if (!accountXWingPublicKey) return undefined;
-    const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
-    return computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(accountXWingPublicKey, 'base64url'));
+  const rotatedContentKeyFingerprint = (): Promise<string | undefined> => {
+    if (!accountXWingPublicKey) return Promise.resolve(undefined);
+    rotatedContentKeyFingerprintPromise ??= import('@happier-dev/protocol/account/encryptionKeyFingerprintV1')
+      .then(({ computeAccountEncryptionMigrateKeyFingerprintV1 }) => (
+        computeAccountEncryptionMigrateKeyFingerprintV1(decodeBase64(accountXWingPublicKey, 'base64url'))
+      ))
+      .catch((error: unknown) => {
+        rotatedContentKeyFingerprintPromise = undefined;
+        throw error;
+      });
+    return rotatedContentKeyFingerprintPromise;
   };
   return {
     bearer,
@@ -152,6 +160,7 @@ export function createClientCredential(token: string) {
       machineMaterial.clear();
       material = undefined;
       initialization = undefined;
+      rotatedContentKeyFingerprintPromise = undefined;
     },
   };
 }

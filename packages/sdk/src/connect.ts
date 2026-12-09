@@ -123,6 +123,42 @@ function loadQualifiedActionIdModule() {
   return qualifiedActionIdModulePromise;
 }
 
+let accountEncryptionModePromise: Promise<typeof import('@happier-dev/protocol/account/encryptionMode')> | undefined;
+function loadAccountEncryptionMode() {
+  accountEncryptionModePromise ??= import('@happier-dev/protocol/account/encryptionMode');
+  return accountEncryptionModePromise;
+}
+
+let accountScopedCipherPromise: Promise<typeof import('@happier-dev/protocol/crypto/accountScopedCipher')> | undefined;
+function loadAccountScopedCipher() {
+  accountScopedCipherPromise ??= import('@happier-dev/protocol/crypto/accountScopedCipher');
+  return accountScopedCipherPromise;
+}
+
+let apiTokenGrantModulePromise: Promise<typeof import('@happier-dev/protocol/auth/apiTokenGrant')> | undefined;
+function loadApiTokenGrantModule() {
+  apiTokenGrantModulePromise ??= import('@happier-dev/protocol/auth/apiTokenGrant');
+  return apiTokenGrantModulePromise;
+}
+
+let sessionSpawnNewInputV2ModulePromise: Promise<typeof import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2')> | undefined;
+function loadSessionSpawnNewInputV2Module() {
+  sessionSpawnNewInputV2ModulePromise ??= import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+  return sessionSpawnNewInputV2ModulePromise;
+}
+
+let sessionListQueryActionModulePromise: Promise<typeof import('@happier-dev/protocol/sessions/awareness/action')> | undefined;
+function loadSessionListQueryActionModule() {
+  sessionListQueryActionModulePromise ??= import('@happier-dev/protocol/sessions/awareness/action');
+  return sessionListQueryActionModulePromise;
+}
+
+let privateLabelV1ModulePromise: Promise<typeof import('@happier-dev/protocol/crypto/privateLabelV1')> | undefined;
+function loadPrivateLabelV1Module() {
+  privateLabelV1ModulePromise ??= import('@happier-dev/protocol/crypto/privateLabelV1');
+  return privateLabelV1ModulePromise;
+}
+
 const utf8Decoder = new TextDecoder();
 const admittedExternalActionTargets = new WeakSet<object>();
 
@@ -728,7 +764,7 @@ function createClient(
         childCreateSchema,
       ] = await Promise.all([
         loadAccountApiTokens(),
-        import('@happier-dev/protocol/crypto/privateLabelV1'),
+        loadPrivateLabelV1Module(),
         getChildTokenCreateInputSchema(),
       ]);
       const parsedInput = childCreateSchema.parse(input) as Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label'> & Readonly<{ label: string }>;
@@ -983,8 +1019,8 @@ function createClient(
           if (usingAccountMaterial) {
             const [{ AccountEncryptionCurrentnessResponseSchema }, { admitAccountWritePolicy },
               fingerprint, witness] = await Promise.all([
-              import('@happier-dev/protocol/account/encryptionMode'),
-              import('@happier-dev/protocol/crypto/accountScopedCipher'),
+              loadAccountEncryptionMode(),
+              loadAccountScopedCipher(),
               encryption.rotatedContentKeyFingerprint(),
               requestJson({ path: 'v1/account/encryption/currentness', method: 'GET', signal: options.signal,
                 requestId, allowAfterClose }).then(value => ({ kind: 'currentness' as const, value }), (error: unknown) => {
@@ -1012,8 +1048,8 @@ function createClient(
           try {
             if (actionId === 'session.spawn_new' && target.data.kind === 'machine') {
               const [{ projectApiTokenSessionSpawnAdmissionV1 }, { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema }] = await Promise.all([
-                import('@happier-dev/protocol/auth/apiTokenGrant'),
-                import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2'),
+                loadApiTokenGrantModule(),
+                loadSessionSpawnNewInputV2Module(),
               ]);
               sessionSpawnAdmission = projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewActionInputV2(
                 SessionSpawnNewActionInputV2Schema.parse({ ...(typeof requestInput === 'object' && requestInput !== null ? requestInput : {}), executionTarget: {
@@ -1105,9 +1141,7 @@ function createClient(
         );
       }
       if (deferredApproval === null && actionId === 'session.list' && requiresSessionListQueryProof) {
-        const { parseSessionListQueryActionResultV1, SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE } = await import(
-          '@happier-dev/protocol/sessions/awareness/action'
-        );
+        const { parseSessionListQueryActionResultV1, SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE } = await loadSessionListQueryActionModule();
         if (!parseSessionListQueryActionResultV1(externalActionResponse.execution.result)) {
           throw new HappierActionError(
             SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE,

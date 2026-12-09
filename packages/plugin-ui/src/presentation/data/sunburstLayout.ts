@@ -54,12 +54,13 @@ function place(
     if (item.value <= 0) continue;
     (spanOf(item.value) * mid < options.minArcPx ? small : kept).push(item);
   }
+  let hasSingleSmall = false;
   if (small.length === 1) {
-    kept.push(small[0]!);
+    hasSingleSmall = true;
     small.length = 0;
   }
   // Kept parts in their given order; the fold closes the parent's span.
-  const ordered = items.filter((item) => kept.includes(item));
+  const ordered = hasSingleSmall ? items.filter((item) => item.value > 0) : kept;
   let angle = a0;
   for (const item of ordered) {
     const width = spanOf(item.value);

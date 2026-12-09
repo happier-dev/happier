@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXTERNAL_SESSION_OPERATION_METADATA_KEY, ExternalSessionOperationStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { ExternalSessionOperationStateV1, SessionMetadata, SessionStateFieldValue } from '@happier-dev/protocol';
 
@@ -7,7 +8,7 @@ function statesEqual(
   left: ExternalSessionOperationStateV1,
   right: ExternalSessionOperationStateV1,
 ): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return sameStrictJsonValue(left, right);
 }
 
 function selectExternalSessionOperationState(

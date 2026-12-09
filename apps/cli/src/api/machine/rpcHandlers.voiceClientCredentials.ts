@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { DaemonVoiceClientRawCredentialMaterializeRequestV1Schema, DaemonVoiceClientRawCredentialMaterializeResponseV1Schema } from '@happier-dev/protocol/daemon/voiceCredentials';
 import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -114,7 +115,7 @@ export function registerMachineVoiceClientCredentialRpcHandlers(params: Readonly
           candidate.id === provider.identity.localId
           && candidate.kind === provider.definition.kind
         ));
-        if (!target || !declaredProvider || JSON.stringify(declaredProvider) !== JSON.stringify(provider.definition)) {
+        if (!target || !declaredProvider || !isDeepStrictEqual(declaredProvider, provider.definition)) {
           return failure(null);
         }
         const dependencies = await resolveRawCredentialDependencies();

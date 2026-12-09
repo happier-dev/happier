@@ -59,6 +59,7 @@ type AuthorizationServiceDependencies = Readonly<{
 }>;
 
 type CurrentAuthorizationContext = VoiceRawCredentialAuthorizationReview & Readonly<{
+  inspectAgain(): Promise<PluginRawCredentialAuthorizationInspection>;
   readCurrentCaller(): PluginMachineMaterializationRefV1 | null;
 }>;
 
@@ -138,6 +139,18 @@ function reviewPresentation(
   });
 }
 
+function sameAuthorization(
+  left: PluginRawCredentialAuthorizationInspection,
+  right: PluginRawCredentialAuthorizationInspection,
+): boolean {
+  return left.pluginId === right.pluginId
+    && left.capability === right.capability
+    && isDeepStrictEqual(left.targetScope, right.targetScope)
+    && pluginPermissionSubjectsEqualV1(left.subject, right.subject)
+    && isDeepStrictEqual(left.authoritySource, right.authoritySource)
+    && isDeepStrictEqual(left.disclosures, right.disclosures);
+}
+
 function exactPendingRequest(
   pendingRequest: PluginPermissionGrantRequestV1,
   authorization: PluginRawCredentialAuthorizationInspection,
@@ -146,7 +159,6 @@ function exactPendingRequest(
     && pendingRequest.capability === authorization.capability
     && isDeepStrictEqual(pendingRequest.targetScope, authorization.targetScope)
     && pluginPermissionSubjectsEqualV1(pendingRequest.subject, authorization.subject)
-    && isDeepStrictEqual(pendingRequest.authoritySource, authorization.authoritySource)
     && pendingRequest.requester.kind === 'plugin'
     && pendingRequest.requester.pluginId === authorization.pluginId;
 }
@@ -217,7 +229,6 @@ export function createMachineVoiceClientCredentialAuthorizationService(
         pluginId: provider.pluginId,
         signal,
       });
-      signal.throwIfAborted();
       if (authorization.subject.kind !== 'credential_access_disclosure') {
         throw credentialUnavailable();
       }
@@ -225,6 +236,7 @@ export function createMachineVoiceClientCredentialAuthorizationService(
       return await use(Object.freeze({
         authorization,
         review,
+        inspectAgain: () => inspector.inspectAuthorization(rawGrant.request, { signal }),
         readCurrentCaller: () => lifecycle.readCredentialReviewMaterialization?.() ?? null,
       }));
     } finally {
@@ -235,9 +247,11 @@ export function createMachineVoiceClientCredentialAuthorizationService(
   return Object.freeze({
     async inspect(input, options = {}) {
       const signal = options.signal ?? new AbortController().signal;
-      return await withCurrentAuthorization(input, signal, async ({ authorization, review }) => (
-        Object.freeze({ authorization, review })
-      ));
+      return await withCurrentAuthorization(input, signal, async (context) => {
+        const current = await context.inspectAgain();
+        if (!sameAuthorization(context.authorization, current)) throw credentialUnavailable();
+        return Object.freeze({ authorization: current, review: context.review });
+      });
     },
     async request(input, options = {}) {
       const signal = options.signal ?? new AbortController().signal;
@@ -262,11 +276,15 @@ export function createMachineVoiceClientCredentialAuthorizationService(
           signal.throwIfAborted();
           throw requestFailed();
         }
-        if (!exactPendingRequest(output.pendingRequest, context.authorization)) {
+        const current = await context.inspectAgain();
+        if (
+          !sameAuthorization(context.authorization, current)
+          || !exactPendingRequest(output.pendingRequest, current)
+        ) {
           throw credentialUnavailable();
         }
         return Object.freeze({
-          authorization: context.authorization,
+          authorization: current,
           review: context.review,
           pendingRequest: output.pendingRequest,
         });

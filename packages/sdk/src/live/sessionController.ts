@@ -259,7 +259,13 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       if (row.opened.status === 'locked') publish({ lockedReason: 'session_content_locked' });
       advanceSessionReceivedMessageCurrentness(received, params.sessionId, row.id, updatedAt);
       if (row.localId) {
-        const parsed = row.opened.status === 'ready' ? rawRecordSchema.safeParse(row.opened.value) : null;
+        const raw = row.opened.status === 'ready' ? row.opened.value : null;
+        const meta = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+          ? (raw as { meta?: unknown }).meta
+          : undefined;
+        const hasStreamSegmentMeta = meta !== null && typeof meta === 'object' && !Array.isArray(meta)
+          && (meta as { happierStreamSegmentV1?: unknown }).happierStreamSegmentV1 !== undefined;
+        const parsed = hasStreamSegmentMeta ? rawRecordSchema.safeParse(raw) : null;
         assembler.noteTranscriptStreamSegmentDurableRevision({ sessionId: params.sessionId, localId: row.localId,
           messageId: row.id, updatedAt, record: parsed?.success ? parsed.data : null });
       }

@@ -7,6 +7,36 @@ import {
 
 export type HappierDiffStatKind = 'added' | 'removed';
 
+let diffStatNumberFormatCtor: typeof Intl.NumberFormat | undefined;
+let lastDiffStatLocaleKey: string | undefined;
+let lastDiffStatFormatter: Intl.NumberFormat | null | undefined;
+const diffStatNumberFormatters = new Map<string, Intl.NumberFormat | null>();
+
+function getDiffStatNumberFormatter(locale: string | undefined): Intl.NumberFormat | null {
+  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
+  if (typeof Ctor !== 'function') return null;
+  const key = locale ?? '';
+  if (diffStatNumberFormatCtor === Ctor && lastDiffStatLocaleKey === key && lastDiffStatFormatter !== undefined) {
+    return lastDiffStatFormatter;
+  }
+  if (diffStatNumberFormatCtor !== Ctor) {
+    diffStatNumberFormatCtor = Ctor;
+    diffStatNumberFormatters.clear();
+  }
+  let formatter = diffStatNumberFormatters.get(key);
+  if (formatter === undefined) {
+    try {
+      formatter = new Ctor(locale);
+    } catch {
+      formatter = null;
+    }
+    diffStatNumberFormatters.set(key, formatter);
+  }
+  lastDiffStatLocaleKey = key;
+  lastDiffStatFormatter = formatter;
+  return formatter;
+}
+
 /**
  * The two counts as they are drawn; a side with nothing to say is `null`. `locale` is the surface's
  * own number locale when it has one (a plugin formats in the language it renders); absent, the
@@ -17,9 +47,11 @@ export function formatHappierDiffStat(
   removed: number,
   options: Readonly<{ locale?: string }> = {},
 ): Readonly<{ added: string | null; removed: string | null }> {
+  if (added <= 0 && removed <= 0) return { added: null, removed: null };
+  const formatter = getDiffStatNumberFormatter(options.locale);
   return {
-    added: added > 0 ? `+${added.toLocaleString(options.locale)}` : null,
-    removed: removed > 0 ? `−${removed.toLocaleString(options.locale)}` : null,
+    added: added > 0 ? `+${formatter !== null ? formatter.format(added) : String(added)}` : null,
+    removed: removed > 0 ? `−${formatter !== null ? formatter.format(removed) : String(removed)}` : null,
   };
 }
 

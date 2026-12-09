@@ -35,12 +35,15 @@ function isSensitiveMcpRegistrationKey(key: string): boolean {
         || normalized.endsWith('secret');
 }
 
+const BEARER_SECRET_RE = /\bbearer\s+\S+/i;
+
 function normalizeMcpArgFlag(value: string): string | null {
     const trimmed = value.trim();
     if (!trimmed.startsWith('-')) {
         return null;
     }
-    const flagText = trimmed.slice(0, trimmed.indexOf('=') >= 0 ? trimmed.indexOf('=') : undefined).replace(/^-+/, '');
+    const eqIndex = trimmed.indexOf('=');
+    const flagText = (eqIndex >= 0 ? trimmed.slice(0, eqIndex) : trimmed).replace(/^-+/, '');
     const normalized = normalizeMcpRegistrationKey(flagText);
     return normalized.length > 0 ? normalized : null;
 }
@@ -51,14 +54,18 @@ function isSensitiveMcpArgFlag(value: string): boolean {
 }
 
 function assertMcpRuntimeRegistrationStringSecretFree(value: string, path: readonly string[]): void {
-    if (/\bbearer\s+\S+/i.test(value) || isSensitiveMcpArgFlag(value)) {
+    if (BEARER_SECRET_RE.test(value) || isSensitiveMcpArgFlag(value)) {
         throw new Error(`MCP runtime registration contains raw secret material at '${path.join('.') || '<root>'}'`);
     }
 }
 
-export function assertMcpRuntimeRegistrationSecretFree(value: unknown, path: readonly string[] = []): void {
+function walkMcpRuntimeRegistrationSecretFree(value: unknown, path: string[]): void {
     if (Array.isArray(value)) {
-        value.forEach((entry, index) => assertMcpRuntimeRegistrationSecretFree(entry, [...path, String(index)]));
+        for (let index = 0; index < value.length; index += 1) {
+            path.push(String(index));
+            walkMcpRuntimeRegistrationSecretFree(value[index], path);
+            path.pop();
+        }
         return;
     }
     if (!isRecord(value)) {
@@ -67,16 +74,23 @@ export function assertMcpRuntimeRegistrationSecretFree(value: unknown, path: rea
         }
         return;
     }
-    for (const [key, child] of Object.entries(value)) {
+    for (const key in value) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+        const child = value[key];
         if (typeof child === 'function') {
             continue;
         }
-        const childPath = [...path, key];
+        path.push(key);
         if (isSensitiveMcpRegistrationKey(key)) {
-            throw new Error(`MCP runtime registration contains raw secret material at '${childPath.join('.')}'`);
+            throw new Error(`MCP runtime registration contains raw secret material at '${path.join('.')}'`);
         }
-        assertMcpRuntimeRegistrationSecretFree(child, childPath);
+        walkMcpRuntimeRegistrationSecretFree(child, path);
+        path.pop();
     }
+}
+
+export function assertMcpRuntimeRegistrationSecretFree(value: unknown, path: readonly string[] = []): void {
+    walkMcpRuntimeRegistrationSecretFree(value, path.length === 0 ? [] : [...path]);
 }
 
 export function assertMcpRuntimeServerRegistrationSafe(

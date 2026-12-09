@@ -14,6 +14,9 @@ export type {
 } from '@happier-dev/cli-common/connectedAccounts';
 export { ConnectedAccountAttemptTransactionApiError } from '@happier-dev/cli-common/connectedAccounts';
 
+const UTF8_DECODER = new TextDecoder();
+const UTF8_ENCODER = new TextEncoder();
+
 export function createConnectedAccountAttemptTransactionApi(params: Readonly<{ token: string }>) {
   return createPortableTransactionApi({
     token: params.token,
@@ -28,7 +31,7 @@ export function createConnectedAccountAttemptTransactionApi(params: Readonly<{ t
           maxRedirects: 0,
           validateStatus: (status: number) => status === 200 || status === 404 || status === 409,
         };
-        const body: unknown = input.body === undefined ? undefined : JSON.parse(new TextDecoder().decode(input.body));
+        const body: unknown = input.body === undefined ? undefined : JSON.parse(UTF8_DECODER.decode(input.body));
         const response = input.method === 'POST'
           ? await axios.post(input.url, body, options)
           : input.method === 'PATCH'
@@ -36,7 +39,7 @@ export function createConnectedAccountAttemptTransactionApi(params: Readonly<{ t
             : input.method === 'DELETE'
               ? await axios.delete(input.url, { ...options, data: body })
               : await axios.get(input.url, options);
-        return { status: response.status, finalUrl: input.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(response.data)) };
+        return { status: response.status, finalUrl: input.url, headers: {}, body: UTF8_ENCODER.encode(JSON.stringify(response.data)) };
       },
     },
   });

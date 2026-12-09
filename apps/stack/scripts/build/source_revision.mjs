@@ -131,10 +131,12 @@ export async function resolveSourceRevisionIdentity({ repoDir, rev = 'HEAD', ove
     } else if (info || (await git(repoDir, ['ls-tree', '-z', '--name-only', '--full-tree', revision, '--', path])).length) overlayFiles.add(path);
     else throw new Error(`[source-revision] overlay path is neither in the checkout nor in ${revision}: ${path}`);
   }
+  const sortedOverlayFiles = [...overlayFiles].sort();
+  const overlayBytes = await Promise.all(sortedOverlayFiles.map((path) => readCheckoutBytes(join(repoDir, path))));
   const digests = {};
-  for (const path of [...overlayFiles].sort()) {
-    const bytes = await readCheckoutBytes(join(repoDir, path));
-    digests[path] = bytes ? sha256(bytes) : null;
+  for (let i = 0; i < sortedOverlayFiles.length; i += 1) {
+    const bytes = overlayBytes[i];
+    digests[sortedOverlayFiles[i]] = bytes ? sha256(bytes) : null;
   }
   const overlayDigest = overlayFiles.size ? sha256(JSON.stringify(Object.entries(digests))) : null;
   return { revision, overlayDigest, key: sourceRevisionKey({ revision, overlayDigest }), overlay: digests };
@@ -165,10 +167,13 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
   // this controller's archive of the revision on a host without Git objects), so
   // no working tree, moving or mirrored, contributes a tracked byte to a base.
   // Read the overlay once so inventory and emitted blobs use the same bytes.
+  const overlayEntries = Object.entries(identity.overlay);
+  const nonNullOverlayEntries = overlayEntries.filter(([, expected]) => expected !== null);
+  const readBlobs = await Promise.all(nonNullOverlayEntries.map(([path]) => readCheckoutBytes(join(repoDir, path))));
   const overlayBlobs = {};
-  for (const [path, expected] of Object.entries(identity.overlay)) {
-    if (expected === null) continue;
-    const bytes = await readCheckoutBytes(join(repoDir, path));
+  for (let i = 0; i < nonNullOverlayEntries.length; i += 1) {
+    const [path, expected] = nonNullOverlayEntries[i];
+    const bytes = readBlobs[i];
     if (!bytes || sha256(bytes) !== expected) {
       throw new BuildInputDriftError(`[source-revision] overlay ${path} moved while it was described; reload to select its current bytes`);
     }
@@ -183,10 +188,18 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
     const selectedDir = await mkdtemp(join(tmpdir(), 'hstack-revision-inputs-'));
     try {
       await extractRevision({ repoDir, revision: identity.revision, outputDir: selectedDir });
-      for (const [path, digest] of Object.entries(identity.overlay)) {
+      const overlayDeletes = [];
+      const overlayWrites = [];
+      for (const [path, digest] of overlayEntries) {
         const target = join(selectedDir, path);
-        if (digest === null) await rm(target, { recursive: true, force: true });
-        else await writeRevisionEntry(target, tree[path]?.[0] ?? '100644', overlayBlobs[path]);
+        if (digest === null) overlayDeletes.push(target);
+        else overlayWrites.push([target, tree[path]?.[0] ?? '100644', overlayBlobs[path]]);
+      }
+      if (overlayDeletes.length > 0) {
+        await Promise.all(overlayDeletes.map((target) => rm(target, { recursive: true, force: true })));
+      }
+      if (overlayWrites.length > 0) {
+        await Promise.all(overlayWrites.map(([target, mode, bytes]) => writeRevisionEntry(target, mode, bytes)));
       }
       inputsByComponent = Object.fromEntries(await Promise.all(components.map(async component => {
         const { files, workspaceDirs } = await readSourceComponentBuildInputs({ repoDir: selectedDir, component });
@@ -197,7 +210,18 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
     }
     const inputs = Object.values(inputsByComponent);
     const files = new Set(inputs.flatMap(({ files }) => files));
-    const owners = [...new Set(inputs.flatMap(({ workspaceDirs }) => workspaceDirs))].map(dir => `${dir}/`);
+    const ownerDirs = new Set(inputs.flatMap(({ workspaceDirs }) => workspaceDirs));
+    const hasEmptyOwner = ownerDirs.has('');
+    const matchesOwnerPrefix = (path) => {
+      if (ownerDirs.size === 0) return false;
+      if (hasEmptyOwner && path.startsWith('/')) return true;
+      let slash = path.indexOf('/');
+      while (slash !== -1) {
+        if (ownerDirs.has(path.slice(0, slash))) return true;
+        slash = path.indexOf('/', slash + 1);
+      }
+      return false;
+    };
     // A host's live input walk can admit paths the controller's walk omits
     // (including tracked fixtures). Ship their Git bytes within the selected
     // workspace owners too: a mirror has no Git objects to repair them later.
@@ -205,7 +229,7 @@ export async function writeSourceRevisionDescriptor({ repoDir, identity, outputD
     // (resolveRevisionDependencyRoot); they ship with it like any tracked input.
     for (const path of Object.keys(tree)) {
       if (!Object.hasOwn(identity.overlay, path) && (files.has(path) || isRevisionDependencyInput(path)
-        || [...owners].some(owner => path.startsWith(owner)))) revisionFiles.add(path);
+        || matchesOwnerPrefix(path))) revisionFiles.add(path);
     }
   }
   // A later commit served as base + its diff (source revision trees): ship the

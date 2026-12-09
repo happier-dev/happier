@@ -10,10 +10,12 @@ type ReviewDetailResource = PluginActionResultById['review.get'] & Readonly<{
   roundWalkthrough?: RoundWalkthrough;
 }>;
 
+const utf8Decoder = new TextDecoder();
+
 export const reviewDetailProjection: PluginUiResourceProjection<ReviewDetailResource> = {
   decode(content, previous) {
     // The admitted host owns these bytes and projects only scores from encrypted content.
-    const next = JSON.parse(new TextDecoder().decode(content.bytes)) as ReviewDetailResource;
+    const next = JSON.parse(utf8Decoder.decode(content.bytes)) as ReviewDetailResource;
     if (previous && pluginJsonValuesEqual(previous, next)) return previous;
     return previous ? {
       ...next,

@@ -88,14 +88,19 @@ export function readAdmittedRunnableThreads(pids, hostRunnable, read = readFileS
   return Math.min(runnable, hostRunnable);
 }
 
+const WORKING_SET_STAT_PATTERNS = [/^anon +(\d+)$/m, /^shmem +(\d+)$/m, /^kernel +(\d+)$/m];
+
 /** File cache is reclaimable. shmem is separate from anon and stays charged. */
 export function readProcessJobScopeWorkingSetKiB(pid, read = readFileSync) {
   try {
     const stat = readJobScopeStat(pid, 'memory.stat', read);
     if (stat === null) return null;
-    const usage = ['anon', 'shmem', 'kernel'].map(key => Number(new RegExp(`^${key} +(\\d+)$`, 'm').exec(stat)?.[1]));
-    if (!usage.every(value => Number.isSafeInteger(value) && value >= 0)) return null;
-    const bytes = usage.reduce((total, value) => total + value, 0);
+    let bytes = 0;
+    for (let i = 0; i < WORKING_SET_STAT_PATTERNS.length; i += 1) {
+      const value = Number(WORKING_SET_STAT_PATTERNS[i].exec(stat)?.[1]);
+      if (!Number.isSafeInteger(value) || value < 0) return null;
+      bytes += value;
+    }
     return Number.isSafeInteger(bytes) && bytes > 0 ? Math.ceil(bytes / 1024) : null;
   } catch { return null; }
 }

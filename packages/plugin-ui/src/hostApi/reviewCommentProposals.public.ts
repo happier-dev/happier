@@ -9,8 +9,9 @@ import { useLivePluginResourceProjection } from './index.public.js';
 import type { HappierReviewFindingWindow } from '../components/ReviewSummaryHost.js';
 import type { PluginUiResourceProjection } from './resourceStore.js';
 
+const utf8Decoder = new TextDecoder();
 const proposalWindowProjection: PluginUiResourceProjection<HappierReviewFindingWindow & Readonly<{ loadingMore?: boolean; loadMoreFailed?: boolean }>> = {
-  decode: content => JSON.parse(new TextDecoder().decode(content.bytes)),
+  decode: content => JSON.parse(utf8Decoder.decode(content.bytes)),
 };
 const selectSnapshot = <T,>(snapshot: T): T => snapshot;
 const EMPTY_PROPOSALS: readonly ReviewCommentProposalWithBodyV1[] = Object.freeze([]);
@@ -98,17 +99,33 @@ export function useReviewCommentProposalsForEntry(
           if (current) setState({ status: 'ready', proposals: [] });
           return;
         }
-        for (const [scopeId, cursor] of cursors) {
-          const page = await host.executeAction('reviews.comments.list', {
-            sessionId: scopeId,
-            states: ['proposed'],
-            taxonomyIds: [],
-            includeHistory: false,
-            // The canonical Reviews request schema admits at most 200 rows per page.
-            limit: 200,
-            ...(cursor === undefined ? {} : { cursor }),
-          }, { signal: cancellation.signal });
-          if (!current) return;
+        const batch = [...cursors.entries()];
+        const outcomes = await Promise.allSettled(
+          batch.map(async ([scopeId, cursor]) => {
+            const page = await host.executeAction('reviews.comments.list', {
+              sessionId: scopeId,
+              states: ['proposed'],
+              taxonomyIds: [],
+              includeHistory: false,
+              // The canonical Reviews request schema admits at most 200 rows per page.
+              limit: 200,
+              ...(cursor === undefined ? {} : { cursor }),
+            }, { signal: cancellation.signal });
+            return { scopeId, cursor, page };
+          }),
+        );
+        if (!current) return;
+        let hasError = false;
+        let firstError: unknown;
+        for (const outcome of outcomes) {
+          if (outcome.status === 'rejected') {
+            if (!hasError) {
+              hasError = true;
+              firstError = outcome.reason;
+            }
+            continue;
+          }
+          const { scopeId, cursor, page } = outcome.value;
           for (const proposal of page.items) {
             if (hasPublishableContent(proposal) && proposal.linkedRefs?.some((ref) => (
               entry.kind === 'pullRequest'
@@ -122,6 +139,7 @@ export function useReviewCommentProposalsForEntry(
           if (next === undefined || next === cursor) cursors.delete(scopeId);
           else cursors.set(scopeId, next);
         }
+        if (hasError) throw firstError;
         if (current) {
           setState({ status: 'ready', proposals: Object.freeze([...byId.values()]),
             ...(cursors.size === 0 ? {} : { loadMore }) });

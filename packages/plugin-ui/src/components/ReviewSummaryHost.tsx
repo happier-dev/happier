@@ -46,10 +46,12 @@ export type HappierReviewSummaryHostProps = Readonly<{
   reviewedAt?: string | null;
 }>;
 
+const utf8Decoder = new TextDecoder();
+
 function jsonProjection<T>(): PluginUiResourceProjection<T> {
   return { decode(content, previous) {
     // The host Resource is the admitted, typed producer; no provider-owned reader parses comments.
-    const next = JSON.parse(new TextDecoder().decode(content.bytes)) as T;
+    const next = JSON.parse(utf8Decoder.decode(content.bytes)) as T;
     return previous && pluginJsonValuesEqual(previous, next) ? previous : next;
   } };
 }

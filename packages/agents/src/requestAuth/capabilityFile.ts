@@ -22,8 +22,11 @@ export type ConnectedAccountRequestAuthCapabilityDocumentV2 = Readonly<{
  * field; U+0001 is a valid, non-trimming one-byte UTF-8 value whose JSON form
  * uses the maximum six-byte escape for every protocol-admitted byte.
  */
+const UTF8_ENCODER = new TextEncoder();
+const ALLOWED_CAPABILITY_DOCUMENT_KEYS = new Set(['v', 'materializationId', 'subjectScopeDigest', 'capability', 'httpPort']);
+
 export const CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_MAX_SERIALIZED_UTF8_BYTES =
-  new TextEncoder().encode(`${JSON.stringify({
+  UTF8_ENCODER.encode(`${JSON.stringify({
     v: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_VERSION,
     materializationId: '\u0001'.repeat(CONNECTED_ACCOUNT_REQUEST_AUTH_MATERIALIZATION_ID_MAX_LENGTH),
     subjectScopeDigest: 'f'.repeat(64),
@@ -41,7 +44,7 @@ export function isConnectedAccountRequestAuthMaterializationId(
   return typeof value === 'string'
     && value.length > 0
     && value === value.trim()
-    && new TextEncoder().encode(value).byteLength
+    && UTF8_ENCODER.encode(value).byteLength
       <= CONNECTED_ACCOUNT_REQUEST_AUTH_MATERIALIZATION_ID_MAX_LENGTH;
 }
 
@@ -54,10 +57,9 @@ export function parseConnectedAccountRequestAuthCapabilityDocument(
 ): ConnectedAccountRequestAuthCapabilityDocumentV2 | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  const allowedKeys = ['v', 'materializationId', 'subjectScopeDigest', 'capability', 'httpPort'];
   if (Reflect.ownKeys(record).some((key) => (
     typeof key !== 'string'
-    || !allowedKeys.includes(key)
+    || !ALLOWED_CAPABILITY_DOCUMENT_KEYS.has(key)
   ))) {
     return null;
   }
