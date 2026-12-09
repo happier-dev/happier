@@ -47,5 +47,5 @@ export async function verifyResumeReachableOhMyPi(
   });
   return candidate.found
     ? { ok: true }
-    : { ok: false, reason: OH_MY_PI_SESSION_NOT_FOUND_REASON };
+    : { ok: false, reason: OH_MY_PI_SESSION_NOT_FOUND_REASON, proof: 'conversation_gone' };
 }

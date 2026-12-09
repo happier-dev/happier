@@ -5,6 +5,7 @@ import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/run
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { ProviderProbeCancelledError } from '@/providers/probe/client';
 import type { PreflightCatalogCleanupScope } from './preflightCatalogCleanupScope';
+import { isAgentPreflightDeadlineAbort } from './preflightDeadline';
 import type { CreateAgentInvocationServices } from '@/plugins/runtime/invocation/services/types';
 import type { ResolveContributedProviderCatalogParsers } from '@/providers/probe/runtimeServices';
 
@@ -17,7 +18,11 @@ type AgentPreflightCatalogContext = Readonly<{
   isCurrent: () => boolean;
 }>;
 
-/** Keeps RPC and local Action probes on one demanded Agent occurrence for their whole operation. */
+/**
+ * Keeps RPC and local Action probes on one demanded Agent occurrence for their whole operation.
+ * A caller's cancellation ends the operation at once; at the operation's deadline each probe's own
+ * lifetime settles (with what it kept, or failing), so the operation waits for that answer.
+ */
 export async function withAgentPreflightCatalog<T>(
   params: Readonly<{
     agentId: CatalogAgentLookupId;
@@ -31,7 +36,9 @@ export async function withAgentPreflightCatalog<T>(
   let rejectAbort: (() => void) | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {
     if (!params.signal) return;
-    rejectAbort = () => reject(params.signal?.reason ?? new ProviderProbeCancelledError());
+    rejectAbort = () => {
+      if (!isAgentPreflightDeadlineAbort(params.signal)) reject(params.signal?.reason ?? new ProviderProbeCancelledError());
+    };
     params.signal.addEventListener('abort', rejectAbort, { once: true });
   });
   try {
@@ -43,7 +50,7 @@ export async function withAgentPreflightCatalog<T>(
       : undefined;
     const pluginId = lease?.registry.contributes.agentDefinitionsById.get(params.agentId)?.identity?.pluginId;
     const runtimeCacheKey = pluginId ? lease?.registry.readPluginOccurrenceId?.(pluginId) ?? undefined : undefined;
-    const isCurrent = () => params.signal?.aborted !== true
+    const isCurrent = () => (params.signal?.aborted !== true || isAgentPreflightDeadlineAbort(params.signal))
       && (params.isCurrent?.() ?? true)
       && (!lease || pluginReloadController.isRuntimeRegistryCurrent(lease.registry));
     if (!isCurrent()) throw new ProviderProbeCancelledError();

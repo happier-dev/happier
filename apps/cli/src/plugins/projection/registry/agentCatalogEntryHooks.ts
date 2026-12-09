@@ -7,6 +7,7 @@ import { removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { logger } from '@/ui/logger';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createPreflightCatalogCleanupScope, type PreflightCatalogCleanupScope } from '@/capabilities/probes/preflightCatalogCleanupScope';
+import { AgentPreflightDeadlineError, isAgentPreflightDeadlineAbort } from '@/capabilities/probes/preflightDeadline';
 
 import type { ManagedServiceSpec, ManagedServices } from '@happier-dev/plugin-sdk/managed-services';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -1433,14 +1434,19 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
     };
     const acpDeclaration = contribution.catalogs && 'kind' in contribution.catalogs && contribution.catalogs.kind === 'acp'
         ? contribution.catalogs : null;
+    /**
+     * One probe's lifetime: its deadline, the caller's cancellation and plugin retirement all end it.
+     * `keepAtDeadline` records what the probe has observed so far; only the deadline returns it, since
+     * a cancelled or retired probe has no caller left to use it.
+     */
     const withProbeLifetime = async <T>(
         probeParams: PreflightSessionControlsProbeParams,
-        run: (scopedParams: PreflightSessionControlsProbeParams) => Promise<T>,
+        run: (scopedParams: PreflightSessionControlsProbeParams, keepAtDeadline: (observed: T) => void) => Promise<T>,
     ): Promise<T> => {
         const cleanupScope = probeParams.cleanupScope ?? createPreflightCatalogCleanupScope();
         const deadline = new AbortController();
         const timer = probeParams.deadlineSignal ? undefined
-            : setTimeout(() => deadline.abort(new Error('Agent preflight timed out')), probeParams.timeoutMs);
+            : setTimeout(() => deadline.abort(new AgentPreflightDeadlineError()), probeParams.timeoutMs);
         const deadlineSignal = probeParams.deadlineSignal ?? deadline.signal;
         const signal = createPreflightProbeSignal(
             probeParams.signal ? AbortSignal.any([probeParams.signal, deadlineSignal]) : deadlineSignal,
@@ -1451,11 +1457,15 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             rejectAbort = () => reject(signal.reason ?? new Error('Agent preflight aborted'));
             signal.addEventListener('abort', rejectAbort, { once: true });
         });
+        let kept: { observed: T } | undefined;
         try {
             signal.throwIfAborted();
-            const result = await Promise.race([run({ ...probeParams, signal, cleanupScope }), aborted]);
+            const result = await Promise.race([run({ ...probeParams, signal, cleanupScope }, (observed) => { kept = { observed }; }), aborted]);
             if (!params.isCurrent() || signal.aborted) throw new Error('Agent preflight belongs to a retired or cancelled generation');
             return result;
+        } catch (error) {
+            if (kept && params.isCurrent() && isAgentPreflightDeadlineAbort(signal)) return kept.observed;
+            throw error;
         } finally {
             if (rejectAbort) signal.removeEventListener('abort', rejectAbort);
             clearTimeout(timer);
@@ -1558,21 +1568,26 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 }),
             } : {}),
             ...(acpDeclaration ? {
-                probeModelsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => {
+                probeModelsRaw: async (probeParams: PreflightSessionControlsProbeParams) => await withProbeLifetime(probeParams, async (scopedParams, keepAtDeadline) => {
+                    const context = await createContext(scopedParams);
                     const modelConfigOptionId = await resolveModelConfigOptionId();
                     const { normalizeAcpModelsSnapshot } = await import('@/capabilities/probes/agentModelsProbe');
+                    const modelsResult = (controls: Awaited<ReturnType<typeof probeAcpSessionControls>>) => {
+                        const availableModels = normalizeAcpModelsSnapshot(controls.models, controls.configOptions, modelConfigOptionId)
+                            ?? (Array.isArray(controls.models) && controls.models.length === 0 ? [] : null);
+                        return controls.refreshError ? { availableModels: availableModels ?? [], refreshError: true, source: availableModels === null ? 'unavailable' : 'dynamic',
+                            ...(controls.observedAt === undefined ? {} : { observedAt: controls.observedAt }),
+                            ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),
+                            ...(controls.failureCause ? { failureCause: controls.failureCause } : {}) } : availableModels;
+                    };
                     // Only the models read selects each model; modes and configuration need the initial snapshot.
-                    const controls = await withDeclaredAcpPreflight(context, acpDeclaration, async (inspectParams) => await probeAcpSessionControls({
+                    // The listed models, with every option learned before the deadline, outlive that phase.
+                    return modelsResult(await withDeclaredAcpPreflight(context, acpDeclaration, async (inspectParams) => await probeAcpSessionControls({
                         ...inspectParams,
-                        ...(acpDeclaration.modelScopedOptionsDiscovery ? { modelScopedOptionsDiscovery: acpDeclaration.modelScopedOptionsDiscovery } : {}),
-                    }));
-                    const availableModels = normalizeAcpModelsSnapshot(controls.models, controls.configOptions, modelConfigOptionId)
-                        ?? (Array.isArray(controls.models) && controls.models.length === 0 ? [] : null);
-                    return controls.refreshError ? { availableModels: availableModels ?? [], refreshError: true, source: availableModels === null ? 'unavailable' : 'dynamic',
-                        ...(controls.observedAt === undefined ? {} : { observedAt: controls.observedAt }),
-                        ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),
-                        ...(controls.failureCause ? { failureCause: controls.failureCause } : {}) } : availableModels;
-                }, probeParams),
+                        ...(acpDeclaration.modelScopedOptionsDiscovery ? { modelScopedOptionsDiscovery: acpDeclaration.modelScopedOptionsDiscovery,
+                            observePartialSessionControls: (controls) => keepAtDeadline(modelsResult(controls)) } : {}),
+                    })));
+                }),
                 probeModesRaw: async (probeParams: PreflightSessionControlsProbeParams) => await invoke(async (context) => {
                     const { normalizeAcpModesSnapshot } = await import('@/capabilities/probes/agentModesProbe');
                     const controls = await withDeclaredAcpPreflight(context, acpDeclaration, probeAcpSessionControls);

@@ -270,6 +270,8 @@ export class ConnectedServiceSpawnResumeUnreachableError extends Error {
   readonly cwd: string;
   readonly targetMaterializedRoot: string | null;
   readonly reason: string;
+  /** The Agent's verifier proved the conversation is not in its store; any other refusal proves nothing about it. */
+  readonly conversationGone: boolean;
 
   constructor(params: Readonly<{
     agentId: CatalogAgentId;
@@ -277,6 +279,7 @@ export class ConnectedServiceSpawnResumeUnreachableError extends Error {
     cwd: string;
     targetMaterializedRoot: string | null;
     reason: string;
+    conversationGone?: boolean;
   }>) {
     super(
       `Connected service resume state unreachable for ${params.agentId} resume '${params.vendorResumeId}' (reason ${params.reason})`,
@@ -287,6 +290,7 @@ export class ConnectedServiceSpawnResumeUnreachableError extends Error {
     this.cwd = params.cwd;
     this.targetMaterializedRoot = params.targetMaterializedRoot;
     this.reason = params.reason;
+    this.conversationGone = params.conversationGone === true;
   }
 }
 
@@ -1810,5 +1814,6 @@ async function assertSpawnResumeReachable(params: Readonly<{
       targetMaterializedEnv: params.materializedEnv,
     }),
     reason: reachability.reason,
+    conversationGone: reachability.proof === 'conversation_gone',
   });
 }

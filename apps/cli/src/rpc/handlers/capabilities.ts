@@ -148,11 +148,12 @@ async function invokeCliProbeOrInstallMethod(
 
     // Probes are a rare capabilities RPC; their owner loads on the first probe.
     const { invokeCliPreflightMethod, resolveCliProbeInvokeParams } = await import('@/capabilities/probes/agentPreflight');
+    const { AgentPreflightDeadlineError } = await import('@/capabilities/probes/preflightDeadline');
     const { timeoutMs } = resolveCliProbeInvokeParams(params);
     const deadline = new AbortController();
     const signal = requestContext.signal ? AbortSignal.any([requestContext.signal, deadline.signal]) : deadline.signal;
     requestContext = { ...requestContext, signal, deadlineSignal: signal, deadlineAtMs: Date.now() + timeoutMs, cleanupScope: createPreflightCatalogCleanupScope() };
-    const deadlineTimer = setTimeout(() => deadline.abort(new Error('Agent preflight timed out')), timeoutMs);
+    const deadlineTimer = setTimeout(() => deadline.abort(new AgentPreflightDeadlineError()), timeoutMs);
     try {
       return await withAgentPreflightCatalog({
         agentId,

@@ -135,7 +135,7 @@ export const antigravityConnectedAccountLaunch: AgentConnectedAccountLaunchContr
       };
       if (await reachable('antigravity-cli')) return { ok: true };
       // A retired-server conversation is adopted into the native store at launch.
-      return await reachable('antigravity-acp') ? { ok: true } : { ok: false, reason: 'agy_session_state_not_found' };
+      return await reachable('antigravity-acp') ? { ok: true } : { ok: false, reason: 'agy_session_state_not_found', proof: 'conversation_gone' };
     },
   },
 };

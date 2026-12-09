@@ -26,7 +26,7 @@ export async function verifyGrokResumeReachable(input: AgentConnectedAccountResu
     directory = `sessions/${segments.slice(0, -1).join('/')}`;
     return true;
   } });
-  if (!directory) return { ok: false, reason: 'grok_session_state_not_found' };
+  if (!directory) return { ok: false, reason: 'grok_session_state_not_found', proof: 'conversation_gone' };
   const verified = await input.sessionFiles.verifyDeclaredPaths({ paths: [
     { path: `${directory}/chat_history.jsonl`, kind: 'file' },
     { path: `${directory}/summary.json`, kind: 'json_object' },

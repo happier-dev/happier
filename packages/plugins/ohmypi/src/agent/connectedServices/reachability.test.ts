@@ -45,6 +45,7 @@ describe('verifyResumeReachableOhMyPi', () => {
     })).resolves.toEqual({
       ok: false,
       reason: 'ohmypi_session_file_not_found',
+      proof: 'conversation_gone',
     });
   });
 });

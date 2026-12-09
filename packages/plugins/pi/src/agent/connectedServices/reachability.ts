@@ -37,5 +37,5 @@ export async function verifyResumeReachablePi(
   });
   return candidate.found
     ? { ok: true }
-    : { ok: false, reason: 'pi_session_file_not_found' };
+    : { ok: false, reason: 'pi_session_file_not_found', proof: 'conversation_gone' };
 }

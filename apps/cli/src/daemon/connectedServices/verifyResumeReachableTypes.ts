@@ -23,6 +23,7 @@ export type VerifyResumeReachableResult =
       proof?: never;
     }>
   | Readonly<{ ok: true; proof: 'native_session' }>
-  | Readonly<{ ok: false; reason: string }>;
+  /** `proof` carries the Agent verifier's own `AgentConnectedAccountResumeReachabilityResultV1` proof. */
+  | Readonly<{ ok: false; reason: string; proof?: 'conversation_gone' }>;
 
 export const REACHABILITY_CHECK_NOT_IMPLEMENTED_REASON = 'reachability_check_not_implemented' as const;

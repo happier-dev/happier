@@ -69,7 +69,7 @@ describe('spawn resume hints through every installed reachability hook', () => {
         await rm(candidate);
         // A correct-looking source file must never prove target reachability.
         if (agentId === 'claude') {
-          await expect(verify(outside)).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable' });
+          await expect(verify(outside)).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone' });
           traversal.mockRejectedValueOnce(Object.assign(new Error('Read denied'), { code: 'EACCES' }));
           await expect(verify(outside)).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });
         } else {

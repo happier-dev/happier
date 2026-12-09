@@ -325,7 +325,16 @@ export type AgentConnectedAccountResumeReachabilityInputV1 = Readonly<{
 export type AgentConnectedAccountResumeReachabilityResultV1 =
   | Readonly<{ ok: true; proof?: never }>
   | Readonly<{ ok: true; proof: 'native_session' }>
-  | Readonly<{ ok: false; reason: string }>;
+  | Readonly<{
+      ok: false;
+      reason: string;
+      /**
+       * Set only when this verifier looked where the Agent reads its conversations and proved this one is
+       * not there, so resuming it can never succeed. A refusal without it (a failed or unavailable check)
+       * proves nothing about the conversation.
+       */
+      proof?: 'conversation_gone';
+    }>;
 
 /** Pure native fixed-file adoption; the host retains every filesystem operation. */
 export type AgentConnectedAccountSharedStateFileMergeV1 = (

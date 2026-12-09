@@ -19,7 +19,7 @@ export async function verifyMuseResumeReachable(
         : { ok: false, reason: 'resume_reachability_check_failed' };
     } catch (error) {
       if (isMuseMspSessionNotFound(readMuseMspErrorKind(error))) {
-        return { ok: false, reason: 'resume_native_session_unavailable' };
+        return { ok: false, reason: 'resume_native_session_unavailable', proof: 'conversation_gone' };
       }
       throw error;
     }

@@ -26,5 +26,5 @@ export async function verifyResumeReachableCodex(
   });
   return candidate.found
     ? { ok: true }
-    : { ok: false, reason: 'codex_session_file_not_found' };
+    : { ok: false, reason: 'codex_session_file_not_found', proof: 'conversation_gone' };
 }

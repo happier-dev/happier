@@ -21,7 +21,7 @@ export { REACHABILITY_CHECK_NOT_IMPLEMENTED_REASON } from '@/daemon/connectedSer
 export async function verifyResumeReachabilityByAgent(params: Readonly<{
   agentId: CatalogAgentId;
   input: VerifyResumeReachableInput;
-}>): Promise<VerifyResumeReachableResult | Readonly<{ ok: false; reason: string }>> {
+}>): Promise<VerifyResumeReachableResult> {
   const result = await verifyResumeReachableThroughCatalog(params.agentId, params.input);
   if (result === null) {
     return { ok: false, reason: REACHABILITY_CHECK_NOT_IMPLEMENTED_REASON };

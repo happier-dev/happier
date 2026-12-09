@@ -38,7 +38,7 @@ describe('verifyResumeReachableClaude', () => {
     await expect(verifyResumeReachableClaude({
       vendorResumeId: 'claude-session-sibling',
       sessionFiles,
-    })).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable' });
+    })).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone' });
     await expect(verifyResumeReachableClaude({
       vendorResumeId: '  ',
       sessionFiles,

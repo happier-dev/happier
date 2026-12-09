@@ -169,5 +169,5 @@ export async function verifyFxResumeReachable(input: AgentConnectedAccountResume
   // Released v0.0.14 sessions remain resumable through the same owner.
   const root = `.fx/sessions/${id}`;
   const result = await input.sessionFiles.verifyDeclaredPaths({ paths: [{ path: `${root}/events.jsonl`, kind: 'file' }, { path: `${root}/session.json`, kind: 'json_object' }, { path: root, kind: 'directory' }] });
-  return result.found ? { ok: true as const } : { ok: false as const, reason: 'fx_session_not_found' };
+  return result.found ? { ok: true as const } : { ok: false as const, reason: 'fx_session_not_found', proof: 'conversation_gone' as const };
 }

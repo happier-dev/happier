@@ -24,7 +24,7 @@ export async function verifySpawnResumeReachability(params: Readonly<{
   signal?: AbortSignal;
   candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: Parameters<typeof verifyResumeReachabilityByAgent>[0]['input']['runtimeDescriptorV1'];
-}>): Promise<VerifyResumeReachableResult | Readonly<{ ok: false; reason: string }>> {
+}>): Promise<VerifyResumeReachableResult> {
   const targetMaterializedRoot = resolveConnectedServiceTargetMaterializedRoot({
     agentId: params.agentId,
     targetMaterializedEnv: params.materializedEnv,

@@ -42,7 +42,7 @@ describe('verifyResumeReachableCodex', () => {
     await expect(verifyResumeReachableCodex({
       vendorResumeId: exactVendorResumeId,
       sessionFiles: strippedOnly,
-    })).resolves.toEqual({ ok: false, reason: 'codex_session_file_not_found' });
+    })).resolves.toEqual({ ok: false, reason: 'codex_session_file_not_found', proof: 'conversation_gone' });
 
     const exactOnly = createLookup([{
       fileName: `rollout-2026-09-13T12-00-00-${exactVendorResumeId}.jsonl`,
@@ -56,7 +56,7 @@ describe('verifyResumeReachableCodex', () => {
     await expect(verifyResumeReachableCodex({
       vendorResumeId: strippedVendorResumeId,
       sessionFiles: exactOnly,
-    })).resolves.toEqual({ ok: false, reason: 'codex_session_file_not_found' });
+    })).resolves.toEqual({ ok: false, reason: 'codex_session_file_not_found', proof: 'conversation_gone' });
 
     const blank = createLookup([]);
     await expect(verifyResumeReachableCodex({
@@ -81,6 +81,6 @@ describe('verifyResumeReachableCodex', () => {
       fileName: `rollout-2026-08-28T12-00-00-${vendorResumeId}.jsonl`,
       nativeSessionId: vendorResumeId,
       ...(stateEntryPath === undefined ? {} : { stateEntryPath }),
-    }]) })).resolves.toEqual({ ok: false, reason: 'codex_session_file_not_found' });
+    }]) })).resolves.toEqual({ ok: false, reason: 'codex_session_file_not_found', proof: 'conversation_gone' });
   });
 });

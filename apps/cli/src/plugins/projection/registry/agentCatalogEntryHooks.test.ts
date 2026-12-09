@@ -336,6 +336,74 @@ describe('Agent registration catalog projections', () => {
     } finally { await rm(toolRoot, { recursive: true, force: true }); }
   });
 
+  describe('per-model option discovery at the probe deadline', () => {
+    // Selecting model-c never answers, so the probe is still selecting models when it ends.
+    const writeSelectEachModelAgent = async (toolRoot: string) => {
+      const script = writeAcpTestAgentScript({ dir: toolRoot, fileName: 'select-each-model.mjs', source: `
+        const models = (current) => ({ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: current,
+          options: [{ value: 'model-a', name: 'A' }, { value: 'model-b', name: 'B' }, { value: 'model-c', name: 'C' }] });
+        const effort = (value) => ({ id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: value,
+          options: [{ value, name: value }] });
+        let buffer = '';
+        process.stdin.on('data', chunk => {
+          buffer += chunk;
+          const lines = buffer.split('\\n'); buffer = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const request = JSON.parse(line);
+            if (!('id' in request)) continue;
+            let result = null;
+            if (request.method === 'initialize') result = { protocolVersion: 1 };
+            else if (request.method === 'session/new') result = { sessionId: 'probe', configOptions: [models('model-a'), effort('high')] };
+            else if (request.method === 'session/set_config_option') {
+              if (request.params.value === 'model-c') continue;
+              result = { configOptions: [models(request.params.value), effort(request.params.value === 'model-b' ? 'low' : 'high')] };
+            }
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+          }
+        });
+      ` });
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const executable = writeExecutableShimSync({ dir: toolRoot, fileName: process.platform === 'win32' ? 'select-agent.cmd' : 'select-agent',
+        contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n` : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`,
+      });
+      const command = { toolId: 'select-agent', args: [] };
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'fixture.select-each-model',
+        preflightSessionControls: { jsonRpcCommands: [command], catalogs: { kind: 'acp', command, modelConfigOptionId: 'model',
+          modelScopedOptionsDiscovery: 'select_each_model' } },
+        systemTools: [{ id: 'select-agent', title: 'Select fixture', executableNames: [executable] }],
+        retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      return (await projected.getPreflightSessionControlsProbeAdapter!())!;
+    };
+    const effortByModel = (models: unknown) => Object.fromEntries((models as Array<{ id: string; modelOptions?: Array<{ currentValue?: string }> }>)
+      .map(model => [model.id, model.modelOptions?.[0]?.currentValue ?? null]));
+
+    it('returns the models and the options learned so far', async () => {
+      const toolRoot = await realpath(await mkdtemp(join(tmpdir(), 'happier-select-each-deadline-')));
+      try {
+        const adapter = await writeSelectEachModelAgent(toolRoot);
+        expect(effortByModel(await adapter.probeModelsRaw!({ cwd: toolRoot, timeoutMs: 4_000, accountSettings: null }))).toMatchObject({
+          'model-a': 'high', 'model-b': 'low', 'model-c': null,
+        });
+      } finally { await rm(toolRoot, { recursive: true, force: true }); }
+    });
+
+    it('still fails when the caller cancels instead', async () => {
+      const toolRoot = await realpath(await mkdtemp(join(tmpdir(), 'happier-select-each-cancel-')));
+      try {
+        const adapter = await writeSelectEachModelAgent(toolRoot);
+        const caller = new AbortController();
+        const cancel = setTimeout(() => caller.abort(new Error('Caller cancelled the probe')), 2_000);
+        try {
+          await expect(adapter.probeModelsRaw!({ cwd: toolRoot, timeoutMs: 30_000, accountSettings: null, signal: caller.signal }))
+            .rejects.toThrow('Caller cancelled the probe');
+        } finally { clearTimeout(cancel); }
+      } finally { await rm(toolRoot, { recursive: true, force: true }); }
+    });
+  });
+
   beforeEach(() => {
     runBackendSessionCliCommandMock.mockClear();
   });

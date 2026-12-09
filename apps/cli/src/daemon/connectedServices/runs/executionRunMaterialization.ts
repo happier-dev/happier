@@ -1076,11 +1076,15 @@ export function createExecutionRunConnectedServicesBridge(
                     }
                     if (error instanceof ConnectedServiceSpawnResumeUnreachableError) {
                         logger.warn('[DAEMON RUN] Execution-run resume verification refused', {
-                            runId: input.runId, agentId,
+                            runId: input.runId, agentId, conversationGone: error.conversationGone,
                             reason: boundConnectedServiceMaterializationDiagnosticValue(error.reason),
                         });
-                        return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable,
-                            errorMessage: 'The retained Agent conversation is unavailable in its prepared home. Restore its native state or start a new conversation from the saved result.' };
+                        // Only the Agent's proof that its conversation is gone means resuming can never succeed;
+                        // a failed or unimplemented check is an ordinary refusal.
+                        return error.conversationGone
+                            ? { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.resumeUnavailable,
+                                errorMessage: 'The retained Agent conversation is unavailable in its prepared home. Restore its native state or start a new conversation from the saved result.' }
+                            : blocked('The retained Agent conversation could not be checked in its prepared home.');
                     }
                     if (error instanceof ConnectedServiceMaterializationBlockedError) {
                         // Plugin-authored diagnostic prose reaches the retained

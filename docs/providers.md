@@ -4299,6 +4299,16 @@ not-found response marks the native Session unavailable. A failed inspection
 or a response for a different UUID reports `resume_reachability_check_failed`
 with the existing retry action.
 
+In development 0.3, a refusal from that hook may also carry
+`proof: 'conversation_gone'`. An Agent sets it only after a completed lookup of
+the store it reads finds no such conversation (Muse: the MSP not-found
+response). A failed, unavailable or unimplemented check omits it. An execution
+Run's materialization reports `provider_session_state_unavailable_for_resume`,
+which offers continuing with history, only for a refusal that carries the
+proof; any other refusal is an ordinary blocked materialization. The spawn
+path's `connected_service_resume_unreachable` detail still carries the reason
+alone.
+
 ## Adding a provider plugin
 
 1. Create `packages/plugins/<providerId>/src/provider/contribution.ts` and a schema-validation test.

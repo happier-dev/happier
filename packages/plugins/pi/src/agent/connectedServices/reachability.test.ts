@@ -50,6 +50,6 @@ describe('verifyResumeReachablePi', () => {
         fileName: '2026-05-27T00-00-00-000Z_other-session.jsonl',
         nativeSessionId: 'other-session',
       }]),
-    })).resolves.toEqual({ ok: false, reason: 'pi_session_file_not_found' });
+    })).resolves.toEqual({ ok: false, reason: 'pi_session_file_not_found', proof: 'conversation_gone' });
   });
 });

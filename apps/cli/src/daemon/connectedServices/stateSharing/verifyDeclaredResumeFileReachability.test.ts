@@ -45,7 +45,7 @@ describe('verifyDeclaredResumeFileReachability', () => {
       await expect(verifyDeclaredResumeFileReachability({
         targetMaterializedRoot: root, stateSharingDescriptor: descriptor,
         vendorResumeId: 'selected-claude-session', verifyResumeReachable: verifyResumeReachableClaude,
-      })).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable' });
+      })).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone' });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -160,7 +160,7 @@ describe('verifyDeclaredResumeFileReachability', () => {
         ] });
         expect(opens.mock.calls).toEqual([]);
         await rm(join(conversations, `${id}.meta`));
-        await expect(verify()).resolves.toEqual({ ok: false, reason: 'agy_session_state_not_found' });
+        await expect(verify()).resolves.toEqual({ ok: false, reason: 'agy_session_state_not_found', proof: 'conversation_gone' });
       } finally { opens.mockRestore(); syncBuiltinESMExports(); }
     } finally { await rm(root, { recursive: true, force: true }); }
   });
@@ -196,7 +196,7 @@ describe('verifyDeclaredResumeFileReachability', () => {
       expect(await readFile(join(destination, id, 'images', 'native-snapshot.png'), 'utf8')).toBe('native image sidecar');
       await expect(readFile(join(destination, 'another-session', 'events.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' });
       await rm(metadata);
-      await expect(verify()).resolves.toEqual({ ok: false, reason: 'fx_session_not_found' });
+      await expect(verify()).resolves.toEqual({ ok: false, reason: 'fx_session_not_found', proof: 'conversation_gone' });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -225,9 +225,9 @@ describe('verifyDeclaredResumeFileReachability', () => {
       }] });
       expect(await readFile(join(destination, 'v2', id, 'log.jsonl'), 'utf8')).toBe('native framed log bytes');
       expect(await readFile(join(destination, 'v2', id, 'blobs', 'snapshot'), 'utf8')).toBe('native blob bytes');
-      await expect(verify('another-session')).resolves.toEqual({ ok: false, reason: 'fx_session_not_found' });
+      await expect(verify('another-session')).resolves.toEqual({ ok: false, reason: 'fx_session_not_found', proof: 'conversation_gone' });
       await rm(log);
-      await expect(verify()).resolves.toEqual({ ok: false, reason: 'fx_session_not_found' });
+      await expect(verify()).resolves.toEqual({ ok: false, reason: 'fx_session_not_found', proof: 'conversation_gone' });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 

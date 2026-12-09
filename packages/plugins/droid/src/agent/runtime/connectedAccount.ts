@@ -120,7 +120,7 @@ export const DROID_CONNECTED_ACCOUNT_LAUNCH = {
       const candidate = await sessionFiles.findDeclaredCandidate({
         matchesCandidate: ({ nativeSessionId, fileName }) => nativeSessionId === vendorResumeId || fileName === `${vendorResumeId}.jsonl`,
       });
-      return candidate.found ? { ok: true } : { ok: false, reason: 'droid_native_session_not_found' };
+      return candidate.found ? { ok: true } : { ok: false, reason: 'droid_native_session_not_found', proof: 'conversation_gone' };
     },
   },
 } satisfies AgentConnectedAccountLaunchContributionV1;

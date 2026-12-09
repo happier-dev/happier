@@ -235,6 +235,8 @@ describe('resolveConnectedServiceAuthForSpawn §2 resume-reachability gate', () 
     expect(gateError.failurePhase).toBe('continuity');
     expect(gateError.agentId).toBe('pi');
     expect(gateError.vendorResumeId).toBe(PI_NATIVE_SESSION_ID);
+    // PI searched its declared store and the conversation is not there.
+    expect(gateError.conversationGone).toBe(true);
   });
 
   it('does not gate a spawn when shared-state continuity is not required (isolated)', async () => {

@@ -5,7 +5,7 @@ export async function verifyResumeReachableKimi(input: AgentConnectedAccountResu
   if (!id || id === '.' || id === '..' || /[/\\]/u.test(id)) return { ok: false as const, reason: 'kimi_session_state_not_found' };
   const candidate = await input.sessionFiles.findDeclaredCandidate({ includeNativeSessionId: false,
     matchesCandidate: value => value.stateEntryPath === 'sessions' && value.relativePath?.split('/').slice(-2).join('/') === `${id}/state.json` });
-  return candidate.found ? { ok: true as const } : { ok: false as const, reason: 'kimi_session_state_not_found' };
+  return candidate.found ? { ok: true as const } : { ok: false as const, reason: 'kimi_session_state_not_found', proof: 'conversation_gone' as const };
 }
 
 export const KIMI_CONNECTED_ACCOUNT_LAUNCH = {

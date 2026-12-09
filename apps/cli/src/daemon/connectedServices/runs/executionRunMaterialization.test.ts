@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { ApiClient } from '@/api/api';
-import { resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
+import { ConnectedServiceSpawnResumeUnreachableError, resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { deriveConnectedServiceRunMaterializeToken, isValidConnectedServiceRunMaterializeToken } from './capabilityToken';
 
@@ -753,6 +753,25 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             ok: false,
             errorCode: 'connected_service_run_materialization_blocked',
         });
+        expect(registerRunTargets).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { conversationGone: true, errorCode: 'provider_session_state_unavailable_for_resume' },
+        // A failed or unimplemented check proves nothing about the conversation, so it is an ordinary refusal.
+        { conversationGone: false, errorCode: 'connected_service_run_materialization_blocked' },
+    ])('maps a resume refusal with conversationGone=$conversationGone to $errorCode', async ({ conversationGone, errorCode }) => {
+        const { bridge, registerRunTargets } = createBridge({
+            resolveAuthForSpawn: (async () => {
+                throw new ConnectedServiceSpawnResumeUnreachableError({ agentId: 'codex', vendorResumeId: 'native-session',
+                    cwd: '/tmp/project', targetMaterializedRoot: null,
+                    reason: conversationGone ? 'codex_session_file_not_found' : 'resume_reachability_check_failed', conversationGone });
+            }) as never,
+        });
+
+        const result = await bridge.materialize({ ...MATERIALIZE_INPUT, activationId: randomUUID() });
+
+        expect(result).toMatchObject({ ok: false, errorCode });
         expect(registerRunTargets).not.toHaveBeenCalled();
     });
 
