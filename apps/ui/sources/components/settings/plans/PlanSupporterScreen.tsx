@@ -387,13 +387,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     // The Supporter minimum, where this app may show it; native store sheets price the pack themselves.
     const supporterFrom = supporterOffer ? shownHostedAmount(supporterOffer.minimumMinor, supporterOffer.currency) : null;
-    // Support Happier for anyone without a pass of their own. Beside a contributor's own pass it leaves
-    // the style picker to that pass.
+    // Support Happier for anyone without a pass of their own. Its preview pass is styled in the Supporter
+    // sheet, the one picker for a pass not yet owned (owner 12-09, PL1).
     const supportBlock = supporterOffer && !cloudPlans && !isMember && !isSupporter ? (
         <ItemGroup header="none">
             <SupporterOfferBlock
                 compact={compact}
-                stylePicker={!contributorIdentity}
                 previewNumber={data.nextSupporterNumber ?? cloudNextNumber}
                 primary={!cloudPlans}
                 fromLabel={supporterFrom ? t('planSurface.fromAmount', { amount: supporterFrom }) : null}

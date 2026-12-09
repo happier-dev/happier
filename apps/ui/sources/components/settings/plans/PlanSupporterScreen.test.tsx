@@ -585,6 +585,8 @@ describe('PlanSupporterScreen', () => {
         await flush();
         const offer = texts(screen.root.find((node) => node.props.testID === 'supporter-offer-block') as never);
         expect(offer).toContain('Preview of your pass');
+        // Styling a pass someone does not own yet happens in the Supporter sheet, its one picker (owner 12-09, PL1).
+        expect(stylePickers(screen)).toBe(0);
     });
 
     it('offers Already a supporter rows on the web only where each applies, and never on iOS or Android', async () => {
