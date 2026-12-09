@@ -85,13 +85,16 @@ describe('Design collaboration', () => {
         };
         const onModerateComment = vi.fn();
         const onComment = vi.fn();
-        const editor = await mount({ work, comments: [current, earlier], onComment, onAskAgent: vi.fn(), onModerateComment, initialSelection: null });
+        const onAskAgent = vi.fn();
+        const editor = await mount({ work, comments: [current, earlier], onComment, onAskAgent, onModerateComment, initialSelection: null });
         expect(editor.container.querySelectorAll('.dce-pin')).toHaveLength(1);
         await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
         const popover = editor.container.querySelector('.dce-thread')!;
         expect(popover.textContent).toContain('Guest (unverified)');
         expect(popover.textContent).toContain('jules@example.test');
-        expect(editor.button('Ask agent')).toBeUndefined();
+        // cfc437f0304 enables the owner's private Side Chat for link-review threads.
+        await act(async () => editor.button('Ask agent')!.click());
+        expect(onAskAgent).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, '', current.parent);
         await act(async () => editor.button('Hide from guests')!.click());
         expect(onModerateComment).toHaveBeenCalledWith(current, 'c1', 'hide');
         await act(async () => editor.button('Delete comment')!.click());
