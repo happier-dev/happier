@@ -27,6 +27,7 @@ import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accou
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { buildAccountIdentitiesChangeV1, type ChangeEntry } from '@happier-dev/protocol/changes';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createMachineServicesRuntime } from './machineServices';
 import type { ProjectNativeRuntimeFacts } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { withMachineServiceControlTarget, withMachineServiceTarget } from './machineServiceTarget';
@@ -284,6 +285,7 @@ describe('Machine service watch front door', () => {
         } });
         let registry: ResolvedExecutablePluginRuntimeRegistry | undefined;
         let releaseHome = () => {};
+        let releaseRequesterAccount = async () => {};
         let releaseDiscovery = () => {};
         let discoveryEntered = () => {};
         const pausedDiscovery = new Promise<void>(resolve => { discoveryEntered = resolve; });
@@ -365,17 +367,16 @@ describe('Machine service watch front door', () => {
             }, observedAt: 41, freshness: 'current' };
             let environmentLogs = 0;
             let afterEnvironmentLogRead: (() => void) | undefined;
-            let duringEnvironmentLogWatch: (() => void) | undefined;
+            let duringEnvironmentLogWatch: ((signal: AbortSignal | undefined) => Promise<void>) | undefined;
             let emitEnvironmentLog: ((value: ManagedServiceNativeLogResultV1) => void) | undefined;
             let environmentLogWatchCursor: import('@happier-dev/protocol').ManagedServiceNativeLogCursorV1 | undefined;
             let environmentLogWatchDisposals = 0;
-            let environmentServiceCurrent = true;
             let environmentStops = 0;
             let observationReleases = 0;
             for (const composeService of ['private_web', 'private_db']) await registry.projectManagedServices.superviseProject({
                 kind: 'environment', ...target, environmentId: release.environmentId, environmentInstanceId: release.environmentInstanceId,
                 deploymentId: release.deploymentId, release, composeService, serviceId: `${release.environmentInstanceId}/${composeService}`,
-                specIdentity: composeService, isCurrent: () => environmentServiceCurrent, releaseObservation: async () => { observationReleases++; },
+                specIdentity: composeService, isCurrent: () => true, releaseObservation: async () => { observationReleases++; },
                 nativeEffects: { keys: [] },
                 processSpec: { mode: { kind: 'native', builtinLifecycle: {
                     async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
@@ -386,7 +387,7 @@ describe('Machine service watch front door', () => {
                         if (request.kind === 'watch') {
                             environmentLogWatchCursor = request.cursor;
                             emitEnvironmentLog = request.emit;
-                            duringEnvironmentLogWatch?.();
+                            await duringEnvironmentLogWatch?.(request.signal);
                             return { async dispose() { environmentLogWatchDisposals++; emitEnvironmentLog = undefined; } };
                         }
                         const offset = request.cursor?.token;
@@ -779,21 +780,37 @@ describe('Machine service watch front door', () => {
                 state: 'stopped', nativePhase: 'stopped', baseUrl: 'http://127.0.0.1:45432',
             });
             const accountChannel = await createRequesterCurrentnessSocketHarness();
-            let accountChanges: ChangeEntry[] = [];
+            const accountChanges: ChangeEntry[] = [];
             let accountCursor = 0;
             const accountHttp = vi.spyOn(axios, 'get').mockImplementation(async url => {
-                const path = new URL(url).pathname;
-                if (path === '/v1/account/encryption/currentness') return { status: 200,
+                const request = new URL(url);
+                if (request.pathname === '/v1/account/encryption/currentness') return { status: 200,
                     data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
-                if (path === '/v2/changes') return { status: 200, data: { changes: accountChanges, nextCursor: accountCursor } };
+                if (request.pathname === '/v2/changes') return { status: 200, data: {
+                    changes: accountChanges.filter(change => change.cursor > Number(request.searchParams.get('after'))),
+                    nextCursor: accountCursor,
+                } };
                 throw new Error('Unexpected local Account observation read');
             });
             // The installed Account/Home holder and local retained read share one existing feed.
             const ownAccount = acquireRequesterAccountEncryptionCurrentness({ accountId: 'environment-reader', token: readerToken,
                 serverBaseUrl: 'https://services-reader.invalid' });
-            try {
+            let stopEnvironmentBaseline = () => {};
+            releaseRequesterAccount = async () => {
+                stopEnvironmentBaseline();
+                try { await ownAccount.dispose(); }
+                finally {
+                    try { await accountChannel.close(); }
+                    finally { accountHttp.mockRestore(); }
+                }
+            };
             await ownAccount.read();
             await accountChannel.settleTransport();
+            const pushAccountChange = async (change: Omit<ChangeEntry, 'cursor' | 'changedAt'>) => {
+                const cursor = ++accountCursor;
+                accountChanges.push({ ...change, cursor, changedAt: cursor });
+                await accountChannel.hintAccountChange(cursor);
+            };
             const accountingSamples = async () => ({ native: JSON.parse(await readFile(nativeState, 'utf8')).accountings,
                 environment: environmentAccounting });
             const beforeProjectionAccounting = await accountingSamples();
@@ -830,16 +847,18 @@ describe('Machine service watch front door', () => {
             expect(listReads()).toBe(hiddenListReads);
             expect(await openResource(servicesRequest, resourceContext)).toMatchObject({ ok: true });
             expect(accountChannel.clients).toHaveLength(1);
-            accountChanges = [{ ...buildAccountIdentitiesChangeV1(), cursor: ++accountCursor, changedAt: accountCursor }];
-            await accountChannel.hintAccountChange(accountCursor);
+            // The installed Account has other live Environment demand, which
+            // consumes this identity change before the later log watch opens.
+            let environmentResets = 0;
+            stopEnvironmentBaseline = ownAccount.subscribeEnvironmentAccess(event => {
+                if (event.kind === 'reset') environmentResets++;
+            });
+            await pushAccountChange(buildAccountIdentitiesChangeV1());
             expect(await nextResource({ ...servicesRequest, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, resourceContext))
                 .toMatchObject({ ok: true, status: 'event', event: { kind: 'error', code: 'expired_resource' } });
-            } finally {
-                await closeResource(servicesRequest, resourceContext);
-                await ownAccount.dispose();
-                await accountChannel.close();
-                accountHttp.mockRestore();
-            }
+            await closeResource(servicesRequest, resourceContext);
+            await vi.waitFor(() => expect(environmentResets).toBe(2));
+            stopEnvironmentBaseline();
             actionReads.mockRestore();
             const followRequest = { ...resourceRequest, subscriptionId: 'native-machine-logs' };
             const followTarget = { machineId: target.machineId, resource, subscriptionId: followRequest.subscriptionId };
@@ -945,7 +964,18 @@ describe('Machine service watch front door', () => {
             const environmentFollow = { ...followRequest, subscriptionId: 'environment-runtime-logs', resource: continuedEnvironmentResource };
             const environmentFollowTarget = { machineId: target.machineId,
                 subscriptionId: environmentFollow.subscriptionId, resource: continuedEnvironmentResource };
-            duringEnvironmentLogWatch = () => { environmentReadable = false; };
+            const withdrawEnvironmentAccess = async () => {
+                environmentReadable = false;
+                await pushAccountChange(buildDeploymentAccountChangeV1({ environmentId: 'private-environment', revision: accountCursor + 1 }));
+            };
+            duringEnvironmentLogWatch = async signal => {
+                if (!signal) throw new Error('Expected cancellable Environment log demand');
+                const retired = signal.aborted ? Promise.resolve() : new Promise<void>(resolve => {
+                    signal.addEventListener('abort', () => resolve(), { once: true });
+                });
+                await withdrawEnvironmentAccess();
+                await retired;
+            };
             expect.soft(await openResource(environmentFollow, resourceContext)).toMatchObject({ ok: false, code: 'service_unavailable' });
             expect.soft(environmentLogWatchDisposals).toBe(1);
             duringEnvironmentLogWatch = undefined;
@@ -962,15 +992,14 @@ describe('Machine service watch front door', () => {
             expect(await nextResource(environmentFollowTarget, resourceContext)).toMatchObject({
                 ok: true, status: 'event', event: { kind: 'invalidated' },
             });
-            expect.soft(logsHttp.mock.calls).toHaveLength(authorityReadsBeforeEvent + 1);
+            expect.soft(logsHttp.mock.calls).toHaveLength(authorityReadsBeforeEvent);
             expect(environmentLogs).toBe(readsBeforeEvent);
-            environmentReadable = false;
             const authorityReadsBeforeRevocation = logsHttp.mock.calls.length;
-            emitEnvironmentLog(environmentLogUpdate);
+            await withdrawEnvironmentAccess();
             expect.soft(await nextResource(environmentFollowTarget, resourceContext)).toMatchObject({
                 ok: true, status: 'event', event: { kind: 'error', code: 'expired_resource', diagnostics: ['service_unavailable'] },
             });
-            expect.soft(logsHttp.mock.calls).toHaveLength(authorityReadsBeforeRevocation + 1);
+            expect.soft(logsHttp.mock.calls).toHaveLength(authorityReadsBeforeRevocation);
             await vi.waitFor(() => expect(environmentLogWatchDisposals).toBe(2));
             expect(environmentLogs).toBe(readsBeforeEvent);
             expect(await readResource({ ...resourceRequest, resource: continuedEnvironmentResource }, resourceContext))
@@ -981,16 +1010,6 @@ describe('Machine service watch front door', () => {
             expect(await closeResource(environmentFollowTarget, resourceContext)).toMatchObject({ ok: true, closed: true });
             expect(environmentLogWatchDisposals).toBe(3);
             expect(await openResource(environmentFollow, resourceContext)).toMatchObject({ ok: true });
-            if (!emitEnvironmentLog) throw new Error('Expected reopened Environment native demand');
-            emitEnvironmentLog(environmentLogUpdate);
-            // The owner forwards a current native event; currentness can then
-            // retire while its async Environment read is still completing.
-            environmentServiceCurrent = false;
-            expect(await nextResource({ ...environmentFollowTarget, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, resourceContext)).toMatchObject({
-                ok: true, status: 'event', event: { kind: 'error', code: 'expired_resource' },
-            });
-            await vi.waitFor(() => expect(environmentLogWatchDisposals).toBe(4));
-            environmentServiceCurrent = true;
             logsSettings = setScopedActionApprovalPreference({ actionId: logsActionId,
                 scope: { kind: 'machine', machineId: target.machineId }, surface: 'cli', mode: 'waived', settings: logsBaseSettings });
             const changedSourceBytes = Buffer.from(JSON.stringify({ kind: 'source-changed', sourceRevision: 'user/worker.service' })).toString('base64');
@@ -1086,6 +1105,10 @@ describe('Machine service watch front door', () => {
                 expect(environmentStops).toBe(1);
             } finally { controlHttp.mockRestore(); }
             await reloaded.dispose();
+            expect(await nextResource({ ...environmentFollowTarget, waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS }, resourceContext)).toMatchObject({
+                ok: true, status: 'event', event: { kind: 'error', code: 'expired_resource' },
+            });
+            expect(environmentLogWatchDisposals).toBe(4);
             expect(environmentStops).toBe(1);
             expect(observationReleases).toBe(2);
             // Final registry disposal must collect a still-demanded native
@@ -1124,10 +1147,11 @@ describe('Machine service watch front door', () => {
             releaseLogDisposal();
             if (nativeBoundary.listening) await new Promise<void>((resolve, reject) => nativeBoundary.close(error => error ? reject(error) : resolve()));
             releaseHome();
-            vi.restoreAllMocks();
             await runtime.dispose();
             await pluginReloadController.shutdown();
             await registry?.dispose();
+            await releaseRequesterAccount();
+            vi.restoreAllMocks();
             await rm(happyHomeDir, { recursive: true, force: true });
         }
     });

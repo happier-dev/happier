@@ -364,7 +364,15 @@ export function createStablePluginUiResourceWatchOwner(params: Readonly<{
             observedDigest = producer.digest;
             if (duringBind !== undefined) publish(duringBind);
             return { watch, producer };
-        } catch (error) { releaseWatch(watch, null); throw error; }
+        } catch (error) {
+            const terminal = watch.terminal;
+            releaseWatch(watch, null);
+            // Retirement records its result before aborting the native attachment.
+            if (terminal?.status === 'event' && terminal.event.kind === 'error') {
+                throw new PluginError({ code: terminal.event.diagnostics?.[0] ?? terminal.event.code }, { cause: error });
+            }
+            throw error;
+        }
     }
 
     async function receive(watch: UiResourceWatch, signal: AbortSignal | undefined, waitMs: number | null): Promise<PluginUiResourceWatchPollResult> {

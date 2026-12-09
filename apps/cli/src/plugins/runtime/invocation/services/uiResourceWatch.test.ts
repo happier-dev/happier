@@ -172,6 +172,23 @@ describe('native host Resource binding', () => {
             expect(disposals).toBe(2);
         } finally { owner.retire(); }
     });
+    it('preserves the retired host Watch result when native attachment aborts', async () => {
+        const owner = createStablePluginUiResourceWatchOwner({
+            isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null,
+        });
+        const resource = { hostRead: 'machines.services.logs' as const,
+            input: { serverId: 'home', machineId: 'machine', serviceId: 'service' },
+            expectedGeneration: 'generation', sourceRevision: 'source' };
+        try {
+            await expect(owner.openHost({ accountId: 'requester', subscriptionId: 'retired-during-bind', resource,
+                async bind(signal, _emit, retire) {
+                    retire();
+                    signal.throwIfAborted();
+                    throw new Error('Expected native attachment to stop on retirement');
+                },
+            })).rejects.toMatchObject({ code: 'service_unavailable' });
+        } finally { owner.retire(); }
+    });
     it('binds follow and close to the full admitted native reference', async () => {
         const owner = createStablePluginUiResourceWatchOwner({
             isPluginConsumerCurrent: () => false, readPluginOccurrenceId: () => null,
