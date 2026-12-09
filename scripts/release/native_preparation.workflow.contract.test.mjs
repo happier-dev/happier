@@ -38,7 +38,7 @@ test('native preparation overlaps immutable component verification while credent
       assert.ok(dependencies.has(publicationGate), `${name}/${job} must retain publication admission`);
       if (name === 'release-channel') {
         assert.ok(!dependencies.has(gate), `${name}/${job} must not wait for unrelated components`);
-        for (const promotion of ['promote_preview', 'promote_main']) {
+        for (const promotion of ['promote_main']) {
           assert.ok(!dependencies.has(promotion), `${name}/${job} publishes before channel promotion`);
           assert.ok(prerequisites(jobs, promotion).has(job), `${name}/${promotion} waits for ${job}`);
         }

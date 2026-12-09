@@ -12,8 +12,8 @@ const MAX_FILE_BYTES = 768 * 1024 * 1024;
 const PLATFORM_LAYOUTS = Object.freeze({
   'linux-x86_64': { os: 'ubuntu-22.04', target: 'x86_64-unknown-linux-gnu', sidecar: 'hsetup-x86_64-unknown-linux-gnu', gzip: true },
   'windows-x86_64': { os: 'windows-latest', target: 'x86_64-pc-windows-msvc', sidecar: 'hsetup-x86_64-pc-windows-msvc.exe', gzip: false },
-  'darwin-aarch64': { os: 'macos-latest', target: 'aarch64-apple-darwin', sidecar: 'hsetup-aarch64-apple-darwin', gzip: false },
-  'darwin-x86_64': { os: 'macos-latest', target: 'x86_64-apple-darwin', sidecar: 'hsetup-x86_64-apple-darwin', gzip: false },
+  'darwin-aarch64': { os: 'macos-15', target: 'aarch64-apple-darwin', sidecar: 'hsetup-aarch64-apple-darwin', gzip: false },
+  'darwin-x86_64': { os: 'macos-15', target: 'x86_64-apple-darwin', sidecar: 'hsetup-x86_64-apple-darwin', gzip: false },
 });
 
 export const BUNDLE_CANDIDATE_PLATFORMS = Object.freeze(Object.keys(PLATFORM_LAYOUTS));

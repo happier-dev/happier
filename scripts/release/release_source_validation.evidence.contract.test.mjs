@@ -11,7 +11,7 @@ import { evaluate } from './releaseConditionsTestkit.mjs';
 test('unsigned desktop preparation overlaps source validation while each channel admits only its own preparation', async () => {
   const { jobs } = parse(await readFile(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8'));
   assert.deepEqual(Object.keys(jobs).filter(id => jobs[id].uses === './.github/workflows/release-source-validation.yml'), ['source_validation']);
-  for (const environment of ['preview', 'production']) {
+  for (const environment of ['production']) {
     const prepare = jobs[`prepare_desktop_${environment}`];
     assert.ok(prepare, 'unsigned desktop preparation must start before platform validation finishes');
     for (const dependency of ['release_preflight', `plan_${environment}`]) assert.ok(prepare.needs.includes(dependency), dependency);
@@ -43,9 +43,8 @@ test('unsigned desktop preparation overlaps source validation while each channel
     for (const product of ['desktop', 'cli', 'stack', 'server', 'ui_web']) {
       assert.equal(preparationAdmitted({ ...channelNeeds, [`prepare_${product}_${environment}`]: { result: 'failure' } }), false);
       assert.equal(preparationAdmitted({ ...channelNeeds, [`prepare_${product}_${environment}`]: { result: 'skipped' } }), true);
-      const other = environment === 'production' ? 'preview' : 'production';
-      assert.equal(preparationAdmitted({ ...channelNeeds, [`plan_${other}`]: { result: 'failure', outputs: {} }, [`prepare_${product}_${other}`]: { result: 'failure' } }), true);
     }
+    assert.equal(preparationAdmitted({ ...channelNeeds, plan_dev: { result: 'failure', outputs: {} } }), true, 'standard preparation does not consume the scheduled dev plan');
     assert.equal(preparationAdmitted({ ...channelNeeds, [`plan_${environment}`]: { result: 'failure', outputs: {} } }), false);
     assert.equal(evaluate(prepare.if, inputs, { ...needs, [`plan_${environment}`]: { result: 'failure', outputs: {} } }), false);
   }
@@ -79,8 +78,8 @@ test('default deployment targets prepare changed CLI and stack from one canonica
     }
   }
   const rootChannel = root.jobs.release_channels;
-  const failedProduction = { plan_production: { result: 'failure', outputs: { plan_json: '' } }, plan_preview: { result: 'success', outputs: { plan_json: '{"source_sha":"preview"}' } } };
-  assert.equal(evaluate(rootChannel.with.shared_plan_json, {}, failedProduction, {}, {}, {}, { channel: 'production' }), '', 'failed production must never fall back to the preview plan');
+  const failedProduction = { plan_production: { result: 'failure', outputs: { plan_json: '' } }, plan_dev: { result: 'success', outputs: { plan_json: '{"source_sha":"dev"}' } } };
+  assert.equal(evaluate(rootChannel.with.shared_plan_json, {}, failedProduction, {}, {}, {}, { channel: 'production' }), '', 'failed production must never fall back to the dev plan');
   const admission = late.jobs.plan.steps.find(step => step.env?.SHARED_PREPARATION_SUCCESS);
   for (const [result, status] of [['true', 0], ['false', 1]]) {
     assert.equal(spawnSync('bash', ['-c', admission.run], { env: { ...process.env, SHARED_PREPARATION_SUCCESS: result } }).status, status, 'each channel must fail before effects when its own preparation failed');
@@ -105,7 +104,7 @@ test('all four unsigned publishers prepare before source validation and finalize
     assert.equal(workflow.on.workflow_call.inputs.preparation_only?.default, false, `${product} needs an unsigned phase`);
     assert.equal(workflow.on.workflow_call.inputs.prepared_version?.default, '');
     assert.match(workflow.on.workflow_call.outputs.version.value, /jobs\.prepare\.outputs\.version/u);
-    for (const environment of ['preview', 'production']) {
+    for (const environment of ['production']) {
       const prepared = root.jobs[`prepare_${product}_${environment}`];
       for (const dependency of ['release_preflight', `plan_${environment}`]) assert.ok(prepared.needs.includes(dependency), dependency);
       assert.ok(!prepared.needs.includes('source_validation'), 'unsigned candidates overlap exact-source validation');
@@ -113,11 +112,10 @@ test('all four unsigned publishers prepare before source validation and finalize
       assert.equal(prepared.with.publish_rolling, false);
       assert.equal(evaluate(prepared.with.source_ref, {}, { prepare_release_candidate: { outputs: {} }, release_preflight: { outputs: { source_sha: 'a'.repeat(40) } } }), 'a'.repeat(40));
       assert.equal(prepared.with.authorized_sha, prepared.with.source_ref);
-      assert.equal(environment === 'production' ? evaluate(prepared.with.channel, {}, {}) : prepared.with.channel, environment === 'production' ? 'stable' : 'preview');
+      assert.equal(evaluate(prepared.with.channel, {}, {}), 'stable');
       const needs = { release_preflight: { result: 'success', outputs: { deploy_targets: 'all', publish_ui_web: 'true' } }, [`plan_${environment}`]: { result: 'success', outputs: { plan_json: JSON.stringify({ publish_cli_binaries_needed: 'true', publish_stack: 'true', publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true', reuse_ui_web_version: '' }) } } };
       const inputs = { environment, dry_run: false, resume_run_id: '' };
       assert.equal(evaluate(prepared.if, inputs, needs), true, `${product}:${environment} unsigned preparation must be reachable`);
-      assert.equal(evaluate(prepared.if, { ...inputs, environment: 'preview-and-production' }, needs), true);
       assert.equal(evaluate(prepared.if, { ...inputs, dry_run: true }, needs), false);
       assert.equal(evaluate(prepared.if, { ...inputs, resume_run_id: '42' }, needs), false);
       const release = root.jobs.release_channels;

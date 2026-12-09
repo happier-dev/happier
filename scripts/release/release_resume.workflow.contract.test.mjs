@@ -199,7 +199,7 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.ok(workflow('release.yml').on.workflow_dispatch.inputs.resume_run_id);
   const resume = plan.steps.find((step) => step.id === 'resolve_resume');
   assert.equal(resume.uses, './.github/actions/resolve-release-resume');
-  assert.equal(parsed.on.workflow_call.inputs.combined_preview_production.default, false);
+  assert.equal(parsed.on.workflow_call.inputs.combined_preview_production, undefined);
   assert.match(resume.with.expected_workflow, /release\.yml/);
   assert.equal(resume.with.expected_source_sha, '${{ fromJSON(steps.request.outputs.request_json).authorized_promotion_source_sha }}');
   assert.equal(resume.with.expected_operation_id, '${{ fromJSON(steps.request.outputs.request_json).hmaint_operation_id }}');
@@ -368,19 +368,16 @@ test('scheduled idle runs replace the dev status artifact without competing with
 
 test('release.yml defaults its replaceable status artifact to the canonical name', () => {
   const parsed = workflow('release-channel.yml');
-  assert.equal(parsed.on.workflow_call.inputs.combined_preview_production.default, false);
+  assert.equal(parsed.on.workflow_call.inputs.combined_preview_production, undefined);
   const upload = parsed.jobs.release_status.steps.find(
     (step) => String(step.with?.name).includes('happier-release-status-{0}'),
   );
   assert.ok(upload, 'release.yml must upload the selected release status artifact');
   assert.equal(upload.with.overwrite, true);
-  for (const [environment, combined_preview_production, expected] of [
-    ['dev', false, 'happier-release-status-dev'],
-    ['preview', false, 'happier-release-status'],
-    ['production', false, 'happier-release-status'],
-    ['preview', true, 'happier-release-status-preview'],
-    ['production', true, 'happier-release-status-production'],
-  ]) assert.equal(evaluate(upload.with.name, { inputs: { environment, combined_preview_production } }), expected);
+  for (const [environment, expected] of [
+    ['dev', 'happier-release-status-dev'],
+    ['production', 'happier-release-status'],
+  ]) assert.equal(evaluate(upload.with.name, { inputs: { environment } }), expected);
 });
 
 test('a resumed release still deploys the server when an earlier attempt already promoted its runtime', () => {

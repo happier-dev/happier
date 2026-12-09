@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 
@@ -165,7 +166,8 @@ test('local native builds reuse independent Android caches and honor fingerprint
   for (const location of ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']) assert.ok(cache.with.path.includes(location));
   assert.match(cache.with.key, /android-native-v1-/);
   assert.doesNotMatch(cache.with.key, /modules-v1|candidate_sha/);
-  assert.ok(cache.with.key.includes("hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**')"));
+  assert.doesNotMatch(cache.with.key, /yarn\.lock|pnpm-lock\.yaml/);
+  for (const nativeInput of ['apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/modules/**/android/**', 'packages/*-native/package.json', 'packages/*/android/**']) assert.ok(cache.with.key.includes(nativeInput));
   assert.equal(cache.with['restore-keys'].trim(), 'android-native-v1-${{ runner.os }}-');
   const toolchain = workflow.jobs.build_android.steps.find(step => step.name === 'Select hosted Android toolchain and compiler cache');
   assert.match(toolchain.run, /command -v ccache/);
@@ -193,4 +195,52 @@ test('candidate source checkouts never persist the job token beside native build
   for (const { job, step } of checkouts) {
     assert.equal(step.with?.['persist-credentials'], false, `${job} / ${step.name} must not persist credentials`);
   }
+});
+
+
+test('native cache writes are restricted to admitted release events, including failed builds', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  for (const platform of ['android', 'ios']) {
+    const job = workflow.jobs[`build_${platform}`];
+    assert.equal(job.environment, 'release-shared');
+    assert.ok(job.needs.includes('trusted_ref_guard'));
+    assert.ok(job.needs.includes('release_actor_guard'));
+    assert.match(job.if, /needs\.trusted_ref_guard\.result == 'success'/);
+    assert.match(job.if, /needs\.release_actor_guard\.result == 'success'/);
+    const steps = job.steps;
+    for (const save of steps.filter(step => step.uses?.startsWith('actions/cache/save@'))) {
+      const cache = steps.find(step => save.if.includes(`steps.${step.id}.outputs.cache-hit`));
+      assert.ok(cache, save.name);
+      for (const event_name of ['workflow_dispatch', 'schedule', 'pull_request', 'pull_request_target', 'push'])
+        for (const outcome of ['success', 'failure', 'skipped'])
+          for (const hit of ['true', 'false'])
+            for (const buildOutcome of ['success', 'failure']) {
+              const result = evaluate(save.if.replaceAll('outputs.cache-hit', "outputs['cache-hit']"), { native_build_mode: 'local' }, {}, { event_name }, {
+                [cache.id]: { outcome, outputs: { 'cache-hit': hit } },
+                native_build: { outcome: buildOutcome, outputs: { skipped: 'false' } },
+              });
+              const completedArtifact = cache.id !== 'rn_android_artifact_cache' || buildOutcome === 'success';
+              assert.equal(Boolean(result), ['workflow_dispatch', 'schedule'].includes(event_name) && outcome === 'success' && hit !== 'true' && completedArtifact,
+                `${save.name}/${event_name}/${outcome}/${hit}/${buildOutcome}`);
+            }
+    }
+  }
+});
+
+test('local iOS builds preserve CocoaPods downloads after failure without caching generated Pods', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  const steps = workflow.jobs.build_ios.steps;
+  const restore = steps.find(step => step.id === 'ios_native_cache');
+  const save = steps.find(step => step.name === 'Save iOS native build inputs');
+  assert.ok(restore?.uses?.startsWith('actions/cache/restore@'));
+  assert.ok(save?.uses?.startsWith('actions/cache/save@'));
+  assert.equal(restore.with.path.trim(), '~/Library/Caches/CocoaPods');
+  assert.equal(save.with.path, restore.with.path);
+  assert.equal(save.with.key, '${{ steps.ios_native_cache.outputs.cache-primary-key }}');
+  assert.doesNotMatch(restore.with.key, /yarn\.lock|pnpm-lock\.yaml/);
+  assert.match(save.if, /always\(\)/);
+  assert.match(save.if, /steps\.ios_native_cache\.outcome == 'success'/);
+  const build = steps.find(step => step.run?.includes('ui-mobile-release'));
+  assert.ok(steps.indexOf(restore) < steps.indexOf(build));
+  assert.ok(steps.indexOf(save) > steps.indexOf(build));
 });

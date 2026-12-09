@@ -37,7 +37,7 @@ test('standard channel planning consumes the root admitted source, profile and p
   const plan = workflow('release-channel-plan.yml').jobs.plan;
   const repeatedAdmission = plan.steps.filter(step => /node scripts\/pipeline\/(?:release-validation\/resolve-profile|release\/validate-release-dispatch)\.mjs/.test(step.run ?? ''));
   assert.equal(repeatedAdmission.length, 0, 'the channel must not re-admit a request already decided by preflight');
-  for (const id of ['plan_preview', 'plan_production']) {
+  for (const id of ['plan_production']) {
     assert.ok(jobs[id].needs.includes('release_preflight'));
     assert.equal(jobs[id].with.admission_json, '${{ toJSON(needs.release_preflight.outputs) }}');
   }

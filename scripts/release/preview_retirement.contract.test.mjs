@@ -58,3 +58,23 @@ test('stable hosted Docker images include the retired preview alias without an e
   assert.match(out, /--tag happierdev\/webapp:preview(?: |$)/m);
   assert.equal(out.split('\n').filter(line => line.includes('docker buildx build ')).length, 1);
 });
+
+// STD-08: retired channels have no executable workflow branches.
+test('release graph omits retired preview execution while retaining active issue reconciliation', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { parse } = await import('yaml');
+  const load = async name => parse(await readFile(join(root, '.github/workflows', name), 'utf8'));
+  const release = await load('release.yml');
+  const channel = await load('release-channel.yml');
+  for (const id of ['snapshot_release_issues', 'advance_release_issues', 'plan_preview']) {
+    assert.equal(release.jobs[id], undefined, `retired combined release job ${id}`);
+  }
+  assert.ok(!Object.keys(release.jobs).some(id => /^prepare_.*_preview$/u.test(id)));
+  assert.equal(channel.jobs.promote_preview, undefined);
+  assert.equal(channel.on.workflow_call.inputs.combined_preview_production, undefined);
+  assert.equal(release.jobs.release_channels.with.confirm, '${{ inputs.confirm }}');
+  assert.ok(channel.jobs.snapshot_release_issues);
+  assert.ok(channel.jobs.advance_release_issues);
+  const snapshot = channel.jobs.snapshot_release_issues.steps.find(step => step.id === 'snapshot');
+  assert.equal(snapshot.env.INCLUDE_PREVIEW_STAGE, "${{ inputs.environment == 'production' }}");
+});

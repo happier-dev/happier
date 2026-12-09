@@ -22,7 +22,7 @@ for (const id of Object.keys(jobs)) ancestors(id);
 
 test('channel branches move only after every selected publication and deployment settles successfully', () => {
   const effects = Object.keys(jobs).filter((id) => /^(publish_|deploy_)/.test(id) && id !== 'deploy_plan');
-  for (const [id, environment] of [['promote_main', 'production'], ['promote_preview', 'preview']]) {
+  for (const [id, environment] of [['promote_main', 'production']]) {
     const dependencies = ancestors(id);
     for (const effect of effects) {
       assert.ok(dependencies.has(effect), `${id} must wait for ${effect}`);
@@ -59,7 +59,7 @@ test('GitHub Latest is promoted only after the production channel and final stat
   }
   needs.promote_main.result = 'success';
   assert.equal(evaluate(jobs.promote_github_latest.if, needs, 'preview'), false, 'prereleases cannot be GitHub Latest');
-  for (const id of ['promote_main', 'promote_preview', 'promote_github_latest']) assert.ok(jobs.release_status.needs.includes(id));
+  for (const id of ['promote_main', 'promote_github_latest']) assert.ok(jobs.release_status.needs.includes(id));
 });
 
 test('terminal release gates wait for OTA and APK publication without waiting for best-effort iOS', () => {
@@ -67,7 +67,7 @@ test('terminal release gates wait for OTA and APK publication without waiting fo
   assert.equal(jobs.publish_ui_mobile.with.submit_ios_testflight, false);
   assert.equal(jobs.publish_ui_mobile.with.publish_ota, true);
   assert.equal(jobs.publish_ui_mobile.with.publish_android_apk, true);
-  for (const id of ['release_verify', 'release_status', 'promote_main', 'promote_preview', 'promote_github_latest', 'advance_release_issues']) {
+  for (const id of ['release_verify', 'release_status', 'promote_main', 'promote_github_latest', 'advance_release_issues']) {
     const dependencies = ancestors(id);
     assert.ok(dependencies.has('publish_ui_mobile'), `${id} must retain OTA/APK gating`);
     assert.ok(!dependencies.has('ios_testflight'), `${id} must not wait for best-effort iOS`);
