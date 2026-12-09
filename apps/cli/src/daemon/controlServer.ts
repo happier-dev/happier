@@ -218,17 +218,17 @@ import { sanitizeConnectedServiceRuntimeFailureClassification } from './connecte
 import { ConnectedServiceRuntimeAuthRefreshSelectionSchema, ConnectedServiceRuntimeAuthRefreshServiceIdSchema } from './connectedServices/runtimeAuthRefreshAuthorization';
 
 const MemoryCommittedRowsSchema = z.strictObject({
-  sessionId: z.string().min(1),
-  accountId: z.string().min(1),
-  serverId: z.string().min(1),
-  hostPid: z.number().int().positive(),
+  sessionId: z.string().check(z.minLength(1)),
+  accountId: z.string().check(z.minLength(1)),
+  serverId: z.string().check(z.minLength(1)),
+  hostPid: z.number().check(z.int(), z.positive()),
   rows: z.array(z.strictObject({
-    seq: z.number().int().positive(),
-    createdAtMs: z.number().int().nonnegative(),
+    seq: z.number().check(z.int(), z.positive()),
+    createdAtMs: z.number().check(z.int(), z.nonnegative()),
     role: z.enum(['user', 'agent']),
     content: z.unknown(),
-    meta: z.unknown().optional(),
-  })).min(1),
+    meta: z.optional(z.unknown()),
+  })).check(z.minLength(1)),
 });
 type MemoryCommittedRowsHandler = (batch: z.infer<typeof MemoryCommittedRowsSchema>) => Promise<boolean>;
 
