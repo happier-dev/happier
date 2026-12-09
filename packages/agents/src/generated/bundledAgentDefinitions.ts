@@ -2232,6 +2232,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           ".local/share/cursor-agent",
           "AppData/Local/cursor-agent"
         ]
+      },
+      "stableVersionEndpoint": {
+        "url": "https://cursor.com/install",
+        "versionPattern": "https://downloads\\.cursor\\.com/lab/([^/]+)/"
       }
     }
   },
@@ -3181,6 +3185,9 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
           ".grok"
         ],
         "recipe": true
+      },
+      "stableVersionEndpoint": {
+        "url": "https://x.ai/cli/unified/latest"
       }
     }
   },

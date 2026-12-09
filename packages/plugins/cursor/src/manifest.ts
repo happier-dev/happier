@@ -116,6 +116,10 @@ export const CURSOR_PLUGIN = definePlugin({
             },
             guideUrl: 'https://cursor.com/docs/cli/installation',
             docsUrl: 'https://cursor.com/docs/cli',
+            stableVersionEndpoint: {
+              url: 'https://cursor.com/install',
+              versionPattern: 'https://downloads\\.cursor\\.com/lab/([^/]+)/',
+            },
             // https://docs.grok.com/build/whats-new#how-to-update documents the standalone cursor channel.
             nativeUpdate: {
               args: ['update', '--channel', 'cursor'],

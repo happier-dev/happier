@@ -25,6 +25,7 @@ export function projectNativeAgentCliRuntimeDescriptor(params: Readonly<{ agentI
         ...(install.guideUrl !== undefined ? { installGuideUrl: install.guideUrl } : {}),
         ...(install.docsUrl !== undefined ? { docsUrl: install.docsUrl } : {}),
         ...(install.npmPackageName !== undefined ? { npmPackageName: install.npmPackageName } : {}),
+        ...(install.stableVersionEndpoint ? { stableVersionEndpoint: Object.freeze({ ...install.stableVersionEndpoint }) } : {}),
         ...(nativeUpdate !== undefined ? { nativeUpdate: nativeUpdate === null ? null : Object.freeze({
             ...nativeUpdate,
             ...('args' in nativeUpdate ? { args: Object.freeze([...nativeUpdate.args]) } : {}),

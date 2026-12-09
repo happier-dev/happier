@@ -306,4 +306,24 @@ describe.skipIf(process.platform === 'win32')('withAgentCliUpdates (K6)', () => 
         result: { previousVersion: '2.1.0', version: '2.1.0', latestVersion: '2.1.0', alreadyCurrent: true },
       });
   });
+
+  it.each([
+    { endpoint: 'https://vendor.example/latest', response: '2.1.0\n' },
+    { endpoint: 'https://vendor.example/install', response: 'download="https://vendor.example/releases/2.1.0/cli"\n',
+      versionPattern: '/releases/([^/]+)/cli' },
+  ])('verifies a vendor-owned update at the stable version published by $endpoint', async ({ endpoint, response, versionPattern }) => {
+    writeFileSync(versioned, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const fetchImpl = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(response));
+    const spec = { ...claudeRuntimeSpec, npmPackageName: null,
+      stableVersionEndpoint: { url: endpoint, ...(versionPattern ? { versionPattern } : {}) } };
+    const cap = withAgentCliUpdates(
+      createInstalledCliCapability({ resolvedPath: launcher, version: () => readFileSync(versionFile, 'utf8') }),
+      'claude',
+      deps({ resolveRuntimeSpec: () => spec, fetchLatestVersion: undefined }),
+    );
+
+    await expect(cap.invoke!({ method: 'install', params: { intent: 'update', allowVendorRecipeExecution: true } }))
+      .resolves.toMatchObject({ ok: true, result: { version: '2.1.0', latestVersion: '2.1.0', alreadyCurrent: true } });
+    expect(fetchImpl).toHaveBeenCalledWith(endpoint, expect.anything());
+  });
 });

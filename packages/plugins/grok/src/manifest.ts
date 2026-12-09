@@ -158,6 +158,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             },
             // Legacy public installs can use the unified recipe before any native sign-in.
             nativeUpdate: { recipe: true, installPaths: ['.grok'] },
+            stableVersionEndpoint: { url: 'https://x.ai/cli/unified/latest' },
             guideUrl: 'https://docs.grok.com/build/overview',
             docsUrl: 'https://x.ai',
           },

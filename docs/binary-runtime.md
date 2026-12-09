@@ -95,7 +95,9 @@ recipe on explicit update after consent and install ownership checks. Grok Build
 uses the public unified stable recipe for both acquisition and update because
 the legacy updater's channel switch can require sign-in. Cursor uses its own
 standalone channel. Both report the detected executable version through the
-existing Agent CLI snapshot. [Vendor channel migration](https://docs.grok.com/build/whats-new#how-to-update)
+existing Agent CLI snapshot. Update verification reads the deployed version
+against the declared vendor release source when the executable version is
+unchanged. [Vendor channel migration](https://docs.grok.com/build/whats-new#how-to-update)
 
 In current development source, `scripts/pipeline/release/bun-standalone.entitlements.plist`
 owns the macOS hardened-runtime permissions for shipped standalone executables: the

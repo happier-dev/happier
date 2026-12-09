@@ -40,6 +40,7 @@ export type AgentCliUpdateFacts = Readonly<{
 
 export type AgentCliLatestVersionSource =
   | Readonly<{ kind: 'npm'; packageName: string }>
+  | Readonly<{ kind: 'vendor_endpoint' } & NonNullable<AgentCliRuntimeDescriptor['stableVersionEndpoint']>>
   | Readonly<{ kind: 'github_release'; githubRepo: string; releaseTag?: string }>;
 
 const OTHER: AgentCliUpdateFacts = {
@@ -115,7 +116,9 @@ export function resolveAgentCliLatestVersionSource(
     };
   }
   const packageName = resolveAgentCliNpmPackageName(runtimeSpec);
-  return packageName ? { kind: 'npm', packageName } : null;
+  if (packageName) return { kind: 'npm', packageName };
+  if (runtimeSpec.stableVersionEndpoint) return { kind: 'vendor_endpoint', ...runtimeSpec.stableVersionEndpoint };
+  return null;
 }
 
 /**
@@ -228,8 +231,8 @@ export type AgentCliLatestVersionFacts = Readonly<{
 
 /**
  * The newest version the install owner would install. Managed vendor runtimes
- * follow the GitHub latest release or npm stable dist-tag. An explicit legacy
- * release tag remains part of its declaration. Transport failures reject so
+ * follow the GitHub latest release or npm stable dist-tag. Native vendors may
+ * declare their release endpoint. Transport failures reject so
  * callers can decide what to cache.
  */
 export async function fetchAgentCliLatestVersion(params: Readonly<{
@@ -278,14 +281,19 @@ export async function fetchAgentCliLatestVersion(params: Readonly<{
   }
 
   const fetchImpl = params.deps?.fetchImpl ?? globalThis.fetch;
-  const fetchJson = async (url: string): Promise<unknown> => {
-    const response = await fetchImpl(url, { headers: { accept: 'application/json', 'user-agent': 'happier-cli' }, signal: params.signal });
-    if (!response.ok) {
-      throw new Error(`[npm] failed to resolve latest ${source.packageName} (${response.status})`);
-    }
-    return await response.json();
-  };
+  if (source.kind === 'vendor_endpoint') {
+    const response = await fetchImpl(source.url, { headers: { 'user-agent': 'happier-cli' }, signal: params.signal });
+    if (!response.ok) throw new Error(`[vendor] failed to resolve latest ${params.runtimeSpec.id} (${response.status})`);
+    const body = await response.text();
+    const candidate = source.versionPattern ? new RegExp(source.versionPattern, 'u').exec(body)?.[1] : body.trim();
+    const version = extractVersion(candidate);
+    return { latestVersion: version === candidate ? version : null };
+  }
 
-  const payload = await fetchJson(`${buildNpmPackageUrl(source.packageName)}/${AGENT_RUNTIME_NPM_STABLE_TAG}`);
+  const response = await fetchImpl(`${buildNpmPackageUrl(source.packageName)}/${AGENT_RUNTIME_NPM_STABLE_TAG}`, {
+    headers: { accept: 'application/json', 'user-agent': 'happier-cli' }, signal: params.signal,
+  });
+  if (!response.ok) throw new Error(`[npm] failed to resolve latest ${source.packageName} (${response.status})`);
+  const payload: unknown = await response.json();
   return { latestVersion: extractVersion(isRecord(payload) ? payload.version : null) };
 }

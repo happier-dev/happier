@@ -121,7 +121,7 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
       }
     };
     // GitHub reads (including refreshes) use the same owner as dependencies and
-    // installers. This cache is only for npm dist-tag lookups.
+    // installers. This cache covers npm dist-tags and vendor release endpoints.
     if (resolveAgentCliLatestVersionSource(runtimeSpec, install)?.kind === 'github_release') return load();
     const key = JSON.stringify([install.installSource === 'managed' ? 'managed' : 'registry', install.npmPackageName ?? null]);
     const cached = latestVersionCache.get(key);

@@ -4,6 +4,7 @@ import {
   type BundledAgentId,
 } from '../types.js';
 import { mergeAuthoredWithGeneratedAgentFacts, readBundledAgentFact } from '../definitions/generatedFacts.js';
+import type { PluginAgentCliInstallMetadata } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import type { AgentDefinitionCliMetadata } from '../definitions/agentDefinition.js';
 
 function readBooleanEnvWithDefault(value: string | undefined, defaultValue: boolean): boolean {
@@ -96,6 +97,7 @@ export type AgentCliRuntimeSpec = Readonly<{
   docsUrl?: string | null;
   /** The vendor's npm package when it is not already the managed package (manifest `cli.install.npmPackageName`). */
   npmPackageName?: string | null;
+  stableVersionEndpoint?: Readonly<NonNullable<PluginAgentCliInstallMetadata['stableVersionEndpoint']>>;
   nativeUpdate?: AgentCliNativeUpdateSpec | null;
 }>;
 
@@ -133,6 +135,7 @@ export function projectAgentCliRuntimeSpec(
     ...(install.guideUrl !== undefined ? { installGuideUrl: install.guideUrl } : {}),
     ...(install.docsUrl !== undefined ? { docsUrl: install.docsUrl } : {}),
     ...(install.npmPackageName !== undefined ? { npmPackageName: install.npmPackageName } : {}),
+    ...(install.stableVersionEndpoint !== undefined ? { stableVersionEndpoint: install.stableVersionEndpoint } : {}),
     ...(install.nativeUpdate !== undefined ? { nativeUpdate: install.nativeUpdate } : {}),
   });
 }
