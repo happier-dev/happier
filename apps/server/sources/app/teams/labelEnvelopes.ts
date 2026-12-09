@@ -17,7 +17,7 @@ import {
   readRequiredPrivateLabelRecipientEnvelopeRejectionV1,
   readTeamResourceRecipientAccountsInTx,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
-import { readMachinePoolPublicationAudienceInTx } from '@/app/machines/pools/machinePoolAccess';
+import { readTeamResourcePublicationAudienceInTx } from './resourcePublicationAudience';
 import type { Tx } from '@/storage/inTx';
 import { acquireTeamMutationAccountAdmissionInTx } from './memberships/sessionAccessEffects';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from './memberships/effectiveMembership';
@@ -302,15 +302,8 @@ export async function readTeamLabelEnvelopeWorkInTx(
   return { teams: [...byTeam].map(([teamId, labels]) => ({ teamId, labels })) };
 }
 
-function sameBinding(
-  left: TeamLabelEnvelopeBindingV1,
-  right: TeamLabelEnvelopeBindingV1,
-) {
-  return (
-    left.entity === right.entity &&
-    left.field === right.field &&
-    left.id === right.id
-  );
+function labelBindingKey(binding: TeamLabelEnvelopeBindingV1): string {
+  return `${binding.entity}\u0000${binding.field}\u0000${binding.id}`;
 }
 
 /** Compare-and-swap so a concurrent ordinary save (already validated against the full audience) always wins. */
@@ -386,11 +379,11 @@ export async function repairTeamLabelEnvelopesInTx(
       rows.flatMap(row => row.extraAudienceAccountId ?? []),
     );
   const teamAudience = memberIdsByTeam.get(input.teamId) ?? [];
+  const teamAudienceSet = new Set(teamAudience);
+  const rowsByBinding = new Map(rows.map((row) => [labelBindingKey(row.binding), row]));
   const writes: { row: StoredTeamLabel; prior: string; next: string }[] = [];
   for (const item of input.labels) {
-    const row = rows.find((candidate) =>
-      sameBinding(candidate.binding, item.binding),
-    );
+    const row = rowsByBinding.get(labelBindingKey(item.binding));
     if (!row?.serialized) return 'team_conflict';
     const parsed = parsePrivateLabelStoredV1(row.serialized);
     if (
@@ -408,7 +401,7 @@ export async function repairTeamLabelEnvelopesInTx(
       return 'team_forbidden';
     const expectedRecipientAccountIds =
       row.extraAudienceAccountId &&
-      !teamAudience.includes(row.extraAudienceAccountId)
+      !teamAudienceSet.has(row.extraAudienceAccountId)
         ? [row.extraAudienceAccountId, ...teamAudience]
         : teamAudience;
     const envelopes = toEnvelopeRows(item.label);
@@ -470,15 +463,18 @@ export async function repairTeamLabelEnvelopesInTx(
     else teamChanged = true;
   }
   if (teamChanged) await publishTeamChangedInTx(tx, { teamId: input.teamId });
-  for (const [poolId, accountId] of changedPools) {
-    await markAccountsChanged(tx, {
-      accountIds: await readMachinePoolPublicationAudienceInTx(tx, {
-        accountId,
-        teamId: input.teamId,
-      }),
-      kind: 'machinePool',
-      entityId: poolId,
-    });
+  if (changedPools.size > 0) {
+    const teamPoolAudience = await readTeamResourcePublicationAudienceInTx(tx, input.teamId);
+    const teamPoolAudienceSet = new Set(teamPoolAudience);
+    for (const [poolId, accountId] of changedPools) {
+      await markAccountsChanged(tx, {
+        accountIds: teamPoolAudienceSet.has(accountId)
+          ? teamPoolAudience
+          : [accountId, ...teamPoolAudience],
+        kind: 'machinePool',
+        entityId: poolId,
+      });
+    }
   }
   return 'ready';
 }

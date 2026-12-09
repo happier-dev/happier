@@ -86,8 +86,19 @@ export function storeRowFacts(rows: readonly StoreSearchRow[], curation: Registr
     });
 }
 
+export type StoreDemandField = 'kind' | 'source';
+
+/** Compile demand conditions once per filter change, then match any number of kinds or sources in O(1). */
+export function compileStoreDemandMatcher(
+    filters: SettingsCollectionFilter,
+    fieldNames: readonly StoreDemandField[],
+): (fields: Partial<Record<StoreDemandField, readonly string[] | null>>) => boolean {
+    const narrowed = Object.fromEntries(fieldNames.map(field => [field, filters[field]]));
+    const matches = compileEntityListFilterV1(storeColumnAdapter.registry, narrowed);
+    return (fields) => matches({ key: '', title: '', context: null, status: null, fields }) === 'match';
+}
+
 /** Remote demand uses the very same condition compiler as rendered results. */
-export function storeDemandMatches(filters: SettingsCollectionFilter, fields: Partial<Record<'kind' | 'source', readonly string[] | null>>): boolean {
-    const narrowed = Object.fromEntries(Object.keys(fields).map(field => [field, filters[field]]));
-    return compileEntityListFilterV1(storeColumnAdapter.registry, narrowed)({ key: '', title: '', context: null, status: null, fields }) === 'match';
+export function storeDemandMatches(filters: SettingsCollectionFilter, fields: Partial<Record<StoreDemandField, readonly string[] | null>>): boolean {
+    return compileStoreDemandMatcher(filters, Object.keys(fields) as StoreDemandField[])(fields);
 }

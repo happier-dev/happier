@@ -76,10 +76,23 @@ export function createMemoryExternalTranscriptTraversal() {
       }
     },
     changed(agentId: string, sourceKey: string, nativeSessionIds?: readonly string[]) {
+      if (nativeSessionIds) {
+        for (const nativeSessionId of nativeSessionIds) {
+          const entry = candidates.get(externalMemoryStorageId({
+            type: 'external_transcript',
+            agentId,
+            sourceKey,
+            nativeSessionId,
+          }));
+          if (entry) entry.refresh = true;
+        }
+        return;
+      }
       for (const entry of candidates.values()) {
         const source = entry.candidate.source;
-        if (source.agentId === agentId && source.sourceKey === sourceKey
-          && (nativeSessionIds ? nativeSessionIds.includes(source.nativeSessionId) : entry.state === 'current')) entry.refresh = true;
+        if (source.agentId === agentId && source.sourceKey === sourceKey && entry.state === 'current') {
+          entry.refresh = true;
+        }
       }
     },
     noteSyncResult(source: MemoryExternalTranscriptSourceV1, state: 'current' | 'more' | 'removed' | 'error', failure?: Pick<MemoryIndexSourceStatusV1, 'errorCode' | 'errorReason'>) {
@@ -137,27 +150,48 @@ export function createMemoryExternalTranscriptTraversal() {
       return [...groups.values()];
     },
     take(count: number) {
-      const result: MemoryExternalTranscriptCandidate[] = [];
-      const selected = new Set<string>();
-      for (let i = 0; i < Math.min(count, candidates.size); i++) {
-        let first: [string, Entry] | undefined;
-        let refresh: [string, Entry] | undefined;
-        let unstartedRefresh: [string, Entry] | undefined;
-        let backfill: [string, Entry] | undefined;
-        let continuation: [string, Entry] | undefined;
-        let unstarted: [string, Entry] | undefined;
-        for (const pair of candidates) {
-          if (selected.has(pair[0])) continue;
-          first ??= pair;
-          if (pair[1].refresh) {
-            if (pair[1].state === undefined || pair[1].state === 'invalidated') unstartedRefresh ??= pair;
-            else refresh ??= pair;
-          }
-          if (pair[1].state !== 'current') backfill ??= pair;
-          if (pair[1].state === undefined || pair[1].state === 'invalidated') unstarted ??= pair;
-          if (pair[1].state === 'more' && !pair[1].refresh) continuation ??= pair;
-          if (refresh && continuation) break;
+      const limit = Math.min(count, candidates.size);
+      if (limit <= 0) return [];
+      type Slot = Readonly<{ id: string; entry: Entry; pos: number }>;
+      const all: Slot[] = [];
+      const refreshQ: Slot[] = [];
+      const unstartedRefreshQ: Slot[] = [];
+      const backfillQ: Slot[] = [];
+      const continuationQ: Slot[] = [];
+      const unstartedQ: Slot[] = [];
+      let pos = 0;
+      for (const [id, entry] of candidates) {
+        const slot: Slot = { id, entry, pos: pos++ };
+        all.push(slot);
+        const isUnstarted = entry.state === undefined || entry.state === 'invalidated';
+        if (entry.refresh) {
+          if (isUnstarted) unstartedRefreshQ.push(slot);
+          else refreshQ.push(slot);
         }
+        if (entry.state !== 'current') backfillQ.push(slot);
+        if (isUnstarted) unstartedQ.push(slot);
+        if (entry.state === 'more' && !entry.refresh) continuationQ.push(slot);
+      }
+
+      const selected = new Set<string>();
+      const cursors = { all: 0, refresh: 0, unstartedRefresh: 0, backfill: 0, continuation: 0, unstarted: 0 };
+      const peek = (queue: readonly Slot[], key: keyof typeof cursors, maxPos = Infinity): Slot | undefined => {
+        let index = cursors[key];
+        while (index < queue.length && selected.has(queue[index]!.id)) index++;
+        cursors[key] = index;
+        const candidate = queue[index];
+        return candidate && candidate.pos <= maxPos ? candidate : undefined;
+      };
+
+      const result: MemoryExternalTranscriptCandidate[] = [];
+      for (let i = 0; i < limit; i++) {
+        const first = peek(all, 'all');
+        const refresh = peek(refreshQ, 'refresh');
+        const continuation = peek(continuationQ, 'continuation');
+        const breakPos = refresh && continuation ? Math.max(refresh.pos, continuation.pos) : Infinity;
+        const unstartedRefresh = peek(unstartedRefreshQ, 'unstartedRefresh', breakPos);
+        const backfill = peek(backfillQ, 'backfill', breakPos);
+        const unstarted = peek(unstartedQ, 'unstarted', breakPos);
         // Continue admitted history without queuing every page behind the whole
         // corpus. Unstarted pre-opt-in histories share the existing alternate
         // slot, so one large transcript cannot postpone all their first pages.
@@ -170,7 +204,7 @@ export function createMemoryExternalTranscriptTraversal() {
         const next = preferRefresh ? requested ?? history ?? first : history ?? requested ?? first;
         if (!next) break;
         if (next === requested && refresh && initial) preferUnstarted = !preferUnstarted;
-        const [id, entry] = next;
+        const { id, entry } = next;
         selected.add(id);
         candidates.delete(id);
         candidates.set(id, entry);
@@ -233,9 +267,11 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
       !== settings.conversationSearch.indexExternal.historyDays) invalidateInventory();
     indexSettings = settings;
     const next: typeof records[number][] = [];
+    const priorByKey = new Map(records.map(record => [`${record.native.agentId}\u0000${record.native.sourceKey}`, record]));
+    const priorLifetimes = new Set(records.flatMap(record => record.lifetime ? [record.lifetime] : []));
     try {
       for (const descriptor of snapshot.sources) {
-        const previous = records.find(record => record.native.agentId === descriptor.agentId && record.native.sourceKey === descriptor.sourceKey);
+        const previous = priorByKey.get(`${descriptor.agentId}\u0000${descriptor.sourceKey}`);
         const reader = previous?.occurrenceId === descriptor.occurrenceId
           ? previous.native.reader : await input.resolveReader(descriptor.agentId);
         signal.throwIfAborted();
@@ -261,7 +297,7 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
           ...(descriptor.observation ? { observationId: descriptor.observation.id, lifetime, observationState } : {}) });
       }
     } catch (error) {
-      for (const record of next) if (!records.some(prior => prior.lifetime === record.lifetime)) record.lifetime?.abort();
+      for (const record of next) if (record.lifetime && !priorLifetimes.has(record.lifetime)) record.lifetime.abort();
       throw error;
     }
     const prior = records;
@@ -290,7 +326,8 @@ export function createMemoryExternalTranscriptReader(input: Readonly<{
       completeSources.delete(key);
       inventoryChanged = true;
     }
-    for (const record of prior) if (!records.some(next => next.lifetime === record.lifetime)) record.lifetime?.abort();
+    const nextLifetimes = new Set(records.flatMap(record => record.lifetime ? [record.lifetime] : []));
+    for (const record of prior) if (record.lifetime && !nextLifetimes.has(record.lifetime)) record.lifetime.abort();
     for (const change of snapshot.changes) {
       if (change.refreshSources) invalidateInventory(change.agentId, change.sourceKey);
       traversal.changed(change.agentId, change.sourceKey, change.changedNativeSessionIds);

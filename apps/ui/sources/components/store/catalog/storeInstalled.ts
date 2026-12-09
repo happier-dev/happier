@@ -129,6 +129,44 @@ export function useInstalledMachines(input: StoreInstalledInput, demand: StoreDe
     return { machines, machineIds: selectIds(machineIds), snapshot, failure };
 }
 
+const EMPTY_RULES: ReachRulesV1 = Object.freeze([]);
+
+/** Index MCP binding rules by serverId once in O(B) so row projection stays O(S + B). */
+export function indexMcpBindingsByServerId<Rule extends Readonly<{ serverId: string }>>(
+    bindings: readonly Rule[] | undefined,
+): ReadonlyMap<string, readonly Rule[]> {
+    const byServer = new Map<string, Rule[]>();
+    if (!bindings) return byServer;
+    for (const rule of bindings) {
+        const serverId = rule.serverId;
+        const list = byServer.get(serverId);
+        if (list) list.push(rule);
+        else byServer.set(serverId, [rule]);
+    }
+    return byServer;
+}
+
+/** Resolve machines participating in a project in O(M + W) instead of scanning workspaceRefs per machine. */
+export function filterMachinesForProjectKey<
+    TMachine extends Readonly<{ id: string }>,
+    TRef extends Readonly<{ id: string; projectKey?: string | null; machineId?: string | null; serverId: string }>,
+>(
+    machines: readonly TMachine[],
+    projectKey: string,
+    workspaceRefs: readonly TRef[] | undefined,
+    matchesServer: (serverId: string) => boolean,
+): readonly TMachine[] {
+    if (!workspaceRefs || workspaceRefs.length === 0) return [];
+    const matchingMachineIds = new Set<string>();
+    for (const ref of workspaceRefs) {
+        if ((ref.projectKey ?? ref.id) === projectKey && ref.machineId && matchesServer(ref.serverId)) {
+            matchingMachineIds.add(ref.machineId);
+        }
+    }
+    if (matchingMachineIds.size === 0) return [];
+    return machines.filter(machine => matchingMachineIds.has(machine.id));
+}
+
 function useInstalledReach(input: StoreInstalledInput, demand: StoreDemand, scope: ServerAccountScope | null,
     definitions: readonly AcpCatalogRecordV1['definitions'][number][] | undefined) {
     const held = useInstalledMachines(input, demand, scope);
@@ -141,10 +179,17 @@ function useInstalledReach(input: StoreInstalledInput, demand: StoreDemand, scop
         ? subscribeAcpCatalogSnapshots(listener) : () => {}, [demand.presented]);
     const heldDefinitions = React.useSyncExternalStore(subscribeDefinitions, readDefinitions, readDefinitions);
     const definitionsForInventory = definitions ?? heldDefinitions;
-    const machines = React.useMemo(() => input.projectKey ? held.machines.filter(machine => projects?.workspaceRefs.some(ref =>
-        (ref.projectKey ?? ref.id) === input.projectKey && ref.machineId === machine.id && scope
-        && areServerProfileIdentifiersEquivalent(ref.serverId, scope.serverId))) : held.machines,
-    [held.machines, input.projectKey, projects, scope]);
+    const machines = React.useMemo(
+        () => input.projectKey && scope
+            ? filterMachinesForProjectKey(
+                held.machines,
+                input.projectKey,
+                projects?.workspaceRefs,
+                refServerId => areServerProfileIdentifiersEquivalent(refServerId, scope.serverId),
+            )
+            : input.projectKey ? [] : held.machines,
+        [held.machines, input.projectKey, projects, scope],
+    );
     const machineIds = React.useMemo(() => machines.map(machine => machine.id), [machines]);
     const cached = useMachineAgentsByMachine({ serverId: scope?.serverId ?? '', machineIds, load: false });
     const inventory = React.useMemo(() => machines.map(machine => readInstalledMachineAgentInventory(
@@ -186,9 +231,10 @@ export function useInstalledMcpServers(input: StoreInstalledInput, demand: Store
         return (value: McpServerCatalogValueSnapshot['value']): readonly InstalledMcpServerRow[] => {
             if (!scope) return EMPTY_ROWS;
             const byNative = new Map(previous.map(row => [row.native, row]));
+            const bindingsByServerId = indexMcpBindingsByServerId(value?.bindings);
             previous = (value?.servers ?? []).map(server => byNative.get(server) ?? ({ kind: 'mcpServer' as const,
                 key: serverAccountScopedResourceKey(scope, 'mcpServer', server.id), scope, native: server,
-                reach: projectPlacement(value?.bindings.filter(rule => rule.serverId === server.id) ?? [], held.reach, input, held.projects) }))
+                reach: projectPlacement(bindingsByServerId.get(server.id) ?? EMPTY_RULES, held.reach, input, held.projects) }))
                 .filter(row => matchesPlacement(input, row.reach));
             return previous;
         };

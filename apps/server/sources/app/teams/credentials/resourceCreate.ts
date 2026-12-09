@@ -9,7 +9,10 @@ import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { validateTeamCredentialAudienceDraftInTx } from "./resourceAudience";
 import { recordTeamCredentialResourceActivityInTx } from "./resourceActivity";
-import { validateTeamCredentialUsageLimitDraftInTx } from "./resourceLimits";
+import {
+    readTeamCredentialUsageLimitSubjectsInTx,
+    validateTeamCredentialUsageLimitDraftInTx,
+} from "./resourceLimits";
 import { canonicalUsageLimitMaximum } from "./teamCredentialUsageLimits";
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from "./usageCapabilities";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
@@ -135,6 +138,17 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
     const storedAudience = serializeTeamCredentialAudience(body);
     const limitRows: { subjectKind: string; subjectId: string; period: string; metric: string; maximum: string; enabled: boolean }[] = [];
     const identities = new Set<string>();
+    const usageCapabilities = body.usageLimits.length > 0
+        ? resolveCurrentTeamCredentialUsageCapabilitiesForResource({
+            ...storedAudience,
+            sessionUsePolicy: body.sessionUsePolicy,
+        })
+        : undefined;
+    const usageLimitSubjects = body.usageLimits.some(
+        limit => limit.subjectKind === 'team_group' || limit.subjectKind === 'team_member',
+    )
+        ? await readTeamCredentialUsageLimitSubjectsInTx(tx, body.teamId, body.usageLimits)
+        : undefined;
     for (const limit of body.usageLimits) {
         const identity = JSON.stringify([limit.subjectKind, limit.subjectId, limit.period, limit.metric]);
         if (identities.has(identity)) return { ok: false, error: 'invalid_limit' };
@@ -142,10 +156,8 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         const validated = await validateTeamCredentialUsageLimitDraftInTx(tx, {
             teamId: body.teamId,
             limit,
-            usageCapabilities: resolveCurrentTeamCredentialUsageCapabilitiesForResource({
-                ...storedAudience,
-                sessionUsePolicy: body.sessionUsePolicy,
-            }),
+            usageCapabilities,
+            subjects: usageLimitSubjects,
         });
         if (!validated.ok) {
             const error = validated.error === 'subject_not_in_team'

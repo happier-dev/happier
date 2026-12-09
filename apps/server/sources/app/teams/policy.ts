@@ -32,7 +32,7 @@ import { applyTeamSessionAuthenticationContextEffectsInTx } from "./memberships/
 import { resolveTeamAdmissionModeApplicabilityInTx } from "./identity/teamAdmissionModeApplicability";
 import { authorizeTeamGroupDefaultsInTx } from "./groups/groupService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { managedPlacementAudienceInTx } from "./managedPlacementAudience";
+import { managedPlacementsAudienceInTx, type ManagedPlacementAudienceCheck } from "./managedPlacementAudience";
 
 /**
  * Team policy and managed Session defaults, with named downstream consumers.
@@ -120,17 +120,16 @@ type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "managedGroupDefaults"
 >;
 
-async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaults: ManagedDefaultsV1, previous: ManagedDefaultsV1 | null): ReturnType<typeof managedPlacementAudienceInTx> {
+async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaults: ManagedDefaultsV1, previous: ManagedDefaultsV1 | null): ReturnType<typeof managedPlacementsAudienceInTx> {
+    const checks: ManagedPlacementAudienceCheck[] = [];
     if (!sameStrictJsonValue(previous?.team.placement, defaults.team.placement)) {
-        const team = await managedPlacementAudienceInTx(tx, { kind: "team", teamId }, defaults.team.placement);
-        if (!team.ok) return team;
+        checks.push({ audience: { kind: "team", teamId }, placement: defaults.team.placement });
     }
     for (const [groupId, groupDefaults] of Object.entries(defaults.groups)) {
         if (sameStrictJsonValue(previous?.groups[groupId]?.placement, groupDefaults.placement)) continue;
-        const group = await managedPlacementAudienceInTx(tx, { kind: "group", groupId }, groupDefaults.placement);
-        if (!group.ok) return group;
+        checks.push({ audience: { kind: "group", groupId }, placement: groupDefaults.placement });
     }
-    return { ok: true };
+    return managedPlacementsAudienceInTx(tx, checks);
 }
 
 /** Every changed field is authorized before any field is written. */

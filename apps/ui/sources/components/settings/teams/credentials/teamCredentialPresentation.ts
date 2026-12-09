@@ -698,17 +698,32 @@ export function usageRequestMetricLabel(coverage: 'complete' | 'brokered_only'):
  * wrong about when their allowance returns. The month and time are still
  * formatted in the reader's language.
  */
-export function formatLimitResetUtc(resetsAtUtc: string): string | null {
-    const at = Date.parse(resetsAtUtc);
-    if (Number.isNaN(at)) return null;
-    return t('teams.credentials.limits.resetsUtc', {
-        when: new Intl.DateTimeFormat(undefined, {
+let cachedLimitResetUtcCtor: typeof Intl.DateTimeFormat | null = null;
+let cachedLimitResetUtcFormatter: Intl.DateTimeFormat | null = null;
+
+function getLimitResetUtcFormatter(): Intl.DateTimeFormat | null {
+    const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.DateTimeFormat : undefined;
+    if (typeof Ctor !== 'function') return null;
+    if (cachedLimitResetUtcCtor !== Ctor || cachedLimitResetUtcFormatter === null) {
+        cachedLimitResetUtcCtor = Ctor;
+        cachedLimitResetUtcFormatter = new Ctor(undefined, {
             timeZone: 'UTC',
             month: 'short',
             day: 'numeric',
             hour: 'numeric',
             minute: '2-digit',
-        }).format(new Date(at)),
+        });
+    }
+    return cachedLimitResetUtcFormatter;
+}
+
+export function formatLimitResetUtc(resetsAtUtc: string): string | null {
+    const at = Date.parse(resetsAtUtc);
+    if (Number.isNaN(at)) return null;
+    const date = new Date(at);
+    const formatter = getLimitResetUtcFormatter();
+    return t('teams.credentials.limits.resetsUtc', {
+        when: formatter ? formatter.format(date) : date.toISOString(),
     });
 }
 

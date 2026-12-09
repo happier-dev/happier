@@ -9,7 +9,7 @@ import { useStoreDirectoryState } from '@/components/settings/plugins/model/useP
 import { StoreAppKind, StoreThemeKind, StorePetKind, StoreDesignSystemKind, StoreAssetKind, StoreStarterKind, StoreBrowserExtensionKind, StoreMcpKind, StoreSkillKind, StoreAgentKind, StoreProviderKind, StorePluginKind, StoreSoftwareKind,
     type StoreKindList } from './StoreKindScreen';
 import { storeKinds, STORE_KIND_ORDER, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
-import { storeColumnAdapter, storeDemandMatches, storeRowFacts, type StoreColumnField, type StoreSearchRow } from './catalog/storeColumnAdapter';
+import { compileStoreDemandMatcher, storeColumnAdapter, storeDemandMatches, storeRowFacts, type StoreColumnField, type StoreSearchRow } from './catalog/storeColumnAdapter';
 
 export type StoreSearchLists = Readonly<{ [Kind in StoreKind]?: StoreKindList<Kind> }>;
 type StoreFilter = ReturnType<typeof useSettingsColumnFilter<StoreColumnField>>;
@@ -46,10 +46,14 @@ const EMPTY_CURATION: RegistryCuration['curation'] = [];
 export function useStoreDirectorySources(filters: SettingsCollectionFilter, presented: boolean, allowed?: readonly string[]) {
     const sources = useRegistrySources(undefined, presented);
     const pluginSources = usePluginThemeSources(presented && filters.source !== undefined);
-    const sourceIds = React.useMemo(() => filters.source === undefined ? allowed : [...new Set([
-        ...sources.sources.filter(source => source.enabled).map(source => source.id), ...pluginSources.keys(),
-    ])].filter(id => (allowed === undefined || allowed.includes(id)) && storeDemandMatches(filters, { source: [id] })),
-    [filters.source, allowed, sources.sources, pluginSources]);
+    const sourceIds = React.useMemo(() => {
+        if (filters.source === undefined) return allowed;
+        const allowedSet = allowed === undefined ? null : new Set(allowed);
+        const matchesSource = compileStoreDemandMatcher(filters, ['source']);
+        return [...new Set([
+            ...sources.sources.filter(source => source.enabled).map(source => source.id), ...pluginSources.keys(),
+        ])].filter(id => (allowedSet === null || allowedSet.has(id)) && matchesSource({ source: [id] }));
+    }, [filters.source, allowed, sources.sources, pluginSources]);
     return { ...sources, sourceIds };
 }
 
@@ -78,8 +82,12 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
     };
     const sources = useStoreDirectorySources(filters, props.demand.presented, props.sourceIds);
     const { sourceIds } = sources;
-    const kinds = STORE_KIND_ORDER.filter(kind => (!props.kind || props.kind === kind) && storeDemandMatches(filters, { kind: [kind] })
-        && (kind !== 'provider' && kind !== 'software' || sourceIds === undefined && storeDemandMatches(filters, { source: null })));
+    const kinds = React.useMemo(() => {
+        const matchesKind = compileStoreDemandMatcher(filters, ['kind']);
+        const allowsNullSource = sourceIds === undefined && storeDemandMatches(filters, { source: null });
+        return STORE_KIND_ORDER.filter(kind => (!props.kind || props.kind === kind) && matchesKind({ kind: [kind] })
+            && (kind !== 'provider' && kind !== 'software' || allowsNullSource));
+    }, [props.kind, filters.kind, filters.source, sourceIds]);
     const input = React.useMemo<StoreListInput>(() => ({ query, sourceIds, softwareTarget: props.softwareTarget }), [query, sourceIds, props.softwareTarget]);
     const render = (lists: StoreSearchLists) => <StoreSearchResults {...props} query={query} setQuery={setQuery}
         draft={{ filters, setFilters }} lists={lists}

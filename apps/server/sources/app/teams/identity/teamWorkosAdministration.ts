@@ -23,9 +23,9 @@ import {
 } from "@/app/integrations/workos/workosPlatform";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
     createTeamIdentityConnectionInTx,
-    isTeamIdentityConnectionNamespaceActivatedInTx,
     readTeamIdentityConnectionInTx,
     recordTeamIdentityConnectionWorkosObservationInTx,
     updateTeamIdentityConnectionInTx,
@@ -187,8 +187,22 @@ export async function createTeamWorkosConnection(
             orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             select: { id: true, firstEnabledAt: true, providerInstanceId: true },
         });
+        const unenabledProviderIds = [...new Set(
+            existingConnections
+                .filter((candidate) => candidate.firstEnabledAt === null)
+                .map((candidate) => candidate.providerInstanceId),
+        )];
+        const activatedProviders = new Set<string>();
+        for (const chunk of portableQueryChunks({ values: unenabledProviderIds, bindingsPerValue: 1 })) {
+            const rows = await tx.accountIdentity.findMany({
+                where: { provider: { in: [...chunk] } },
+                distinct: ["provider"],
+                select: { provider: true },
+            });
+            for (const row of rows) activatedProviders.add(row.provider);
+        }
         for (const candidate of existingConnections) {
-            if (await isTeamIdentityConnectionNamespaceActivatedInTx(tx, candidate)) continue;
+            if (candidate.firstEnabledAt !== null || activatedProviders.has(candidate.providerInstanceId)) continue;
             const draft = await readTeamIdentityConnectionInTx(tx, { id: candidate.id, teamId: input.teamId });
             return draft.status === "ready"
                 ? { ok: true, value: await projectCurrentTeamIdentityConnectionV1InTx(tx, { env: input.env, teamId: input.teamId, connection: draft.connection }) }
