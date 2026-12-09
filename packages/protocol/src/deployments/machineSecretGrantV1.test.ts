@@ -1,8 +1,12 @@
-import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof } from '../crypto/accountMlDsa65.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
 import { deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
+import { AccountArmedWorkflowGrantV1Schema } from '../automations/automationApiV3.js';
+import { createMachineInstallationBindingSigningInputV1, verifyMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { describe, expect, it } from 'vitest';
 import * as contract from './machineSecretGrantV1.js';
 
@@ -93,6 +97,61 @@ async function fixture() {
 }
 
 describe('hosted Restricted Run grant origin', () => {
+    it('authenticates delegated Restricted installation and Run proofs only under the current exact arm', async () => {
+        const input = await fixture();
+        const scope = {
+            ...input.scope, automationId: 'auto_00000000000000000000000000',
+            automationRunId: input.scope.runId, armingGrantId: '00000000-0000-4000-8000-000000000001',
+        };
+        const { homeId, accountId, automationId, templateVersion, armingGrantId, runId, managedId,
+            machineId, installationId, installationEd25519Pk, installationXWingPk } = scope;
+        const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+        const presetId = 'preset';
+        const resources = [{ kind: 'savedSecret' as const, ownerAccountId: 'owner', resourceId: 'secret', resourceRevision: 7 }];
+        const delegateSeed = new Uint8Array(32).fill(22);
+        const signedScope = {
+            v: 1, homeId, accountId, automationId, templateVersion, armingGrantId, presetId, resources,
+            expiresAtMs: 2000, capability: 'restrictedEnrollmentAndFirstRun',
+            delegate: { kind: 'teamController', accountId: 'controller-owner', machineId: 'controller',
+                installationId: 'controller-installation', mlDsa65Pk: key(await deriveAccountMlDsa65PublicKey(delegateSeed)) },
+        } as const;
+        const signingInput = (body: object) => new TextEncoder().encode(createCanonicalJsonSigningInput(body));
+        const delegation = { ...signedScope, accountSignature: key(await signInitialAccountMlDsa65Proof(
+            signingInput({ domain: 'happier:restricted-arming-delegation:v1', scope: signedScope }),
+            input.recoverySecret, randomBytes,
+        )) };
+        const signForPlacement = async (message: Uint8Array) => ({
+            v: 2 as const, delegation,
+            delegateSignature: key(await signAccountMlDsa65(signingInput({
+                domain: 'happier:restricted-arming-delegate-proof:v2',
+                delegationSha256: computeSha256HexDigest(createCanonicalJsonSigningInput(delegation)),
+                runId, managedId, message: key(message),
+            }), delegateSeed, randomBytes)),
+        });
+        const currentArm = { v: 1 as const, homeId, accountId, automationId, templateVersion, armingGrantId, resources,
+            recipientBindingDigest: key(new Uint8Array(32)), sealedContent: input.sealedContent, tokenEpoch: 0, armingDelegation: delegation };
+        const { mlDsa65Pk: _publicKey, ...delegate } = signedScope.delegate;
+        const delegated = { currentArm, presetId, scope, delegate, nowMs: 1999 };
+        const proof = await signForPlacement(signingInput({
+            domain: 'happier:hosted-restricted-run-grant-origin:v1', scope,
+            sealedContentSha256: computeSha256HexDigest(input.sealedContent),
+        }));
+        const { v: _direct, ...facts } = expected;
+        const binding = { ...facts, ...await signForPlacement(createMachineInstallationBindingSigningInputV1(expected)) };
+        const originInput = { ...input, scope, proof, delegated };
+        const bindingInput = { binding, expected, accountMlDsa65Pk: input.accountMlDsa65Pk, delegated };
+        expect(await verifyMachineInstallationBindingV1(bindingInput)).toEqual(binding);
+        expect(await contract.verifyHostedRestrictedRunGrantOriginV1(originInput)).toBe(true);
+        expect(AccountArmedWorkflowGrantV1Schema.parse(currentArm).armingDelegation).toEqual(delegation);
+
+        expect(await verifyMachineInstallationBindingV1({ ...bindingInput, delegated: undefined })).toBeNull();
+        expect(await verifyMachineInstallationBindingV1({ ...bindingInput, delegated: { ...delegated, scope: { ...scope, managedId: 'other' } } })).toBeNull();
+        const staleArm = { ...currentArm, resources: [{ ...resources[0]!, resourceRevision: 8 }] };
+        expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...originInput, delegated: { ...delegated, currentArm: staleArm } })).toBe(false);
+        expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...originInput, delegated: { ...delegated, nowMs: 2000 } })).toBe(false);
+        expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...originInput, proof: { ...proof, delegateSignature: binding.delegateSignature } })).toBe(false);
+    });
+
     it('authenticates a custodian delivery for the current enrolled installation and exact arm', async () => {
         const input = await fixture();
         const proof = await contract.signHostedRestrictedRunGrantOriginV1(input);

@@ -1,6 +1,5 @@
-import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
-import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
@@ -250,20 +249,7 @@ export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictO
 }));
 export type AutomationCloudDataViewTarget = z.infer<typeof AutomationCloudDataViewTargetSchema>;
 
-export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('savedSecret'),
-    ownerAccountId: IDENTIFIER_SCHEMA,
-    resourceId: IDENTIFIER_SCHEMA,
-    resourceRevision: AutomationEventPositiveSafeIntegerV1Schema,
-  }),
-  z.strictObject({
-    kind: z.literal('connectedService'),
-    ownerAccountId: IDENTIFIER_SCHEMA,
-    ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
-    credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
-  }),
-]));
+export { AutomationArmingResourceV1Schema };
 
 export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -280,6 +266,7 @@ export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Sche
 export const AccountArmedWorkflowGrantV1Schema = lazyZodSchema(() => z.extend(AutomationArmingGrantV1Schema, {
   accountId: IDENTIFIER_SCHEMA,
   tokenEpoch: z.number().check(z.int(), z.nonnegative()),
+  armingDelegation: z.optional(RestrictedArmingDelegationV1Schema),
 }));
 export type AccountArmedWorkflowGrantV1 = z.infer<typeof AccountArmedWorkflowGrantV1Schema>;
 

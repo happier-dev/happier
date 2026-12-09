@@ -1,19 +1,25 @@
 import { AutomationEventPositiveSafeIntegerV1Schema } from '../automations/automationColumnBoundsV1.js';
+import type { AccountArmedWorkflowGrantV1 } from '../automations/automationApiV3.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import {
     ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES,
     ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
+    signAccountMlDsa65,
     signInitialAccountMlDsa65Proof,
     verifyAccountMlDsa65,
 } from '../crypto/accountMlDsa65.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { MachineInstallationBindingPayloadV1Schema, MachineInstallationBindingV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
+import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
+import { MachineInstallationBindingPayloadV1Schema, MachineInstallationBindingV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../machines/peer/mediation/strictBase64Url.js';
 import { z } from '../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { openXWingBoxV1, sealXWingBoxV1 } from '../crypto/xWingBoxV1.js';
-import { AccessProviderRefV1Schema } from '../plugins/contributions/catalog.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { AccessProviderRefV1Schema } from '../plugins/contributions/accessProviderSelection.js';
 
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { EnvironmentVariableBindingGrantReferenceV1Schema, EnvironmentVariableBindingV1Schema } from './storedAppInputV1.js';
@@ -189,6 +195,161 @@ export const HostedRestrictedRunGrantOriginScopeV1Schema = lazyZodSchema(() =>
     }));
 export type HostedRestrictedRunGrantOriginScopeV1 = z.infer<typeof HostedRestrictedRunGrantOriginScopeV1Schema>;
 
+const armingResourceId = () => z.string().check(z.minLength(1));
+export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({
+        kind: z.literal('savedSecret'),
+        ownerAccountId: armingResourceId(),
+        resourceId: armingResourceId(),
+        resourceRevision: AutomationEventPositiveSafeIntegerV1Schema,
+    }),
+    z.strictObject({
+        kind: z.literal('connectedService'),
+        ownerAccountId: armingResourceId(),
+        ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+        credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+    }),
+]));
+
+const restrictedDelegationFields = () => ({
+    v: z.literal(1),
+    homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
+    accountId: id,
+    automationId: id,
+    templateVersion: AutomationEventPositiveSafeIntegerV1Schema,
+    armingGrantId: z.uuid(),
+    presetId: id,
+    resources: z.array(AutomationArmingResourceV1Schema),
+    expiresAtMs: AutomationEventPositiveSafeIntegerV1Schema,
+    capability: z.literal('restrictedEnrollmentAndFirstRun'),
+    delegate: z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('home'), keyId: id, mlDsa65Pk: restrictedDelegatePublicKey }),
+        z.strictObject({ kind: z.literal('teamController'), accountId: id, machineId: id,
+            installationId: id, mlDsa65Pk: restrictedDelegatePublicKey }),
+    ]),
+});
+const restrictedDelegatePublicKey = z.string().check(z.refine(
+    value => decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
+));
+const RestrictedArmingDelegationScopeV1Schema = lazyZodSchema(() => z.strictObject(restrictedDelegationFields()));
+export type RestrictedArmingDelegationScopeV1 = z.infer<typeof RestrictedArmingDelegationScopeV1Schema>;
+
+export const RestrictedArmingDelegationV1Schema = lazyZodSchema(() => z.strictObject({
+    ...RestrictedArmingDelegationScopeV1Schema.shape,
+    accountSignature: MachineInstallationBindingV1Schema.shape.accountSignature,
+}));
+export type RestrictedArmingDelegationV1 = z.infer<typeof RestrictedArmingDelegationV1Schema>;
+
+export const HostedRestrictedRunGrantOriginV2Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(2),
+    delegation: RestrictedArmingDelegationV1Schema,
+    delegateSignature: MachineInstallationBindingV1Schema.shape.accountSignature,
+}));
+export type HostedRestrictedRunGrantOriginV2 = z.infer<typeof HostedRestrictedRunGrantOriginV2Schema>;
+
+type Delegate = RestrictedArmingDelegationScopeV1['delegate'];
+type DelegateSelector = Omit<Extract<Delegate, { kind: 'home' }>, 'mlDsa65Pk'>
+    | Omit<Extract<Delegate, { kind: 'teamController' }>, 'mlDsa65Pk'>;
+
+/** Callers obtain every field from trusted, current arming and placement state. */
+export type RestrictedArmingDelegationContextV1 = Readonly<{
+    currentArm: Pick<AccountArmedWorkflowGrantV1,
+        'homeId' | 'accountId' | 'automationId' | 'templateVersion' | 'armingGrantId' | 'resources' | 'armingDelegation'>;
+    scope: HostedRestrictedRunGrantOriginScopeV1;
+    presetId: string;
+    delegate: DelegateSelector;
+    nowMs: number;
+}>;
+
+function restrictedArmingDelegationSigningInput(scope: RestrictedArmingDelegationScopeV1): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:restricted-arming-delegation:v1', scope }));
+}
+
+/** Sign only after the Account device authenticates the selected delegate's key. */
+export async function signRestrictedArmingDelegationV1(input: Readonly<{
+    scope: RestrictedArmingDelegationScopeV1;
+    accountMlDsa65Pk: string;
+    recoverySecret: Uint8Array;
+    randomBytes: (length: number) => Uint8Array;
+}>): Promise<RestrictedArmingDelegationV1 | null> {
+    const scope = RestrictedArmingDelegationScopeV1Schema.parse(input.scope);
+    const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    if (!accountKey || input.recoverySecret.length !== 32) return null;
+    const message = restrictedArmingDelegationSigningInput(scope);
+    const signature = await signInitialAccountMlDsa65Proof(message, input.recoverySecret, input.randomBytes);
+    if (!await verifyAccountMlDsa65(message, signature, accountKey)) return null;
+    return { ...scope, accountSignature: encodeCanonicalBase64Url(signature) };
+}
+
+function delegatedProofSigningInput(
+    delegation: RestrictedArmingDelegationV1,
+    { runId, managedId }: Pick<HostedRestrictedRunGrantOriginScopeV1, 'runId' | 'managedId'>,
+    message: Uint8Array,
+): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({
+        domain: 'happier:restricted-arming-delegate-proof:v2',
+        delegationSha256: computeSha256HexDigest(createCanonicalJsonSigningInput(delegation)),
+        runId, managedId, message: encodeCanonicalBase64Url(message),
+    }));
+}
+
+export type RestrictedArmingDelegateSigningInputV2 = Readonly<{
+    delegation: RestrictedArmingDelegationV1;
+    delegateSigningSeed: Uint8Array;
+    randomBytes: (length: number) => Uint8Array;
+}>;
+
+export async function signRestrictedArmingDelegateProofV2(
+    input: RestrictedArmingDelegateSigningInputV2,
+    scope: HostedRestrictedRunGrantOriginScopeV1,
+    message: Uint8Array,
+): Promise<HostedRestrictedRunGrantOriginV2 | null> {
+    const delegation = RestrictedArmingDelegationV1Schema.parse(input.delegation);
+    const publicKey = decodeCanonicalBase64UrlFixedLength(delegation.delegate.mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    if (!publicKey || input.delegateSigningSeed.length !== 32 || !matchesDelegationScope(delegation, scope)) return null;
+    const signingInput = delegatedProofSigningInput(delegation, scope, message);
+    const signature = await signAccountMlDsa65(signingInput, input.delegateSigningSeed, input.randomBytes);
+    if (!await verifyAccountMlDsa65(signingInput, signature, publicKey)) return null;
+    return { v: 2, delegation, delegateSignature: encodeCanonicalBase64Url(signature) };
+}
+
+function matchesDelegationScope(delegation: RestrictedArmingDelegationV1, scope: HostedRestrictedRunGrantOriginScopeV1): boolean {
+    return delegation.homeId === scope.homeId && delegation.accountId === scope.accountId
+        && delegation.automationId === scope.automationId && delegation.templateVersion === scope.templateVersion
+        && delegation.armingGrantId === scope.armingGrantId && scope.runId === scope.automationRunId;
+}
+
+export async function verifyRestrictedArmingDelegateProofV2(input: Readonly<{
+    proof: HostedRestrictedRunGrantOriginV2;
+    context: RestrictedArmingDelegationContextV1;
+    accountMlDsa65Pk: string;
+    message: Uint8Array;
+}>): Promise<boolean> {
+    const { proof, context, message } = input;
+    const { currentArm, nowMs, presetId } = context;
+    const scope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse(context.scope);
+    const retained = RestrictedArmingDelegationV1Schema.safeParse(currentArm.armingDelegation);
+    if (!scope.success || !retained.success || !Number.isSafeInteger(nowMs) || nowMs < 0) return false;
+    const delegation = retained.data;
+    if (delegation.expiresAtMs <= nowMs || delegation.presetId !== presetId
+        || !matchesDelegationScope(delegation, scope.data)
+        || currentArm.homeId !== delegation.homeId || currentArm.accountId !== delegation.accountId
+        || currentArm.automationId !== delegation.automationId || currentArm.templateVersion !== delegation.templateVersion
+        || currentArm.armingGrantId !== delegation.armingGrantId
+        || createCanonicalJsonSigningInput(currentArm.resources) !== createCanonicalJsonSigningInput(delegation.resources)
+        || createCanonicalJsonSigningInput(proof.delegation) !== createCanonicalJsonSigningInput(delegation)) return false;
+    const { accountSignature, ...signedScope } = delegation;
+    const { mlDsa65Pk, ...selector } = signedScope.delegate;
+    if (createCanonicalJsonSigningInput(context.delegate) !== createCanonicalJsonSigningInput(selector)) return false;
+    const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    const delegateKey = decodeCanonicalBase64UrlFixedLength(mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    const statementSignature = decodeCanonicalBase64UrlFixedLength(accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    const delegateSignature = decodeCanonicalBase64UrlFixedLength(proof.delegateSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    if (!accountKey || !delegateKey || !statementSignature || !delegateSignature) return false;
+    return await verifyAccountMlDsa65(restrictedArmingDelegationSigningInput(signedScope), statementSignature, accountKey)
+        && await verifyAccountMlDsa65(delegatedProofSigningInput(delegation, scope.data, message), delegateSignature, delegateKey);
+}
+
 /** Detached proof over an exact arm, placement and delivered box. */
 export const HostedRestrictedRunGrantOriginV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
@@ -222,19 +383,40 @@ export async function signHostedRestrictedRunGrantOriginV1(input: Readonly<{
     return { v: 1, accountSignature: encodeCanonicalBase64Url(signature) };
 }
 
+export async function signHostedRestrictedRunGrantOriginV2(input: RestrictedArmingDelegateSigningInputV2 & Readonly<{
+    scope: HostedRestrictedRunGrantOriginScopeV1;
+    sealedContent: string;
+}>): Promise<HostedRestrictedRunGrantOriginV2 | null> {
+    const scope = HostedRestrictedRunGrantOriginScopeV1Schema.parse(input.scope);
+    const box = sealedContent.parse(input.sealedContent);
+    return await signRestrictedArmingDelegateProofV2(input, scope, hostedRunGrantSigningInput(scope, box));
+}
+
 /** Call with the current arm and verified installation, and the current Account key from trusted state. */
 export async function verifyHostedRestrictedRunGrantOriginV1(input: Readonly<{
     scope: HostedRestrictedRunGrantOriginScopeV1;
     sealedContent: string;
     accountMlDsa65Pk: string;
     proof: unknown;
+    delegated?: RestrictedArmingDelegationContextV1;
 }>): Promise<boolean> {
-    const proof = HostedRestrictedRunGrantOriginV1Schema.safeParse(input.proof);
     const scope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse(input.scope);
     const sealedBox = sealedContent.safeParse(input.sealedContent);
-    if (!proof.success || !scope.success || !sealedBox.success) return false;
+    if (!scope.success || !sealedBox.success) return false;
+    const message = hostedRunGrantSigningInput(scope.data, sealedBox.data);
+    if (input.delegated) {
+        const delegated = HostedRestrictedRunGrantOriginV2Schema.safeParse(input.proof);
+        if (delegated.success) {
+            if (createCanonicalJsonSigningInput(scope.data) !== createCanonicalJsonSigningInput(input.delegated.scope)) return false;
+            return await verifyRestrictedArmingDelegateProofV2({
+                proof: delegated.data, context: input.delegated, accountMlDsa65Pk: input.accountMlDsa65Pk, message,
+            });
+        }
+    }
+    const proof = HostedRestrictedRunGrantOriginV1Schema.safeParse(input.proof);
+    if (!proof.success) return false;
     const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
     const signature = decodeCanonicalBase64UrlFixedLength(proof.data.accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
     if (!accountKey || !signature) return false;
-    return await verifyAccountMlDsa65(hostedRunGrantSigningInput(scope.data, sealedBox.data), signature, accountKey);
+    return await verifyAccountMlDsa65(message, signature, accountKey);
 }

@@ -1,7 +1,6 @@
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
-import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import {
@@ -13,10 +12,32 @@ import {
 } from '../../crypto/accountMlDsa65.js';
 import { encodeCanonicalLengthDelimited } from '../../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
-import { ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
-import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
+import {
+    HostedRestrictedRunGrantOriginScopeV1Schema,
+    HostedRestrictedRunGrantOriginV2Schema,
+    signRestrictedArmingDelegateProofV2,
+    verifyRestrictedArmingDelegateProofV2,
+    type HostedRestrictedRunGrantOriginScopeV1,
+    type RestrictedArmingDelegationContextV1,
+    type RestrictedArmingDelegateSigningInputV2,
+} from '../../deployments/machineSecretGrantV1.js';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
+import {
+    canonicalMachineInstallationKeySchema,
+    MachineInstallationBindingPayloadV1Schema,
+    MachineInstallationBindingV1Schema,
+    MachineInstallationIdentifierSchema,
+    MachineInstallationPublicFactsV1Schema,
+    type MachineInstallationBindingPayloadV1,
+    type MachineInstallationBindingV1,
+} from './installationKeySchemas.js';
+
+export {
+    MachineInstallationBindingPayloadV1Schema, MachineInstallationBindingV1Schema, MachineInstallationPublicFactsV1Schema,
+    type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1,
+};
+export type { MachineInstallationPublicFactsV1 } from './installationKeySchemas.js';
 
 /**
  * Account-signed binding of one Machine installation's keys.
@@ -30,40 +51,12 @@ import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '.
  */
 const utf8 = new TextEncoder();
 const SHA256_BYTES = 32;
-const ID_MAX = 256;
 
-function canonicalKey(bytes: number, valid?: (decoded: Uint8Array) => boolean) {
-    return z.string().check(z.refine(value => {
-        const decoded = decodeCanonicalBase64UrlFixedLength(value, bytes);
-        return decoded !== null && (valid?.(decoded) ?? true);
-    }));
-}
-
-const identifier = () => z.string().check(z.minLength(1), z.maxLength(ID_MAX), z.refine(value => value.trim() === value));
-
-const InstallationFactsV1Shape = {
-    installationId: identifier(),
-    installationEd25519Pk: canonicalKey(ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey),
-    installationXWingPk: canonicalKey(XWING_DRAFT11_PUBLIC_KEY_BYTES),
-};
-
-export const MachineInstallationPublicFactsV1Schema = lazyZodSchema(() => z.strictObject(InstallationFactsV1Shape));
-export type MachineInstallationPublicFactsV1 = z.infer<typeof MachineInstallationPublicFactsV1Schema>;
-
-export const MachineInstallationBindingPayloadV1Schema = lazyZodSchema(() => z.strictObject({
-    v: z.literal(1),
-    homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
-    accountId: identifier(),
-    machineId: identifier(),
-    ...InstallationFactsV1Shape,
-}));
-export type MachineInstallationBindingPayloadV1 = z.infer<typeof MachineInstallationBindingPayloadV1Schema>;
-
-export const MachineInstallationBindingV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineInstallationBindingV2Schema = lazyZodSchema(() => z.strictObject({
     ...MachineInstallationBindingPayloadV1Schema.shape,
-    accountSignature: canonicalKey(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+    ...HostedRestrictedRunGrantOriginV2Schema.shape,
 }));
-export type MachineInstallationBindingV1 = z.infer<typeof MachineInstallationBindingV1Schema>;
+export type MachineInstallationBindingV2 = z.infer<typeof MachineInstallationBindingV2Schema>;
 
 export function createMachineInstallationBindingSigningInputV1(binding: MachineInstallationBindingPayloadV1): Uint8Array {
     return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:machine-installation-binding:v1', binding }));
@@ -100,21 +93,59 @@ export async function signMachineInstallationBindingV1(input: Readonly<{
     }
 }
 
+function restrictedInstallationPayload(scope: HostedRestrictedRunGrantOriginScopeV1): MachineInstallationBindingPayloadV1 {
+    const { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = scope;
+    return { v: 1, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+}
+
+export async function signMachineInstallationBindingV2(input: RestrictedArmingDelegateSigningInputV2 & Readonly<{
+    scope: HostedRestrictedRunGrantOriginScopeV1;
+}>): Promise<MachineInstallationBindingV2 | null> {
+    const scope = HostedRestrictedRunGrantOriginScopeV1Schema.parse(input.scope);
+    const payload = restrictedInstallationPayload(scope);
+    const proof = await signRestrictedArmingDelegateProofV2(input, scope, createMachineInstallationBindingSigningInputV1(payload));
+    return proof && { ...payload, ...proof };
+}
+
+type InstallationVerification = Readonly<{
+    binding: unknown;
+    expected: MachineInstallationBindingPayloadV1;
+    accountMlDsa65Pk: string;
+}>;
+
 /**
  * Verify a binding against the current installation facts and the Account
  * signing key. `accountMlDsa65Pk` must come from the verifier's trusted scope
  * (its verified Account post-quantum binding), never from the Machine row.
  */
-export async function verifyMachineInstallationBindingV1(input: Readonly<{
-    binding: unknown;
-    expected: MachineInstallationBindingPayloadV1;
-    accountMlDsa65Pk: string;
-}>): Promise<MachineInstallationBindingV1 | null> {
-    const binding = MachineInstallationBindingV1Schema.safeParse(input.binding);
+export function verifyMachineInstallationBindingV1(
+    input: InstallationVerification & Readonly<{ delegated?: undefined }>,
+): Promise<MachineInstallationBindingV1 | null>;
+export function verifyMachineInstallationBindingV1(
+    input: InstallationVerification & Readonly<{ delegated?: RestrictedArmingDelegationContextV1 }>,
+): Promise<MachineInstallationBindingV1 | MachineInstallationBindingV2 | null>;
+export async function verifyMachineInstallationBindingV1(
+    input: InstallationVerification & Readonly<{ delegated?: RestrictedArmingDelegationContextV1 }>,
+): Promise<MachineInstallationBindingV1 | MachineInstallationBindingV2 | null> {
     const expected = MachineInstallationBindingPayloadV1Schema.safeParse(input.expected);
-    if (!binding.success || !expected.success) return null;
+    if (!expected.success) return null;
+    const expectedPayload = createCanonicalJsonSigningInput(expected.data);
+    if (input.delegated) {
+        const delegated = MachineInstallationBindingV2Schema.safeParse(input.binding);
+        if (delegated.success) {
+            const { v, delegation, delegateSignature, ...facts } = delegated.data;
+            if (createCanonicalJsonSigningInput({ v: 1, ...facts }) !== expectedPayload
+                || createCanonicalJsonSigningInput(restrictedInstallationPayload(input.delegated.scope)) !== expectedPayload) return null;
+            return await verifyRestrictedArmingDelegateProofV2({
+                proof: { v, delegation, delegateSignature }, context: input.delegated,
+                accountMlDsa65Pk: input.accountMlDsa65Pk, message: createMachineInstallationBindingSigningInputV1(expected.data),
+            }) ? delegated.data : null;
+        }
+    }
+    const binding = MachineInstallationBindingV1Schema.safeParse(input.binding);
+    if (!binding.success) return null;
     const payload = readPayload(binding.data);
-    if (!payload || createCanonicalJsonSigningInput(payload) !== createCanonicalJsonSigningInput(expected.data)) return null;
+    if (!payload || createCanonicalJsonSigningInput(payload) !== expectedPayload) return null;
     const publicKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
     const signature = decodeCanonicalBase64UrlFixedLength(binding.data.accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
     if (!publicKey || !signature) return null;
@@ -130,15 +161,15 @@ export async function verifyMachineInstallationBindingV1(input: Readonly<{
  */
 export const MachineInstallationPairingCandidateV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
-    ...InstallationFactsV1Shape,
-    machineId: identifier(),
+    ...MachineInstallationPublicFactsV1Schema.shape,
+    machineId: MachineInstallationIdentifierSchema,
     supportsAccountSigningKeyPin: z.optional(z.literal(true)),
     supportsRestrictedMachine: z.optional(z.literal(true)),
     previousAccount: z.optional(z.strictObject({
-        accountDigest: canonicalKey(SHA256_BYTES),
-        machineId: identifier(),
+        accountDigest: canonicalMachineInstallationKeySchema(SHA256_BYTES),
+        machineId: MachineInstallationIdentifierSchema,
     })),
-    tag: canonicalKey(SHA256_BYTES),
+    tag: canonicalMachineInstallationKeySchema(SHA256_BYTES),
 }));
 export type MachineInstallationPairingCandidateV1 = z.infer<typeof MachineInstallationPairingCandidateV1Schema>;
 type UntaggedCandidate = Omit<MachineInstallationPairingCandidateV1, 'tag'>;

@@ -5,8 +5,42 @@ import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnv
 import { decodeCanonicalBase64UrlFixedLength } from '../peer/mediation/strictBase64Url.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65.js';
+import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
+
+export function canonicalMachineInstallationKeySchema(bytes: number, valid?: (decoded: Uint8Array) => boolean) {
+    return z.string().check(z.refine(value => {
+        const decoded = decodeCanonicalBase64UrlFixedLength(value, bytes);
+        return decoded !== null && (valid?.(decoded) ?? true);
+    }));
+}
+
+export const MachineInstallationIdentifierSchema = lazyZodSchema(() =>
+    z.string().check(z.minLength(1), z.maxLength(256), z.refine(value => value.trim() === value)));
+
+export const MachineInstallationPublicFactsV1Schema = lazyZodSchema(() => z.strictObject({
+    installationId: MachineInstallationIdentifierSchema,
+    installationEd25519Pk: canonicalMachineInstallationKeySchema(ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey),
+    installationXWingPk: canonicalMachineInstallationKeySchema(XWING_DRAFT11_PUBLIC_KEY_BYTES),
+}));
+export type MachineInstallationPublicFactsV1 = z.infer<typeof MachineInstallationPublicFactsV1Schema>;
+
+export const MachineInstallationBindingPayloadV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    homeId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
+    accountId: MachineInstallationIdentifierSchema,
+    machineId: MachineInstallationIdentifierSchema,
+    ...MachineInstallationPublicFactsV1Schema.shape,
+}));
+export type MachineInstallationBindingPayloadV1 = z.infer<typeof MachineInstallationBindingPayloadV1Schema>;
+
+export const MachineInstallationBindingV1Schema = lazyZodSchema(() => z.strictObject({
+    ...MachineInstallationBindingPayloadV1Schema.shape,
+    accountSignature: canonicalMachineInstallationKeySchema(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+}));
+export type MachineInstallationBindingV1 = z.infer<typeof MachineInstallationBindingV1Schema>;
 
 export function validateBase64UrlEncodedBytes(
     value: string,
