@@ -427,8 +427,10 @@ export function startHostedPresetWorker(options: Readonly<{
     const jobs = new Map<string, Promise<void>>();
 
     function scheduleRecovery(): void {
+        const needsRemoteWakeFallback = !redisAvailable
+            && (options.serverRole === 'worker' || options.redisEnabled === true);
         const needsRecovery = (options.serverRole === 'worker' || options.serverRole === 'all') && !controller.signal.aborted
-            && (!redisAvailable || retryPending || lifecycleNextAt !== undefined);
+            && (needsRemoteWakeFallback || retryPending || lifecycleNextAt !== undefined);
         if (!needsRecovery) {
             clearTimeout(deadline);
             deadline = undefined;
@@ -439,7 +441,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 fullLifecyclePending = true;
                 wake();
             }, Math.max(0, Math.min(
-                !redisAvailable || retryPending ? recoveryDelayMs : Number.POSITIVE_INFINITY,
+                needsRemoteWakeFallback || retryPending ? recoveryDelayMs : Number.POSITIVE_INFINITY,
                 lifecycleNextAt === undefined ? Number.POSITIVE_INFINITY : lifecycleNextAt - Date.now(),
             )));
             deadline.unref();
