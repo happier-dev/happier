@@ -17,6 +17,7 @@ import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/acti
 import { ActionOperationCredentialUseV1Schema, projectActionFailureCauseV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { acquireWorkflowApprovalRequester } from '../workflows/requesterCustody';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -390,6 +391,24 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             });
             const approvalContext = restoreApprovalAutomaticContextV1(approved, approved.qualifiedActionId,
               replayContext, context?.actionAutomationPort);
+            const observe = input.observePluginExecution;
+            const decidingRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+            const replayRequester = readRequesterAccountActionContext(approvalContext.externalActionExecutionAuthorization);
+            const retainObservation = decidingRequester && replayRequester
+              && decidingRequester.authorization.binding.accountId === replayRequester.authorization.binding.accountId
+              && decidingRequester.serverHttpBaseUrl === replayRequester.serverHttpBaseUrl ? decidingRequester.retain : undefined;
+            const observePluginExecution: typeof observe = observe && retainObservation ? operation => observe({
+              ...operation,
+              execute: async operationContext => {
+                // Keep the shared Account observation's approving ingress alive
+                // through settlement. The replay spends its original private ports.
+                const releaseObservation = retainObservation();
+                try { return await operation.execute(operationContext); }
+                finally {
+                  await releaseObservation().catch(() => logger.warnLocalFile('[ExternalAction] Replay observation release failed'));
+                }
+              },
+            }) : observe;
             const attempt = await executeContributedAction({
               runtimeRegistry: lease.registry,
               actionId: buildQualifiedPluginContributionKey(action),
@@ -407,7 +426,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               },
               approvalExecutionOrigin: origin,
               context: {
-                ...(input.observePluginExecution ? { observePluginExecution: input.observePluginExecution } : {}),
+                ...(observePluginExecution ? { observePluginExecution } : {}),
                 surface: requestedSurface,
                 invocationSurface: requestedSurface,
                 initiatingActionCaller: origin.caller,

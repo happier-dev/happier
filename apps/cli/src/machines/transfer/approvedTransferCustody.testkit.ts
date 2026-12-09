@@ -87,7 +87,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
   let artifact: Record<string, unknown> | undefined;
   let requesterRevoked = false;
   let originalRootVerifications = 0;
-  const postDownloadReadAccounts: string[] = [];
+  const postDownloadReadCredentials: Array<'account' | 'terminal'> = [];
   let notifyApproval!: () => void;
   const approvalCreated = new Promise<void>(resolve => { notifyApproval = resolve; });
   const cancellation = new AbortController();
@@ -132,10 +132,10 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
     expect(options.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBeUndefined();
     expect(options.headers?.[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
     {
-      postDownloadReadAccounts.push('bob');
+      postDownloadReadCredentials.push(authorization === `Bearer ${token('bob', true)}` ? 'terminal' : 'account');
       // Observe the real payload disposal (including its requester release),
       // not merely the receiver ACK, before the handler's next service call.
-      if (postDownloadReadAccounts.length === 1) await new Promise<void>((resolve, reject) => {
+      if (postDownloadReadCredentials.length === 1) await new Promise<void>((resolve, reject) => {
         let unsubscribe = () => {};
         const check = async () => {
           try {
@@ -354,7 +354,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
     approvalOwnerAccountId: () => artifact?.ownerAccountId,
     revokeRequester: () => { requesterRevoked = true; },
     originalRootVerifications: () => originalRootVerifications,
-    postDownloadReadAccounts: () => [...postDownloadReadAccounts],
+    postDownloadReadCredentials: () => [...postDownloadReadCredentials],
     publishWithoutRequester: (runtimeAccountId = 'caller-authored-account') => machine.createFileDownloadPublisher(homeId, {
       serverId: homeId, runtimeAccountId, externalActionTarget: { kind: 'machine', machineId: 'machine' },
     })({ name: 'asset.bin', bytes: new Uint8Array([0, 255]), destination: { destinationId: 'caller-authored-destination' } }, {

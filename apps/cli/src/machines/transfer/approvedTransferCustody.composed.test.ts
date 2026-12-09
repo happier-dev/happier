@@ -83,7 +83,8 @@ describe('installed filesystem Action operation custody', () => {
         actionId: buildQualifiedPluginContributionKey({ pluginId: DOWNLOAD_PLUGIN_ID, localId: 'download' }), requestId: 'provider-download', state: 'running' }]);
       expect((await fixture.list('alice')).items).toEqual([]);
       expect(await fixture.read(operationId, false)).toMatchObject({ kind: 'found', operation: { state: 'running' } });
-      expect(fixture.postDownloadReadAccounts()).toEqual([]);
+      expect(fixture.postDownloadReadCredentials()).toEqual([]);
+      const rootVerificationsAtAcceptance = fixture.originalRootVerifications();
       expect(fixture.lifecycle.getState().publishedTransferCount).toBe(1);
       const receivedPath = join(fixture.directory, 'provider.bin');
       // The normal receiver substitutes its established Machine tunnel port.
@@ -117,9 +118,11 @@ describe('installed filesystem Action operation custody', () => {
       expect(acknowledgment.ok).toBe(true);
       const settled = await fixture.read(operationId);
       expect(settled, JSON.stringify({ error: settled.kind === 'found' ? settled.operation.error : settled.kind,
-        continuationReads: fixture.postDownloadReadAccounts().length, transferActivity: (await fixture.lifecycle.activity.read()).items.length }))
+        continuationReads: fixture.postDownloadReadCredentials().length, transferActivity: (await fixture.lifecycle.activity.read()).items.length }))
         .toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: { status: 'completed' } } });
-      expect(fixture.postDownloadReadAccounts()).toEqual(['bob', 'bob']);
+      const originalCredential = ingress === 'agent deferred approval' ? 'terminal' : 'account';
+      expect(fixture.postDownloadReadCredentials()).toEqual([originalCredential, originalCredential]);
+      expect(fixture.originalRootVerifications()).toBe(rootVerificationsAtAcceptance);
       expect(fixture.lifecycle.getState().publishedTransferCount).toBe(0);
     } finally { await fixture.close(); }
   });
