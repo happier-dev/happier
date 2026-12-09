@@ -6,6 +6,7 @@ import {
     sealMachineSessionRefreshForAccountV1,
     sealMachineSessionSecretGrantV1,
     resolveMachineSessionRefreshRecipientV1,
+    verifyMachineSessionRefreshGrantV1,
     type MachineSessionSecretGrantContentV1,
     type SessionRefreshImportV1,
     type SessionRefreshPairedAccountV1,
@@ -45,6 +46,7 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
         installationXWingSeed: input.installation.xWingSeed });
     if (current?.kind !== 'connectedService') return null;
     const { sealedContent: _previous, ...subject } = input.grant;
+    if (!await verifyMachineSessionRefreshGrantV1({ issuer: input.pairedAccount, subject, content: current })) return null;
     const signer = { subject, binding: input.installation.binding, installationEd25519SecretKey: input.installation.ed25519SecretKey };
     const accountRecipientProof = await input.readCurrentAccountRecipientProof();
     const accountXWingPublicKey = await resolveMachineSessionRefreshRecipientV1({
@@ -74,6 +76,7 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
 export async function importSessionConnectedServiceRefreshes(input: Readonly<{
     accountXWingSeed: Uint8Array;
     pairedAccount?: SessionRefreshPairedAccountV1;
+    isCurrentInstallation(binding: MachineInstallationBindingV1): Promise<boolean>;
     listImports(): Promise<readonly SessionRefreshImportV1[]>;
     writeAccountCredential(write: Readonly<{
         ref: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;
@@ -89,7 +92,7 @@ export async function importSessionConnectedServiceRefreshes(input: Readonly<{
         const { credential } = pending.subject;
         const content = credential.kind === 'connectedService' ? await openMachineSessionRefreshForAccountV1({
             subject: pending.subject, envelope: pending.accountRefreshEnvelope, accountXWingSeed: input.accountXWingSeed,
-            pairedAccount: input.pairedAccount }) : null;
+            pairedAccount: input.pairedAccount, isCurrentInstallation: input.isCurrentInstallation }) : null;
         // An unauthenticated or unreadable refresh stays pending for the caller to report.
         if (!content || credential.kind !== 'connectedService') { unreadable += 1; continue; }
         await input.writeAccountCredential({ ref: { service: credential.service, accountId: credential.accountId },

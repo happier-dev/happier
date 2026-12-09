@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { AccountPqCurrentBindingProofSchema, verifyAccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, signInitialAccountMlDsa65Proof, verifyAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
 import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { MachineInstallationProofV1Schema } from '../machines/identity/installationKeySchemas.js';
@@ -38,11 +39,35 @@ export const MachineSessionSecretGrantContentV1Schema = z.discriminatedUnion('ki
         authenticationModeId: z.string().check(z.minLength(1), z.maxLength(256)),
         /** The Account credential revision this content was read from or refreshed against. */
         credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+        accountRefreshSignature: z.optional(MachineInstallationBindingV1Schema.shape.accountSignature),
         payload: QualifiedConnectedAccountCredentialPayloadV1Schema,
     }).check(z.refine(content => content.payload.secretRefs === undefined)),
 ]);
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
 type ConnectedServiceContent = Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }>;
+
+function accountRefreshGrantSigningInput(
+    issuer: MachineSecretGrantIssuerV1,
+    subject: MachineSessionSecretGrantSubjectV1,
+    content: ConnectedServiceContent,
+): Uint8Array {
+    return encodeCanonicalLengthDelimited([
+        'happier:machine-secret-grant:account-refresh:grant:v1', issuer.homeId, issuer.accountId,
+        machineSecretGrantSubjectKey(subject), content.authenticationModeId, content.credentialRevision,
+    ]);
+}
+
+/** Prove that the Account delegated this exact refresh scope and credential revision. */
+export async function verifyMachineSessionRefreshGrantV1(input: Readonly<{
+    issuer: SessionRefreshPairedAccountV1;
+    subject: MachineSessionSecretGrantSubjectV1;
+    content: ConnectedServiceContent;
+}>): Promise<boolean> {
+    if (input.subject.credential.kind !== 'connectedService' || !input.content.accountRefreshSignature) return false;
+    const signature = decodeCanonicalBase64UrlFixedLength(input.content.accountRefreshSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    const key = decodeCanonicalBase64UrlFixedLength(input.issuer.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    return !!signature && !!key && await verifyAccountMlDsa65(accountRefreshGrantSigningInput(input.issuer, input.subject, input.content), signature, key);
+}
 
 const envelopeSchema = z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema });
 
@@ -71,9 +96,22 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     subject: MachineSessionSecretGrantSubjectV1;
     installationXWingPublicKey: Uint8Array;
     content: MachineSessionSecretGrantContentV1;
+    /** Supplied only by the Account at initial issuance of a refreshable connected-service grant. */
+    authorizeRefresh?: Readonly<{ recoverySecret: Uint8Array; accountMlDsa65Pk: string }>;
     randomBytes: (length: number) => Uint8Array;
 }>): Promise<MachineSessionSecretGrantV1> {
-    const plaintext = encodeEnvelope(input.subject, input.content);
+    let content = input.content;
+    if (input.authorizeRefresh) {
+        const issuer = { ...input.issuer, accountMlDsa65Pk: input.authorizeRefresh.accountMlDsa65Pk };
+        const service = requireConnectedService(input.subject, content);
+        const signature = await signInitialAccountMlDsa65Proof(accountRefreshGrantSigningInput(issuer, input.subject, service),
+            input.authorizeRefresh.recoverySecret, input.randomBytes);
+        content = { ...service, accountRefreshSignature: encodeCanonicalBase64Url(signature) };
+        if (!await verifyMachineSessionRefreshGrantV1({ issuer, subject: input.subject, content })) {
+            throw new Error('Current Account key is required to authorize Session grant refresh');
+        }
+    }
+    const plaintext = encodeEnvelope(input.subject, content);
     try {
         const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
             context: machineSecretGrantXWingContextV1(input.subject, input.issuer), randomBytes: input.randomBytes });
@@ -238,6 +276,8 @@ export async function openMachineSessionRefreshForAccountV1(input: Readonly<{
     envelope: string;
     accountXWingSeed: Uint8Array;
     pairedAccount?: SessionRefreshPairedAccountV1;
+    /** Trusted Account state must confirm the admitted installation is still current. */
+    isCurrentInstallation(binding: MachineInstallationBindingV1): Promise<boolean>;
 }>): Promise<ConnectedServiceContent | null> {
     if (input.subject.credential.kind !== 'connectedService' || !input.pairedAccount) return null;
     let envelope: unknown;
@@ -266,7 +306,10 @@ export async function openMachineSessionRefreshForAccountV1(input: Readonly<{
     if (!plaintext) return null;
     try {
         const content = decodeEnvelope(plaintext, input.subject);
-        return content?.kind === 'connectedService' ? content : null;
+        if (content?.kind !== 'connectedService' || !await verifyMachineSessionRefreshGrantV1({
+            issuer: input.pairedAccount, subject: input.subject, content,
+        }) || !await input.isCurrentInstallation(binding)) return null;
+        return content;
     } finally {
         plaintext.fill(0);
     }

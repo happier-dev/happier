@@ -103,17 +103,26 @@ describe('Session-scoped Machine secret grants', () => {
         const refreshed = { kind: 'connectedService' as const, authenticationModeId: 'oauth',
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', payload: { v: 1 as const,
                 values: { access_token: 'access-2', refresh_token: 'refresh-2' } } };
+        const grant = await sealMachineSessionSecretGrantV1({ issuer: pairedAccount, subject, content: refreshed,
+            authorizeRefresh: { recoverySecret, accountMlDsa65Pk: pairedAccount.accountMlDsa65Pk },
+            installationXWingPublicKey: installation.publicKey, randomBytes: random });
+        const issued = await openMachineSessionSecretGrantV1({ issuer: pairedAccount, grant, ...recipientIds,
+            sessionId: subject.sessionId, installationXWingSeed: installation.seed });
+        if (issued?.kind !== 'connectedService') throw new Error('Expected the Account-issued refresh authorization');
         const writer = { binding, installationEd25519SecretKey: ed25519.secretKey, accountXWingPublicKey: account.publicKey };
         const envelope = await sealMachineSessionRefreshForAccountV1({ ...writer, subject,
-            content: refreshed, randomBytes: random });
+            content: issued, randomBytes: random });
         expect(envelope).not.toContain('refresh-2');
-        const reader = { subject, envelope, accountXWingSeed: account.seed, pairedAccount };
-        expect(await openMachineSessionRefreshForAccountV1(reader)).toEqual(refreshed);
+        const reader = { subject, envelope, accountXWingSeed: account.seed, pairedAccount, isCurrentInstallation: async () => true };
+        expect(await openMachineSessionRefreshForAccountV1(reader)).toEqual(issued);
+        const wrongRevision = await sealMachineSessionRefreshForAccountV1({ ...writer, subject,
+            content: { ...issued, credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb' }, randomBytes: random });
+        expect(await openMachineSessionRefreshForAccountV1({ ...reader, envelope: wrongRevision })).toBeNull();
         expect(await openMachineSessionRefreshForAccountV1({ ...reader,
             pairedAccount: { ...pairedAccount, homeId: 'srv_otherHome' } })).toBeNull();
         expect(await openMachineSessionRefreshForAccountV1({ ...reader,
             pairedAccount: { ...pairedAccount, accountId: 'other-account' } })).toBeNull();
-        const forged = await sealMachineSessionRefreshForAccountV1({ ...writer, subject, content: refreshed, randomBytes: random,
+        const forged = await sealMachineSessionRefreshForAccountV1({ ...writer, subject, content: issued, randomBytes: random,
             installationEd25519SecretKey: deriveEd25519KeyPair(random(32)).secretKey });
         expect(await openMachineSessionRefreshForAccountV1({ ...reader, envelope: forged })).toBeNull();
         const otherAccountKey = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(random(32))));

@@ -6,7 +6,7 @@ import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { MachineSessionSecretGrantSubjectV1, MachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { sealMachineSessionSecretGrantV1, type SessionRefreshImportV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { sealMachineSessionRefreshForAccountV1, sealMachineSessionSecretGrantV1, type SessionRefreshImportV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
@@ -46,7 +46,8 @@ async function pairedInstallation(accountXWingPublicKey: Uint8Array) {
         recoverySecret, accountMlDsa65Pk: pairedAccount.accountMlDsa65Pk, randomBytes,
     });
     if (!binding) throw new Error('Expected the fixture Account to sign the installation binding');
-    return { pairedAccount, accountRecipientProof, installation: { ...identity, xWingSeed: installation.seed, xWingPublicKey: installation.publicKey,
+    return { pairedAccount, accountRecipientProof, authorizeRefresh: { recoverySecret, accountMlDsa65Pk: pairedAccount.accountMlDsa65Pk },
+        installation: { ...identity, xWingSeed: installation.seed, xWingPublicKey: installation.publicKey,
         binding, ed25519SecretKey: ed25519.secretKey } };
 }
 
@@ -67,9 +68,30 @@ function createRotatingProvider() {
 }
 
 describe('Session connected-service refresh on a Restricted Machine', () => {
+    it('refuses a correctly signed installation refresh without Account grant issuance', async () => {
+        const account = await recipientKeys();
+        const { pairedAccount, installation } = await pairedInstallation(account.publicKey);
+        const subject: MachineSessionSecretGrantSubjectV1 = { v: 1, kind: 'session', machineId: installation.machineId,
+            installationId: installation.installationId, sessionId: 'session-a',
+            credential: { kind: 'connectedService', service: { pluginId: 'example.oauth', localId: 'mail' }, accountId: 'acct-1' } };
+        const accountRefreshEnvelope = await sealMachineSessionRefreshForAccountV1({ subject,
+            binding: installation.binding, installationEd25519SecretKey: installation.ed25519SecretKey,
+            accountXWingPublicKey: account.publicKey, randomBytes,
+            content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+                payload: { v: 1, values: { refresh_token: 'fixture-unissued-token' } } } });
+        const writes: unknown[] = [];
+        const result = await importSessionConnectedServiceRefreshes({ accountXWingSeed: account.seed, pairedAccount,
+            isCurrentInstallation: async () => true,
+            listImports: async () => [{ subject, accountRefreshEnvelope }],
+            writeAccountCredential: async write => { writes.push(write); },
+            settle: async () => {} });
+        expect(result).toEqual({ imported: 0, unreadable: 1 });
+        expect(writes).toEqual([]);
+    });
+
     it('keeps the Account copy current when the provider rotates refresh tokens', async () => {
         const account = await recipientKeys();
-        const { pairedAccount, accountRecipientProof, installation } = await pairedInstallation(account.publicKey);
+        const { pairedAccount, accountRecipientProof, installation, authorizeRefresh } = await pairedInstallation(account.publicKey);
         const provider = createRotatingProvider();
         const subject: MachineSessionSecretGrantSubjectV1 = { v: 1, kind: 'session', machineId: 'machine', installationId: 'installation',
             sessionId: 'session-a', credential: { kind: 'connectedService', service: { pluginId: 'example.oauth', localId: 'mail' },
@@ -78,7 +100,7 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
         let accountCopy = { credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', values: { access_token: 'access-1', refresh_token: 'refresh-1' } };
         // Home boundary: the Session grant row and its pending Account refresh.
         let row: { grant: MachineSessionSecretGrantV1; accountRefreshEnvelope: string | null } = {
-            grant: await sealMachineSessionSecretGrantV1({ issuer: pairedAccount, subject, installationXWingPublicKey: installation.xWingPublicKey,
+            grant: await sealMachineSessionSecretGrantV1({ issuer: pairedAccount, subject, authorizeRefresh, installationXWingPublicKey: installation.xWingPublicKey,
                 randomBytes: length => new Uint8Array(randomBytes(length)),
                 content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: accountCopy.credentialRevision,
                     payload: { v: 1, values: accountCopy.values } } }),
@@ -99,16 +121,26 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
 
         const unverified = await importSessionConnectedServiceRefreshes({
             accountXWingSeed: account.seed,
+            isCurrentInstallation: async () => true,
             listImports: async () => row.accountRefreshEnvelope ? [{ subject, accountRefreshEnvelope: row.accountRefreshEnvelope }] : [],
             writeAccountCredential: async () => { throw new Error('Unverified installation must never reach the Account writer'); },
             settle: async () => { throw new Error('Unverified installation must remain unreadable'); },
         });
         expect(unverified).toEqual({ imported: 0, unreadable: 1 });
 
+        const revoked = await importSessionConnectedServiceRefreshes({
+            accountXWingSeed: account.seed, pairedAccount, isCurrentInstallation: async () => false,
+            listImports: async () => row.accountRefreshEnvelope ? [{ subject, accountRefreshEnvelope: row.accountRefreshEnvelope }] : [],
+            writeAccountCredential: async () => { throw new Error('Revoked installation must never reach the Account writer'); },
+            settle: async () => { throw new Error('Revoked installation must remain unreadable'); },
+        });
+        expect(revoked).toEqual({ imported: 0, unreadable: 1 });
+
         const settled: SessionRefreshImportV1[] = [];
         await importSessionConnectedServiceRefreshes({
             accountXWingSeed: account.seed,
             pairedAccount,
+            isCurrentInstallation: async binding => binding.accountSignature === installation.binding.accountSignature,
             listImports: async () => row.accountRefreshEnvelope ? [{ subject, accountRefreshEnvelope: row.accountRefreshEnvelope }] : [],
             writeAccountCredential: async ({ expectedCredentialRevision, payload }) => {
                 expect(expectedCredentialRevision).toBe(accountCopy.credentialRevision);
@@ -126,9 +158,9 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
 
     it('leaves the provider token intact when the Session or refresh trust checks fail', async () => {
         const account = await recipientKeys();
-        const { pairedAccount, accountRecipientProof, installation } = await pairedInstallation(account.publicKey);
+        const { pairedAccount, accountRecipientProof, installation, authorizeRefresh } = await pairedInstallation(account.publicKey);
         const provider = createRotatingProvider();
-        const grant = await sealMachineSessionSecretGrantV1({ issuer: pairedAccount, randomBytes: length => new Uint8Array(randomBytes(length)),
+        const grant = await sealMachineSessionSecretGrantV1({ issuer: pairedAccount, authorizeRefresh, randomBytes: length => new Uint8Array(randomBytes(length)),
             subject: { v: 1, kind: 'session', machineId: 'machine', installationId: 'installation', sessionId: 'session-a',
                 credential: { kind: 'connectedService', service: { pluginId: 'example.oauth', localId: 'mail' }, accountId: 'acct-1' } },
             installationXWingPublicKey: installation.xWingPublicKey,
