@@ -252,7 +252,10 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 access: summarizeDatabaseAccessV1(accessFacts(candidate.target, request.requester,
                     request.requester === 'agent' ? agentLevel(levels[index]) : DEFAULT_WORKTREE_AGENT_ACCESS)),
             })),
-                completeness: { complete: true },
+                ...(dotenvScan?.unavailable?.length ? {
+                    completeness: { complete: false as const, reason: 'transport_unproven' as const },
+                    dotenvUnavailable: [...dotenvScan.unavailable],
+                } : { completeness: { complete: true as const } }),
                 ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}) };
         },
         async admit(request) {

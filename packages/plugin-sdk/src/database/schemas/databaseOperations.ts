@@ -162,7 +162,12 @@ export const DatabaseTargetsListInputV1Schema = z.strictObject({
 export type DatabaseTargetsListInputV1 = z.infer<typeof DatabaseTargetsListInputV1Schema>;
 export const DatabaseTargetsListResultV1Schema = z.strictObject({
     targets: z.array(DatabaseDescriptorV1Schema), completeness: DatabaseCompletenessV1Schema,
-    dotenvFilesRead: z.optional(z.array(name)), nextCursor: z.optional(name),
+    dotenvFilesRead: z.optional(z.array(name)),
+    dotenvUnavailable: z.optional(z.array(z.strictObject({
+        code: z.literal('project_environment_binding_unavailable'),
+        details: z.strictObject({ file: name, name: z.optional(name), code: name }),
+    }))),
+    nextCursor: z.optional(name),
     savedQueries: z.optional(z.array(SavedDatabaseQueryReadResultV1Schema)),
 });
 export type DatabaseTargetsListResultV1 = z.infer<typeof DatabaseTargetsListResultV1Schema>;

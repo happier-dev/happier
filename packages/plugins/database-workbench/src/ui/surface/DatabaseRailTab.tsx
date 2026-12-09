@@ -233,7 +233,7 @@ function RailTab(
           )}
           action={telemetrySetup ?? connect ?? undefined}
         />
-        {connectHere ? <TargetDiscoveryDisclosure looked={picker.looked} /> : null}
+        {connectHere ? <TargetDiscoveryDisclosure looked={picker.looked} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       </Stack>
     );
   }
@@ -246,6 +246,7 @@ function RailTab(
         onConnect={connectHere ? () => setConnecting(true) : undefined}
         onSelect={picker.select}
       />
+      {connectHere ? <TargetDiscoveryDisclosure looked={[]} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       {refreshFailure}
     </>
   );

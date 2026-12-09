@@ -31,6 +31,21 @@ it('refuses selected unresolved references without ambient expansion or value di
         code: 'project_environment_binding_unavailable', diagnostics: [{ file: '.env', name: 'URL', code: 'unresolved_dotenv_reference' }] });
 });
 
+it('keeps resolving declared siblings for discovery while strict preparation refuses the binding', async () => {
+    const path = await root();
+    await writeFile(join(path, '.env'), 'BROKEN_DATABASE_URL=private-sentinel-${UNBOUND}\nCOLD_DATABASE_URL=postgres://localhost/cold\n');
+    const prepared = createProjectDotenvPreparation(path);
+    const names = ['BROKEN_DATABASE_URL', 'COLD_DATABASE_URL'];
+    const diagnostics = [{ file: '.env', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' }];
+    const available = await prepared.readAvailable(names);
+    expect(available).toMatchObject({ environment: { COLD_DATABASE_URL: 'postgres://localhost/cold' },
+        sources: [{ file: '.env', name: 'COLD_DATABASE_URL' }], filesRead: ['.env'],
+        refusal: { kind: 'refused', code: 'project_environment_binding_unavailable', diagnostics } });
+    expect(available.environment).not.toHaveProperty('BROKEN_DATABASE_URL');
+    expect(JSON.stringify(available)).not.toContain('private-sentinel');
+    expect(await prepared.read(names)).toEqual(available.refusal);
+});
+
 it('reuses one private file snapshot across consumers within a preparation and refreshes on the next demand', async () => {
     const path = await root();
     for (const file of ['.env', '.env.development', '.env.local', '.env.development.local']) {

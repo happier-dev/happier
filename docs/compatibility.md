@@ -11978,6 +11978,13 @@ refusal. Existing list scopes and saved Collection rows keep their shapes.
 The Workbench UI, SDK and bundled Action declaration load together for this
 development cut. Earlier strict Action readers reject the new scope.
 
+In unreleased 0.3, the Database Workbench `targets/list` response can include
+`dotenvUnavailable` with the Project dotenv owner's safe refusal details. A
+partial list keeps running services and valid sibling bindings. Healthy results
+omit the field and retain their previous shape. An incomplete result with this
+field requires a matching Workbench SDK and bundled Action reader. Project
+definitions and stored database connections keep their formats.
+
 In unreleased 0.3, the External Session hook mapper can return an optional
 `completedReply` for a completed boundary in the same result. The reply
 stays in the daemon's observation publication path until notification

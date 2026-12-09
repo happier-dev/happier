@@ -3905,7 +3905,10 @@ describe('Database workbench surfaces', () => {
     }
   });
 
-  it.each(['servicesPanel', 'rightSidebarTab'] as const)('discloses a typed target-list refusal and shows discovery after Retry on %s', async container => {
+  it.each([
+    ['servicesPanel', false], ['rightSidebarTab', false],
+    ['servicesPanel', true], ['rightSidebarTab', true],
+  ] as const)('discloses a typed target-list refusal and shows discovery after Retry on %s (partial: %s)', async (container, partial) => {
     const refusal = new PluginError({ code: 'database_machine_unavailable', message: 'The selected machine could not list databases.' });
     let reachable = false;
     const render = container === 'servicesPanel' ? renderPanel : renderRail;
@@ -3927,6 +3930,11 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: { executeAction: async () => {
         if (!reachable) throw refusal;
+        if (partial) return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
+          completeness: { complete: false, reason: 'transport_unproven' }, dotenvUnavailable: [{
+            code: 'project_environment_binding_unavailable',
+            details: { file: '.env.local', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' },
+          }] };
         return { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true } };
       } },
     });
@@ -3936,6 +3944,14 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText(refusal.message)).toBeTruthy();
       reachable = true;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
+      if (partial) {
+        expect(await fixture.getByText(descriptor.label)).toBeTruthy();
+        await fixture.press(await fixture.findByRole('button', { name: 'Unavailable database bindings, 1' }));
+        expect(await fixture.getByText('.env.local · BROKEN_DATABASE_URL')).toBeTruthy();
+        expect(await fixture.getByText('project_environment_binding_unavailable')).toBeTruthy();
+        expect(await fixture.getByText('unresolved_dotenv_reference')).toBeTruthy();
+        return;
+      }
       // The fold says how many places it read (lab dbFind/notFound), its count named apart from its title.
       await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked, 1' }));
       expect(await fixture.getByText('.env.local')).toBeTruthy();

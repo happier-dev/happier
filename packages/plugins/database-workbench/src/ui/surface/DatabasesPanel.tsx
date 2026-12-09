@@ -76,7 +76,7 @@ function DatabaseRows(
   const translate = usePluginTranslation();
   const { catalogue, connecting, onConnectingChange: setConnecting } = props;
   const { resource, scope, descriptors } = catalogue;
-  const { targets, looked, status, error, refresh } = useTargetCatalogue(resource, scope);
+  const { targets, looked, dotenvUnavailable, status, error, refresh } = useTargetCatalogue(resource, scope);
   const open = React.useCallback(
     (target: WorkbenchTarget) => {
       // The database's root: the Overview beside the rail; on a phone the rail itself (lab tablesp).
@@ -105,7 +105,7 @@ function DatabaseRows(
             'No databases found in this checkout’s services',
           )}
         />
-        <TargetDiscoveryDisclosure looked={looked} />
+        <TargetDiscoveryDisclosure looked={looked} dotenvUnavailable={dotenvUnavailable} />
       </Stack>
     );
   }
@@ -134,6 +134,7 @@ function DatabaseRows(
           onPress={() => open(target)}
         />
       ))}
+      <TargetDiscoveryDisclosure looked={[]} dotenvUnavailable={dotenvUnavailable} />
     </>
   );
 }

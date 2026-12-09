@@ -4,7 +4,7 @@ import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
-import { readProjectDotenvEnvironment } from '@/workspaces/projectSetup/projectDotenv';
+import { createProjectDotenvPreparation } from '@/workspaces/projectSetup/projectDotenv';
 import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
@@ -5116,9 +5116,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const declaredNames = (effectiveDefinition.effectiveManifest?.environmentVariables ?? [])
                     .filter(requirement => requirement.kind === 'config' && (variable === undefined || requirement.name === variable))
                     .map(requirement => requirement.name);
-                const input = await readProjectDotenvEnvironment({ root, declaredNames });
+                const input = await createProjectDotenvPreparation(root).readAvailable(declaredNames);
                 seed.signal.throwIfAborted();
-                return input.kind === 'ready' ? input : undefined;
+                return input;
             } catch {
                 seed.signal.throwIfAborted();
                 return undefined;
@@ -5128,16 +5128,20 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(admitCheckout ? { admitCheckout } : {}),
             async readDotenv(input) {
                 const selected = await readDeclaredDotenv(input, input.variable);
-                if (selected?.sources.some(source => source.name === input.variable && source.file === input.path)) {
+                if (!selected?.refusal && selected?.sources.some(source => source.name === input.variable && source.file === input.path)) {
                     return selected.environment[input.variable];
                 }
                 return undefined;
             },
             async listDotenv(scope) {
                 const selected = await readDeclaredDotenv(scope);
+                const refusal = selected?.refusal;
                 return selected ? {
                     candidates: selected.sources.map(({ name, file }) => ({ path: file, variable: name, value: selected.environment[name] })),
                     filesRead: selected.filesRead,
+                    ...(refusal ? { unavailable: refusal.diagnostics.map(details => ({
+                        code: refusal.code, details,
+                    })) } : {}),
                 } : undefined;
             },
             async readFiles({ paths, ...scope }) {

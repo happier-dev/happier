@@ -1,6 +1,6 @@
 import type { LocalInferenceService } from './localInference.js';
 export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
-import type { DatabaseWorktreeTargetV1 } from '../database/index.js';
+import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/index.js';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { GrowthGscRowV1 } from '@happier-dev/protocol/growth/gscRowsV1';
 import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
@@ -389,6 +389,7 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
             candidates: readonly Readonly<{ path: string; variable: string; value: string }>[];
             /** Relative filenames read by the same preparation, including files with no matching binding. */
             filesRead: readonly string[];
+            unavailable?: Readonly<NonNullable<DatabaseTargetsListResultV1['dotenvUnavailable']>>;
         }> | undefined>;
     /** Reads files inside one requester-admitted checkout. Unavailable files retain their input position. */
     readFiles?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &

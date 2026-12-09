@@ -98,6 +98,40 @@ it('starts the dotenv scan while the launched service projection is pending and 
     }
 });
 
+it('lists a running database and a valid cold database beside a refused dotenv binding', async () => {
+    const targets = createWorktreeDatabaseTargets();
+    const prepared = await targets.launch.prepare({
+        workspace: { ...workspace, id: workspace.workspaceId, projectKey: scope.projectKey },
+        project: { serverId: workspace.serverId, projectId: scope.projectKey },
+        requester: { accountId: scope.accountId, installationId: scope.installationId },
+        serviceId: 'postgres', physicalRootIdentity: workspace.rootPath,
+        executionPlacement: { mode: 'spawn', machineId: workspace.machineId }, assignedPorts: {},
+        async readEnvironment() {
+            return { projectedEnvironment: { DATABASE_URL: 'postgresql://app@localhost/running' }, provenance: {} };
+        },
+    });
+    const unavailable = [{ code: 'project_environment_binding_unavailable' as const,
+        details: { file: '.env', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' } }];
+    try {
+        const result = await targets.list({ input: { scope }, identity, storage: emptyStorage, requester: 'person',
+            worktreeEnvironment: {
+                async listDotenv() {
+                    return { filesRead: ['.env'], unavailable, candidates: [
+                        { path: '.env', variable: 'COLD_DATABASE_URL', value: 'postgresql://app@localhost/cold' },
+                    ] };
+                },
+                async readDotenv() { return undefined; },
+            } });
+        expect(result.targets.map(target => target.target)).toEqual([
+            { ...scope, source: { kind: 'service', serviceId: 'postgres', variable: 'DATABASE_URL' } },
+            { ...scope, source: { kind: 'env_file', path: '.env', variable: 'COLD_DATABASE_URL' } },
+        ]);
+        expect(result).toMatchObject({ completeness: { complete: false }, dotenvUnavailable: unavailable });
+    } finally {
+        if (prepared.kind === 'unchanged') await prepared.release?.();
+    }
+});
+
 it('discovers the selected launched service from prepared originals, isolates custody and removes it on service release', async () => {
     let accessReads = 0;
     let manualScans = 0;

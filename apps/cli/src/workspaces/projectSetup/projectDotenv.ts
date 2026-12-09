@@ -11,6 +11,9 @@ export type ProjectDotenvResult = Readonly<{ kind: 'ready'; environment: Readonl
     originalEnvironment: ProcessEnvInput; sources: readonly Readonly<{ name: string; file: string }>[]; filesRead: readonly string[] }>
     | Readonly<{ kind: 'refused'; code: 'project_environment_binding_unavailable'; diagnostics: readonly ProjectDotenvDiagnostic[] }>;
 export type ProjectDotenvEnvironmentResult = ProjectDotenvResult;
+type ProjectDotenvAvailable = Omit<Extract<ProjectDotenvResult, { kind: 'ready' }>, 'kind'> & Readonly<{
+    refusal?: Extract<ProjectDotenvResult, { kind: 'refused' }>;
+}>;
 
 /** Standard dotenv decoding; the record scan supplies safe diagnostics that dotenv's permissive parser omits. */
 export function parseProjectDotenv(content: string) {
@@ -73,12 +76,14 @@ export function createProjectDotenvPreparation(root: string, upstreamEnvironment
         }
         return { values, files, diagnostics, filesRead };
     };
-    return Object.freeze({ async read(declaredNames: readonly string[], originalEnvironment: ProcessEnvInput = capturedUpstreamEnvironment): Promise<ProjectDotenvResult> {
+    const readAvailable = async (declaredNames: readonly string[], originalEnvironment: ProcessEnvInput = capturedUpstreamEnvironment): Promise<ProjectDotenvAvailable> => {
         const original = Object.freeze({ ...originalEnvironment });
-        if (declaredNames.length === 0) return { kind: 'ready', environment: {}, originalEnvironment: original, sources: [], filesRead: [] };
+        if (declaredNames.length === 0) return { environment: {}, originalEnvironment: original, sources: [], filesRead: [] };
         const selected = await (snapshot ??= withWorkspaceSource ? withWorkspaceSource(readSnapshot)
             : runWithWorkspaceSource(source, readSnapshot));
-        if (selected.diagnostics.length) return { kind: 'refused', code: 'project_environment_binding_unavailable', diagnostics: selected.diagnostics };
+        // An unreadable or malformed file leaves precedence unproven for the whole dotenv family.
+        if (selected.diagnostics.length) return { environment: {}, originalEnvironment: original, sources: [], filesRead: selected.filesRead,
+            refusal: { kind: 'refused', code: 'project_environment_binding_unavailable', diagnostics: selected.diagnostics } };
         const resolveValue = (name: string, visiting: ReadonlySet<string>): string | undefined => {
             if (!Object.hasOwn(selected.values, name) || visiting.has(name)) return undefined;
             const next = new Set(visiting).add(name);
@@ -92,16 +97,26 @@ export function createProjectDotenvPreparation(root: string, upstreamEnvironment
         };
         const environment: Record<string, string> = {};
         const sources: Array<Readonly<{ name: string; file: string }>> = [];
+        const diagnostics: ProjectDotenvDiagnostic[] = [];
         for (const name of new Set(declaredNames)) {
             if (!Object.hasOwn(selected.values, name)) continue;
             const value = resolveValue(name, new Set());
-            if (value === undefined) return { kind: 'refused', code: 'project_environment_binding_unavailable',
-                diagnostics: [{ file: selected.files[name]!, name, code: 'unresolved_dotenv_reference' }] };
+            if (value === undefined) {
+                diagnostics.push({ file: selected.files[name]!, name, code: 'unresolved_dotenv_reference' });
+                continue;
+            }
             environment[name] = value;
             sources.push({ name, file: selected.files[name]! });
         }
-        return { kind: 'ready', environment: Object.freeze(environment), originalEnvironment: original, sources, filesRead: selected.filesRead };
-    } });
+        return { environment: Object.freeze(environment), originalEnvironment: original, sources, filesRead: selected.filesRead,
+            ...(diagnostics.length ? { refusal: { kind: 'refused', code: 'project_environment_binding_unavailable', diagnostics } } : {}) };
+    };
+    return Object.freeze({ readAvailable,
+        async read(declaredNames: readonly string[], originalEnvironment?: ProcessEnvInput): Promise<ProjectDotenvResult> {
+            const { refusal, ...available } = await readAvailable(declaredNames, originalEnvironment);
+            return refusal ?? { kind: 'ready', ...available };
+        },
+    });
 }
 export type ProjectDotenvPreparation = ReturnType<typeof createProjectDotenvPreparation>;
 

@@ -43,6 +43,7 @@ export function useTargetCatalogue(resource: WorkbenchResource<DatabaseTargets>,
     const snapshot = useResource(resource, { demand: !readiness.pending, readmissionRevision: readiness.revision });
     return useMemo(() => ({ targets: snapshot.data?.targets ?? emptyTargets, looked: snapshot.data?.looked ?? emptyTargets,
         completeness: snapshot.data?.completeness,
+        dotenvUnavailable: snapshot.data?.dotenvUnavailable,
         status: projectWorkbenchStatus(snapshot, snapshot.data?.targets.length === 0), error: snapshot.error,
         refresh: () => resource.invalidate() }), [snapshot, resource]);
 }
