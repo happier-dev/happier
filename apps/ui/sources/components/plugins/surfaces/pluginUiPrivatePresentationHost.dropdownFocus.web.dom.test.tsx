@@ -324,8 +324,10 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
 
     it('closes the Triage Send menu before handing the gesture to the Session picker and host confirmation', async () => {
         const { ModalProvider } = await import('@/modal');
-        const { storage } = await import('@/sync/domains/state/storage');
-        const { createSessionFixture, createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createSessionFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { restoreServerAccountForTest, configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { AgentActionButton } = await import('@happier-dev/plugin-ui/components');
         const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
         const { createPluginActionCurrentIntentHandler } = await import('./pluginSurfaceFeedback');
@@ -347,16 +349,31 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             pluginId, occurrenceId: 'triage-account', scopes: ['global'], available: true,
         });
         const signal = new AbortController();
-        const serverId = 'send-home';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverUrl = 'https://triage-send.test';
+        const accountId = 'send-account';
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+        const homeId = await homes.addHome({ name: 'Send Home', serverUrl, accountId, credentials });
         const sessionId = 'selected-session';
+        const metadata = { path: '/fixture/release-checks', host: 'test-machine', name: 'Release checks' };
+        const nativeSession = createSessionFixture({ id: sessionId, serverId: homeId, active: true, metadata });
+        const page = { sessions: [{ ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }),
+            viewer: createSessionOwnerViewerFixture(nativeSession) }], nextCursor: null, hasNext: false,
+            attentionNextCursor: null, attentionHasNext: false };
+        homes.answer(homeId, 'GET /v2/sessions', { body: page });
+        homes.answer(homeId, 'GET /v2/sessions/active', { body: page });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId, credentials,
+            configureSocket: configureConnectedServerSocketBoundary, request: homes.request });
+        const serverId = connection.serverId;
         const session = { serverId, sessionId };
-        const accountLifetime = { scope: { serverId, accountId: 'send-account' }, signal: signal.signal, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime?.isCurrent()) throw new Error('Expected the restored Send Account lifetime');
         const select = createPluginActionInputSelector({ host: { machineId: null, serverId, accountLifetime, targetPluginId: pluginId }, isCurrent: accountLifetime.isCurrent });
         const readRecipient = async () => ({ ...session, title: 'Release checks' });
         const context = createSurfaceContext();
         const entryRef = testkitEntryRef();
         const owner = createTriageEntrySessionStartController({
-            executeAction: async () => ({ sessions: [{ id: sessionId, serverId, updatedAt: 1 }], hasNext: false }),
             selectActionInput: (request: unknown, options?: { signal?: AbortSignal }) => select(request, options?.signal ? { signal: options.signal } : undefined),
             readSession: readRecipient,
         } as unknown as Parameters<typeof createTriageEntrySessionStartController>[0]);
@@ -377,14 +394,7 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             }, { confirmed: executor.execute }), context: { serverId, runtimeAccountId: accountLifetime.scope.accountId } },
         });
         const host = createPluginUiPrivatePresentationHost(undefined, { actionControls: controls });
-        const nativeSession = createSessionFixture({ id: sessionId, serverId, active: true,
-            metadata: { path: '/fixture/release-checks', host: 'test-machine', name: 'Release checks' } });
-        const before = storage.getState();
         try {
-            before.applySessions([nativeSession]);
-            storage.setState({ isDataReady: true });
-            before.applyServerScopedSessionListRows(serverId, [createSessionListRenderableSessionFixture(nativeSession)],
-                { source: 'rowOnly', mode: 'append' });
             const mounted = await renderContent(<ModalProvider><PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
                 <PluginUiPresentationHostProviderInternal host={host}>
                     <AgentActionButton title="Ask" launchMode="review" onLaunch={() => {}}
@@ -426,8 +436,8 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
             signal.abort();
             controls.dispose();
             owner.dispose();
-            await act(async () => storage.setState({ isDataReady: before.isDataReady, sessions: before.sessions,
-                sessionListRowsByServerId: before.sessionListRowsByServerId, sessionListIndexByServerId: before.sessionListIndexByServerId }));
+            await connection.dispose();
+            await homes.reset();
         }
     });
 
@@ -882,7 +892,7 @@ describe('inline Action binding person commits', () => {
         } }));
         const lifetime = new AbortController();
         const controls = createPluginSurfaceActionControls({ pluginId: 'acme.test', surfaceId: 'inline-test',
-            hostAction: { execute: executor.execute, context: { runtimeAccountId: 'account-a' } },
+            hostAction: { execute: executor.execute, context: { serverId: 'server-1', runtimeAccountId: 'account-a' } },
             signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true });
         const context = createSurfaceContext();
         const hostApi = createHostApiStub(context);
@@ -939,8 +949,8 @@ describe('inline Action binding person commits', () => {
                 await vi.waitFor(() => expect(document.querySelector('[data-testid="dropdown-option-done"]')).not.toBeNull());
                 await click(() => document.querySelector('[data-testid="dropdown-option-done"]'));
             }
+            expect(executions, JSON.stringify(executions)).toMatchObject([{ ok: true }]);
             expect({ effects, prepared }).toEqual({ effects: 1, prepared: 1 });
-            expect(executions).toMatchObject([{ ok: true }]);
             expect(committed).toEqual([kind === 'icon' ? undefined : kind === 'form' ? { title: 'in_progress' }
                 : kind === 'toggle' ? false : kind === 'tone' ? { name: 'Bug', colorToken: 'done' } : 'done']);
         } finally { await act(async () => { root.unmount(); }); controls.dispose(); lifetime.abort(); container.remove(); HTMLElement.prototype.getBoundingClientRect = previousRect; }
@@ -979,7 +989,7 @@ it.each(['icon-unmount', 'menu-unmount', 'menu-close'] as const)(
         } }));
         const lifetime = new AbortController();
         const controls = createPluginSurfaceActionControls({ pluginId: 'acme.test', surfaceId: 'inline-cancellation',
-            hostAction: { execute: executor.execute, context: { runtimeAccountId: 'account-a' } },
+            hostAction: { execute: executor.execute, context: { serverId: 'server-1', runtimeAccountId: 'account-a' } },
             signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true });
         const context = createSurfaceContext();
         const hostApi = createHostApiStub(context);

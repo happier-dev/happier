@@ -1,10 +1,9 @@
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
+import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import * as React from 'react';
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -14,16 +13,16 @@ import { OverlayPortalProvider, OverlayPortalHost } from '@/components/ui/popove
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance as waitForHomeGovernanceRequests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn(), session: vi.fn() }));
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () =>
@@ -47,8 +46,15 @@ vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
 const harness = createHomeGovernanceHarness();
 installDisconnectedServerSocketBoundary();
 installHomeGovernanceBoundaries(harness);
+const browser = await installBrowserRuntimeForTests({ url: 'https://origin.test' });
+afterAll(() => browser.restore());
 await loadSyncSingletonForTests();
+const { ModalProvider } = await import('@/modal');
+// Resolve the real review renderer before per-interaction deadlines.
+await import('@/components/approvals/ActionConfirmationReview');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+let modalHost: Awaited<ReturnType<typeof renderScreen>>;
+let portalBoundary: ReturnType<typeof installReactDomPortalBoundaryForTests>;
 const { requestActionOperationStop, requestAcceptedActionOperationStop } = await import('./requestActionOperationStop');
 const { useActionOperationStopControl } = await import('./useActionOperationStopControl');
 const { submitActionOperationTaskAnswer } = await import('./useActionOperationTaskQuestion');
@@ -56,8 +62,6 @@ const { ActionOperationLedgerView } = await import('./ActionOperationLedger');
 const { ActionOperationDetailControls } = await import('./ActionOperationDetailControls');
 const { projectActionOperationDetail } = await import('./actionOperationDetailPresentation');
 const { WorkItemRow } = await import('@/components/sessions/work/WorkItemRow');
-const { router } = await import('expo-router');
-const { buildApprovalHref } = await import('@/components/approvals/approvalNavigation');
 const { projectWork, resolveWorkItemContextActions } = await import('@/components/sessions/work/workProjection');
 
 function WorkRowPortal(props: React.PropsWithChildren) {
@@ -66,12 +70,12 @@ function WorkRowPortal(props: React.PropsWithChildren) {
 
 // Host layout measurement is an OS/renderer boundary; the real Popover and menu run beneath it.
 function createMeasuredWorkHost() {
-    return {
-        offsetTop: 0,
-        offsetHeight: 44,
+    const host = document.createElement('div');
+    Object.defineProperties(host, { offsetTop: { value: 0 }, offsetHeight: { value: 44 } });
+    return Object.assign(host, {
         measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(20, 20, 600, 44),
         getBoundingClientRect: () => ({ left: 20, top: 20, width: 600, height: 44 }),
-    };
+    });
 }
 
 // Home request polling inherits the runner deadline; mounted state also needs the canonical act flush.
@@ -80,6 +84,16 @@ function waitForHomeGovernance(assertion: () => void) {
         await flushHookEffects();
         assertion();
     });
+}
+
+async function waitForStopReview() {
+    await waitForHomeGovernance(() => expect(modalHost.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+}
+
+async function answerStopReview(confirmed: boolean) {
+    await modalHost.pressByTestIdAsync(confirmed
+        ? 'actions.confirmation-review.decision-approve'
+        : 'actions.confirmation-review.decision-reject');
 }
 
 
@@ -115,10 +129,16 @@ async function addOriginHome(options: Parameters<typeof harness.addHome>[0], mou
 }
 
 describe('requestActionOperationStop', () => {
-    beforeEach(async () => { await harness.reset(); actionOperationStore.reset(); rpc.machine.mockReset(); rpc.session.mockReset(); vi.mocked(Modal.alert).mockClear(); });
+    beforeEach(async () => {
+        browser.activate();
+        portalBoundary = installReactDomPortalBoundaryForTests();
+        await harness.reset(); actionOperationStore.reset(); rpc.machine.mockReset(); rpc.session.mockReset();
+        modalHost = await renderScreen(React.createElement(ModalProvider));
+    });
     afterEach(async () => {
         standardCleanup();
         await connection?.dispose(); connection = null;
+        portalBoundary.restore();
         installHomeGovernanceBoundaries(harness);
     });
 
@@ -169,13 +189,17 @@ describe('requestActionOperationStop', () => {
         }));
     });
 
-    it('returns canonical deferred approval custody without dispatching Stop', async () => {
+    it('confirms Stop natively without creating an approval Artifact', async () => {
         const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test',
             accountId: 'alice', serverIdentityId: 'origin-identity' });
         await harness.requireUiApproval(serverId, 'action.operations.cancel');
-        const result = await requestActionOperationStop(operation(serverId));
-        expect(result).toMatchObject({ kind: 'approval_request_created', actionId: 'action.operations.cancel' });
+        rpc.machine.mockResolvedValue({ kind: 'requested' });
+        const result = requestActionOperationStop(operation(serverId));
+        await waitForStopReview();
         expect(rpc.machine).not.toHaveBeenCalled();
+        await answerStopReview(true);
+        await expect(result).resolves.toEqual({ kind: 'requested' });
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
     it.each(['detail', 'row'] as const)('reveals the original Stop failure through %s Technical details', async surface => {
@@ -196,14 +220,13 @@ describe('requestActionOperationStop', () => {
                 onCancelOperation: requestAcceptedActionOperationStop }));
         try {
             await screen.pressByTestIdAsync(surface === 'detail' ? 'action-operation-cancel' : 'action-operation-stop.operation-1');
-            await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalled());
-            const alert = vi.mocked(Modal.alert).mock.calls.at(-1);
-            expect(String(alert?.[1])).not.toContain(failure.requestId);
-            expect(String(alert?.[1])).not.toContain('private');
-            const technical = alert?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
-            expect(technical).toBeDefined();
-            technical?.onPress?.();
-            const details = readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]);
+            await waitForHomeGovernance(() => expect(modalHost.getTextContent()).toContain(t('approvals.technicalDetails')));
+            expect(modalHost.getTextContent()).not.toContain(failure.requestId);
+            expect(modalHost.getTextContent()).not.toContain('private');
+            await modalHost.pressByTestIdAsync('web-modal-button-0');
+            const detailsText = modalHost.tree.root.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
+                .map(node => node.props.children).join('\n');
+            const details = readActionFailureDetails(detailsText);
             expect(details).toMatchObject({ code: failure.errorCode, requestId: expect.any(String),
                 effectAttempted: 'false', reasonCode: 'daemon_unavailable', causePhase: failure.failureCause.phase,
                 errorClass: 'HttpStatusError', causeCode: 'machine_socket_unavailable', httpStatus: '503' });
@@ -213,27 +236,29 @@ describe('requestActionOperationStop', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['unsupported', 'not_found'] as const)('keeps native %s feedback after an Ask-first Stop refusal', async kind => {
+    it.each(['unsupported', 'not_found'] as const)('keeps native %s feedback after native Stop confirmation', async kind => {
         const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' }, true);
         await harness.requireUiApproval(serverId, 'action.operations.cancel');
         const target = operation(serverId);
         const hook = await renderHook(() => useActionOperationStopControl(target));
         try {
-            act(() => hook.getCurrent().requestStop());
-            await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval).not.toBeNull());
-            expect(rpc.machine).not.toHaveBeenCalled();
             rpc.machine.mockResolvedValue({ kind });
-            const decision = await decideApprovalAsInbox(serverId, hook.getCurrent().pendingApproval!.artifactId, 'approve');
-            expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().pending).toBe(false));
+            act(() => hook.getCurrent().requestStop());
+            await waitForStopReview();
+            expect(rpc.machine).not.toHaveBeenCalled();
+            await answerStopReview(true);
+            await waitForHomeGovernance(() => expect(hook.getCurrent().feedback).toBe(kind));
+            expect(hook.getCurrent().pending).toBe(false);
+            expect(hook.getCurrent().pendingApproval).toBeNull();
             expect(hook.getCurrent().feedback).toBe(kind);
             expect(hook.getCurrent().stopRequested).toBe(false);
             expect(target.snapshot.state).toBe('running');
+            expect(harness.artifacts(serverId).list()).toHaveLength(0);
         } finally { await hook.unmount(); }
     });
 
 
-    it('holds the real row Stop through deferred approval without opening detail', async () => {
+    it('holds the real row Stop through native confirmation without opening detail', async () => {
         const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' });
         await harness.requireUiApproval(serverId, 'action.operations.cancel');
         let opened = false;
@@ -242,42 +267,36 @@ describe('requestActionOperationStop', () => {
             onCancelOperation: requestAcceptedActionOperationStop,
         }));
         await screen.pressByTestIdAsync('action-operation-stop.operation-1');
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
+        await waitForStopReview();
         expect(opened).toBe(false);
         expect(rpc.machine).not.toHaveBeenCalled();
-        const artifactId = harness.artifacts(serverId).list()[0]!.id;
         rpc.machine.mockResolvedValue({ kind: 'requested' });
-        await decideApprovalAsInbox(serverId, artifactId, 'approve');
+        await answerStopReview(true);
         await waitForHomeGovernance(() => expect(rpc.machine).toHaveBeenCalledOnce());
         expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({ serverId, machineId: 'machine-1', method: 'actionOperation.cancel.v1' }));
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
-    it('joins the real deferred replay and releases rejected or retired mounted interest without dispatch', async () => {
+    it('releases rejected or retired native confirmation and retries without settling the operation', async () => {
         const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' }, true);
-        // A mounted active-Home reader observes decision writes through the real Account-scoped Artifact store.
         await harness.requireUiApproval(serverId, 'action.operations.cancel');
         let target = operation(serverId);
         const hook = await renderHook(() => useActionOperationStopControl(target));
         act(() => hook.getCurrent().requestStop());
-        await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval).not.toBeNull());
-        // Waiting on the human decision is not a dispatched native Stop.
-        expect(hook.getCurrent().pending).toBe(false);
+        await waitForStopReview();
+        expect(hook.getCurrent().pending).toBe(true);
+        expect(hook.getCurrent().pendingApproval).toBeNull();
         expect(hook.getCurrent().stopRequested).toBe(false);
         expect(rpc.machine).not.toHaveBeenCalled();
-        const firstId = hook.getCurrent().pendingApproval!.artifactId;
-        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-        expect(router.push).toHaveBeenLastCalledWith(buildApprovalHref(firstId, resolveServerProfileScopeIdForIdentifier(serverId)));
-        expect(await decideApprovalAsInbox(serverId, firstId, 'reject')).toMatchObject({ ok: true });
+        await answerStopReview(false);
         await waitForHomeGovernance(() => expect(hook.getCurrent().pending).toBe(false));
         expect(hook.getCurrent().feedback).toBe('failed');
-        expect(hook.getCurrent().failureCode).toBe('approval_rejected');
+        expect(hook.getCurrent().failureCode).toBe('approval_canceled');
         expect(rpc.machine).not.toHaveBeenCalled();
         rpc.machine.mockResolvedValue({ kind: 'requested' });
         act(() => hook.getCurrent().requestStop());
-        await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval).not.toBeNull());
-        const secondId = hook.getCurrent().pendingApproval!.artifactId;
-        expect(secondId).not.toBe(firstId);
-        expect(await decideApprovalAsInbox(serverId, secondId, 'approve')).toMatchObject({ ok: true });
+        await waitForStopReview();
+        await answerStopReview(true);
         await waitForHomeGovernance(() => expect(hook.getCurrent().feedback).toBe('requested'));
         expect(hook.getCurrent().pending).toBe(false);
         expect(rpc.machine).toHaveBeenCalledTimes(1);
@@ -291,11 +310,13 @@ describe('requestActionOperationStop', () => {
             observation: { kind: 'stop_unconfirmed', code: 'terminal_stop_failed' } } };
         await hook.rerender();
         act(() => hook.getCurrent().requestStop());
-        await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval).not.toBeNull());
-        await act(async () => { await harness.switchAccount(serverId, 'bob'); });
+        await waitForStopReview();
+        const lateApprove: () => void = modalHost.findByTestId('actions.confirmation-review.decision-approve')!.props.onPress;
+        await act(async () => { await harness.switchAccount(serverId, 'bob'); lateApprove(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().pending).toBe(false));
         expect(hook.getCurrent().failureCode).toBeNull();
         expect(rpc.machine).not.toHaveBeenCalled();
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
     it('fails closed without exact Home evidence', async () => {
@@ -307,26 +328,18 @@ describe('requestActionOperationStop', () => {
         expect(rpc.machine).not.toHaveBeenCalled();
     });
 
-    it('never adopts the replacement Account when retirement occurs during approval creation', async () => {
+    it('never adopts the replacement Account when retirement occurs during native confirmation', async () => {
         const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' });
         await harness.requireUiApproval(serverId, 'action.operations.cancel');
-        const responseGate = createDeferred<void>();
-        const answer = { respondAfter: responseGate.promise, body: undefined as unknown };
-        harness.answer(serverId, 'POST /v1/artifacts', answer);
         const hook = await renderHook(() => useActionOperationStopControl(operation(serverId)));
         act(() => hook.getCurrent().requestStop());
-        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/artifacts')).toHaveLength(1));
-        const dispatched = harness.requestsFor('/v1/artifacts')[0]!;
-        // Persist through the real Artifact boundary before delaying its acknowledgement.
-        const response = await harness.artifacts(serverId).handle('/v1/artifacts', {
-            method: 'POST', body: JSON.stringify(dispatched.input),
-        });
-        if (!response) throw new Error('Expected the Artifact create boundary');
-        answer.body = await response.json();
-        await act(async () => { await harness.switchAccount(serverId, 'bob'); responseGate.resolve(undefined); });
+        await waitForStopReview();
+        const lateApprove: () => void = modalHost.findByTestId('actions.confirmation-review.decision-approve')!.props.onPress;
+        await act(async () => { await harness.switchAccount(serverId, 'bob'); lateApprove(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().pending).toBe(false));
         expect(hook.getCurrent().pendingApproval).toBeNull();
         expect(rpc.machine).not.toHaveBeenCalled();
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
     it('refuses a retained prior-Account target before any new approval or cancellation effect', async () => {
@@ -385,7 +398,7 @@ describe('requestActionOperationStop', () => {
         });
     });
 
-    it('requests contextual Work Stop before output exists and joins approval without opening or settling the row', async () => withPopoverWebGlobals(async () => {
+    it('requests contextual Work Stop before output exists and confirms without opening or settling the row', async () => {
         const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' });
         await harness.requireUiApproval(serverId, 'action.operations.cancel');
         const accepted: ActionOperationProjection = {
@@ -424,16 +437,16 @@ describe('requestActionOperationStop', () => {
             };
             await openMenu();
             await screen.pressByTestIdAsync(`session-work-stop:${item.key}`);
-            await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
+            await waitForStopReview();
             expect(opened).toBe(false);
             expect(rpc.machine).not.toHaveBeenCalled();
-            const artifactId = harness.artifacts(serverId).list()[0]!.id;
             rpc.machine.mockResolvedValue({ kind: 'requested' });
-            await decideApprovalAsInbox(serverId, artifactId, 'approve');
+            await answerStopReview(true);
             await waitForHomeGovernance(() => expect(rpc.machine).toHaveBeenCalledOnce());
             expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({ serverId, machineId: 'machine-1',
                 method: 'actionOperation.cancel.v1', payload: { operationId: 'operation-1' } }));
             expect(opened).toBe(false);
+            expect(harness.artifacts(serverId).list()).toHaveLength(0);
             expect([...actionOperationStore.getSnapshot().operationsByKey.values()][0]?.snapshot.state).toBe('accepted');
             await openMenu();
             await screen.pressByTestIdAsync(`session-work-open:${item.key}`);
@@ -450,5 +463,5 @@ describe('requestActionOperationStop', () => {
             expect(screen.findByTestId(`session-work-open:${item.key}`)).not.toBeNull();
             expect(screen.findByTestId(`session-work-transcript:${item.key}`)).not.toBeNull();
         } finally { await screen.unmount(); }
-    }));
+    });
 });
