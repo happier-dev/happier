@@ -11,6 +11,7 @@ import { resolveSessionNativeToolDescriptors } from '@/agent/tools/happierTools/
 import { toMcpToolObjectSchema } from './toolSchemas';
 import { projectMcpToolInputJsonSchema } from './projectMcpToolInputJsonSchema';
 import { compactToolJsonSchema } from './compactToolJsonSchema';
+import { DEVCONTAINER_ROLE_SCHEMAS } from '../../../../../packages/plugins/devcontainer/src/manifest';
 
 function unsupportedProviderLiterals(value: unknown, path = '#'): string[] {
     if (!value || typeof value !== 'object') return [];
@@ -127,7 +128,8 @@ describe('MCP provider input projection', () => {
         const advertised = zodSchemaToJsonSchemaObject(toMcpToolObjectSchema(schema, 'inputSchema'));
         expect(unsupportedProviderLiterals(advertised)).toEqual([]);
         expect(advertised).toMatchObject({ properties: {
-            approved: { type: 'boolean' }, version: { type: 'number' }, mode: { type: 'string', const: 'exact' },
+            approved: { type: 'boolean', description: expect.stringMatching(/\btrue\b/u) },
+            version: { type: 'number' }, mode: { type: 'string', const: 'exact' },
             flags: { items: { type: 'boolean' } }, count: { type: 'integer' },
             color: { enum: ['red', 'blue'] },
         }, default: schema.default });
@@ -160,6 +162,16 @@ describe('MCP provider input projection', () => {
         expect(parser.safeParse({ executionRunContext: { versions: [2] } }).success).toBe(false);
         expect(schema.definitions.pair.items).toHaveLength(2);
     });
+    it('preserves the native put-file byte declaration through MCP tool discovery', () => {
+        const source = DEVCONTAINER_ROLE_SCHEMAS.putFileInput.jsonSchema;
+        const projected = zodSchemaToJsonSchemaObject(toMcpToolObjectSchema(source, 'inputSchema'));
+        expect(projected.properties).toHaveProperty('bytesBase64', source.properties?.bytesBase64);
+        expect(projected.properties).toMatchObject({ bytesBase64: { type: 'string', format: 'byte' } });
+        expect(oversizedEnums(projected)).toEqual([]);
+        expect(recursiveReferences(projected)).toEqual([]);
+        expect(schemaDepth(projected)).toBeLessThanOrEqual(10);
+    });
+
     it('keeps every exported MCP tool input non-recursive and within provider enum and depth thresholds', () => {
         const offenders = HAPPIER_BUILT_IN_TOOLS.flatMap(tool => {
             const schema = zodSchemaToJsonSchemaObject(toMcpToolObjectSchema(tool.inputSchema, 'inputSchema'));
@@ -259,13 +271,13 @@ describe('MCP provider input projection', () => {
                     children: [{ kind: 'stack', children: [{ kind: 'text', text: 'Checks' }] }] } } },
                 inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
             } };
-        expect(tool.inputSchema.safeParse(args).success).toBe(true);
+        expect(z.safeParse(tool.inputSchema, args).success).toBe(true);
         const advertised = zodSchemaToJsonSchemaObject(toMcpToolObjectSchema(tool.inputSchema, 'inputSchema'));
         expect(new Ajv({ strict: false, validateFormats: false }).compile(advertised)(args)).toBe(true);
         const executor = createActionExecutor(createUnavailableActionTransportDeps());
         const invalid = { ...args, definition: { ...args.definition, body: { kind: 'declarative',
             document: { version: 1, root: { kind: 'stack', children: [{ kind: 'text', text: 42 }] } } } } };
-        expect(tool.inputSchema.safeParse(invalid).success).toBe(false);
+        expect(z.safeParse(tool.inputSchema, invalid).success).toBe(false);
         const result = await executor.execute('widgets.definition.create', invalid, { surface: 'mcp', defaultSessionId: 'schema-session' });
         expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     });

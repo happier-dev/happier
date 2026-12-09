@@ -292,8 +292,10 @@ function projectProviderEnum(schema: JsonSchemaObject): JsonSchemaObject {
     // while retaining their types and the original validator at dispatch.
     // https://googleapis.github.io/js-genai/release_docs/interfaces/types.Schema.html
     if (Object.hasOwn(schema, 'const') && typeof schema.const !== 'string') {
-        const { const: _const, ...rest } = schema;
-        schema = rest;
+        const { const: literal, ...rest } = schema;
+        schema = typeof literal === 'boolean'
+            ? { ...rest, description: [rest.description, `When supplied, must be ${literal}.`].filter(Boolean).join(' ') }
+            : rest;
     }
     const values = schema.enum;
     if (!Array.isArray(values)) return schema;
