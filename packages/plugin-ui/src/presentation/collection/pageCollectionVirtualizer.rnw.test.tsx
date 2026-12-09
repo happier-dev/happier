@@ -118,6 +118,43 @@ describe('page collection initial geometry', () => {
     } finally { mount.unmount(); }
   });
 
+  it('holds the sectioned List draw as retained keys change inside its viewport', async () => {
+    let viewport = { top: 0, bottom: 160 };
+    const listeners = new Set<() => void>();
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport, getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 0 }), invalidateLayout() {},
+    };
+    const renderItem = vi.fn((item: string) => <Text testID={item}>{item}</Text>);
+    const request: CollectionVirtualizerRequest<string> = {
+      kind: 'sections', role: 'list', onHandle() {},
+      sections: [{ key: 'first', title: 'First', data: ['a', 'b'] },
+        { key: 'second', title: 'Second', data: Array.from({ length: 60 }, (_, index) => `row-${index}`) }],
+      keyForItem: item => item, renderItem, renderSectionHeader: index => <Text>{index}</Text>,
+      renderSectionRows: (_index, rows) => <>{rows}</>,
+    };
+    const geometry = { width: 390, headerHeight: 20, defaultRowHeight: 40, rowHeight: () => 40 };
+    const widget = (...keys: string[]) => <PageCollectionVirtualizer request={request} geometry={geometry}
+      tracker={tracker} retainedKeys={new Set(keys)} tabStopKey={null} />;
+    const mount = mountThroughReactNativeWeb(widget('a'));
+    try {
+      await act(async () => {});
+      const held = mount.container.querySelector('[data-testid="b"]');
+      expect(held).not.toBeNull();
+      renderItem.mockClear();
+      await mount.render(widget('b'));
+      expect.soft(renderItem, 'factories for an unchanged physical draw').not.toHaveBeenCalled();
+      viewport = { top: 1000, bottom: 1160 };
+      await act(async () => { for (const listener of listeners) listener(); });
+      expect(mount.container.querySelector('[data-testid="b"]')).toBe(held);
+      expect(mount.container.querySelector('[data-testid="a"]')).toBeNull();
+      await mount.render(widget());
+      expect(mount.container.querySelector('[data-testid="b"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+
   it('reverses across an offscreen column tail and keeps a focused row through a split change', async () => {
     const listeners = new Set<() => void>();
     let viewport = { top: 0, bottom: 320 };
@@ -136,8 +173,9 @@ describe('page collection initial geometry', () => {
       rowHeight: () => 40, headerHeight: 0, width: 390, defaultRowHeight: 40,
       orderedColumns: { gap: 10, minColumnWidth: 100, stackedGap: 10 },
     };
+    const report = vi.fn<(items: readonly string[]) => void>();
     const widget = (rows: readonly string[]) => <PageCollectionVirtualizer tracker={tracker}
-      geometry={geometry} tabStopKey={null} request={{
+      geometry={geometry} tabStopKey={null} onWindowItemsChange={report} request={{
         kind: 'flat', items: rows, keyForItem: item => item, role: 'group', onHandle() {},
         renderItem: item => <><button data-testid={item}>Open</button><button data-testid={`${item}-action`}>Processes</button></>,
       }} />;
@@ -175,7 +213,9 @@ describe('page collection initial geometry', () => {
       await mount.render(widget(items.slice(1)));
       expect(find('row-20')).toBe(focused);
       expect(document.activeElement).toBe(focused);
-      expect(mount.container.querySelectorAll('button').length).toBeLessThan(40);
+      const near = report.mock.lastCall?.[0] ?? [];
+      expect(near.length).toBeLessThan(items.length / 2);
+      expect(mount.container.querySelectorAll('button').length).toBeLessThanOrEqual((near.length + 2) * 2);
     } finally { mount.unmount(); }
   });
 

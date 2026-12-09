@@ -57,12 +57,13 @@ async function bundleFixture() {
         }
         function Fixture() {
           const flat = window.flatWidth !== undefined;
+          const boundaries = flat || window.orderedWidth !== undefined;
           const [fleet, showFleet] = useState(true);
           const [tree, showTree] = useState(false);
           window.showFleet = showFleet;
           window.showTree = showTree;
           const [rows, setRows] = useState(ids);
-          const [width, setWidth] = useState(window.flatWidth ?? 520);
+          const [width, setWidth] = useState(window.flatWidth ?? window.orderedWidth ?? 520);
           const [expanded, setExpanded] = useState(false);
           window.reorder = () => setRows([ids[1], ids[0], ...ids.slice(2)]);
           window.expand = () => setExpanded(true);
@@ -78,14 +79,14 @@ async function bundleFixture() {
             </div>;
           };
           return <div style={{ width }}>{tree ? <Tree /> : null}
-            {flat ? <button id="before-machines">Previous control</button> : null}
+            {boundaries ? <button id="before-machines">Previous control</button> : null}
             {fleet ? <PageCollectionVirtualizer
             request={{ kind: 'flat', role: 'group', items: rows, keyForItem, renderItem, onHandle: noHandle }}
             geometry={{ width, rowHeight, defaultRowHeight: 40, headerHeight: 0,
               rowTabOrder: flat, orderedColumns: flat ? undefined : { gap: 10, minColumnWidth: 140, stackedGap: 10 } }}
-            tracker={tracker} retainedKeys={flat ? undefined : retainedKeys} tabStopKey={null}
+            tracker={tracker} retainedKeys={boundaries ? undefined : retainedKeys} tabStopKey={null}
             onWindowItemsChange={items => { window.nearItems = items; }} /> : null}
-            {flat ? <button id="all-machines">All Machines</button> : null}
+            {boundaries ? <button id="all-machines">All Machines</button> : null}
           </div>;
         }
         createRoot(document.getElementById('root')).render(<Fixture />);
@@ -100,12 +101,13 @@ async function bundleFixture() {
   return outputFiles[0].text;
 }
 
-async function mount(t, browser, fixture, flatWidth) {
+async function mount(t, browser, fixture, flatWidth, orderedWidth) {
   const page = await browser.newPage();
   t.after(() => page.close());
   await page.setContent('<input id="editor" aria-label="Editor"><div id="scroller" style="height:160px;overflow:auto"><div id="root"></div></div>');
-  await page.evaluate(width => {
-    window.flatWidth = width;
+  await page.evaluate(({ flatWidth, orderedWidth }) => {
+    window.flatWidth = flatWidth;
+    window.orderedWidth = orderedWidth;
     const capture = new Map();
     const counters = { callbacks: 0, timers: 0 };
     const add = document.addEventListener;
@@ -132,7 +134,7 @@ async function mount(t, browser, fixture, flatWidth) {
     };
     window.captureCounts = () => ({ pointer: capture.get('pointerdown')?.size ?? 0,
       key: capture.get('keydown')?.size ?? 0, ...counters });
-  }, flatWidth);
+  }, { flatWidth, orderedWidth });
   await page.addScriptTag({ content: fixture });
   await page.getByTestId('0-open').waitFor();
   return page;
@@ -248,6 +250,54 @@ for (const width of [860, 390]) {
     assert.equal(await page.getByTestId('39-action').textContent(), 'Inspect');
     await page.keyboard.press('Tab');
     assert.equal(await activeControl(page), 'all-machines');
+    assert.equal(await scroller.evaluate(node => node.scrollHeight), extent);
+  });
+}
+
+for (const width of [520, 200]) {
+  test(`ordered Collection enters and exits at both logical endpoints after an independent wheel at ${width}px`, async t => {
+    const fixture = await bundleFixture();
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await mount(t, browser, fixture, undefined, width);
+    const scroller = page.locator('#scroller');
+    const extent = await scroller.evaluate(node => node.scrollHeight);
+    const before = page.locator('#before-machines');
+    const after = page.locator('#all-machines');
+    const at = 480;
+    const near = ['11', '12', '13', '14', '15', '16'];
+    if (width === 520) near.push('31', '32', '33', '34', '35', '36');
+    const wheelToMiddle = async () => {
+      const current = await scroller.evaluate(node => node.scrollTop);
+      assert.notEqual(current, at);
+      await scroller.hover({ position: { x: 120, y: 80 } });
+      await page.mouse.wheel(0, at - current);
+      await page.waitForFunction(offset => document.querySelector('#scroller').scrollTop === offset
+        && window.nearItems?.[0] === '11', at);
+      assert.deepEqual(await page.evaluate(() => window.nearItems), near, 'pins never increase meter demand');
+    };
+
+    await before.focus();
+    await wheelToMiddle();
+    assert.equal(await activeControl(page), 'before-machines');
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), '0-open');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await activeControl(page), 'before-machines');
+
+    await after.focus();
+    await wheelToMiddle();
+    assert.equal(await activeControl(page), 'all-machines');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await activeControl(page), '39-action');
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), 'all-machines');
+
+    await before.focus();
+    await wheelToMiddle();
+    await page.evaluate(() => window.reorder());
+    await page.keyboard.press('Tab');
+    assert.equal(await activeControl(page), '1-open', 'the entry pin follows the live logical head');
     assert.equal(await scroller.evaluate(node => node.scrollHeight), extent);
   });
 }

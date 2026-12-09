@@ -567,13 +567,13 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       if (at !== undefined && outsideWindow(at)) pinned.add(at);
     };
     retainedKeys?.forEach(pin);
-    // Browser Tab enters a flat sheet at its logical endpoints, even after an independent scroll.
-    if (Platform.OS === 'web' && flatRowTabs && cells.length > 0) {
+    // Browser Tab enters at the logical endpoints, even after an independent scroll.
+    if (Platform.OS === 'web' && rowTabs && cells.length > 0) {
       pin(cells[0]!.keys[0]!);
       pin(cells[cells.length - 1]!.keys[0]!);
     }
     return pinned;
-  }, [cellIndex, cells, flatRowTabs, outsideWindow, retainedKeys]);
+  }, [cellIndex, cells, outsideWindow, retainedKeys, rowTabs]);
   // Moving focus within the window does not change the physically drawn cells.
   const readInteractionPin = (key: string | null) => {
     const at = key === null ? undefined : cellIndex.cellOfKey.get(key);
@@ -582,12 +582,17 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   const tabStopPin = readInteractionPin(tabStopKey);
   const focusedPin = readInteractionPin(orderedTab.focused);
   const requestedPin = readInteractionPin(orderedTab.requested);
+  const heldPins = useRef<readonly number[]>([]);
   const pinnedCells = useMemo(() => {
     const pinned = new Set(retainedPins);
     if (tabStopPin !== undefined) pinned.add(tabStopPin);
     if (focusedPin !== undefined) pinned.add(focusedPin);
     if (requestedPin !== undefined) pinned.add(requestedPin);
-    return [...pinned].sort((left, right) => left - right);
+    const next = [...pinned].sort((left, right) => left - right);
+    const previous = heldPins.current;
+    if (previous.length === next.length && previous.every((at, index) => at === next[index])) return previous;
+    heldPins.current = next;
+    return next;
   }, [focusedPin, requestedPin, retainedPins, tabStopPin]);
   const windowItems = useMemo(() => {
     if (onWindowItemsChange === undefined) return null;

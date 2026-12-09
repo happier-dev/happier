@@ -277,11 +277,16 @@ function FleetBody(props: MachineWidgetBodyProps) {
     });
   }, [listed, ranked, byKey, online, presence.unknown]);
   const language = usePreferredLanguage();
+  // Ranked subjects come from the same online fleet. With no attention the preview takes up to
+  // two online rows, then fills any remaining slot with unknown presence.
+  const calmCount = listed ? Math.max(0, presence.online.length - (ranked.length || 2)) : 0;
+  const listedAttentionCount = listed ? ranked.length : 0;
   const folded = React.useMemo(() => {
-    if (!listed) return null;
-    const calmCount = presence.online.length - listedRows.filter(row => row.online).length;
-    return describeFleetRest(calmCount, offline, ranked.length);
-  }, [listed, listedRows, offline, presence.online.length, ranked.length, language]);
+    if (!hasFleetRows || size === 'large') return null;
+    if (size === 'tall') return describeFleetUnreachable(offline,
+      count => t('machines.widgets.body.fleet.offlineGroup', { count }), false);
+    return describeFleetRest(calmCount, offline, listedAttentionCount);
+  }, [calmCount, hasFleetRows, language, listedAttentionCount, offline, size]);
   const reportWindow = useFleetWindowDemand(serverId);
   const door = useMachinesDoor();
   const router = useRouter();
@@ -334,14 +339,13 @@ function FleetBody(props: MachineWidgetBodyProps) {
   // place, and when it recovers the block folds back into its calm row (lab rw FL "Order", MO).
   // Medium and Full are two rows high: offline machines are one quiet line at the end ("studio is offline",
   // "8 are offline", lab FL Medium), so a long offline list never runs past the card. Tall lists them.
-  if (online.length === 0 && size !== 'tall') {
-    const offlineLine = describeFleetRest(0, offline, 0);
-    if (offlineLine) return <>{freshness}<MachineWidgetState kind="unavailable" title={offlineLine} testID={props.testID} /></>;
+  if (online.length === 0 && size !== 'tall' && folded) {
+    return <>{freshness}<MachineWidgetState kind="unavailable" title={folded} testID={props.testID} /></>;
   }
   return (
     <MachineWidgetColumn testID={props.testID}>
       {freshness}
-      <FleetWindowedRows size={size} online={online} offline={offline} reasons={rowReasons} style={style}
+      <FleetWindowedRows size={size} online={online} offline={offline} offlineText={folded} reasons={rowReasons} style={style}
         metrics={metrics} onOpen={openMachine} testID={props.testID} reportWindow={reportWindow} />
     </MachineWidgetColumn>
   );
@@ -453,20 +457,19 @@ const FleetWindowedRows = React.memo(function FleetWindowedRows(
     size: 'medium' | 'full' | 'tall';
     online: readonly FleetMachine[];
     offline: readonly FleetMachine[];
+    offlineText: string | null;
     reasons: MachineAttentionRowReader;
     reportWindow: FleetWindowReport;
   }>,
 ) {
-  usePreferredLanguage();
-  const { size, online, offline, ...presentation } = props;
-  const offlineLine = size === 'tall' ? null : describeFleetRest(0, offline, online.length);
+  const { size, online, offline, offlineText, ...presentation } = props;
   return (
     <>
       <FleetRowSequence {...presentation} rows={online} sequence="online" columns={size === 'full'} compact={false} />
-      {offlineLine ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{offlineLine}</Text> : null}
+      {size !== 'tall' && offlineText ? <Text testID={`${props.testID}.rest`} numberOfLines={2} style={styles.rest}>{offlineText}</Text> : null}
       {size === 'tall' && offline.length > 0 ? (
         <>
-          <Text style={styles.label}>{describeFleetUnreachable(offline, count => t('machines.widgets.body.fleet.offlineGroup', { count }), false)}</Text>
+          <Text style={styles.label}>{offlineText}</Text>
           <FleetRowSequence {...presentation} rows={offline} metrics={NO_METRICS} sequence="offline" columns={false} compact={false} />
         </>
       ) : null}
