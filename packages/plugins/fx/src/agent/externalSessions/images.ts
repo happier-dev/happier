@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 
-import { fxFile, isFxRecord } from './source.js';
+import { FX_IO_CONCURRENCY, fxFile, isFxRecord, mapWithConcurrency } from './source.js';
+
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 type Image = NonNullable<AgentExternalSessionTranscriptItem['raw']['media']>[number];
 type Images = Readonly<{ media: readonly Image[]; partial: boolean }>;
@@ -32,25 +35,24 @@ export async function readFxImageSourceWitness(dir: string, values: unknown, han
     ? Array.isArray(values) ? values : null
     : handle === undefined || handle === null ? [] : [handle];
   if (!sources) return 'invalid';
-  const revisions = [];
-  for (const source of sources) {
+  const revisions = await mapWithConcurrency(sources, FX_IO_CONCURRENCY, async source => {
     signal.throwIfAborted();
     try {
       const path = values !== undefined ? (await userImageSource(dir, source)).path : await toolImagePath(dir, source);
       const info = await stat(path);
-      revisions.push([info.dev, info.ino, info.birthtimeMs, info.ctimeMs, info.mtimeMs, info.size]);
+      return [info.dev, info.ino, info.birthtimeMs, info.ctimeMs, info.mtimeMs, info.size];
     } catch {
       signal.throwIfAborted();
-      revisions.push(null);
+      return null;
     }
-  }
+  });
   return JSON.stringify(revisions);
 }
 
 // Source: fx v0.0.14@1a070af32cdf, image_data.zig:110–139. These are
 // persisted native image formats; source_ref is never file/network authority.
 function image(mimeType: unknown, bytes: Buffer): Image {
-  const detected = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png'
+  const detected = bytes.subarray(0, 8).equals(PNG_MAGIC) ? 'image/png'
     : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? 'image/jpeg'
       : ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString('ascii')) ? 'image/gif'
         : bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP' ? 'image/webp' : null;
@@ -61,20 +63,24 @@ function image(mimeType: unknown, bytes: Buffer): Image {
 /** Hydrate only the session-owned snapshot, never the original attachment path. */
 export async function readFxUserImages(dir: string, values: unknown, signal: AbortSignal): Promise<Images> {
   if (!Array.isArray(values)) return { media: [], partial: true };
-  const media: Image[] = [];
-  let partial = false;
-  for (const value of values) {
+  const outcomes = await mapWithConcurrency(values, FX_IO_CONCURRENCY, async value => {
     signal.throwIfAborted();
     try {
       const source = await userImageSource(dir, value);
       const bytes = await readFile(source.path);
       signal.throwIfAborted();
       if (createHash('sha256').update(bytes).digest('hex') !== source.sha256) throw new Error('Changed native snapshot');
-      media.push(image(source.mimeType, bytes));
+      return { ok: true as const, image: image(source.mimeType, bytes) };
     } catch {
       signal.throwIfAborted();
-      partial = true;
+      return { ok: false as const };
     }
+  });
+  const media: Image[] = [];
+  let partial = false;
+  for (const outcome of outcomes) {
+    if (outcome.ok) media.push(outcome.image);
+    else partial = true;
   }
   return { media, partial };
 }
@@ -89,7 +95,7 @@ export async function readFxToolImages(dir: string, handle: unknown, signal: Abo
     if (typeof handle !== 'string' || !handle.endsWith(`-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.txt`)) {
       throw new Error('Changed native image pack');
     }
-    const values: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const values: unknown = JSON.parse(UTF8_FATAL_DECODER.decode(bytes));
     if (!Array.isArray(values)) throw new Error('Unsupported native image pack');
     const media: Image[] = [];
     let partial = values.length === 0;

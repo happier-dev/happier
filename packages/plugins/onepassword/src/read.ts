@@ -6,6 +6,10 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 type OnePasswordNative = Readonly<{ exec: Pick<ExecService, 'run'>; serviceAccountToken?: string }>;
 
+const TEXT_DECODER = new TextDecoder();
+const TEXT_ENCODER = new TextEncoder();
+const ONE_PASSWORD_ITEM_GET_CONCURRENCY = 6;
+
 /** Captured native output stays private; neither error messages nor values escape metadata calls. */
 async function runOnePassword(
     args: readonly string[], native: OnePasswordNative,
@@ -22,9 +26,9 @@ async function runOnePassword(
         }, { signal, outputDelivery: 'captured' });
         if (signal.aborted || result.termination.requestedBy.kind === 'abort') return { ok: false, code: 'cancelled' };
         if (result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0 && !result.stdoutTruncated) {
-            return { ok: true, value: new TextDecoder().decode(result.stdout) };
+            return { ok: true, value: TEXT_DECODER.decode(result.stdout) };
         }
-        const diagnostic = new TextDecoder().decode(result.stderr).toLowerCase();
+        const diagnostic = TEXT_DECODER.decode(result.stderr).toLowerCase();
         if (options?.verify) {
             if (/\b429\b|too many requests|rate[- ]limit/.test(diagnostic)) return { ok: false, code: 'rate_limited', repair: 'retry' };
             if (/connection (refused|reset)|dial tcp|no such host|network is unreachable|timeout|service unavailable/.test(diagnostic)) {
@@ -93,7 +97,12 @@ export async function listOnePasswordFields(input: PluginSecretSourceListRequest
     signal: AbortSignal): Promise<PluginSecretSourceListResultV1> {
     if (signal.aborted) return { ok: false, code: 'cancelled' };
     try {
-        const listedVaults = await runOnePassword(['vault', 'list', '--account', input.account, '--format', 'json'], native, signal);
+        const vaultListPromise = runOnePassword(['vault', 'list', '--account', input.account, '--format', 'json'], native, signal);
+        const itemListPromise = input.itemId
+            ? undefined
+            : runOnePassword(['item', 'list', '--account', input.account,
+                ...(input.vaultId ? ['--vault', input.vaultId] : []), '--format', 'json'], native, signal);
+        const [listedVaults, listedItems] = await Promise.all([vaultListPromise, itemListPromise]);
         if (!listedVaults.ok) return listedVaults;
         const nativeVaults: unknown = JSON.parse(listedVaults.value);
         if (!Array.isArray(nativeVaults)) throw new Error('Invalid native vaults');
@@ -106,37 +115,72 @@ export async function listOnePasswordFields(input: PluginSecretSourceListRequest
         if (input.itemId) {
             items = [{ id: input.itemId }];
         } else {
-            const listed = await runOnePassword(['item', 'list', '--account', input.account,
-                ...(input.vaultId ? ['--vault', input.vaultId] : []), '--format', 'json'], native, signal);
+            const listed = listedItems!;
             if (!listed.ok) return listed;
             const parsed: unknown = JSON.parse(listed.value);
             if (!Array.isArray(parsed)) throw new Error('Invalid native items');
             items = parsed;
         }
-        const fields: PluginSecretSourceFieldV1[] = [];
-        for (const candidate of items) {
-            const summary = record(candidate);
-            const itemId = identifier(summary.id);
-            const response = await runOnePassword(['item', 'get', itemId, '--account', input.account,
-                ...(input.vaultId ? ['--vault', input.vaultId] : []), '--format', 'json'], native, signal);
-            if (!response.ok) return response;
-            const item = record(JSON.parse(response.value));
-            const vault = record(item.vault);
-            const vaultId = identifier(vault.id);
-            const summaryVault = summary.vault === undefined ? undefined : record(summary.vault);
-            const vaultName = label(vault.name, label(summaryVault?.name, vaultId));
-            const resolvedItemId = identifier(item.id);
-            const itemTitle = label(item.title, itemId);
-            if (!Array.isArray(item.fields)) throw new Error('Invalid native fields');
-            for (const candidateField of item.fields) {
-                const field = record(candidateField);
-                const fieldId = identifier(field.id);
-                const sectionId = field.section === undefined ? undefined : identifier(record(field.section).id);
-                const reference = `op://${[vaultId, resolvedItemId, ...(sectionId ? [sectionId] : []), fieldId].map(encodeURIComponent).join('/')}`;
-                fields.push({ account: input.account, reference, vault: { id: vaultId, name: vaultName },
-                    item: { id: resolvedItemId, title: itemTitle },
-                    field: { id: fieldId, title: label(field.label, fieldId), kind: identifier(field.type) } });
+        type ItemOutcome =
+            | Readonly<{ ok: true; fields: readonly PluginSecretSourceFieldV1[] }>
+            | Readonly<{ ok: false; response: Extract<PluginSecretSourceAcquisitionV1, { ok: false }> }>
+            | Readonly<{ ok: false; error: unknown }>;
+        const outcomes = new Array<ItemOutcome | undefined>(items.length);
+        let nextIndex = 0;
+        let stopScheduling = false;
+        const workerCount = Math.min(ONE_PASSWORD_ITEM_GET_CONCURRENCY, items.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (!stopScheduling && !signal.aborted) {
+                const index = nextIndex++;
+                if (index >= items.length) return;
+                try {
+                    const summary = record(items[index]);
+                    const itemId = identifier(summary.id);
+                    const response = await runOnePassword(['item', 'get', itemId, '--account', input.account,
+                        ...(input.vaultId ? ['--vault', input.vaultId] : []), '--format', 'json'], native, signal);
+                    if (!response.ok) {
+                        stopScheduling = true;
+                        outcomes[index] = { ok: false, response };
+                        return;
+                    }
+                    const item = record(JSON.parse(response.value));
+                    const vault = record(item.vault);
+                    const vaultId = identifier(vault.id);
+                    const summaryVault = summary.vault === undefined ? undefined : record(summary.vault);
+                    const vaultName = label(vault.name, label(summaryVault?.name, vaultId));
+                    const resolvedItemId = identifier(item.id);
+                    const itemTitle = label(item.title, itemId);
+                    if (!Array.isArray(item.fields)) throw new Error('Invalid native fields');
+                    const itemFields: PluginSecretSourceFieldV1[] = [];
+                    for (const candidateField of item.fields) {
+                        const field = record(candidateField);
+                        const fieldId = identifier(field.id);
+                        const sectionId = field.section === undefined ? undefined : identifier(record(field.section).id);
+                        const reference = `op://${[vaultId, resolvedItemId, ...(sectionId ? [sectionId] : []), fieldId].map(encodeURIComponent).join('/')}`;
+                        itemFields.push({ account: input.account, reference, vault: { id: vaultId, name: vaultName },
+                            item: { id: resolvedItemId, title: itemTitle },
+                            field: { id: fieldId, title: label(field.label, fieldId), kind: identifier(field.type) } });
+                    }
+                    outcomes[index] = { ok: true, fields: itemFields };
+                } catch (error) {
+                    stopScheduling = true;
+                    outcomes[index] = { ok: false, error };
+                    return;
+                }
             }
+        }));
+        const fields: PluginSecretSourceFieldV1[] = [];
+        for (let index = 0; index < items.length; index += 1) {
+            const outcome = outcomes[index];
+            if (outcome === undefined) {
+                if (signal.aborted) return { ok: false, code: 'cancelled' };
+                throw new Error('Incomplete native item listing');
+            }
+            if (!outcome.ok) {
+                if ('response' in outcome) return outcome.response;
+                throw outcome.error;
+            }
+            fields.push(...outcome.fields);
         }
         return { ok: true, vaults, fields };
     } catch {
@@ -148,7 +192,7 @@ export async function listOnePasswordFields(input: PluginSecretSourceListRequest
 export async function storeOnePasswordField(input: PluginSecretSourceStoreRequestV1, native: OnePasswordNative,
     signal: AbortSignal): Promise<PluginSecretSourceStoreResultV1> {
     if (signal.aborted) return { ok: false, code: 'cancelled' };
-    const stdin = new TextEncoder().encode(JSON.stringify({ title: input.title, category: 'PASSWORD',
+    const stdin = TEXT_ENCODER.encode(JSON.stringify({ title: input.title, category: 'PASSWORD',
         fields: [{ id: 'password', type: 'CONCEALED', purpose: 'PASSWORD', label: 'password', value: input.value }] }));
     try {
         const response = await runOnePassword(['item', 'create', '-', '--account', input.account,

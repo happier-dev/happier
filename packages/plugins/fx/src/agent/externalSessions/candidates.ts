@@ -91,32 +91,72 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
     return { candidates, nextCursor, searchIncomplete: partial || nextCursor !== null };
   }
 
-  for (let index = 0; index < ids.length; index++) {
-    request.signal.throwIfAborted();
-    const id = ids[index]!;
+  type ContentScanOutcome =
+    | Readonly<{ kind: 'skipped'; id: string }>
+    | Readonly<{ kind: 'unsupported'; id: string }>
+    | Readonly<{ kind: 'error'; id: string; error: unknown }>
+    | Readonly<{
+        kind: 'scanned';
+        id: string;
+        candidate: AgentExternalSessionCandidate;
+        prior: NativeProgress | null;
+        projection: Awaited<ReturnType<typeof readFxTranscript>>;
+        found: Awaited<ReturnType<typeof searchExternalSessionContent>>;
+      }>;
+
+  const scanOneContentSession = async (id: string, prior: NativeProgress | null): Promise<ContentScanOutcome> => {
     try {
       const metadata = await readFxMetadata(root, id, canonicalRoot);
-      if (!metadata.child || request.includeThreads) {
-        const candidate: AgentExternalSessionCandidate = { remoteSessionId: id,
-          ...(metadata.title ? { title: metadata.title } : {}), cwd: metadata.cwd,
-          createdAtMs: metadata.createdAtMs, updatedAtMs: metadata.updatedAtMs,
-          ...(metadata.child ? { thread: { kind: 'subagent', parentRemoteSessionId: null } } : {}) };
-        const prior = active;
-        if (prior && prior.id !== id) throw new FxSourceError('source_invalid');
-        const projection = await readFxTranscript(root, id, request.signal, {
-          deadlineAtMs: deadline, ...(prior ? { resumeAfterSeq: prior.throughSeq } : {}),
-          includeToolResultText: true, canonicalRoot });
-        if (prior && (prior.identity !== projection.identity || prior.count > projection.items.length
-          || prior.prefix !== fxPrefix(projection.items, prior.count, projection.sidecarWitness))) throw new FxSourceError('source_invalid');
-        const found = await searchExternalSessionContent({ query,
-          control: createExternalSessionContentSearchControl({ signal: request.signal }),
-          isScanComplete: () => true,
-          decode: async matchText => ({ partial: projection.partial,
-            records: projection.items.map(row => {
-              const snippet = row.text === undefined ? null : matchText(row.text);
-              return { id: row.item.id, ...(snippet === null ? {} : { snippet }) };
-            }) }),
-        });
+      if (metadata.child && !request.includeThreads) return { kind: 'skipped', id };
+      const candidate: AgentExternalSessionCandidate = { remoteSessionId: id,
+        ...(metadata.title ? { title: metadata.title } : {}), cwd: metadata.cwd,
+        createdAtMs: metadata.createdAtMs, updatedAtMs: metadata.updatedAtMs,
+        ...(metadata.child ? { thread: { kind: 'subagent', parentRemoteSessionId: null } } : {}) };
+      if (prior && prior.id !== id) throw new FxSourceError('source_invalid');
+      const projection = await readFxTranscript(root, id, request.signal, {
+        deadlineAtMs: deadline, ...(prior ? { resumeAfterSeq: prior.throughSeq } : {}),
+        includeToolResultText: true, canonicalRoot });
+      if (prior && (prior.identity !== projection.identity || prior.count > projection.items.length
+        || prior.prefix !== fxPrefix(projection.items, prior.count, projection.sidecarWitness))) throw new FxSourceError('source_invalid');
+      const found = await searchExternalSessionContent({ query,
+        control: createExternalSessionContentSearchControl({ signal: request.signal }),
+        isScanComplete: () => true,
+        decode: async matchText => ({ partial: projection.partial,
+          records: projection.items.map(row => {
+            const snippet = row.text === undefined ? null : matchText(row.text);
+            return { id: row.item.id, ...(snippet === null ? {} : { snippet }) };
+          }) }),
+      });
+      return { kind: 'scanned', id, candidate, prior, projection, found };
+    } catch (error) {
+      request.signal.throwIfAborted();
+      if (error instanceof FxSourceError && error.code === 'unsupported') return { kind: 'unsupported', id };
+      return { kind: 'error', id, error };
+    }
+  };
+
+  let batchStart = 0;
+  while (batchStart < ids.length) {
+    request.signal.throwIfAborted();
+    // A resumed partial session runs alone first so cursor progress stays strictly deterministic;
+    // fresh sessions scan in bounded concurrent batches of FX_IO_CONCURRENCY.
+    const batchSize = active !== null ? 1 : Math.min(FX_IO_CONCURRENCY, ids.length - batchStart);
+    const batchIds = ids.slice(batchStart, batchStart + batchSize);
+    const resumedActive = active;
+    const outcomes = await Promise.all(
+      batchIds.map((id, offset) => scanOneContentSession(id, offset === 0 ? resumedActive : null)),
+    );
+    let stopped = false;
+    for (let offset = 0; offset < outcomes.length; offset += 1) {
+      const outcome = outcomes[offset]!;
+      const globalIndex = batchStart + offset;
+      if (outcome.kind === 'error') {
+        throw outcome.error;
+      }
+      if (outcome.kind === 'unsupported') {
+        partial = true;
+      } else if (outcome.kind === 'scanned') {
+        const { candidate, prior, projection, found } = outcome;
         partial ||= found.partial;
         if (found.match && !prior?.reported) {
           const matchedCandidate: AgentExternalSessionCandidate = { ...candidate, match: found.match,
@@ -128,23 +168,23 @@ export async function listFxCandidates(root: string, request: AgentExternalSessi
           candidateBytes += (candidates.length > 1 ? 1 : 0) + itemBytes;
         }
         if (!projection.complete) {
-          active = { id, identity: projection.identity, prefix: fxPrefix(projection.items, projection.items.length, projection.sidecarWitness),
+          active = { id: outcome.id, identity: projection.identity, prefix: fxPrefix(projection.items, projection.items.length, projection.sidecarWitness),
             count: projection.items.length, throughSeq: projection.throughSeq, reported: prior?.reported === true || found.match !== undefined };
           nextCursor = cursorFor(after, active);
+          stopped = true;
           break;
         }
         active = null;
       }
-    } catch (error) {
-      request.signal.throwIfAborted();
-      if (!(error instanceof FxSourceError) || error.code !== 'unsupported') throw error;
-      partial = true;
+      after = outcome.id;
+      if (globalIndex < ids.length - 1 && (candidates.length >= request.maxItems || (deadline !== undefined && Date.now() >= deadline))) {
+        nextCursor = cursorFor(after);
+        stopped = true;
+        break;
+      }
     }
-    after = id;
-    if (index < ids.length - 1 && (candidates.length >= request.maxItems || (deadline !== undefined && Date.now() >= deadline))) {
-      nextCursor = cursorFor(after);
-      break;
-    }
+    if (stopped) break;
+    batchStart += batchSize;
   }
   return { candidates, nextCursor, searchIncomplete: partial || nextCursor !== null,
     contentCoverage: partial || nextCursor ? 'partial' : 'complete' };

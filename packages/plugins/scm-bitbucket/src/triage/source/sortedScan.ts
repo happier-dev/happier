@@ -12,16 +12,22 @@ import { createBitbucketRepositoryEnumerator } from '../repositoryFrontier.js';
 import { BITBUCKET_WALK_HEALTH_REASONS, type BitbucketWalkHealthReason } from '../scanContinuation.js';
 import { toTriageSourceFailure } from './failures.js';
 import { toBitbucketPresentObservation } from './observations.js';
+const BITBUCKET_SORTED_SCAN_CONCURRENCY = 6;
+
 type Buffered = {
     key: number | null;
     observation: TriageSourceScanObservationV1;
+};
+type ActiveBuffered = Buffered & {
+    tieKey: string;
 };
 type Lane = {
     repositoryUuid: string | null;
     url: string;
     ended: boolean;
     probe: CursorCycleProbeV1;
-    rows: Buffered[];
+    rows: ActiveBuffered[];
+    headIndex: number;
 };
 type Frontier = {
     v: 1;
@@ -30,6 +36,27 @@ type Frontier = {
     health: BitbucketWalkHealthReason[];
     lanes: Lane[];
 };
+function tieKeyOf(observation: TriageSourceScanObservationV1): string {
+    return `${observation.localRef.collisionScope}/${observation.localRef.entryId}`;
+}
+function hasBufferedRows(lane: Lane): boolean {
+    return lane.headIndex < lane.rows.length;
+}
+function headRowOf(lane: Lane): ActiveBuffered {
+    return lane.rows[lane.headIndex]!;
+}
+async function mapBounded<T, R>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const slots = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: slots }, async () => {
+        while (nextIndex < items.length) {
+            const index = nextIndex++;
+            results[index] = await worker(items[index]!);
+        }
+    }));
+    return results;
+}
 function sortedUrl(seed: string, sort: BitbucketFieldSort, nativePageSize: number): string {
     const url = new URL(withBitbucketPageLength(seed, nativePageSize));
     url.searchParams.set('sort', (sort.direction === 'desc' ? '-' : '') + BITBUCKET_NATIVE_SORT_FIELDS[sort.field]);
@@ -48,29 +75,31 @@ function decode(token: string, scope: string, seed: (repositoryUuid: string | nu
         health.push(reason);
     }
     const lanes: Lane[] = [];
+    const seenRepositoryUuids = new Set<string | null>();
     for (const value of raw.lanes) {
         if (typeof value !== 'object' || value === null || typeof value.url !== 'string' || readBitbucketApiUrl(value.url) === null
             || typeof value.ended !== 'boolean' || !Array.isArray(value.rows))
             return null;
         const repositoryUuid = value.repositoryUuid === null ? null : readBitbucketBracedUuid(value.repositoryUuid);
-        if ((value.repositoryUuid !== null && repositoryUuid === null) || lanes.some((lane) => lane.repositoryUuid === repositoryUuid))
+        if ((value.repositoryUuid !== null && repositoryUuid === null) || seenRepositoryUuids.has(repositoryUuid))
             return null;
+        seenRepositoryUuids.add(repositoryUuid);
         const probe = readCursorCycleProbeV1(value.probe);
         const expected = seed(repositoryUuid, raw.limit);
         if (probe === null || !matchesBitbucketCollectionRoute(value.url, expected) || readBitbucketApiUrl(probe.cursor) === null || !matchesBitbucketCollectionRoute(probe.cursor, expected))
             return null;
-        const rows: Buffered[] = [];
+        const rows: ActiveBuffered[] = [];
         for (const entry of value.rows) {
             if (typeof entry !== 'object' || entry === null || (entry.key !== null && (typeof entry.key !== 'number' || !Number.isFinite(entry.key))))
                 return null;
             const parsed = TriageSourceScanObservationV1Schema.safeParse(entry.observation);
             if (!parsed.success || parsed.data.kind !== 'present')
                 return null;
-            rows.push({ key: entry.key, observation: parsed.data });
+            rows.push({ key: entry.key, observation: parsed.data, tieKey: tieKeyOf(parsed.data) });
         }
-        lanes.push({ repositoryUuid, url: value.url, ended: value.ended, probe, rows });
+        lanes.push({ repositoryUuid, url: value.url, ended: value.ended, probe, rows, headIndex: 0 });
     }
-    if (!lanes.some((lane) => lane.repositoryUuid === null))
+    if (!seenRepositoryUuids.has(null))
         return null;
     return { v: 1, scope, limit: raw.limit, health, lanes };
 }
@@ -96,14 +125,16 @@ export async function scanSortedBitbucketSource(input: Readonly<{
         if (!geometry.ok)
             return failed(geometry.failure);
         frontier = { v: 1, scope, limit: geometry.geometry.scanLimit, health: BITBUCKET_TRIAGE_LANE_IDS.some((laneId) => readBitbucketLaneAvailability(laneId).kind === 'unavailable') ? ['lane-unavailable'] : [], lanes: [] };
+        const seenRepositoryUuids = new Set<string | null>();
         const addLane = (repositoryUuid: string | null) => {
-            if (frontier.lanes.some((lane) => lane.repositoryUuid === repositoryUuid))
+            if (seenRepositoryUuids.has(repositoryUuid))
                 return;
+            seenRepositoryUuids.add(repositoryUuid);
             const url = seed(repositoryUuid, frontier.limit);
             const initialized = advanceCursorCycleWalkV1(null, url);
             if (initialized.kind !== 'advanced')
                 throw new Error('an initial cursor cannot be revisited');
-            frontier.lanes.push({ repositoryUuid, url, ended: false, probe: initialized.walk.probe, rows: [] });
+            frontier.lanes.push({ repositoryUuid, url, ended: false, probe: initialized.walk.probe, rows: [], headIndex: 0 });
         };
         addLane(null);
         // Repository-scoped review streams must all be discovered before the first global head is knowable.
@@ -133,94 +164,184 @@ export async function scanSortedBitbucketSource(input: Readonly<{
     const queried = new Set<Lane>();
     const nativePageSize = Math.min(frontier.limit, BITBUCKET_MAX_PULL_REQUEST_PAGE_LENGTH);
     const observations: TriageSourceScanObservationV1[] = [];
+    const directionSign = input.sort.direction === 'asc' ? 1 : -1;
     // Native APIs expose one ordering field; equal-key rows keep native order within a stream.
-    const compare = (left: Buffered, right: Buffered) => {
-        const primary = left.key === right.key ? 0 : left.key === null ? 1 : right.key === null ? -1 : (left.key - right.key) * (input.sort.direction === 'asc' ? 1 : -1);
-        const a = left.observation.localRef.collisionScope + '/' + left.observation.localRef.entryId;
-        const b = right.observation.localRef.collisionScope + '/' + right.observation.localRef.entryId;
-        return primary || (a < b ? -1 : a > b ? 1 : 0);
+    const compare = (left: ActiveBuffered, right: ActiveBuffered): number => {
+        const primary = left.key === right.key ? 0 : left.key === null ? 1 : right.key === null ? -1 : (left.key - right.key) * directionSign;
+        return primary || (left.tieKey < right.tieKey ? -1 : left.tieKey > right.tieKey ? 1 : 0);
     };
+    const heap: Lane[] = [];
+    const heapPush = (lane: Lane): void => {
+        let index = heap.length;
+        heap.push(lane);
+        while (index > 0) {
+            const parent = (index - 1) >> 1;
+            if (compare(headRowOf(heap[index]!), headRowOf(heap[parent]!)) >= 0) break;
+            const temp = heap[parent]!;
+            heap[parent] = heap[index]!;
+            heap[index] = temp;
+            index = parent;
+        }
+    };
+    const heapSiftDown = (startIndex: number): void => {
+        let index = startIndex;
+        const length = heap.length;
+        for (;;) {
+            const left = index * 2 + 1;
+            if (left >= length) break;
+            const right = left + 1;
+            let smallest = left;
+            if (right < length && compare(headRowOf(heap[right]!), headRowOf(heap[left]!)) < 0) {
+                smallest = right;
+            }
+            if (compare(headRowOf(heap[index]!), headRowOf(heap[smallest]!)) <= 0) break;
+            const temp = heap[index]!;
+            heap[index] = heap[smallest]!;
+            heap[smallest] = temp;
+            index = smallest;
+        }
+    };
+    const heapPop = (): Lane | null => {
+        if (heap.length === 0) return null;
+        const top = heap[0]!;
+        const last = heap.pop()!;
+        if (heap.length > 0) {
+            heap[0] = last;
+            heapSiftDown(0);
+        }
+        return top;
+    };
+    let emptyOpenLanes = 0;
+    for (const lane of frontier.lanes) {
+        if (hasBufferedRows(lane)) heapPush(lane);
+        else if (!lane.ended) emptyOpenLanes += 1;
+    }
     while (observations.length < frontier.limit) {
-        const eligible = frontier.lanes.filter((lane) => !lane.ended && lane.rows.length === 0 && !queried.has(lane));
-        const maxSlots = Math.floor(remaining / nativePageSize);
-        const batch = maxSlots > 0 ? eligible.slice(0, maxSlots) : [];
-        if (batch.length > 0) {
-            for (const lane of batch) queried.add(lane);
-            const responses = await Promise.all(batch.map((lane) => input.client.requestJson({
-                url: lane.url,
-                ...(input.signal === undefined ? {} : { signal: input.signal }),
-            })));
-            for (let index = 0; index < batch.length; index += 1) {
-                const lane = batch[index]!;
-                const response = responses[index]!;
-                if (!response.ok) {
-                    if (isBitbucketTerminatingScanFailure(response.failure))
-                        return failed(response.failure);
-                    lane.ended = true;
-                    health.add('lane-unresolved');
-                    continue;
+        if (emptyOpenLanes > 0) {
+            const maxSlots = Math.floor(remaining / nativePageSize);
+            if (maxSlots > 0) {
+                const batch: Lane[] = [];
+                for (const lane of frontier.lanes) {
+                    if (!lane.ended && !hasBufferedRows(lane) && !queried.has(lane)) {
+                        batch.push(lane);
+                        if (batch.length >= maxSlots) break;
+                    }
                 }
-                const page = decodeBitbucketPageEnvelope(response.body);
-                if (!page.ok) {
-                    lane.ended = true;
-                    health.add('lane-unresolved');
-                    continue;
-                }
-                // Native positions consume the existing scan allowance even when decoding or involvement filters omit them.
-                remaining = Math.max(0, remaining - page.envelope.values.length);
-                for (const raw of page.envelope.values) {
-                    const decoded = decodeBitbucketPullRequestRow(raw);
-                    if (!decoded.ok) {
-                        health.add('undecodable-items');
+                if (batch.length > 0) {
+                    for (const lane of batch) queried.add(lane);
+                    const responses = await mapBounded(batch, BITBUCKET_SORTED_SCAN_CONCURRENCY, (lane) => input.client.requestJson({
+                        url: lane.url,
+                        ...(input.signal === undefined ? {} : { signal: input.signal }),
+                    }));
+                    for (let index = 0; index < batch.length; index += 1) {
+                        const lane = batch[index]!;
+                        const response = responses[index]!;
+                        lane.rows = [];
+                        lane.headIndex = 0;
+                        if (!response.ok) {
+                            if (isBitbucketTerminatingScanFailure(response.failure))
+                                return failed(response.failure);
+                            lane.ended = true;
+                            emptyOpenLanes -= 1;
+                            health.add('lane-unresolved');
+                            continue;
+                        }
+                        const page = decodeBitbucketPageEnvelope(response.body);
+                        if (!page.ok) {
+                            lane.ended = true;
+                            emptyOpenLanes -= 1;
+                            health.add('lane-unresolved');
+                            continue;
+                        }
+                        // Native positions consume the existing scan allowance even when decoding or involvement filters omit them.
+                        remaining = Math.max(0, remaining - page.envelope.values.length);
+                        for (const raw of page.envelope.values) {
+                            const decoded = decodeBitbucketPullRequestRow(raw);
+                            if (!decoded.ok) {
+                                health.add('undecodable-items');
+                                continue;
+                            }
+                            const entry = decoded.entry;
+                            if (lane.repositoryUuid !== null && entry.participants === null)
+                                health.add('review-evidence-unprojected');
+                            if (lane.repositoryUuid !== null && entry.reviewEvidenceIncomplete)
+                                health.add('undecodable-items');
+                            const observation = toBitbucketPresentObservation(entry, { viewerAccountUuid: input.accountUuid, ...(lane.repositoryUuid === null ? { laneInvolvement: 'author' as const } : {}) });
+                            if (observation.viewer.involvement.length > 0)
+                                lane.rows.push({ key: input.sort.field === 'created' ? entry.createdAtMs : entry.updatedAtMs, observation, tieKey: tieKeyOf(observation) });
+                            else if (entry.reviewEvidenceIncomplete)
+                                health.add('undecodable-items');
+                        }
+                        if (lane.rows.length > 0) {
+                            emptyOpenLanes -= 1;
+                            heapPush(lane);
+                        }
+                        const next = resolveBitbucketNextPageUrl(page.envelope);
+                        if (next.kind !== 'next') {
+                            if (lane.rows.length === 0) emptyOpenLanes -= 1;
+                            lane.ended = true;
+                            if (next.kind === 'invalid')
+                                health.add('lane-unresolved');
+                            continue;
+                        }
+                        if (!matchesBitbucketCollectionRoute(next.url, seed(lane.repositoryUuid, frontier.limit))) {
+                            if (lane.rows.length === 0) emptyOpenLanes -= 1;
+                            lane.ended = true;
+                            health.add('lane-unresolved');
+                            continue;
+                        }
+                        const advanced = advanceCursorCycleWalkV1({ cursor: lane.url, probe: lane.probe }, next.url);
+                        if (advanced.kind !== 'advanced') {
+                            if (lane.rows.length === 0) emptyOpenLanes -= 1;
+                            lane.ended = true;
+                            health.add('lane-unresolved');
+                            continue;
+                        }
+                        lane.url = advanced.walk.cursor;
+                        lane.probe = advanced.walk.probe;
+                    }
+                    // If additional eligible empty lanes can still fit the remaining budget after this batch,
+                    // loop to fetch them before attempting to merge heads.
+                    if (emptyOpenLanes > 0 && remaining >= nativePageSize
+                        && frontier.lanes.some((lane) => !lane.ended && !hasBufferedRows(lane) && !queried.has(lane))) {
                         continue;
                     }
-                    const entry = decoded.entry;
-                    if (lane.repositoryUuid !== null && entry.participants === null)
-                        health.add('review-evidence-unprojected');
-                    if (lane.repositoryUuid !== null && entry.reviewEvidenceIncomplete)
-                        health.add('undecodable-items');
-                    const observation = toBitbucketPresentObservation(entry, { viewerAccountUuid: input.accountUuid, ...(lane.repositoryUuid === null ? { laneInvolvement: 'author' as const } : {}) });
-                    if (observation.viewer.involvement.length > 0)
-                        lane.rows.push({ key: input.sort.field === 'created' ? entry.createdAtMs : entry.updatedAtMs, observation });
-                    else if (entry.reviewEvidenceIncomplete)
-                        health.add('undecodable-items');
                 }
-                const next = resolveBitbucketNextPageUrl(page.envelope);
-                if (next.kind !== 'next') {
-                    lane.ended = true;
-                    if (next.kind === 'invalid')
-                        health.add('lane-unresolved');
-                    continue;
-                }
-                if (!matchesBitbucketCollectionRoute(next.url, seed(lane.repositoryUuid, frontier.limit))) {
-                    lane.ended = true;
-                    health.add('lane-unresolved');
-                    continue;
-                }
-                const advanced = advanceCursorCycleWalkV1({ cursor: lane.url, probe: lane.probe }, next.url);
-                if (advanced.kind !== 'advanced') {
-                    lane.ended = true;
-                    health.add('lane-unresolved');
-                    continue;
-                }
-                lane.url = advanced.walk.cursor;
-                lane.probe = advanced.walk.probe;
-            }
-            // If additional eligible empty lanes can still fit the remaining budget after this batch,
-            // loop to fetch them before attempting to merge heads.
-            if (frontier.lanes.some((lane) => !lane.ended && lane.rows.length === 0 && !queried.has(lane)) && remaining >= nativePageSize) {
-                continue;
             }
         }
         // A stream without a known head can still precede every buffered row. Keep those rows for the next call.
-        if (frontier.lanes.some((lane) => !lane.ended && lane.rows.length === 0)) break;
-        const lane = frontier.lanes.filter((candidate) => candidate.rows.length > 0).reduce<Lane | null>((best, candidate) => best === null || compare(candidate.rows[0]!, best.rows[0]!) < 0 ? candidate : best, null);
+        if (emptyOpenLanes > 0) break;
+        const lane = heapPop();
         if (lane === null)
             break;
-        observations.push(lane.rows.shift()!.observation);
+        const row = headRowOf(lane);
+        lane.headIndex += 1;
+        observations.push(row.observation);
+        if (hasBufferedRows(lane)) {
+            heapPush(lane);
+        } else {
+            lane.rows = [];
+            lane.headIndex = 0;
+            if (!lane.ended) emptyOpenLanes += 1;
+        }
     }
-    const open = frontier.lanes.some((lane) => !lane.ended || lane.rows.length > 0);
-    const token = open ? encodeTriagePagingTokenV1({ ...frontier, health: [...health] }) : null;
+    const open = frontier.lanes.some((lane) => !lane.ended || hasBufferedRows(lane));
+    const serializableFrontier = open ? {
+        v: frontier.v,
+        scope: frontier.scope,
+        limit: frontier.limit,
+        health: [...health],
+        lanes: frontier.lanes.map((lane) => ({
+            repositoryUuid: lane.repositoryUuid,
+            url: lane.url,
+            ended: lane.ended,
+            probe: lane.probe,
+            rows: lane.headIndex === 0
+                ? lane.rows.map(({ key, observation }): Buffered => ({ key, observation }))
+                : lane.rows.slice(lane.headIndex).map(({ key, observation }): Buffered => ({ key, observation })),
+        })),
+    } : null;
+    const token = serializableFrontier !== null ? encodeTriagePagingTokenV1(serializableFrontier) : null;
     const reason = open && token === null ? 'continuation-unavailable' : BITBUCKET_WALK_HEALTH_REASONS.find((candidate) => health.has(candidate));
     const evidence = reason !== undefined ? { kind: 'partial' as const, reason } : open ? { kind: 'partial' as const, reason: 'projection-budget' } : { kind: 'walkFinished' as const };
     return token === null ? { kind: 'complete', observations, evidence } : { kind: 'page', observations, evidence, continuation: { v: 1, token } };

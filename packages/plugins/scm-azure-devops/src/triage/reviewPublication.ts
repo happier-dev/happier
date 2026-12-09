@@ -60,10 +60,17 @@ const SETTLEMENT_UNCONFIRMED_FAILURE = createAzureSourceFailure({
   detail: 'This review reached Azure DevOps, but Happier could not record its publication.',
 });
 
+const CANONICAL_MARKER_GLOBAL_REGEX = /<!-- happier-review-(?:comment|verdict):v1:[A-Za-z0-9_-]{43} -->/gu;
+const CANONICAL_MARKER_EXACT_REGEX = /^<!-- happier-review-(?:comment|verdict):v1:[A-Za-z0-9_-]{43} -->$/u;
+const CANONICAL_MARKER_PREFIX = '<!-- happier-review-';
+
+type MarkerSlot = NativeComment | 'duplicate';
 type NativeComment = Readonly<{ threadId: number; externalRef: string; content: string }>;
 type ThreadInventory = Readonly<{
   comments: readonly NativeComment[];
   parentCommentIdsByThread: ReadonlyMap<number, ReadonlySet<number>>;
+  markers: ReadonlyMap<string, MarkerSlot>;
+  markersByThread: ReadonlyMap<number, ReadonlyMap<string, MarkerSlot>>;
 }>;
 type PublicationMode =
   | Readonly<{ kind: 'submit' }>
@@ -110,6 +117,13 @@ async function readThreadInventory(
   }
   const comments: NativeComment[] = [];
   const parents = new Map<number, ReadonlySet<number>>();
+  const markers = new Map<string, MarkerSlot>();
+  const markersByThread = new Map<number, Map<string, MarkerSlot>>();
+  const recordMarker = (index: Map<string, MarkerSlot>, marker: string, comment: NativeComment): void => {
+    const existing = index.get(marker);
+    if (existing === undefined) index.set(marker, comment);
+    else if (existing !== 'duplicate') index.set(marker, 'duplicate');
+  };
   for (const rawThread of rows) {
     const thread = record(rawThread);
     if (thread?.isDeleted === true) continue;
@@ -118,6 +132,7 @@ async function readThreadInventory(
       return { ok: false, failure: projectAzureSourceFailure(malformed('Azure DevOps returned an incomplete thread while reconciling publication markers.')) };
     }
     const ids = new Set<number>();
+    let threadMarkers: Map<string, MarkerSlot> | undefined;
     for (const rawComment of thread.comments) {
       const comment = record(rawComment);
       if (comment?.isDeleted === true) continue;
@@ -127,11 +142,39 @@ async function readThreadInventory(
         return { ok: false, failure: projectAzureSourceFailure(malformed('Azure DevOps returned an incomplete comment while reconciling publication markers.')) };
       }
       ids.add(id);
-      comments.push(Object.freeze({ threadId, externalRef: `${threadId}:${id}`, content }));
+      const nativeComment = Object.freeze({ threadId, externalRef: `${threadId}:${id}`, content });
+      comments.push(nativeComment);
+      if (content.includes(CANONICAL_MARKER_PREFIX)) {
+        const matchedInComment = new Set<string>();
+        CANONICAL_MARKER_GLOBAL_REGEX.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = CANONICAL_MARKER_GLOBAL_REGEX.exec(content)) !== null) {
+          const token = match[0];
+          if (matchedInComment.has(token)) continue;
+          matchedInComment.add(token);
+          recordMarker(markers, token, nativeComment);
+          if (threadMarkers === undefined) {
+            threadMarkers = markersByThread.get(threadId);
+            if (threadMarkers === undefined) {
+              threadMarkers = new Map<string, MarkerSlot>();
+              markersByThread.set(threadId, threadMarkers);
+            }
+          }
+          recordMarker(threadMarkers, token, nativeComment);
+        }
+      }
     }
     parents.set(threadId, ids);
   }
-  return { ok: true, value: Object.freeze({ comments: Object.freeze(comments), parentCommentIdsByThread: parents }) };
+  return {
+    ok: true,
+    value: Object.freeze({
+      comments: Object.freeze(comments),
+      parentCommentIdsByThread: parents,
+      markers,
+      markersByThread,
+    }),
+  };
 }
 
 function lookupMarker(
@@ -139,6 +182,14 @@ function lookupMarker(
   exactMarker: string,
   threadId?: number,
 ): Readonly<{ kind: 'absent' }> | Readonly<{ kind: 'duplicate' }> | Readonly<{ kind: 'unique'; comment: NativeComment }> {
+  if (CANONICAL_MARKER_EXACT_REGEX.test(exactMarker)) {
+    const slot = threadId === undefined
+      ? inventory.markers.get(exactMarker)
+      : inventory.markersByThread.get(threadId)?.get(exactMarker);
+    if (slot === undefined) return { kind: 'absent' };
+    if (slot === 'duplicate') return { kind: 'duplicate' };
+    return { kind: 'unique', comment: slot };
+  }
   const candidates = inventory.comments.filter((comment) => threadId === undefined || comment.threadId === threadId);
   const match = matchReviewCommentPublicationMarkerV1(
     candidates.map((comment) => ({ externalRef: comment.externalRef, body: comment.content })),
@@ -266,19 +317,35 @@ async function readCurrentChangedFiles(
   return { ok: true, iterationId, rows: Object.freeze(rows) };
 }
 
+type ChangedFileIndex = Readonly<{
+  iterationId: number;
+  byCanonicalPath: ReadonlyMap<string, RawChangedFile | 'ambiguous'>;
+}>;
+
+function indexChangedFiles(
+  changed: Readonly<{ iterationId: number; rows: readonly RawChangedFile[] }>,
+): ChangedFileIndex {
+  const byCanonicalPath = new Map<string, RawChangedFile | 'ambiguous'>();
+  for (const row of changed.rows) {
+    const key = canonicalAzurePath(row.path);
+    const existing = byCanonicalPath.get(key);
+    if (existing === undefined) byCanonicalPath.set(key, row);
+    else if (existing !== 'ambiguous') byCanonicalPath.set(key, 'ambiguous');
+  }
+  return { iterationId: changed.iterationId, byCanonicalPath };
+}
+
 function inlineContext(
   entry: ReviewCommentPublicationEntryV1,
   plan: ReviewCommentPublicationPlanV1,
-  changed: Readonly<{ iterationId: number; rows: readonly RawChangedFile[] }>,
+  changed: ChangedFileIndex,
 ): PublicationContext | null {
   if ((entry.anchor.kind !== 'file' && entry.anchor.kind !== 'line' && entry.anchor.kind !== 'range')
     || !snapshotMatchesPlan(entry, plan)) return null;
   const anchor = entry.anchor;
-  const matches = changed.rows.filter((row) => (
-    canonicalAzurePath(row.path) === canonicalAzurePath(anchor.filePath)
-  ));
-  if (matches.length !== 1) return null;
-  const threadContext: Record<string, unknown> = { filePath: matches[0]!.path };
+  const matched = changed.byCanonicalPath.get(canonicalAzurePath(anchor.filePath));
+  if (matched === undefined || matched === 'ambiguous') return null;
+  const threadContext: Record<string, unknown> = { filePath: matched.path };
   if (anchor.kind === 'line' || anchor.kind === 'range') {
     const diff = entry.snapshot.kind === 'text' ? entry.snapshot.diffContext : undefined;
     if (diff === undefined) return null;
@@ -294,7 +361,7 @@ function inlineContext(
   return Object.freeze({
     threadContext: Object.freeze(threadContext),
     pullRequestThreadContext: Object.freeze({
-      changeTrackingId: matches[0]!.changeTrackingId,
+      changeTrackingId: matched.changeTrackingId,
       // Equal iteration ids select the common-commit left file, matching changes `$compareTo: 0`.
       iterationContext: Object.freeze({ firstComparingIteration: changed.iterationId, secondComparingIteration: changed.iterationId }),
     }),
@@ -452,6 +519,7 @@ async function executePublication(input: Readonly<{
   const summaryEntryIndexes = routing?.kind === 'ready'
     ? routing.verdictSummaryEntryIndexes
     : [];
+  const summaryEntryIndexSet = new Set(summaryEntryIndexes);
 
   let contexts: readonly (PublicationContext | null)[] = [];
   let projectionFailure: AzureDevOpsFailure | undefined;
@@ -460,21 +528,23 @@ async function executePublication(input: Readonly<{
     const needsInline = input.plan.entries.some((entry) => (
       entry.anchor.kind === 'file' || entry.anchor.kind === 'line' || entry.anchor.kind === 'range'
     ));
-    let changed: Awaited<ReturnType<typeof readCurrentChangedFiles>> | null = null;
+    let changedIndex: ChangedFileIndex | null = null;
     if (needsInline && current.row.supportsIterations === true) {
       ranMultiPageReads = true;
-      changed = await readCurrentChangedFiles(input.mutation);
+      const changed = await readCurrentChangedFiles(input.mutation);
       if (!changed.ok) {
         projectionFailure = changed.failure;
+      } else {
+        changedIndex = indexChangedFiles(changed);
       }
     }
     const resolved = input.plan.entries.map((entry, index): PublicationContext | null => {
       if (entry.anchor.kind === 'file' || entry.anchor.kind === 'line' || entry.anchor.kind === 'range') {
         return current.row!.supportsIterations === false
           ? legacyInlineContext(entry, input.plan)
-          : changed !== null && changed.ok ? inlineContext(entry, input.plan, changed) : null;
+          : changedIndex !== null ? inlineContext(entry, input.plan, changedIndex) : null;
       }
-      if (summaryEntryIndexes.includes(index)
+      if (summaryEntryIndexSet.has(index)
         || (input.mode.kind !== 'submit' && reviewCommentPublicationEntryIsDiffLessV1(entry))) {
         return summarySnapshotMatchesPlan(entry, input.plan) ? Object.freeze({}) : null;
       }
@@ -651,7 +721,7 @@ async function executePublication(input: Readonly<{
       stopped = true;
       continue;
     }
-    if (summaryEntryIndexes.includes(index)) continue;
+    if (summaryEntryIndexSet.has(index)) continue;
     const exactMarker = formatReviewCommentPublicationMarkerV1('entry', correlation.publicationCorrelationId);
     const before = await getInitialInventory();
     if (!before.ok) {

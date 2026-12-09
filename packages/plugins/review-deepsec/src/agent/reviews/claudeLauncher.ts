@@ -66,6 +66,32 @@ async function listDirectories(path: string): Promise<readonly string[]> {
   }
 }
 
+const DEEPSEC_PNPM_SCAN_CONCURRENCY = 16;
+
+async function findBinaryInScope(scope: string, prefix: string, binary: string): Promise<string | null> {
+  for (const name of await listDirectories(scope)) {
+    if (!name.startsWith(prefix)) continue;
+    const candidate = join(scope, name, binary);
+    if (await exists(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function findBinaryInScopesBounded(
+  scopes: readonly string[],
+  prefix: string,
+  binary: string,
+): Promise<string | null> {
+  for (let start = 0; start < scopes.length; start += DEEPSEC_PNPM_SCAN_CONCURRENCY) {
+    const batch = scopes.slice(start, start + DEEPSEC_PNPM_SCAN_CONCURRENCY);
+    const matches = await Promise.all(batch.map((scope) => findBinaryInScope(scope, prefix, binary)));
+    for (const match of matches) {
+      if (match !== null) return match;
+    }
+  }
+  return null;
+}
+
 /**
  * The Claude binary DeepSec's SDK would start: its platform package sits beside the SDK in an `@anthropic-ai`
  * scope, in a hoisted `node_modules` or beneath `.pnpm`. Looks in the Happier-managed layout
@@ -90,19 +116,21 @@ export async function findDeepSecBundledClaude(
   const binary = platform === 'win32' ? 'claude.exe' : 'claude';
   const prefix = `claude-agent-sdk-${platform}-${arch}`;
   for (const root of nodeModules) {
-    const scopes = [
-      join(root, '@anthropic-ai'),
-      ...(await listDirectories(join(root, '.pnpm'))).map((entry) =>
-        join(root, '.pnpm', entry, 'node_modules', '@anthropic-ai'),
-      ),
-    ];
-    for (const scope of scopes) {
-      for (const name of await listDirectories(scope)) {
-        if (!name.startsWith(prefix)) continue;
-        const candidate = join(scope, name, binary);
-        if (await exists(candidate)) return candidate;
-      }
+    const hoisted = await findBinaryInScope(join(root, '@anthropic-ai'), prefix, binary);
+    if (hoisted !== null) return hoisted;
+    const pnpmEntries = await listDirectories(join(root, '.pnpm'));
+    if (pnpmEntries.length === 0) continue;
+    const priorityScopes: string[] = [];
+    const fallbackScopes: string[] = [];
+    for (const entry of pnpmEntries) {
+      const scope = join(root, '.pnpm', entry, 'node_modules', '@anthropic-ai');
+      if (entry.startsWith('@anthropic-ai+')) priorityScopes.push(scope);
+      else fallbackScopes.push(scope);
     }
+    const prioritized = await findBinaryInScopesBounded(priorityScopes, prefix, binary);
+    if (prioritized !== null) return prioritized;
+    const fallback = await findBinaryInScopesBounded(fallbackScopes, prefix, binary);
+    if (fallback !== null) return fallback;
   }
   return null;
 }

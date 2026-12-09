@@ -48,10 +48,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function record(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const DEVCONTAINER_REVIEW_CONCURRENCY = 6;
+const LOCKED_OCI_FEATURE_PATTERN = /^[^\s]+@sha256:[a-f0-9]{64}$/u;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+  signal: AbortSignal,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let failed = false;
+  let firstErrorIndex = Number.POSITIVE_INFINITY;
+  let firstError: unknown;
+  const slots = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: slots }, async () => {
+    while (!failed && !signal.aborted) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      try {
+        results[index] = await worker(items[index]!, index);
+      } catch (error) {
+        failed = true;
+        if (index < firstErrorIndex) {
+          firstErrorIndex = index;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  }));
+  if (failed) throw firstError;
+  signal.throwIfAborted();
+  return results;
+}
+
 function nativeJson(result: PluginProcessResult): unknown {
   if (result.termination.requestedBy.kind !== 'none' || result.termination.observed.kind !== 'exit'
     || result.termination.observed.exitCode !== 0 || result.stdoutTruncated) fail('native_observation_unavailable');
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.stdout)); }
+  try { return JSON.parse(UTF8_FATAL_DECODER.decode(result.stdout)); }
   catch { return fail('native_observation_unavailable'); }
 }
 function canonical(value: unknown): string {
@@ -131,7 +169,13 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
   }
   const { workspaceFolder, configPath } = materialized;
   if (!workspaceFolder || !configPath || !input.devcontainer) fail('invalid_request');
-  const configSource = await optionalSource(workspaceFolder, configPath);
+  const lockPath = join(dirname(configPath), basename(configPath).startsWith('.') ? '.devcontainer-lock.json' : 'devcontainer-lock.json');
+  const [configSettled, lockSettled] = await Promise.allSettled([
+    optionalSource(workspaceFolder, configPath),
+    optionalSource(workspaceFolder, lockPath),
+  ]);
+  if (configSettled.status === 'rejected') throw configSettled.reason;
+  const configSource = configSettled.value;
   if (configSource === undefined) fail('native_observation_unavailable');
   // Reuse the repository's Devcontainer JSONC display parser, without making
   // raw configuration an evaluator or acquisition authority. The native CLI
@@ -139,8 +183,8 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
   let authoredConfiguration: Record<string, unknown>;
   try { authoredConfiguration = record((await import('json5')).default.parse<unknown>(configSource)); }
   catch { return fail('native_observation_unavailable'); }
-  const lockPath = join(dirname(configPath), basename(configPath).startsWith('.') ? '.devcontainer-lock.json' : 'devcontainer-lock.json');
-  const lockSource = await optionalSource(workspaceFolder, lockPath);
+  if (lockSettled.status === 'rejected') throw lockSettled.reason;
+  const lockSource = lockSettled.value;
   let lockedFeatures: Record<string, unknown> = {};
   if (lockSource?.trim()) {
     try { lockedFeatures = record(record(JSON.parse(lockSource)).features); }
@@ -294,19 +338,27 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
       }
     }
     const files = await Promise.all(selectedFiles.map(file => contained(workspaceFolder, file)));
-    for (const file of files) {
-      const body = await optionalSource(workspaceFolder, file);
+    const fileBodies = await mapWithConcurrency(files, DEVCONTAINER_REVIEW_CONCURRENCY, file => optionalSource(workspaceFolder, file), input.signal);
+    for (let index = 0; index < files.length; index += 1) {
+      const body = fileBodies[index];
       if (body === undefined) fail('native_observation_unavailable');
-      sources[file] = body;
+      sources[files[index]!] = body;
     }
     const composeArgs = ['compose', '--project-directory', dirname(files[0]!),
       ...files.flatMap(file => ['-f', file]), '--profile', '*', 'config'];
-    compose = record(await run(input.docker, [...composeArgs, '--format', 'json']));
+    // Both Compose config reads are independent passive inspections over the same files.
+    const [composeSettled, composeSourceSettled] = await Promise.allSettled([
+      run(input.docker, [...composeArgs, '--format', 'json']),
+      run(input.docker, [...composeArgs, '--no-normalize', '--no-interpolate', '--format', 'json']),
+    ]);
+    if (composeSettled.status === 'rejected') throw composeSettled.reason;
+    compose = record(composeSettled.value);
     if (!compose.services || Object.keys(record(compose.services)).length === 0) fail('native_observation_unavailable');
     // The same native parser's source model preserves authored expressions and
     // explicit names without creating a YAML/interpolation owner here.
     // Docker Compose config.go:75–78,277–298; compose-go loader.go:586–592.
-    const composeSource = record(await run(input.docker, [...composeArgs, '--no-normalize', '--no-interpolate', '--format', 'json']));
+    if (composeSourceSettled.status === 'rejected') throw composeSourceSettled.reason;
+    const composeSource = record(composeSourceSettled.value);
     if (!composeSource.services || Object.keys(record(composeSource.services)).length === 0) fail('native_observation_unavailable');
     evidence.push({ composeSource });
     // Only proven native-generated Compose platform names are parametric.
@@ -315,10 +367,44 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
     // Authored source bytes below remain unnormalized.
     compose = parameterizeComposeIdentities(compose, composeSource);
     add('host', 'compose', 'Compose namespace', ['${managedMachineNamespace} is derived from the existing managed row id.']);
-    for (const [serviceName, value] of Object.entries(record(compose.services))) {
+    const serviceEntries = Object.entries(record(compose.services));
+    // Validate mount policies synchronously across services before spawning passive inspections.
+    for (const [, value] of serviceEntries) {
       const service = record(value);
       requireChildMounts(service.volumes);
       if (service.volumes_from !== undefined) fail('native_observation_unavailable');
+    }
+    const inspectedServices = await mapWithConcurrency(
+      serviceEntries,
+      DEVCONTAINER_REVIEW_CONCURRENCY,
+      async ([, value]) => {
+        const service = record(value);
+        const serviceBuild = record(service.build);
+        const base = typeof serviceBuild.context === 'string'
+          ? resolve(dirname(files[0] ?? configPath), serviceBuild.context)
+          : dirname(files[0] ?? configPath);
+        const dockerfileRead = async () => {
+          if (!service.build) return undefined;
+          const source = serviceBuild.dockerfile ?? 'Dockerfile';
+          if (typeof source !== 'string') return undefined;
+          const path = await contained(workspaceFolder, resolve(base, source));
+          const body = await optionalSource(workspaceFolder, path);
+          if (body === undefined) fail('native_observation_unavailable');
+          return { path, body };
+        };
+        const imageRead = async () => {
+          if (typeof service.image !== 'string') return undefined;
+          return { imageRef: service.image, nativeImage: await inspectImage(input, service.image, reviewEnvironment, workspaceFolder) };
+        };
+        const [dockerfileData, imageData] = await Promise.all([dockerfileRead(), imageRead()]);
+        return { dockerfileData, imageData };
+      },
+      input.signal,
+    );
+    for (let index = 0; index < serviceEntries.length; index += 1) {
+      const [serviceName, value] = serviceEntries[index]!;
+      const service = record(value);
+      const { dockerfileData, imageData } = inspectedServices[index]!;
       add('child', 'compose', serviceName, strings([service.command, service.entrypoint, service.image, service.user]));
       add('child', 'network', serviceName, [...strings(service.network_mode), ...Object.keys(record(service.networks)),
         ...(Array.isArray(service.ports) ? service.ports.map(port => `${String(record(port).published ?? '')}:${String(record(port).target ?? '')}`) : [])]);
@@ -326,10 +412,24 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
         : `${String(record(volume).type ?? '')}: ${String(record(volume).source ?? '')} → ${String(record(volume).target ?? '')}`) : []);
       add('child', 'environment', serviceName, Object.keys(record(service.environment)));
       add('child', 'network', `${serviceName} · privileges`, strings([service.privileged, service.cap_add, service.security_opt]));
-      const serviceBuild = record(service.build);
-      const base = typeof serviceBuild.context === 'string' ? resolve(dirname(files[0] ?? configPath), serviceBuild.context) : dirname(files[0] ?? configPath);
-      if (service.build) await dockerfile(serviceBuild.dockerfile ?? 'Dockerfile', base, `${serviceName} · Dockerfile`);
-      await image(service.image, serviceName === configuration.service && !service.build);
+      if (dockerfileData !== undefined) {
+        sources[dockerfileData.path] = dockerfileData.body;
+        add('host', 'build', `${serviceName} · Dockerfile`, [dockerfileData.path]);
+      }
+      if (imageData !== undefined) {
+        const { imageRef, nativeImage } = imageData;
+        add('host', 'image', 'Container image', [imageRef]);
+        const imageConfig = record(nativeImage.Config);
+        const imageMetadata = record(imageConfig.Labels)['devcontainer.metadata'];
+        evidence.push({ image: imageRef, id: nativeImage.Id, metadata: imageMetadata ?? null });
+        add('child', 'lifecycle', `Image ${imageRef} · entrypoint`, strings(imageConfig.Entrypoint));
+        add('child', 'lifecycle', `Image ${imageRef} · command`, strings(imageConfig.Cmd));
+        add('child', 'user', `Image ${imageRef}`, strings(imageConfig.User));
+        add('child', 'environment', `Image ${imageRef}`, strings(imageConfig.Env).map(entry => entry.split('=', 1)[0]!).filter(Boolean));
+        const rawMetadata = metadata(imageMetadata);
+        if (serviceName === configuration.service && !service.build) selectedImageMetadata = rawMetadata;
+        for (const entry of rawMetadata) hooks(entry, `Image ${imageRef}`);
+      }
     }
     const nativeNames = (definitions: unknown) => Object.entries(record(definitions)).map(([key, value]) => {
       const definition = record(value);
@@ -354,33 +454,64 @@ export async function readDevcontainerEffectReview(input: NativeReviewInput, raw
     return { ...set, features };
   }) : [];
   for (const id of Object.keys(record(configuration.features))) add('host', 'feature', id, [id]);
+  const localFeatureFiles: string[] = [];
   for (const set of stableFeatureSets) {
     const source = record(set.sourceInformation);
     const title = typeof source.userFeatureId === 'string' ? source.userFeatureId : 'Feature';
     if (!(title in lockedFeatures)) for (const feature of set.features) hooks(feature, title);
     if (source.type === 'file-path' && typeof source.resolvedFilePath === 'string') {
-      for (const name of ['devcontainer-feature.json', 'install.sh']) {
-        const path = await contained(workspaceFolder, join(source.resolvedFilePath, name));
-        const body = await optionalSource(workspaceFolder, path);
-        if (body !== undefined) sources[path] = body;
-      }
+      localFeatureFiles.push(
+        join(source.resolvedFilePath, 'devcontainer-feature.json'),
+        join(source.resolvedFilePath, 'install.sh'),
+      );
     }
+  }
+  const localFeatureSources = await mapWithConcurrency(
+    localFeatureFiles,
+    DEVCONTAINER_REVIEW_CONCURRENCY,
+    async filePath => {
+      const path = await contained(workspaceFolder, filePath);
+      const body = await optionalSource(workspaceFolder, path);
+      return body === undefined ? null : { path, body };
+    },
+    input.signal,
+  );
+  for (const entry of localFeatureSources) {
+    if (entry !== null) sources[entry.path] = entry.body;
   }
   // read-configuration deliberately ignores lockfiles. Read pinned OCI metadata
   // through the CLI's public passive manifest command, rather than calling the
   // unlocked Feature resolution the installed effect. Other source kinds retain
   // their exact locked identity with an explicit metadata uncertainty.
-  for (const [id, value] of Object.entries(lockedFeatures)) {
+  const lockedEntries = Object.entries(lockedFeatures).map(([id, value]) => {
     const locked = record(value);
     if (typeof locked.resolved !== 'string') fail('native_observation_unavailable');
-    add('host', 'feature', id, [locked.resolved]);
-    if (!/^[^\s]+@sha256:[a-f0-9]{64}$/u.test(locked.resolved)) {
+    return { id, resolved: locked.resolved, isPinnedOci: LOCKED_OCI_FEATURE_PATTERN.test(locked.resolved) };
+  });
+  const ociTargets = lockedEntries
+    .map((entry, index) => (entry.isPinnedOci ? { index, resolved: entry.resolved } : null))
+    .filter((entry): entry is { index: number; resolved: string } => entry !== null);
+  const manifestsByIndex = new Map<number, Record<string, unknown>>();
+  const fetchedManifests = await mapWithConcurrency(
+    ociTargets,
+    DEVCONTAINER_REVIEW_CONCURRENCY,
+    async target => ({
+      index: target.index,
+      manifest: record(await run(input.devcontainer!, ['features', 'info', 'manifest', target.resolved, '--output-format', 'json'])),
+    }),
+    input.signal,
+  );
+  for (const fetched of fetchedManifests) manifestsByIndex.set(fetched.index, fetched.manifest);
+  for (let index = 0; index < lockedEntries.length; index += 1) {
+    const { id, resolved, isPinnedOci } = lockedEntries[index]!;
+    add('host', 'feature', id, [resolved]);
+    if (!isPinnedOci) {
       add('child', 'feature', id, ['Lifecycle metadata for this locked source is unavailable from the native manifest reader.']);
       continue;
     }
-    const manifest = record(await run(input.devcontainer, ['features', 'info', 'manifest', locked.resolved, '--output-format', 'json']));
+    const manifest = manifestsByIndex.get(index)!;
     if (!manifest.manifest || typeof manifest.canonicalId !== 'string') fail('native_observation_unavailable');
-    evidence.push({ feature: id, resolved: locked.resolved, manifest });
+    evidence.push({ feature: id, resolved, manifest });
     const entries = metadata(record(record(manifest.manifest).annotations)['dev.containers.metadata']);
     if (entries.length === 0) add('child', 'feature', id, ['Lifecycle metadata is absent from this pinned Feature manifest.']);
     for (const entry of entries) hooks(entry, id);

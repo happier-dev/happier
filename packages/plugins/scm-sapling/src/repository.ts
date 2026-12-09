@@ -86,13 +86,15 @@ export async function detectSaplingRepo(input: { cwd: string }): Promise<ScmRepo
     };
 }
 
+const SAPLING_PATH_COLLATOR = new Intl.Collator();
+
 export async function getSaplingHead(cwd: string): Promise<string | null> {
     const current = await runScmCommand({
         cwd,
         args: ['whereami'],
         timeoutMs: 5000,
     });
-    if (!current.success) return null;
+    if (!current?.success) return null;
     const value = current.stdout.trim();
     if (!value || /^0+$/.test(value)) return null;
     return value;
@@ -156,7 +158,7 @@ function buildSnapshotEntries(
         });
     }
 
-    return Array.from(entriesByPath.values()).sort((a, b) => a.path.localeCompare(b.path));
+    return Array.from(entriesByPath.values()).sort((a, b) => SAPLING_PATH_COLLATOR.compare(a.path, b.path));
 }
 
 export async function getSaplingSnapshot(input: {
@@ -164,47 +166,82 @@ export async function getSaplingSnapshot(input: {
     projectKey: string;
     detection: ScmRepoDetection;
 }): Promise<ScmWorkingSnapshot> {
-    const status = await runScmCommand({
+    const repoRoot = input.detection.rootPath ?? input.cwd;
+    // Launch all five independent read-only Sapling commands in parallel while preserving exact
+    // invocation order and checking fatal errors (`status`, then `paths`) in deterministic order.
+    const statusPromise = runScmCommand({
         cwd: input.cwd,
         args: ['status', '--root-relative'],
         timeoutMs: 10_000,
     });
-    if (!status.success) {
-        const message = status.stderr.trim() || 'Failed to read sapling status';
-        throw new Error(message);
-    }
-    const statusEntries = status.stdout
-        .split(/\r?\n/g)
-        .map(parseSaplingStatusLine)
-        .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
-
-    const resolveList = await runScmCommand({
+    const resolveListPromise = runScmCommand({
         cwd: input.cwd,
         args: ['resolve', '--list'],
         timeoutMs: 5000,
     });
-    const unresolvedPaths = resolveList.success ? parseSaplingResolveList(resolveList.stdout) : new Set<string>();
-
-    const diff = await runScmCommand({
+    const diffPromise = runScmCommand({
         cwd: input.cwd,
         args: ['diff', '-g'],
         timeoutMs: 10_000,
     });
-    const diffStatsByPath = diff.success ? parseGitPatchDiffStats(diff.stdout) : new Map();
-
-    const repoRoot = input.detection.rootPath ?? input.cwd;
-    const remotesResult = await runScmCommand({
+    const remotesPromise = runScmCommand({
         cwd: repoRoot,
         args: ['paths'],
         timeoutMs: 5000,
     });
-    if (!remotesResult.success) {
-        throw new Error(remotesResult.stderr || 'Failed to read sapling remote paths');
-    }
-    const remotes = parseSaplingPaths(remotesResult.stdout);
+    const headPromise = getSaplingHead(input.cwd);
 
-    const untrackedPaths = statusEntries.filter((entry) => entry.kind === 'untracked').map((entry) => entry.path);
-    const untrackedStatsByPath = repoRoot ? await readUntrackedFileStats(repoRoot, untrackedPaths) : {};
+    // Overlap untracked file stats with the still-running diff/resolve/paths/whereami commands as
+    // soon as `sl status` completes.
+    const parsedStatusPromise = statusPromise.then(async (status) => {
+        if (!status?.success) return null;
+        const statusEntries = status.stdout
+            .split(/\r?\n/g)
+            .map(parseSaplingStatusLine)
+            .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+        const untrackedPaths = statusEntries
+            .filter((entry) => entry.kind === 'untracked')
+            .map((entry) => entry.path);
+        const untrackedStatsByPath = repoRoot && untrackedPaths.length > 0
+            ? await readUntrackedFileStats(repoRoot, untrackedPaths)
+            : {};
+        return { statusEntries, untrackedStatsByPath };
+    });
+
+    const [statusSettled, resolveSettled, diffSettled, remotesSettled, headSettled, parsedStatusSettled] =
+        await Promise.allSettled([
+            statusPromise,
+            resolveListPromise,
+            diffPromise,
+            remotesPromise,
+            headPromise,
+            parsedStatusPromise,
+        ]);
+
+    if (statusSettled.status === 'rejected') throw statusSettled.reason;
+    const status = statusSettled.value;
+    if (!status?.success) {
+        const message = status?.stderr?.trim() || 'Failed to read sapling status';
+        throw new Error(message);
+    }
+
+    if (remotesSettled.status === 'rejected') throw remotesSettled.reason;
+    const remotesResult = remotesSettled.value;
+    if (!remotesResult?.success) {
+        throw new Error(remotesResult?.stderr || 'Failed to read sapling remote paths');
+    }
+
+    if (parsedStatusSettled.status === 'rejected') throw parsedStatusSettled.reason;
+    const { statusEntries, untrackedStatsByPath } = parsedStatusSettled.value!;
+
+    const resolveList = resolveSettled.status === 'fulfilled' ? resolveSettled.value : null;
+    const unresolvedPaths = resolveList?.success ? parseSaplingResolveList(resolveList.stdout) : new Set<string>();
+
+    const diff = diffSettled.status === 'fulfilled' ? diffSettled.value : null;
+    const diffSuccess = diff?.success === true;
+    const diffStatsByPath = diffSuccess ? parseGitPatchDiffStats(diff.stdout) : new Map();
+
+    const remotes = parseSaplingPaths(remotesResult.stdout);
 
     const entries = buildSnapshotEntries(statusEntries, unresolvedPaths).map((entry) => {
         if (entry.kind === 'untracked') {
@@ -222,7 +259,7 @@ export async function getSaplingSnapshot(input: {
         }
 
         const stats = diffStatsByPath.get(entry.path) ?? null;
-        if (!diff.success) return { ...entry, stats: { ...entry.stats, isComplete: false } };
+        if (!diffSuccess) return { ...entry, stats: { ...entry.stats, isComplete: false } };
         if (!stats) return entry;
         return {
             ...entry,
@@ -234,7 +271,7 @@ export async function getSaplingSnapshot(input: {
             },
         };
     });
-    const head = await getSaplingHead(input.cwd);
+    const head = headSettled.status === 'fulfilled' ? headSettled.value : null;
 
     const pendingAdded = entries.reduce((acc, entry) => acc + (entry.stats?.pendingAdded ?? 0), 0);
     const pendingRemoved = entries.reduce((acc, entry) => acc + (entry.stats?.pendingRemoved ?? 0), 0);
