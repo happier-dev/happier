@@ -186,7 +186,7 @@ function sameBuild(left, right) {
 }
 
 /**
- * A lockstep npm product is complete only when every package has the same
+ * An npm product is complete only when every package has the same
  * immutable rolling build and every final dist-tag points to that build. The
  * allocator owns this fact so the pair publisher can retry its idempotent tag
  * repair instead of minting a new version after a partial activation.
@@ -205,12 +205,9 @@ export function isBuildCompleteForPublishSurface(product, builds, candidate, pub
   ));
   if (publishSurface === 'npm') {
     const npmPackages = getNpmPackages(product);
-    const immutableComplete = npmPackages.length > 1
-      ? npmPackages.every((npmPackage) => matches('npm', npmPackage))
-      : matches('npm');
-    if (!immutableComplete || npmPackages.length <= 1) return immutableComplete;
-    return npmPackages.every(
-      (npmPackage) => completion.npmDistTagsByPackage.get(npmPackage)?.[completion.finalNpmDistTag] === candidate.version,
+    return npmPackages.length > 0 && npmPackages.every(
+      (npmPackage) => matches('npm', npmPackage)
+        && completion.npmDistTagsByPackage.get(npmPackage)?.[completion.finalNpmDistTag] === candidate.version,
     );
   }
   if (publishSurface === 'github') return matches('github');
@@ -468,7 +465,7 @@ export async function resolveRollingPublishVersion(opts) {
   const npmPackages = getNpmPackages(product);
   const npmAvailability = new Map();
   const npmDistTagsByPackage = new Map();
-  const finalNpmDistTag = publishSurface === 'npm' && npmPackages.length > 1
+  const finalNpmDistTag = publishSurface === 'npm' && npmPackages.length > 0
     ? resolveRollingNpmDistTag(opts.channel)
     : '';
 
@@ -586,11 +583,10 @@ export async function resolveRollingPublishVersion(opts) {
 
   if (
     publishSurface === 'npm'
-    && npmPackages.length > 1
     && !npmPackages.every((npmPackage) => npmAvailability.get(npmPackage) === true)
   ) {
     throw new Error(
-      `[release] unable to inspect every npm package in the ${opts.productId} lockstep publication set.`,
+      `[release] unable to inspect all npm packages and final dist-tags for ${opts.productId}.`,
     );
   }
 
