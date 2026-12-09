@@ -176,7 +176,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     result = await runHostedAnalyticsViewSource({ view, expectedRevision: claim.dataViewRevision, analyticsService: hostedAnalyticsService,
                         requesterAccountId: claim.requesterAccountId, env, signal, leaseExpiresAt: claim.leaseExpiresAt });
                 } else if (view.sourceKind === 'database_query') {
-                    const credential = await inReadSnapshot(async tx => {
+                    const credential = await inTx(async tx => {
                         const minted = await mintDataViewSecretUseInTx(tx, {
                             runId: claim.runId, requesterAccountId: claim.requesterAccountId,
                             workerIdentity: workerId, expiresAt: claim.leaseExpiresAt,

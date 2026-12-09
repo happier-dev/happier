@@ -721,6 +721,7 @@ describe('Growth worker SQLite execution', () => {
                 rowId: randomUUID(), revision: 1 }, revision: 1,
             hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, viewId], JSON.stringify({
                 statement: { sql: 'SELECT 1', parameters: [] },
+                connectionRef: { ownerAccountId: owner.id, connectionId: 'private-database-view' },
             })), rowLimit: 1000, outputBytesLimit: 65536, engine: 'postgresql',
             credentialResourceId, credentialRevision: 1,
         } });
@@ -740,6 +741,9 @@ describe('Growth worker SQLite execution', () => {
         }, { timeout: 3_000 });
         expect(await usage(owner.id, 'hosted_ingress_events')).toMatchObject({ settled: 1 });
         expect(JSON.stringify(await db.automationRunEvent.findMany({ where: { runId: run.id } }))).not.toContain(secret);
+        expect(await db.homeAdministrationEvent.count({ where: {
+            actorAccountId: owner.id, action: 'hosted_worker.secret_used',
+        } })).toBe(1);
 
         await db.account.update({ where: { id: owner.id }, data: { homeRole: 'owner' } });
         expect(await setHomeSettings({ actorAccountId: owner.id, write: { expectedRevision: 0,
