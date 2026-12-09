@@ -9,6 +9,7 @@ import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeA
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
 import { type Fastify } from "../../types";
 import { requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { requireRouteActionAuthority } from "@/app/api/utils/requireRouteActionAuthority";
 import {
     createSavedSecretResourceInTx,
     deleteSavedSecretResourceInTx,
@@ -437,7 +438,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     });
 
     routes.post(homeDomainActionPathForMethod("secrets.shared.delete", "POST"), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireRouteActionAuthority("secrets.shared.delete", "account")],
         schema: {
             body: SharedSavedSecretDeleteInputV1Schema,
             response: {

@@ -9914,6 +9914,11 @@ Private replay also requires authenticated present-user RPC authority for every
 human-mandated Action. An approved Artifact or its stored authority field is not
 proof of a human decision.
 
+When a same-Account CLI decision approves a scoped-token Saved Secret deletion,
+the Home's shared route guard accepts the original credential only through the
+verified Account Action effect. The approval service still decides consent, and
+the storage transaction still checks ownership, revision and references.
+
 Stored approval bodies project known fields recursively before header correspondence
 and replay checks; strict Action and write admission are unchanged. Stored Board
 failure details use the same request-bound family owner and keep known recovery

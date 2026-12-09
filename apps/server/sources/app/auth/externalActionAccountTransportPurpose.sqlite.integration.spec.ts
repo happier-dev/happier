@@ -65,6 +65,8 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes';
 import { PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, registerPluginAccountStorageRoutes } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
 import { mutatePluginCollection } from '@/app/plugins/data/collections/mutation';
@@ -122,6 +124,74 @@ afterAll(async () => {
 });
 
 describe('signed Account Action transport purpose', () => {
+  it('settles the Saved Secret deletion effect under its original scoped Action credential', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const actionId = 'secrets.delete';
+    const effectActionId = 'secrets.shared.delete';
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [actionId] } };
+    const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+      label: plainPrivateLabel('Saved Secret deletion'), grant });
+    const principal = await auth.verifyPat(pat.token);
+    if (!principal.ok) throw new Error('Expected admitted API token');
+    const seedSecret = async (accountId: string) => {
+      const resourceId = crypto.randomUUID();
+      expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+        accountId, resourceId, displayName: 'Fixture', kind: 'token', encryptionMode: 'plain',
+        storedContent: { t: 'plain', v: { v: 1, name: 'Fixture', kind: 'token', value: 'test-value' } },
+      }))).toMatchObject({ ok: true, value: { revision: 1 } });
+      return resourceId;
+    };
+    const resourceId = await seedSecret(account.id);
+    const foreignResourceId = await seedSecret(foreign.id);
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+      actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+    }, { input: { secretId: resourceId, expectedUpdatedAt: 1 } });
+    const url = getActionSpec(effectActionId).serverTransport!.path;
+    const payload = { resourceId, expectedRevision: 1, expectedSettingsVersion: 0,
+      referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } };
+    const signedHeaders = (body: typeof payload) => ({
+      ...currentAccountStoredContentCompatibilityHeaders,
+      [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+      [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+      [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+      [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+        effectActionId, target, installationId, requestId: root.binding.requestId, method: 'POST', path: url,
+        body, privateKey: keys.secretKey }),
+    });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    registerSavedSecretResourceRoutes(app);
+    try {
+      const raw = await app.inject({ method: 'POST', url, payload, headers: { authorization: `Bearer ${pat.token}` } });
+      expect(raw.statusCode).toBe(403);
+      const routed = await app.inject({ method: 'POST', url, payload, headers: signedHeaders(payload) });
+      expect(routed.statusCode, routed.body).toBe(200);
+      expect(routed.json()).toEqual({ resourceId });
+      const otherAccountPayload = { ...payload, resourceId: foreignResourceId };
+      const tampered = await app.inject({ method: 'POST', url, payload: otherAccountPayload, headers: signedHeaders(payload) });
+      expect(tampered.statusCode).toBe(401);
+      const inaccessible = await app.inject({ method: 'POST', url, payload: otherAccountPayload,
+        headers: signedHeaders(otherAccountPayload) });
+      expect(inaccessible.statusCode, inaccessible.body).toBe(404);
+      expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toBeNull();
+      expect(await db.savedSecretResource.findUnique({ where: { id: foreignResourceId } })).not.toBeNull();
+    } finally { await app.close(); }
+  });
+
   it('scopes signed Workflow Project Trust reads and grants to their admitted Home and authority', async () => {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const keys = tweetnacl.sign.keyPair();
