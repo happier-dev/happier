@@ -1042,6 +1042,14 @@ the authenticated Account or terminal sign-in. Home resolves both from the
 actor's Account. A client verifies the pair against its pinned Home and Account
 before sealing a new resource data key.
 
+That verification does not decide the key for the caller's own Account. After a
+recovery rotation the proof is `v: 2`, and the only signature it carries is the
+ML-DSA possession signature by the key the proof itself names. Any Home can mint
+one for a key it chose. A writer that seals to its own Account therefore goes
+through `requireOwnAccountSealRecipientV1`: it seals only when the proof names the
+X-Wing key derived from the device's local content root, and refuses otherwise.
+The Home-supplied locator plays no part in that decision.
+
 Session birth in 0.3 development preserves a failed currentness observation as
 `currentness_unavailable`, with a bounded timeout, network, HTTP-status or invalid-response
 cause. The same detail reaches daemon startup refusal and the public spawn Action;
@@ -4173,8 +4181,14 @@ fingerprint alongside an OTHER envelope.
 The shared resource census can carry the signed Account X-Wing recipient with
 its independently admitted Ed25519 locator. The Home projects the locator from
 the Account record after qualifying the resource audience, including self or
-custodian. A sealer checks the proof against that locator and the captured Home
-and Account IDs. The fenced resource commit rechecks live access, the envelope
+custodian. For another Account, a sealer checks the proof against that locator
+and the captured Home and Account IDs. An original `v: 1` proof carries the
+locator's Ed25519 signature. A rotated `v: 2` proof does not: the Home verifies
+the locator's key-challenge signature and `previousBindingDigest` when it admits
+the rotation, but it stores and serves only the new binding and its ML-DSA
+possession signature. For a rotated recipient this check therefore trusts the
+Home. The caller's own row is pinned to local custody instead, as described for
+currentness above. The fenced resource commit rechecks live access, the envelope
 suite and the recipient's current binding fingerprint. The predecessor wrap
 can still serve an admitted reader with matching predecessor custody. A
 predecessor wrap does not satisfy a current receipt or owed-census check after
@@ -4331,6 +4345,10 @@ A verified signature binds the content key to the supplied Account signing key.
 It does not independently authenticate that signing key when an unpinned Home lookup
 can substitute the whole binding. This preserves the existing Account trust boundary;
 it does not establish cross-user key transparency or out-of-band verification.
+The same boundary applies to another Account's rotated PQ recipient. Its `v: 2`
+proof is signed only by the key it names, so a Home can substitute it. Sealing to
+the caller's own Account is the exception, because it is pinned to the locally
+derived X-Wing key.
 
 That distinction is why a Runner Machine envelope is never authenticated by an
 unpinned Home lookup alone. Protected SDK delivery to a restricted Runner is

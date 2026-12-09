@@ -1167,6 +1167,22 @@ export class Encryption {
         return this.isAccountMaterialCurrent() ? root : undefined;
     }
 
+    /** The X-Wing public key of this device's current Account content root. Own-Account sealing pins to it. */
+    async readOwnAccountXWingPublicKey(): Promise<Uint8Array | undefined> {
+        const rotatedRoot = await this.readRotatedContentRoot();
+        if (this.loadRotatedContentRoot && !rotatedRoot) return undefined;
+        const seed = this.deriveFromContentRoot(deriveAccountXWingSeedV1, rotatedRoot);
+        if (!seed) return undefined;
+        try {
+            const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const recipient = await createXWingDraft11Recipient(seed);
+            recipient.secretKey.fill(0);
+            return this.isAccountMaterialCurrent() ? recipient.publicKey : undefined;
+        } finally {
+            seed.fill(0);
+        }
+    }
+
     async readAdmittedAccountResealHistory(fingerprint: string, signal?: AbortSignal) {
         const readSelected = this.readRecoveryHistory?.readSelected;
         if (!readSelected) return null;

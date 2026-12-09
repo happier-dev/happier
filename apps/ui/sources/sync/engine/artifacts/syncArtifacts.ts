@@ -304,7 +304,7 @@ async function openArtifactProvenance(params: Readonly<{
 }
 
 async function readArtifactOwnerSealRecipient(params: Readonly<{
-    credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal; serverId?: string;
+    credentials: AuthCredentials; encryption: Encryption | null; request?: ArtifactApiOptions['request']; signal?: AbortSignal; serverId?: string;
 }>) {
     const snapshot = params.serverId ? undefined : getActiveServerSnapshot();
     const serverId = params.serverId ?? snapshot?.serverId;
@@ -314,6 +314,7 @@ async function readArtifactOwnerSealRecipient(params: Readonly<{
     return await readAccountResourceSealRecipient({
         request: (path, init) => transport(path, { ...init, headers: { Authorization: `Bearer ${params.credentials.token}` } }, { includeAuth: false }),
         homeId: resolvePortableServerIdentityForRoutingId(serverId), accountId: lifetime.scope.accountId, signal: params.signal,
+        readLocalXWingPublicKey: async () => await params.encryption?.readOwnAccountXWingPublicKey(),
         assertCurrent: () => { if (!lifetime.isCurrent()) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent'); },
     });
 }

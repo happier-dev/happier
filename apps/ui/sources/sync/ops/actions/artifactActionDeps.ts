@@ -170,7 +170,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         shareableServerUrl: resolvePreferredShareableServerUrl({ preferredShareableServerUrl: account.shareableServerUrl,
             canonicalServerUrl: account.endpointUrl, activeServerUrl: account.endpointUrl }),
         resolveOwnerSealRecipient: signal => readAccountResourceSealRecipient({ request: account.request,
-            homeId: account.serverIdentityId, accountId: account.accountId, signal, assertCurrent: () => account.assertCurrent() }),
+            homeId: account.serverIdentityId, accountId: account.accountId, signal, assertCurrent: () => account.assertCurrent(),
+            readLocalXWingPublicKey: async () => await (await account.resolveAccountEncryption(signal)).encryption?.readOwnAccountXWingPublicKey() }),
         resolveOwnerContentPublicKey: async signal => {
             const { encryption } = await account.resolveAccountEncryption(signal);
             account.assertCurrent();
@@ -202,8 +203,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             resolveRecipient: async signal => {
                 const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
                 account.assertCurrent(); signal?.throwIfAborted();
+                const xWingPublicKey = accountMode === 'e2ee' ? await encryption?.readOwnAccountXWingPublicKey() : undefined;
+                account.assertCurrent(); signal?.throwIfAborted();
                 return { accountId: account.accountId, mode: accountMode, contentPublicKey: encryption?.contentDataKey ?? null,
-                    homeId: account.serverIdentityId };
+                    homeId: account.serverIdentityId, xWingPublicKey };
             },
             openContent: async ({ read, dataKey }) => {
                 if (read.content.kind !== 'artifact') throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });

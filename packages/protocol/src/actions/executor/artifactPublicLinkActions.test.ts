@@ -299,7 +299,10 @@ describe('keyholding Artifact public-link Actions', () => {
     const execute = createArtifactSignedInLinkJoinActionV1({ consumeSecret: async () => secret,
       resolveRecipient: async () => ({ accountId: identity === 'wrong_account' ? 'someone-else' : 'recipient', mode: 'e2ee' as const,
         homeId: enrolled?.homeId, contentPublicKey: identity === 'substituted_key' && !enrolled
-          ? x25519.getPublicKey(new Uint8Array(32).fill(6)) : contentPublic }),
+          ? x25519.getPublicKey(new Uint8Array(32).fill(6)) : contentPublic,
+        // The Home's proof names the enrolled key; a substituted local custody must not receive the seal.
+        xWingPublicKey: enrolled && identity === 'substituted_key'
+          ? (await createXWingDraft11Recipient(new Uint8Array(32).fill(7))).publicKey : enrolled?.xWing.publicKey }),
       randomBytes: length => new Uint8Array(length).fill(2), onOpened: value => { opened.push(value); }, openContent: async () => artifact,
       request: async request => {
         requests.push(request);

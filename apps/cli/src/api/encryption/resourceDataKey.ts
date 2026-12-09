@@ -1,4 +1,4 @@
-import { sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createHash, createHmac } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -120,6 +120,33 @@ export function openOwnResourceDataKeyEnvelope(params: Readonly<{
   }
   if (tag !== ENCRYPTED_DATA_KEY_SELF_TAG || !purpose) return null;
   return withResourceContentRoot(encryption, contentRoot => openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose }));
+}
+
+/** The X-Wing public key of the local Account content root, the key OTHER envelopes above open with. */
+export async function readOwnAccountXWingPublicKey(credentials: ContentEncryption): Promise<Uint8Array | null> {
+  const { encryption } = credentials;
+  if (!encryption || (encryption.type !== 'legacy' && !encryption.contentRoot)) return null;
+  const seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
+  try {
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const recipient = await createXWingDraft11Recipient(seed);
+    recipient.secretKey.fill(0);
+    return recipient.publicKey;
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/** Seal to the caller's own Account only at the key its local custody holds; the Home supplies the proof. */
+export async function requireOwnAccountSealRecipient(params: Readonly<{
+  credentials: ContentEncryption;
+  signedXWingRecipient: unknown;
+  homeId: string;
+  accountId: string;
+}>) {
+  const xWingPublicKey = await readOwnAccountXWingPublicKey(params.credentials);
+  return requireOwnAccountSealRecipientV1({ signedXWingRecipient: params.signedXWingRecipient, homeId: params.homeId,
+    own: xWingPublicKey ? { accountId: params.accountId, xWingPublicKey } : null });
 }
 
 /** An authenticated slot supplies its purpose and custody. Omitted purpose is a predecessor-only read. */

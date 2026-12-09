@@ -9,10 +9,9 @@ import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtoco
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { pqcWriterActivationEnabled } from '../crypto/pqcWriterActivation.js';
-import tweetnacl from 'tweetnacl';
 import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
 import { MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineInstallationBindingV1Schema } from './identity/machineInstallationBindingV1.js';
@@ -196,14 +195,15 @@ export async function prepareMachineContentKeyV1<T extends Readonly<{
       if (!contentRoot || !input) throw refusal();
       const projected = await input.read(params.signal);
       await assertCurrent();
-      const recipient = projected && await resolveVerifiedResourceRecipientV1({
-        ...projected, homeId: input.homeId, accountId: params.custodianAccountId,
-      });
-      if (!recipient || !tweetnacl.verify(recipient.publicKey, await deriveAccountXWingDraft11PublicKey(contentRoot))) throw refusal();
+      const recipient = projected ? await requireOwnAccountSealRecipientV1({
+        signedXWingRecipient: projected.signedXWingRecipient, homeId: input.homeId,
+        own: { accountId: params.custodianAccountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) },
+      }).catch(error => { if (error instanceof AccountRecipientKeyUnavailableError) return null; throw error; }) : null;
+      if (!recipient) throw refusal();
       const encryptionKey = params.randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
       if (encryptionKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES) throw refusal();
       const envelope = await sealAccountRecipientDataKey({
-        recipient: { kind: 'other', recipient }, purpose: 'machine', dataKey: encryptionKey, randomBytes: params.randomBytes,
+        recipient, purpose: 'machine', dataKey: encryptionKey, randomBytes: params.randomBytes,
       });
       recipientContentPublicKeyFingerprint = envelope.recipientContentPublicKeyFingerprint;
       proposed = { encryptionVariant: 'dataKey', encryptionKey, dataEncryptionKey: decodeBase64(envelope.encryptedDataKey) };

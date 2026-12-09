@@ -20,8 +20,10 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnv
 import { pqcWriterActivationEnabled } from '../../crypto/pqcWriterActivation.js';
 import {
   AccountRecipientKeyUnavailableError,
+  requireOwnAccountSealRecipientV1,
   resolveVerifiedResourceRecipientV1,
   sealAccountRecipientDataKey,
+  type OwnAccountRecipientCustodyV1,
 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import type {
@@ -115,6 +117,7 @@ export function prepareSavedSecretResourceRecipientEnvelopesV1(params: Readonly<
 /**
  * Saved Secret-shaped audiences already carry the Home's owed decision. For
  * a fresh data key all addressed recipients must receive a new envelope.
+ * The caller's own row is admitted against `ownAccount`, its local custody.
  */
 export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readonly<{
   recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
@@ -123,6 +126,7 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
   purpose: 'saved-secret' | 'private-label' | 'machine-preset';
   homeId?: string | null;
   freshKey?: boolean;
+  ownAccount?: OwnAccountRecipientCustodyV1 | null;
 }>): Promise<readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>[]> {
   if (!pqcWriterActivationEnabled) return prepareSavedSecretResourceRecipientEnvelopesV1(params);
   const prepared = [];
@@ -132,9 +136,9 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
     if (!params.homeId || !row.signedXWingRecipient || !row.recipientEd25519Pk) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
-    const recipient = await resolveVerifiedResourceRecipientV1({
-      ...row, homeId: params.homeId, accountId: row.account.accountId,
-    });
+    const recipient = params.ownAccount?.accountId === row.account.accountId
+      ? (await requireOwnAccountSealRecipientV1({ ...row, homeId: params.homeId, own: params.ownAccount })).recipient
+      : await resolveVerifiedResourceRecipientV1({ ...row, homeId: params.homeId, accountId: row.account.accountId });
     if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     prepared.push(await sealAccountRecipientDataKey({
       recipient: { kind: 'other', recipient },

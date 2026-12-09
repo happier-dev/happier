@@ -8,6 +8,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 
 import { encodeBase64 } from '@/encryption/base64';
 import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
+import type { Encryption } from '@/sync/encryption/encryption';
 
 /**
  * The owner's own envelope for a Saved Secret resource data key this device just
@@ -18,10 +19,12 @@ import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncry
 export async function sealOwnerSavedSecretResourceEnvelope(
     context: Pick<ProfileAccountContext, 'accountId' | 'assertCurrent'> & Partial<Pick<ProfileAccountContext, 'request' | 'serverIdentityId'>>,
     resourceDataKey: Uint8Array,
-    readLegacyContentPublicKey: () => Uint8Array,
+    encryption: Pick<Encryption, 'contentDataKey' | 'readOwnAccountXWingPublicKey'>,
 ): Promise<Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>> {
     if (pqcWriterActivationEnabled) {
         if (!context.request || !context.serverIdentityId) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
+        const xWingPublicKey = await encryption.readOwnAccountXWingPublicKey();
+        if (!xWingPublicKey) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         context.assertCurrent();
         const response = await context.request(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -36,12 +39,13 @@ export async function sealOwnerSavedSecretResourceEnvelope(
         const [prepared] = await sealSavedSecretResourceRecipientEnvelopesV1({
             recipients: census.data.recipients, resourceDataKey, purpose: 'saved-secret',
             randomBytes: getRandomBytes, homeId: context.serverIdentityId, freshKey: true,
+            ownAccount: { accountId: context.accountId, xWingPublicKey },
         });
         context.assertCurrent();
         if (!prepared) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
         return prepared;
     }
-    return sealLegacyOwnerSavedSecretResourceEnvelope(context.accountId, resourceDataKey, readLegacyContentPublicKey());
+    return sealLegacyOwnerSavedSecretResourceEnvelope(context.accountId, resourceDataKey, encryption.contentDataKey);
 }
 
 export function sealLegacyOwnerSavedSecretResourceEnvelope(accountId: string, resourceDataKey: Uint8Array, contentPublicKey: Uint8Array) {

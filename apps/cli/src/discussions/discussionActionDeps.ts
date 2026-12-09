@@ -1,5 +1,5 @@
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountRecipientKeyUnavailableError, requireVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
@@ -35,7 +35,7 @@ import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { getRandomBytes } from '@/api/encryption';
-import { createResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, requireOwnAccountSealRecipient, ResourceDataKeyUnavailableError, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -501,7 +501,8 @@ export function createDiscussionActionDeps(options: Readonly<{
             const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
             if (!homeId || !accountId) throw new DiscussionRequestError('recipient_key_unavailable');
             try {
-              accountRecipient = await requireVerifiedResourceRecipientV1({ ...currentness, homeId, accountId });
+              accountRecipient = await requireOwnAccountSealRecipient({ credentials: options.credentials,
+                signedXWingRecipient: currentness!.signedXWingRecipient, homeId, accountId });
             } catch (error) {
               if (error instanceof AccountRecipientKeyUnavailableError) throw new DiscussionRequestError(error.code);
               throw error;

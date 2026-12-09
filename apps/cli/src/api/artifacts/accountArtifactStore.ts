@@ -1,5 +1,5 @@
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountRecipientKeyUnavailableError, requireVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { configuration } from '@/configuration';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -34,7 +34,8 @@ import { type UsageNoticeArtifactHeaderV1,
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
-import { createResourceDataKey, openResourceDataKey, ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, openResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
+  ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
 import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
@@ -303,7 +304,7 @@ function accountModeRefusal(code: 'artifact_account_mode_mismatch' | 'account_en
 
 async function createCodec(params: Readonly<{
   credentials: ContentEncryption; mode: ConnectedServiceAccountEncryptionMode; purpose: 'artifact' | 'account-notice' | 'artifact-provenance';
-  readAccountRecipient: () => Promise<Awaited<ReturnType<typeof requireVerifiedResourceRecipientV1>>>;
+  readAccountRecipient: () => Promise<Awaited<ReturnType<typeof requireOwnAccountSealRecipient>>>;
 }>): Promise<Codec> {
   if (params.mode === 'plain') {
     return { mode: 'plain', dataKey: null, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -506,7 +507,8 @@ export function createAccountArtifactStore(params: Readonly<{
     if (response.status !== 200) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     const currentness = AccountEncryptionCurrentnessResponseSchema.safeParse(response.data);
     if (!currentness.success || currentness.data.mode !== 'e2ee') throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-    const recipient = await requireVerifiedResourceRecipientV1({ ...currentness.data, homeId, accountId: contentAccountId });
+    const recipient = await requireOwnAccountSealRecipient({ credentials: contentCredentials,
+      signedXWingRecipient: currentness.data.signedXWingRecipient, homeId, accountId: contentAccountId });
     signal?.throwIfAborted();
     return recipient;
   };
@@ -1570,7 +1572,7 @@ export function createAccountArtifactStore(params: Readonly<{
           if (!contentAccountId || mode !== 'plain' && mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
           if (mode === 'plain') return { accountId: contentAccountId, mode, contentPublicKey: null };
           if (pqcWriterActivationEnabled) return { accountId: contentAccountId, mode, contentPublicKey: null,
-            homeId: await resolveHomeId() };
+            homeId: await resolveHomeId(), xWingPublicKey: await readOwnAccountXWingPublicKey(contentCredentials) };
           const encryption = requireCredentials(contentCredentials).encryption;
           const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(encryption)).publicKey;
           return { accountId: contentAccountId, mode, contentPublicKey };

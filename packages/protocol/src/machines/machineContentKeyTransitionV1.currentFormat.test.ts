@@ -31,10 +31,10 @@ const accountSealedRow: MachinePublishedRowV1 = {
   daemonState: null, daemonStateVersion: 3, dataEncryptionKey: null,
 };
 
-async function prepareRecipient() {
+async function prepareRecipient(xWingRoot = contentRoot) {
   const keys = deriveEd25519KeyPair(seed);
   const signingSeed = deriveAccountSigningSeedV2(seed);
-  const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+  const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(xWingRoot));
   const binding = { v: 1 as const, homeId, accountId: 'owner', ed25519Pk: encodeBase64(keys.publicKey, 'base64url'),
     predecessorInstallations: [], mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
     xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url') };
@@ -43,14 +43,13 @@ async function prepareRecipient() {
   return { signedXWingRecipient: proof, recipientEd25519Pk: binding.ed25519Pk };
 }
 
-async function convert(material: AccountScopedContentCryptoMaterial, wrongLocator = false) {
-  const recipient = await prepareRecipient();
+async function convert(material: AccountScopedContentCryptoMaterial, homeChosenKey = false) {
+  const recipient = await prepareRecipient(homeChosenKey ? new Uint8Array(32).fill(23) : contentRoot);
   let submitted: MachineContentKeyTransitionInputV1 | null = null;
   const opened = await prepareMachineContentKeyV1({
     machineId: 'machine', custodianAccountId: 'owner', targetMode: 'e2ee', material, randomBytes,
     observe: async () => accountSealedRow,
-    accountRecipient: { homeId, read: async () => wrongLocator
-      ? { ...recipient, recipientEd25519Pk: encodeBase64(new Uint8Array(32).fill(22), 'base64url') } : recipient },
+    accountRecipient: { homeId, read: async () => recipient },
     open: row => ({ encryptionMode: 'e2ee' as const, encryptionKey: new Uint8Array(32).fill(9), row }),
     decodeStored: () => ({ host: 'devbox' }),
     encodeStored: () => 'resealed',
@@ -85,7 +84,7 @@ describe('ordinary Machine conversion with the PQC writers switched on', () => {
       .toBe(projectVerifiedOtherResourceRecipientV1(proof.signedXWingRecipient.binding).bindingFingerprint);
   });
 
-  it('refuses a signed proof with a different independently admitted locator', async () => {
+  it('refuses a validly signed proof that names a key other than the custodian content root', async () => {
     await expect(convert({ type: 'contentRoot', contentRoot }, true))
       .rejects.toMatchObject({ constructor: MachineContentKeyPreparationErrorV1, code: 'encryption_material_unavailable' });
   });

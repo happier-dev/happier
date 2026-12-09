@@ -12,7 +12,7 @@ import { sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWeb
 import type { ArtifactPublicLinkReviewActionIdV1 } from '../../artifacts/artifactActionIdsV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { AccountRecipientKeyUnavailableError, prepareResourceRecipientKeyEnvelopesV1,
-  resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '../../teams/resourceRecipientKeyPreparationV1.js';
+  requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { buildStoredContentPublicShareUrlV1, generateStoredContentPublicShareMaterialV1,
@@ -79,6 +79,7 @@ const signedInLinkOpenedArtifactSchema = lazyZodSchema(() => z.pick(ArtifactDocu
 export type ArtifactSignedInLinkOpenedArtifactV1 = z.infer<typeof signedInLinkOpenedArtifactSchema>;
 export type ArtifactSignedInLinkOpenedV1 = Readonly<{
   artifact: ArtifactSignedInLinkOpenedArtifactV1;
+  documentInfo?: ArtifactSignedInLinkJoinReadV1['documentInfo'];
   source: Readonly<{ authorAccountId: string; artifactId: string }>;
   follow: boolean;
 }>;
@@ -87,7 +88,9 @@ export type ArtifactSignedInLinkOpenedV1 = Readonly<{
 export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
   consumeSecret: (lookupId: string) => Promise<string | null>;
-  resolveRecipient: (signal?: AbortSignal) => Promise<Readonly<{ accountId: string; mode: 'plain' | 'e2ee'; contentPublicKey: Uint8Array | null; homeId?: string | null }>>;
+  /** The joining Account is the caller: `xWingPublicKey` is its locally held key, which the join envelope seals to. */
+  resolveRecipient: (signal?: AbortSignal) => Promise<Readonly<{ accountId: string; mode: 'plain' | 'e2ee'; contentPublicKey: Uint8Array | null;
+    homeId?: string | null; xWingPublicKey?: Uint8Array | null }>>;
   randomBytes: (length: number) => Uint8Array;
   openContent: (input: Readonly<{ read: ArtifactSignedInLinkJoinReadV1; dataKey: Uint8Array | null }>) => Promise<ArtifactSignedInLinkOpenedArtifactV1>;
   onOpened: (opened: ArtifactSignedInLinkOpenedV1) => void | Promise<void>;
@@ -120,10 +123,10 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
       }
       if (pqcWriterActivationEnabled) {
         if (!recipient.homeId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-        const current = await resolveVerifiedResourceRecipientV1({ ...read, homeId: recipient.homeId, accountId: recipient.accountId });
-        if (!current) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        const current = await requireOwnAccountSealRecipientV1({ signedXWingRecipient: read.signedXWingRecipient, homeId: recipient.homeId,
+          own: recipient.xWingPublicKey ? { accountId: recipient.accountId, xWingPublicKey: recipient.xWingPublicKey } : null });
         args.signal?.throwIfAborted();
-        keyEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: current },
+        keyEnvelope = await sealAccountRecipientDataKey({ recipient: current,
           purpose: 'artifact', dataKey, randomBytes: params.randomBytes });
       } else {
         if (read.recipientContentKey.status === 'unavailable') throw Object.assign(new Error('recipient_key_unavailable'), { code: 'recipient_key_unavailable', reason: read.recipientContentKey.reason });
@@ -143,7 +146,7 @@ export function createArtifactSignedInLinkJoinActionV1(params: Readonly<{
     if (committed.artifactId !== read.artifactId || committed.ownerAccountId !== read.authorAccountId) {
       throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
     }
-    await params.onOpened({ artifact, source, follow: true });
+    await params.onOpened({ artifact, ...(read.documentInfo ? { documentInfo: read.documentInfo } : {}), source, follow: true });
     return ArtifactActionOutputSchemasV1['artifact.public_link.join'].parse({ ...source, follow: true });
   };
 }

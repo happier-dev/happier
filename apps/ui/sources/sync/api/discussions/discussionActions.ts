@@ -371,7 +371,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
                 } else if (pqcWriterActivationEnabled && account?.accountMode === 'e2ee') {
                     const recipient = await readAccountResourceSealRecipient({ request: options.request,
-                        homeId: options.serverIdentityId, accountId: options.scope.accountId, signal, assertCurrent });
+                        homeId: options.serverIdentityId, accountId: options.scope.accountId, signal, assertCurrent,
+                        readLocalXWingPublicKey: async () => await account.encryption?.readOwnAccountXWingPublicKey() });
                     key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion' } });
                 } else key = await createResourceDataKey({ mode: account!.accountMode!,
                     ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });

@@ -2,7 +2,7 @@ import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWrit
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { requireVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -325,7 +325,9 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
         if (pqcWriterActivationEnabled) {
             const homeId = resolvePortableServerIdentityForRoutingId(input.serverId);
             if (!homeId) return null;
-            const recipient = await requireVerifiedResourceRecipientV1({ ...input.currentness, homeId, accountId: input.accountId });
+            const xWingPublicKey = await (await createEncryptionFromAuthCredentials(credentials)).readOwnAccountXWingPublicKey();
+            const recipient = await requireOwnAccountSealRecipientV1({ signedXWingRecipient: input.currentness.signedXWingRecipient,
+                homeId, own: xWingPublicKey ? { accountId: input.accountId, xWingPublicKey } : null });
             input.signal.throwIfAborted();
             return {
                 encryptDataEncryptionKey: async dataKey => decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact',

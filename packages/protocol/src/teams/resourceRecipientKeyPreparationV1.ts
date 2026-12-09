@@ -1,7 +1,8 @@
 import { hexToBytes } from '@noble/hashes/utils.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { verifyAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
-import { createAccountPqCurrentBindingSigningInput, verifyAccountPqCurrentBinding, type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
+import { AccountPqCurrentBindingProofSchema, createAccountPqCurrentBindingSigningInput, verifyAccountPqCurrentBinding,
+  type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
 import type { AdmittedAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
@@ -34,7 +35,10 @@ export function projectVerifiedOtherResourceRecipientV1(binding: AccountPqCurren
   };
 }
 
-/** For self/custodian or an addressed audience member, bind the proof to independently admitted facts. */
+/**
+ * For another Account (custodian or addressed audience member), bind the proof to independently admitted facts.
+ * Sealing to the caller's own Account uses requireOwnAccountSealRecipientV1 instead.
+ */
 export async function resolveVerifiedResourceRecipientV1(input: Readonly<Partial<ResourceCurrentAccountRecipientV1>
   & { homeId: string; accountId: string }>): Promise<VerifiedOtherResourceRecipientV1 | null> {
   const { signedXWingRecipient, recipientEd25519Pk, homeId, accountId } = input;
@@ -43,11 +47,28 @@ export async function resolveVerifiedResourceRecipientV1(input: Readonly<Partial
   return proof ? projectVerifiedOtherResourceRecipientV1(proof.binding) : null;
 }
 
-/** Admit the authenticated currentness recipient against the caller's captured address. */
-export async function requireVerifiedResourceRecipientV1(input: Parameters<typeof resolveVerifiedResourceRecipientV1>[0]) {
-  const recipient = await resolveVerifiedResourceRecipientV1(input);
-  if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-  return { kind: 'other' as const, recipient };
+/** The X-Wing public key this device derives from its own Account content root. */
+export type OwnAccountRecipientCustodyV1 = Readonly<{ accountId: string; xWingPublicKey: Uint8Array }>;
+
+/**
+ * The one admission path for sealing to the caller's own Account. Any Home can mint a well-formed
+ * rotated proof for a key it chose, so neither that proof nor its locator decides the key: the
+ * proof must name the key derived from local custody.
+ */
+export async function requireOwnAccountSealRecipientV1(input: Readonly<{
+  signedXWingRecipient?: unknown;
+  homeId: string;
+  own: OwnAccountRecipientCustodyV1 | null | undefined;
+}>): Promise<Readonly<{ kind: 'other'; recipient: VerifiedOtherResourceRecipientV1 }>> {
+  const { own, homeId } = input;
+  const proof = own ? AccountPqCurrentBindingProofSchema.safeParse(input.signedXWingRecipient) : null;
+  const verified = own && proof?.success ? await verifyAccountPqCurrentBinding(proof.data, {
+    homeId, accountId: own.accountId, ed25519Pk: proof.data.binding.ed25519Pk,
+  }) : null;
+  if (!own || !verified || verified.binding.xWingDraft11Pk !== encodeBase64(own.xWingPublicKey, 'base64url')) {
+    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  }
+  return { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(verified.binding) };
 }
 
 /** Only explicitly admitted recipients can produce a protected resource tuple. */

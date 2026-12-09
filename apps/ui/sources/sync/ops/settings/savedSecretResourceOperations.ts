@@ -498,7 +498,7 @@ export async function prepareSavedSecretResourceCreateInContext(
             ? sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'e2ee', resourceDataKey, content, randomBytes: getRandomBytes })
             : sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'plain', content });
         const keyEnvelopes = encryption && resourceDataKey
-            ? [await sealOwnerSavedSecretResourceEnvelope(context, resourceDataKey, () => encryption.contentDataKey)] : [];
+            ? [await sealOwnerSavedSecretResourceEnvelope(context, resourceDataKey, encryption)] : [];
         const prepared = SharedSavedSecretCreateInputV1Schema.parse({ resourceId: input.resourceId, displayName: input.displayName,
             kind: input.kind, encryptionMode: mode, storedContent, accountGrants: [...input.accountGrants],
             teamGrants: [...input.teamGrants], groupGrants: [...input.groupGrants], ...(keyEnvelopes.length ? { keyEnvelopes } : {}) });
@@ -1413,7 +1413,7 @@ async function promoteSavedSecretSourceResourceInContext(context: ProfileAccount
                     ? [await sealOwnerSavedSecretResourceEnvelope(
                         context,
                         preparedResourceDataKey,
-                        () => encryption.contentDataKey,
+                        encryption,
                     )]
                     : [];
                 const execute = (callbacks?: Required<SavedSecretApprovalHandlers<
@@ -1970,7 +1970,7 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
                 ? [await sealOwnerSavedSecretResourceEnvelope(
                     context,
                     convertedResourceDataKey,
-                    () => encryption.contentDataKey,
+                    encryption,
                 )]
                 : [];
             // An approved-later conversion re-derives its data key from the

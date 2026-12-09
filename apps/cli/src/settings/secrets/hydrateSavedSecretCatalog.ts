@@ -3,6 +3,7 @@ import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWrit
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { requestCliPrivateLabelRecipientCensus } from '@/api/privateLabels';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import {
@@ -616,9 +617,12 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
         || census.recipients[0]?.account.accountId !== input.accountId) {
         throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
       }
+      const xWingPublicKey = await readOwnAccountXWingPublicKey(input.credentials);
+      if (!xWingPublicKey) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
       keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
         recipients: census.recipients, resourceDataKey, purpose: 'saved-secret', randomBytes,
         homeId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(features), freshKey: true,
+        ownAccount: { accountId: input.accountId, xWingPublicKey },
       });
     } else {
       const recipientMachineKey = encryption.type === 'legacy' ? resolveAccountContentSecretKey(encryption) : null;
