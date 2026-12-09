@@ -5,7 +5,8 @@ import { PluginUiDeploymentStageLogsReadReferenceV1Schema } from '../daemon/mach
 import { FileSaveInputSchema } from '../actions/fileSaveActionFamily';
 import { DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
-    DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1';
+    DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1,
+    TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, telemetryCollectorActionSourceV1 } from '../actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId';
 
 describe('target-shaped deployment logs', () => {
@@ -97,6 +98,21 @@ describe('deployment current-health read admission', () => {
         expect(projectDeploymentReadAdmissionV1('action.invoke', { action, input: operands })).toEqual({
             actionId: 'action.invoke', action, environmentId: 'environment', targetLinkId: 'link',
             databaseTarget: target, access: 'read',
+        });
+    });
+
+    it.each([
+        [TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1, { serverId: 'home', environmentId: 'environment', since: 0, until: 1000, bucketMs: 100 }],
+        [TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1, { serverId: 'home', environmentId: 'environment', since: 0, until: 1000 }],
+    ] as const)('projects collector telemetry read admission for %s', (actionId, operands) => {
+        expect(telemetryCollectorActionSourceV1(actionId)).toBe('environment');
+        const action = parseQualifiedPluginActionId(actionId)!;
+        expect(DeploymentReadAdmissionV1Schema.parse(projectDeploymentReadAdmissionV1('action.invoke', {
+            action, input: operands,
+        }))).toEqual({
+            actionId: 'action.invoke',
+            action,
+            telemetryCollector: { serverId: 'home', environmentIds: ['environment'] },
         });
     });
 

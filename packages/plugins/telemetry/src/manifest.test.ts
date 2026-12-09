@@ -18,6 +18,18 @@ describe('Telemetry plugin manifest', () => {
     });
   });
 
+  it.each(['events/web-vitals', 'events/referral-channels'] as const)(
+    'publishes %s on the collector for all analytics Action surfaces',
+    (localId) => {
+      expect(telemetryCollectorActionSourceV1(`happier.telemetry/actions/${localId}`)).toBe('environment');
+      const action = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === localId);
+      expect(action).toMatchObject({
+        readOnly: true, execution: { target: 'daemon' },
+        surfaces: expect.arrayContaining(['ui', 'cli', 'agent', 'mcp']),
+      });
+    },
+  );
+
   it('contributes Insights to the App Rail with its own column and bundled renderers', async () => {
     const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
     const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui/declarationProjection');
