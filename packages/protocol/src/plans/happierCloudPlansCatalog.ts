@@ -46,7 +46,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
       limits: {
         sessionRetentionDays: 90,
         subagentRetentionDays: 14,
-        toolOutputRetentionDays: 14,
+        toolOutputRetentionDays: 30,
         pinnedSessions: 100,
         artifactStorageBytes: GB,
         registeredPersistentMachinesMax: 20,

@@ -134,4 +134,32 @@ describe('plan retention through the production sweep', () => {
             });
         }
     });
+
+    it('keeps Cloud Lite tool output through the 30-day cutoff', async () => {
+        const cloudEnv = {
+            ...env,
+            HAPPIER_PLANS__CONFIG: 'cloud',
+            HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: '7',
+        };
+        const policy = readRetentionPolicyFromEnv(cloudEnv);
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'lite' } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+        } });
+        const [expired, kept] = await Promise.all([31, 30].map((age, index) => db.sessionMessage.create({ data: {
+            sessionId: session.id, seq: index + 1, content, createdAt: daysAgo(age), toolOutputBytes: bytes,
+        } })));
+        await recordDeliveredSessionRetentionNotice({
+            mode: 'remove_cloud_copy', startsAt: policy.startsAt!, noticeDays: 30, retentionDays: 90,
+        }, account.id, daysAgo(31));
+
+        await runRetentionSweep({ policy, env: cloudEnv, now });
+
+        expect(await db.sessionMessage.findUniqueOrThrow({ where: { id: kept!.id } })).toMatchObject({
+            toolOutputBytes: bytes, toolOutputExpiredAfterDays: null,
+        });
+        expect(await db.sessionMessage.findUniqueOrThrow({ where: { id: expired!.id } })).toMatchObject({
+            content, toolOutputBytes: null, toolOutputExpiredAfterDays: 30,
+        });
+    });
 });
