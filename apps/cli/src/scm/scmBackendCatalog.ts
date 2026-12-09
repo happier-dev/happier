@@ -1,16 +1,14 @@
 import { createScmBackendRegistry, type ScmBackendRegistry } from './registry';
 import type { ScmBackend } from './types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import {
-    createPluginScmBackendsFromRuntimeRegistry,
-    type ScmBackendPluginRuntimeRegistry,
-} from './pluginBackends/runtimeRegistry';
+import type { ScmBackendPluginRuntimeRegistry } from './pluginBackends/runtimeRegistry';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 
-function createScmBackendCatalogWithPlugins(input: Readonly<{
+async function createScmBackendCatalogWithPlugins(input: Readonly<{
     pluginRuntimeRegistry: ScmBackendPluginRuntimeRegistry;
     includeHostingProviders?: boolean;
-}>): readonly ScmBackend[] {
+}>): Promise<readonly ScmBackend[]> {
+    const { createPluginScmBackendsFromRuntimeRegistry } = await import('./pluginBackends/runtimeRegistry');
     const runtimeRegistry = input.pluginRuntimeRegistry;
     // Local review needs repository facts, not forge deployment/account discovery.
     const localRuntimeRegistry = input.includeHostingProviders === false ? {
@@ -64,7 +62,7 @@ export async function resolveDefaultScmBackendRegistry(input: Readonly<{
     includeHostingProviders?: boolean;
 }>): Promise<ScmBackendRegistry> {
     await activateScmRuntimeContributionsOnDemand(input.pluginRuntimeRegistry, input.includeHostingProviders);
-    return createScmBackendRegistry(createScmBackendCatalogWithPlugins({
+    return createScmBackendRegistry(await createScmBackendCatalogWithPlugins({
         pluginRuntimeRegistry: input.pluginRuntimeRegistry,
         includeHostingProviders: input.includeHostingProviders,
     }));

@@ -305,11 +305,20 @@ export async function installRemoteFirstPartyComponentPayload(
   };
   params.signal?.throwIfAborted();
   params.onPhase?.('prepare');
-  const target = await resolvedDeps.resolveRemoteReleaseTarget({
+  const cliHomeUrl = params.componentId === 'happier-cli' ? params.homeUrl : undefined;
+  const targetPromise = resolvedDeps.resolveRemoteReleaseTarget({
     ...(params.signal ? { signal: params.signal } : {}),
   });
-  const cliHomeUrl = params.componentId === 'happier-cli' ? params.homeUrl : undefined;
-  const guestCli = cliHomeUrl ? params.guestCli ?? await readManagedGuestCliIdentity({ homeUrl: cliHomeUrl, signal: params.signal }) : undefined;
+  const guestCliPromise = cliHomeUrl
+    ? (params.guestCli !== undefined
+      ? Promise.resolve(params.guestCli)
+      : readManagedGuestCliIdentity({ homeUrl: cliHomeUrl, signal: params.signal }))
+    : Promise.resolve(undefined);
+  const [targetResult, guestCliResult] = await Promise.allSettled([targetPromise, guestCliPromise]);
+  if (targetResult.status === 'rejected') throw targetResult.reason;
+  if (guestCliResult.status === 'rejected') throw guestCliResult.reason;
+  const target = targetResult.value;
+  const guestCli = guestCliResult.value;
   if (cliHomeUrl && guestCli?.source === 'home-payload' && (guestCli.payloads || !localCliPayloadRoot)) {
     params.onPhase?.('transfer');
     return await installManagedGuestCliViaRemoteDownload({ homeUrl: cliHomeUrl, channel, ...target,

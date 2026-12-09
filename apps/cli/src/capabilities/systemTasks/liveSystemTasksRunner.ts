@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { SystemTaskJsonValue } from '@happier-dev/protocol';
-import { SystemTaskSpecSchema } from '@happier-dev/protocol/system/tasks/spec';
+import {
+  REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1,
+  SystemTaskSpecSchema,
+} from '@happier-dev/protocol/system/tasks/spec';
 import {
   createDaemonServiceRestartTaskKind,
   createDaemonServiceStartTaskKind,
@@ -18,6 +21,7 @@ import {
   createPersonalHomeRestoreTaskKind,
   createPersonalHomeVerifyBackupTaskKind,
   createPersonalHomeRestoreContactReconciler,
+  DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND,
   PERSONAL_HOME_SYSTEM_TASK_KINDS,
   createRelayRuntimeInstallOrUpdateTaskKind,
   createRelayRuntimeRestartTaskKind,
@@ -35,26 +39,9 @@ import {
   type PersonalHomeTaskKindDeps,
 } from '@happier-dev/cli-common/systemTasks';
 import {
-  checkLiveRelayRuntimeHealth,
-  createLivePersonalHomeSystemTaskOperations,
-  createLivePersonalHomeRelocationDestinationOwner,
-  installOrUpdateLiveRelayRuntime,
-  readLiveRelayRuntimeStatus,
-  restartLiveRelayRuntime,
-  startLiveRelayRuntime,
-  stopLiveRelayRuntime,
-  uninstallLiveRelayRuntime,
-} from './relayRuntime/liveRelayRuntime';
-import {
-  createDiscoverConfiguredSshHostsSystemTaskKind,
-  DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND,
-} from './ssh/discoverConfiguredSshHosts/task';
-import {
   createDaemonSshTunnelTaskKinds,
 } from './ssh/daemonSshTunnelSystemTasks';
-import { createLiveRemoteSshBootstrapTaskKind, createLiveRemoteSshManageHostTaskKind } from './ssh/liveRemoteSshBootstrap';
 import { createSystemTasksRunner } from './systemTasksRunner';
-import { CLI_UPDATE_SYSTEM_TASK_KIND, createCliUpdateRemoteTaskKind } from './kinds/cliUpdateRemote';
 import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
 import { projectPath } from '@/projectPath';
 import { configuration } from '@/configuration';
@@ -183,6 +170,7 @@ function parseNoopParams(params: unknown): Readonly<{
 }
 
 async function readLiveRelayRuntimeSnapshot(params: RelayRuntimeTaskParams): Promise<RelayRuntimeStatusSnapshot> {
+  const { readLiveRelayRuntimeStatus } = await import('./relayRuntime/liveRelayRuntime');
   return await readLiveRelayRuntimeStatus(requireLocalRelayRuntimeParams(params));
 }
 
@@ -240,12 +228,16 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
           && (target.channel !== personalHomeRuntime.channel || target.mode !== personalHomeRuntime.mode)) {
           throw new Error('Personal Home task target does not match the configured runtime target.');
         }
+        const { createLivePersonalHomeSystemTaskOperations } = await import('./relayRuntime/liveRelayRuntime');
         return await createLivePersonalHomeSystemTaskOperations(target);
       },
     );
   const personalHomeRelocationDestinationDeps = {
     loadRelocationDestination: params.loadPersonalHomeRelocationDestination
-      ?? (async (target) => await createLivePersonalHomeRelocationDestinationOwner(target)),
+      ?? (async (target) => {
+        const { createLivePersonalHomeRelocationDestinationOwner } = await import('./relayRuntime/liveRelayRuntime');
+        return await createLivePersonalHomeRelocationDestinationOwner(target);
+      }),
   };
   const reconcilePersonalHomeRestore = createPersonalHomeRestoreContactReconciler({
     readStatus: readLiveRelayRuntimeSnapshot,
@@ -315,17 +307,37 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
           return { machineId: status.machineId };
         },
       },
-      [DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND]: createDiscoverConfiguredSshHostsSystemTaskKind(),
+      [DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND]: {
+        run: async (ctx) => {
+          const { createDiscoverConfiguredSshHostsSystemTaskKind } = await import('./ssh/discoverConfiguredSshHosts/task');
+          return await createDiscoverConfiguredSshHostsSystemTaskKind().run(ctx);
+        },
+      },
       // Remote CLI update (plan R13 f): advertised by `tool.systemTasks` only when this machine can run it.
-      [CLI_UPDATE_SYSTEM_TASK_KIND]: createCliUpdateRemoteTaskKind({
-        readFacts: readCliUpdateFactsForThisCli,
-        publicReleaseRing: configuration.publicReleaseRing,
-        script: process.argv[1] ?? process.execPath,
-        cwd: projectPath(),
-        logsDir: configuration.logsDir,
-      }),
-      'remote.ssh.bootstrapMachine.v1': createLiveRemoteSshBootstrapTaskKind(),
-      'remote.ssh.manageHost.v1': createLiveRemoteSshManageHostTaskKind(),
+      [REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1]: {
+        run: async (ctx) => {
+          const { createCliUpdateRemoteTaskKind } = await import('./kinds/cliUpdateRemote');
+          return await createCliUpdateRemoteTaskKind({
+            readFacts: readCliUpdateFactsForThisCli,
+            publicReleaseRing: configuration.publicReleaseRing,
+            script: process.argv[1] ?? process.execPath,
+            cwd: projectPath(),
+            logsDir: configuration.logsDir,
+          }).run(ctx);
+        },
+      },
+      'remote.ssh.bootstrapMachine.v1': {
+        run: async (ctx) => {
+          const { createLiveRemoteSshBootstrapTaskKind } = await import('./ssh/liveRemoteSshBootstrap');
+          return await createLiveRemoteSshBootstrapTaskKind().run(ctx);
+        },
+      },
+      'remote.ssh.manageHost.v1': {
+        run: async (ctx) => {
+          const { createLiveRemoteSshManageHostTaskKind } = await import('./ssh/liveRemoteSshBootstrap');
+          return await createLiveRemoteSshManageHostTaskKind().run(ctx);
+        },
+      },
       'daemon.service.status.v1': createDaemonServiceStatusTaskKind({
         readStatus: readLiveDaemonServiceStatusSnapshot,
         startService: async (params) => await runLiveDaemonServiceLifecycleAction(params, 'start'),
@@ -354,6 +366,7 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
       'relay.runtime.installOrUpdate.v1': createRelayRuntimeInstallOrUpdateTaskKind({
         reconcilePersonalHomeRestore,
         installOrUpdate: async (params) => {
+          const { installOrUpdateLiveRelayRuntime } = await import('./relayRuntime/liveRelayRuntime');
           return await installOrUpdateLiveRelayRuntime(requireLocalRelayRuntimeParams(params));
         },
       }),
@@ -361,28 +374,40 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
         reconcilePersonalHomeRestore,
         control: async (params) => {
           const localParams = requireLocalRelayRuntimeParams(params);
+          const { startLiveRelayRuntime } = await import('./relayRuntime/liveRelayRuntime');
           await startLiveRelayRuntime(localParams);
         },
         readStatus: readLiveRelayRuntimeSnapshot,
-        checkHealth: checkLiveRelayRuntimeHealth,
+        checkHealth: async (params) => {
+          const { checkLiveRelayRuntimeHealth } = await import('./relayRuntime/liveRelayRuntime');
+          return await checkLiveRelayRuntimeHealth(params);
+        },
       }),
       'relay.runtime.restart.v1': createRelayRuntimeRestartTaskKind({
         reconcilePersonalHomeRestore,
         control: async (params) => {
+          const { restartLiveRelayRuntime } = await import('./relayRuntime/liveRelayRuntime');
           await restartLiveRelayRuntime(requireLocalRelayRuntimeParams(params));
         },
         readStatus: readLiveRelayRuntimeSnapshot,
-        checkHealth: checkLiveRelayRuntimeHealth,
+        checkHealth: async (params) => {
+          const { checkLiveRelayRuntimeHealth } = await import('./relayRuntime/liveRelayRuntime');
+          return await checkLiveRelayRuntimeHealth(params);
+        },
       }),
       'relay.runtime.status.v1': createRelayRuntimeStatusTaskKind({
         reconcilePersonalHomeRestore,
         readStatus: readLiveRelayRuntimeSnapshot,
-        checkHealth: checkLiveRelayRuntimeHealth,
+        checkHealth: async (params) => {
+          const { checkLiveRelayRuntimeHealth } = await import('./relayRuntime/liveRelayRuntime');
+          return await checkLiveRelayRuntimeHealth(params);
+        },
       }),
       'relay.runtime.stop.v1': createRelayRuntimeStopTaskKind({
         reconcilePersonalHomeRestore,
         control: async (params) => {
           const localParams = requireLocalRelayRuntimeParams(params);
+          const { stopLiveRelayRuntime } = await import('./relayRuntime/liveRelayRuntime');
           await stopLiveRelayRuntime(localParams);
         },
       }),
@@ -390,6 +415,7 @@ function createLiveSystemTasksRunnerAdapter(params: Readonly<{
         reconcilePersonalHomeRestore,
         control: async (params) => {
           const localParams = requireLocalRelayRuntimeParams(params);
+          const { uninstallLiveRelayRuntime } = await import('./relayRuntime/liveRelayRuntime');
           await uninstallLiveRelayRuntime(localParams);
         },
       }),

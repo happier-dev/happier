@@ -9,18 +9,14 @@ import { readAdmittedRequesterAccountReadRuntime } from "../sessionEncryption/re
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
-import { readProjectFiniteIngressRefusal, type ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
-import { createWorkspaceSyncWorkerPreparation } from '@/workspaces/sync/workspaceSyncPreparation';
-import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
+import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import type { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import type { WorkspaceSyncHandoffAdapterDeps } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { logger } from '@/ui/logger';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 /** Installed composition shared by the daemon and its real ingress harness. */
@@ -47,6 +43,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
     bindings: Parameters<NonNullable<ProjectFiniteActionRuntime['resolveSecretEnvironment']>>[0], signal?: AbortSignal) => {
     const captured = operationContext.readSnapshot();
     if (!captured?.scopeKey) throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });
+    const { readSavedSecretMaterializerForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
     const { snapshot, materializer } = await readSavedSecretMaterializerForOperation({ expectedScopeKey: captured.scopeKey,
       operationContext, secretSources: params.plugins?.secretSources, secretReferenceOverlay: bindings, signal });
     return { accountSettings: snapshot.rawSettings ?? snapshot.settings, settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
@@ -86,6 +83,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       externalActionTarget: authorization.binding.target,
     } : {}) };
     const installation = readInstallationIdentityIfExistsSync();
+    const { createAccountServerWorkspaceWorkerPreferenceClient } = await import('@/api/workspaces/workspaceWorkerPreferences');
     return await createAccountServerWorkspaceWorkerPreferenceClient({
       token: preferenceCredentials.token, credentials: preferenceCredentials,
       serverHttpBaseUrl: account.serverHttpBaseUrl, signal: currentIngress.signal,
@@ -138,6 +136,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         if (reason) { refuse(reason); return false; }
         return true;
       };
+      const { readProjectFiniteIngressRefusal } = await import('@/workspaces/projectSetup/projectFiniteAction');
       if (readProjectFiniteIngressRefusal(ingress)) return refuse('requester_projection_missing');
       if (!await runtimeCurrent()) return null;
       const observationOrigin = session.attribution.accountId === externalActionAccountId
@@ -164,7 +163,11 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
     const requester = ingress.callerInputAuthorization && installationId
       ? readAdmittedRequesterAccountReadRuntime({ ingress, serverId: finiteServerId,
         machineId: registeredMachineId, installationId, isInstalledCurrent: isCurrent }) : null;
-    if (ingress.callerInputAuthorization && !requester || !requester && readProjectFiniteIngressRefusal(ingress)) return refuse('requester_authority_unavailable');
+    if (ingress.callerInputAuthorization && !requester) return refuse('requester_authority_unavailable');
+    if (!requester) {
+      const { readProjectFiniteIngressRefusal } = await import('@/workspaces/projectSetup/projectFiniteAction');
+      if (readProjectFiniteIngressRefusal(ingress)) return refuse('requester_authority_unavailable');
+    }
     const currentCredentials = requester ? null : await readStoredCredentialsForServerId(finiteServerId).catch(() => null);
     if (!requester && (!currentCredentials || !sameStoredCredentials(credentials, currentCredentials)) || !await isCurrent()) return refuse('installed_credentials_not_current');
     const requesterContext = requester ? readRequesterAccountActionContext(requester.accountAuthorization) : null;
@@ -211,10 +214,15 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
           observation: { ...observation, serverId: requester.accountAuthorization.binding.serverIdentityId } })
           .catch(reportPublicationUnavailable);
       } : undefined;
+    const { createWorkspaceSyncWorkerPreparation } = await import('@/workspaces/sync/workspaceSyncPreparation');
     return { ...ports, ...accountAccess, ...nativeRuntime(runtimeCurrent, accountAccess.accountId, observationServerIdentityId),
       ...(publishRequesterObservation ? { publishMachineServiceObservation: publishRequesterObservation } : {}),
       ...(!requester ? { resolveSecretEnvironment: async (bindings, signal) => {
         if (!bindings) return undefined;
+        const [{ bootstrapAccountSettingsContext }, { createInvocationSavedSecretOperationContextV1 }] = await Promise.all([
+          import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
+          import('@/settings/secrets/savedSecretOperationContext'),
+        ]);
         return await runWithServerHttpBaseUrl(accountAccess.serverHttpBaseUrl, async () => {
           const snapshot = await bootstrapAccountSettingsContext({ credentials: workerCredentials, signal,
             mode: 'blocking', publication: 'invocation', honorAccountSettingsModeEnv: false });

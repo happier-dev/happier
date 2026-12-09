@@ -3,32 +3,19 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { StoredCredentials } from '@/persistence';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
-import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import {
-  openSessionTeamCredentialProviderBinding,
-  type SessionTeamCredentialProviderBinding,
-} from '@/providers/broker/sessionTeamCredentialProviderBinding';
-import {
-  readSessionTeamCredentialProviderModels,
-  SessionTeamCredentialLaunchUnavailableError,
-} from '@/session/services/sessionTeamCredentialLaunch';
-import { createProviderBrokerMachineCarrierTunnelOpen } from '../peer/iroh/providerBrokerMachineCarrierTunnelOpen';
+import type { SessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
+import type { createProviderBrokerMachineCarrierTunnelOpen } from '../peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import type { DaemonMachineIrohRuntime } from '../peer/iroh/daemonMachineIrohRuntime';
 import type { SessionTeamCredentialNativeOpen } from '@/providers/broker/sessionTeamCredentialNativeBinding';
-import { assertSessionTeamCredentialNativeModel } from '@/providers/broker/sessionTeamCredentialNativeBinding';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { startDaemonSessionControlRuntime } from '../startup/startDaemonSessionControlRuntime';
 import { observeConnectedServiceMaterializationPhase, observeCurrentConnectedServiceMaterializationPhase as observePhase } from '../connectedServices/materialize/materializationPhase';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { installDaemonSessionTeamCredentialNativeBinding, readDaemonSessionTeamCredentialNativeBinding } from './sessionTeamCredentialNativeLifetime';
-import { createRequesterTeamCredentialDirectMaterialClient } from '../connectedServices/directMaterial/teamCredentialDirectMaterialClient';
-import { createDaemonTeamCredentialDirectMaterialOpen } from './teamCredentialDirectMaterialComposition';
 export { readDaemonSessionTeamCredentialNativeBinding } from './sessionTeamCredentialNativeLifetime';
 
 type BindingOpen = NonNullable<Parameters<typeof startDaemonSessionControlRuntime>[0]['openTeamCredentialProviderBinding']>;
@@ -81,6 +68,13 @@ export function createDaemonSessionTeamCredentialNativeOpen(
   }>,
 ): SessionTeamCredentialNativeOpen {
   return async input => {
+    const [
+      { SessionTeamCredentialLaunchUnavailableError },
+      { assertSessionTeamCredentialNativeModel },
+    ] = await Promise.all([
+      import('@/session/services/sessionTeamCredentialLaunchError'),
+      import('@/providers/broker/sessionTeamCredentialNativeBinding'),
+    ]);
     const sessionId = input.consumer.kind === 'session' ? input.consumer.sessionId : input.sessionId;
     if (!sessionId || input.sessionId && input.sessionId !== sessionId) throw new SessionTeamCredentialLaunchUnavailableError();
     const read = (signal = input.signal) => readDaemonSessionTeamCredentialNativeBinding({
@@ -121,6 +115,25 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
     materializationKey: consumer?.kind === 'execution_run' ? consumer.executionRunId
       : consumer?.kind === 'session' ? consumer.sessionId : input.sessionId ?? '',
   }, 'credential_binding_resolution', async () => {
+    const [
+      { createAccountServerActionDeps },
+      { ConnectedServiceCredentialHttpClient },
+      { openTeamCredentialProviderBroker },
+      { openSessionTeamCredentialProviderBinding },
+      { readSessionTeamCredentialProviderModels, SessionTeamCredentialLaunchUnavailableError },
+      { createProviderBrokerMachineCarrierTunnelOpen },
+      { createRequesterTeamCredentialDirectMaterialClient },
+      { createDaemonTeamCredentialDirectMaterialOpen },
+    ] = await Promise.all([
+      import('@/api/accountServerActionDeps'),
+      import('@/api/client/connectedServiceCredentialApi'),
+      import('@/api/client/providerBrokerApi'),
+      import('@/providers/broker/sessionTeamCredentialProviderBinding'),
+      import('@/session/services/sessionTeamCredentialLaunch'),
+      import('../peer/iroh/providerBrokerMachineCarrierTunnelOpen'),
+      import('../connectedServices/directMaterial/teamCredentialDirectMaterialClient'),
+      import('./teamCredentialDirectMaterialComposition'),
+    ]);
     // All Team binding requests use the admitted Session/Run Account and Home.
     const requester = input.providerSettingsOperationContext;
     if (requester && !await observePhase('established_account_currentness', () => requester.isCurrent(input.signal))) {

@@ -873,13 +873,18 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
         }
         return [row.id];
     }));
-    const machineIds = new Set(managedRows.flatMap(row => row.enrolledMachineId ? [row.enrolledMachineId] : []));
+    if (input.managedIds && candidateIds.size === 0) {
+        return { targets: [] };
+    }
+    const managedIdByGuest = new Map(managedRows.flatMap(row => row.enrolledMachineId && candidateIds.has(row.id)
+        ? [[row.enrolledMachineId, row.id] as const] : []));
+    const candidateMachineIds = new Set(managedIdByGuest.keys());
     const targets: ManagedWakeTargetV1[] = [];
     const originAccountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, request.controller.machineId);
     // Accepted origins retain their original controller. Select by immutable
     // managed identity; the current row remains the controller-custody authority.
     const waitingSessionIds: string[] = [];
-    for (const ids of portableQueryChunks({ values: managedRows.map(row => row.id),
+    for (const ids of portableQueryChunks({ values: [...candidateIds],
         bindingsPerValue: settledWakeRevisions.size === 0 ? 2 : 4, fixedBindings: 4 })) {
         const sessions = await tx.session.findMany({ where: { pendingActivationStatus: 'waiting',
             pendingActivationRequestId: { not: null },
@@ -905,16 +910,16 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
             }
         }
     }
-    const managedIdByGuest = new Map(managedRows.flatMap(row => row.enrolledMachineId && candidateIds.has(row.id)
-        ? [[row.enrolledMachineId, row.id] as const] : []));
-    const contextInputs = await readManagedContextWakeInputsInTx(tx, { homeId: request.homeId, managedIdByGuest }, originAccountIds);
+    const contextInputs = managedIdByGuest.size > 0
+        ? await readManagedContextWakeInputsInTx(tx, { homeId: request.homeId, managedIdByGuest }, originAccountIds)
+        : [];
     const readAssignedRuns = (accountIds: readonly string[], guestIds: readonly string[]) => tx.automationRun.findMany({
         where: { accountId: { in: [...accountIds] }, state: 'queued', claimedByMachineId: null,
             assignments: { some: { machineId: { in: [...guestIds] } } } },
         select: { id: true, accountId: true, revision: true, assignments: { select: { machineId: true } } } });
     const runs = new Map<string, Awaited<ReturnType<typeof readAssignedRuns>>[number]>();
     // Reserve room for both IN sets, plus queued state and Prisma's offset.
-    for (const guestIds of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 2, fixedBindings: 2 })) {
+    for (const guestIds of portableQueryChunks({ values: [...candidateMachineIds], bindingsPerValue: 2, fixedBindings: 2 })) {
         for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1,
             fixedBindings: guestIds.length + 2 })) {
             for (const run of await readAssignedRuns(accountIds, guestIds)) runs.set(run.id, run);
@@ -922,13 +927,13 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     }
     const assignments: ManagedWakeTargetInput[] = [];
     for (const run of runs.values()) for (const { machineId } of run.assignments) {
-        if (!machineIds.has(machineId)) continue;
+        if (!candidateMachineIds.has(machineId)) continue;
         assignments.push({ actorAccountId: run.accountId, machineId,
             origin: { kind: 'workflow-assignment', runId: run.id, revision: run.revision, assignment: { machineId } } });
     }
     const webhookInputs: ManagedWakeTargetInput[] = [];
     const replyHandoffInputs: ManagedWakeTargetInput[] = [];
-    for (const guestIds of portableQueryChunks({ values: [...machineIds], bindingsPerValue: 2, fixedBindings: 3 })) {
+    for (const guestIds of portableQueryChunks({ values: [...candidateMachineIds], bindingsPerValue: 2, fixedBindings: 3 })) {
         for (const accountIds of portableQueryChunks({ values: originAccountIds, bindingsPerValue: 1,
             fixedBindings: guestIds.length + 3 })) {
             const queuedDeliveries = await tx.pluginWebhookDelivery.findMany({
@@ -1053,9 +1058,11 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
     const candidateAccountId = (candidate: ManagedPresetAcquisitionWakeV1) =>
         'runAccountId' in candidate ? candidate.runAccountId : candidate.accountId;
     const candidateAccountIds = [...new Set(presetAcquisitionCandidates.map(candidateAccountId))];
-    const admissions = await resolveMachineTargetAdmissionsInTx(tx, candidateAccountIds.map(actorAccountId => ({
-        actorAccountId, machineId: request.controller.machineId, requiredRole: 'manage', requireOnline: false,
-    })));
+    const admissions = candidateAccountIds.length > 0
+        ? await resolveMachineTargetAdmissionsInTx(tx, candidateAccountIds.map(actorAccountId => ({
+            actorAccountId, machineId: request.controller.machineId, requiredRole: 'manage', requireOnline: false,
+        })))
+        : [];
     const allowed = new Set(admissions.flatMap(admission =>
         admission.kind === 'admitted' && admission.installationId === request.controller.installationId ? [admission.actorAccountId] : []));
     const presetAcquisitions = presetAcquisitionCandidates.filter(candidate => allowed.has(candidateAccountId(candidate)))

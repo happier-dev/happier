@@ -1,4 +1,4 @@
-import { projectRequesterLaunchCatalogs, type RequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
+import type { RequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath } from 'node:fs/promises';
@@ -31,7 +31,6 @@ import {
   AgentSessionRunnerBindingV1Schema,
   type AgentSessionRunnerBindingV1,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
-import { retainedAgentSourceMatchesRunner } from '@/plugins/runtime/retainedPluginSourceAttestation';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import {
   readCurrentPluginHardRevocationRevision,
@@ -255,6 +254,7 @@ export async function publishAgentRuntimeDaemonServiceAuthority(
       capability:
         input.capability ?? randomBytes(32).toString('base64url'),
     });
+  const { retainedAgentSourceMatchesRunner } = await import('@/plugins/runtime/retainedPluginSourceAttestation');
   if (!retainedAgentSourceMatchesRunner(document.runner.snapshotIdentity, document.retainedAgent)) {
     throw new Error('Runner Agent bundled source custody does not match its runner snapshot');
   }
@@ -321,6 +321,7 @@ async function readStrictAgentRuntimeDaemonServiceAuthorityDocument(
       createStoredReadSchema(AgentRuntimeDaemonServiceAuthorityDocumentV2Schema).safeParse(
         JSON.parse(await readPrivateBearerFile(input.path)),
       );
+    const { retainedAgentSourceMatchesRunner } = await import('@/plugins/runtime/retainedPluginSourceAttestation');
     if (
       !document.success
       || !retainedAgentSourceMatchesRunner(
@@ -591,6 +592,7 @@ export async function createRunnerAgentSessionBootstrapAuthorization(
       happyHomeDir: params.happyHomeDir,
       publicReleaseRing: params.publicReleaseRing,
     });
+  const { projectRequesterLaunchCatalogs } = await import('./requesterLaunchCatalogs');
   const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}),
     requesterCatalogs: projectRequesterLaunchCatalogs(params.requesterCatalogs),
     ...(params.admittedPermission ? { admittedPermission: params.admittedPermission } : {}),
@@ -669,6 +671,7 @@ export async function createForegroundAgentRuntimeBootstrapAuthorization(params:
       descriptor,
     })}\n`,
   });
+  const { projectRequesterLaunchCatalogs } = await import('./requesterLaunchCatalogs');
   await writePrivateBearerFile({
     path: bootstrapFilePath,
     contents: `${JSON.stringify(AgentRuntimeRunnerBootstrapV1Schema.parse({ v: 1, descriptor, ...(params.launch ? { launch: params.launch } : {}),

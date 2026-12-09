@@ -2,7 +2,6 @@ import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/a
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHostReviewedChildPortV1, type HostReviewedParentV1, type HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutor';
@@ -15,10 +14,7 @@ import { MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1 } from '@happier-dev/prot
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
-import { projectServiceMoveOriginalAccountChildren, readProjectServiceMoveReviewedStopInput } from '@/daemon/local/services/actions/projectServiceMoveChildren';
 import { readManagedWorkflowProjectFilesPlacementV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
-import { prepareEnrolledSessionProjectFiles } from '@/session/creation/prepareEnrolledSessionProjectFiles';
-import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 
 /** Restore signed native child consent through the single reviewed-child issuer. */
 export async function invokeAdmittedReviewedChild(input: Readonly<{
@@ -105,6 +101,7 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
   // Home admitted this creation's exact controller and guest; the opened codec
   // binds their signed continuation and original requester. Controller custody
   // may belong to a Team while the enrolled guest belongs to that requester.
+  const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
   const declaration = getActionSpec('machines.managed.acquire').hostReviewedChildren;
   const declared = typeof declaration === 'function' ? declaration(acquired.data) : declaration ?? [];
   // A preset's enrollment policy is private: only its keyholder controller opens
@@ -140,6 +137,10 @@ async function prepareManagedWorkflowProject({ input, issued, binding, authored,
     ...(input.receivingAdmission ? { receivingAdmission: input.receivingAdmission } : {}),
     policies: children.map(child => ({ action: child.action, role: child.role, surface: issued.surface ?? 'cli' })),
     execute: (value, context, actionId) => executeChild(actionId, value, context) });
+  const [{ createManagedSessionDirectories }, { prepareEnrolledSessionProjectFiles }] = await Promise.all([
+    import('@/session/creation/managedSessionDirectories'),
+    import('@/session/creation/prepareEnrolledSessionProjectFiles'),
+  ]);
   const { directory } = createManagedSessionDirectories().prepareForCreation({
     sessionCreationTag: JSON.stringify([WORKFLOW_RUN_START_ACTION_ID_V1, managedId, placement]),
   });
@@ -164,6 +165,10 @@ async function invokeMoveReviewedChild(input: Parameters<typeof invokeAdmittedRe
   const machineId = readProjectServiceMoveChildMachineV1(parent.input, input.actionId);
   if (!machineId || machineId !== context.defaultSessionMachineId
     || binding.target.kind !== 'machine' || binding.target.machineId !== machineId) return null;
+  const {
+    projectServiceMoveOriginalAccountChildren,
+    readProjectServiceMoveReviewedStopInput,
+  } = await import('@/daemon/local/services/actions/projectServiceMoveChildren');
   const children = projectServiceMoveOriginalAccountChildren(parent.input);
   const child = children.find(candidate => candidate.action === input.actionId);
   return child ? invokeReviewedChild({ input: { ...input, actionInput: readProjectServiceMoveReviewedStopInput(input.actionInput) },

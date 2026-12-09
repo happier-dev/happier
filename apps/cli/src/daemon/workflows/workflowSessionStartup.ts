@@ -6,19 +6,15 @@ import type { HostActionOperationRuntime } from '@/daemon/actionOperations/creat
 import type { ActionOperationRpcContext } from '@/daemon/actionOperations/actionOperationRpcHandlers';
 import type { DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
 import { sameStoredCredentials, type StoredCredentials } from '@/persistence';
-import { classifyWorkflowAbort, WorkflowRuntimeInterruption } from './coordinator';
 import type { WorkflowSessionStartup } from './sessionStepExecutor';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 export { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
-import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError, readWorkflowSessionStartupRefusal, rethrowWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
 import type { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import type { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import type { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -27,17 +23,14 @@ import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/resolve
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { PermissionMode } from '@/api/types';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
-import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
-import { canReadPrivateSessionDefaults } from '@/session/creation/cliManagedSessionDefaultsContext';
-import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
-import { enrichCliActionApprovalContext } from '@/session/actions/enrichCliActionApprovalContext';
-import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
+import type { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
+import type { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { CurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
-import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 type WorkflowSessionStartupInvocationBinding = Readonly<{
   operationId: string;
@@ -208,6 +201,7 @@ export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
   }
   const fetchSignal = scopeState?.signal ?? params.signal;
   const promise = (async () => {
+    const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
     const parsed = TeamSummaryV1Schema.safeParse(await createAccountServerActionDeps({
       token: params.credentials.token,
       serverId: params.serverId,
@@ -248,7 +242,11 @@ function buildWorkflowRoleResolver(params: Readonly<{
   serverHttpBaseUrl: string;
   originSessionId: string;
   lead: AuthorizedLeadSession;
-}>, createDeps: typeof createCliActionDeps): Pick<CachedRoleResolverEntry, 'lead' | 'invocationStorage' | 'resolveAgentStartContext'> {
+}>, deps: Readonly<{
+  createDeps: typeof createCliActionDeps;
+  createSnapshotActionSettingsProvider: typeof createSnapshotActionSettingsProvider;
+  resolveSessionCreationAgentTarget: typeof resolveSessionCreationAgentTarget;
+}>): Pick<CachedRoleResolverEntry, 'lead' | 'invocationStorage' | 'resolveAgentStartContext'> {
   const invocationStorage = new AsyncLocalStorage<WorkflowRoleResolverInvocationBinding>();
   const scopedSecretOperationContext: SavedSecretOperationContextV1 = new Proxy({} as SavedSecretOperationContextV1, {
     get(_target, prop) {
@@ -259,7 +257,7 @@ function buildWorkflowRoleResolver(params: Readonly<{
     },
   });
   const leadTarget = resolveAgentExecutionTargetFromSessionMetadata(params.lead.metadata);
-  const leadAgent = leadTarget ? resolveSessionCreationAgentTarget(leadTarget) : null;
+  const leadAgent = leadTarget ? deps.resolveSessionCreationAgentTarget(leadTarget) : null;
   // Pass params directly with a getter for workflowStepRoleDefaultEngine so concurrent/sequential
   // fresh Session steps in the same Run claim share one createCliActionDeps graph while preserving
   // each step's exact agent/model default engine and fresh private Account settings via AsyncLocalStorage.
@@ -270,7 +268,7 @@ function buildWorkflowRoleResolver(params: Readonly<{
     serverId: params.serverId,
     serverHttpBaseUrl: params.serverHttpBaseUrl,
     savedSecretOperationContext: scopedSecretOperationContext,
-    actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
+    actionsSettingsProvider: deps.createSnapshotActionSettingsProvider(() => {
       const snapshot = invocationStorage.getStore()?.savedSecretOperationContext.readSnapshot();
       if (!snapshot) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
       return snapshot;
@@ -285,7 +283,7 @@ function buildWorkflowRoleResolver(params: Readonly<{
       return invocationStorage.getStore()?.workflowStepRoleDefaultEngine;
     },
   };
-  const resolveAgentStartContext = createDeps(actionDepsParams).resolveAgentStartContext!;
+  const resolveAgentStartContext = deps.createDeps(actionDepsParams).resolveAgentStartContext!;
   return { lead: params.lead, invocationStorage, resolveAgentStartContext };
 }
 
@@ -313,6 +311,7 @@ async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
     return snapshot;
   }
   const promise = (async () => {
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
     let snapshot: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>;
     try {
       snapshot = await bootstrapAccountSettingsContext({
@@ -392,6 +391,7 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
       && sameStoredCredentials(entry.credentials, params.credentials));
     if (!leadEntry) {
       const leadPromise = (async () => {
+        const { resolveWorkflowAuthorizedSession } = await import('./invocationRecoveryObserver');
         const resolved = await resolveWorkflowAuthorizedSession({
           credentials: params.credentials,
           sessionId: params.originSessionId,
@@ -431,7 +431,15 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
     if (settingsResult.status === 'rejected') throw settingsResult.reason;
     settingsSnapshot = settingsResult.value;
     params.signal?.throwIfAborted();
-    const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
+    const [
+      { createCliActionDeps },
+      { createSnapshotActionSettingsProvider },
+      { resolveSessionCreationAgentTarget },
+    ] = await Promise.all([
+      import('@/session/actions/createCliActionDeps'),
+      import('@/settings/actionsSettingsProvider'),
+      import('@/session/creation/resolveSessionCreationAgentTarget'),
+    ]);
     params.signal?.throwIfAborted();
 
     const activeAfterAwait = readActiveStartupScopeState(params.runStartupScope);
@@ -447,7 +455,7 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
         serverHttpBaseUrl,
         originSessionId: params.originSessionId,
         lead: leadResult.value,
-      }, createCliActionDeps);
+      }, { createDeps: createCliActionDeps, createSnapshotActionSettingsProvider, resolveSessionCreationAgentTarget });
       const entry: CachedRoleResolverEntry = {
         serverHttpBaseUrl,
         serverId: params.serverId,
@@ -466,6 +474,7 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
   }
 
   const activeScopeState = readActiveStartupScopeState(params.runStartupScope);
+  const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
   const roleOperationContext = createInvocationSavedSecretOperationContextV1({
     credentials: params.credentials,
     snapshot: settingsSnapshot,
@@ -510,7 +519,10 @@ function buildWorkflowStartupHarness(params: Readonly<{
   machineAdmissionTransport: Parameters<WorkflowSessionStartup>[0]['request']['machineAdmissionTransport'];
   resolveFeatures: (signal?: AbortSignal) => Promise<CliServerFeaturesSnapshot>;
   useScopedAccountSettings?: boolean;
-}>, createHarness: typeof createCliActionExecutorHarness): Readonly<{
+}>, deps: Readonly<{
+  createHarness: typeof createCliActionExecutorHarness;
+  createActionSettingsProvider: typeof createActionSettingsProvider;
+}>): Readonly<{
   invocationStorage: AsyncLocalStorage<WorkflowSessionStartupInvocationBinding>;
   executor: ReturnType<typeof createCliActionExecutorHarness>['executor'];
 }> {
@@ -540,10 +552,13 @@ function buildWorkflowStartupHarness(params: Readonly<{
       resolveSpawnSessionByNonce: (spawnNonce, options) =>
         invocationStorage.getStore()!.spawnedSession.resolveSpawnSessionByNonce(spawnNonce, options),
     },
-    prepare: (request, options) => prepareSessionCreationTarget({
-      request,
-      signal: options?.signal ?? invocationStorage.getStore()!.operationSignal,
-    }),
+    prepare: async (request, options) => {
+      const { prepareSessionCreationTarget } = await import('@/session/creation/prepareSessionCreationTarget');
+      return await prepareSessionCreationTarget({
+        request,
+        signal: options?.signal ?? invocationStorage.getStore()!.operationSignal,
+      });
+    },
   };
   const hostActionApprovalLifetime: ActionExecutorDeps['hostActionApprovalLifetime'] = {
     get operationId() { return invocationStorage.getStore()!.operationId; },
@@ -559,7 +574,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
         },
       })
     : undefined;
-  const { executor } = createHarness({
+  const { executor } = deps.createHarness({
     credentials: params.credentials,
     token: params.credentials.token,
     sessionId: params.sessionId,
@@ -579,7 +594,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
       externalActionMachineInstallationId: params.host.sessionCreationInstallation.installationId,
       externalActionMachineRequestPrivateKey: params.host.sessionCreationInstallation.privateKey,
     } : {}),
-    actionsSettingsProvider: createActionSettingsProvider({
+    actionsSettingsProvider: deps.createActionSettingsProvider({
       scopeKey: resolveAccountSettingsScopeKey(params.credentials), allowEnvironmentOverride: false,
     }),
     machineAdmissionTransport: params.machineAdmissionTransport,
@@ -594,18 +609,19 @@ function buildWorkflowStartupHarness(params: Readonly<{
 
 /** The original startup operation, rather than its Workflow observer, owns launch custody. */
 export async function prepareWorkflowSessionRequester(
-  input: Omit<Parameters<typeof prepareRequesterSessionBootstrap>[0], 'homeServerIdentityId' | 'boundary'> & Readonly<{
+  input: Omit<Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0], 'homeServerIdentityId' | 'boundary'> & Readonly<{
     savedSecretOperationContext?: Pick<SavedSecretOperationContextV1, 'machineAdmission'>;
-    boundary: Parameters<typeof prepareRequesterSessionBootstrap>[0]['boundary'] & Readonly<{
+    boundary: Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0]['boundary'] & Readonly<{
       getObservedServerIdentityId(): string | null | Promise<string | null>;
     }>;
   }>,
-): ReturnType<typeof prepareRequesterSessionBootstrap> {
+): ReturnType<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap> {
   const { signal, savedSecretOperationContext, ...requester } = input;
   signal?.throwIfAborted();
   // This signal observes the Workflow claim. Once startup is accepted, its
   // existing Action operation supplies cancellation to the launch transport.
   // Keep the bootstrap's own disposal/currentness lifetime for that handoff.
+  const { prepareRequesterSessionBootstrap } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
   const prepared = await prepareRequesterSessionBootstrap({ ...requester,
     machineAdmission: savedSecretOperationContext?.machineAdmission ?? requester.machineAdmission });
   if (signal?.aborted) {
@@ -639,6 +655,18 @@ export async function runObservedWorkflowSessionStartup(
   host: WorkflowSessionStartupHost,
 ): ReturnType<WorkflowSessionStartup> {
   const signal = input.request.signal;
+  const [
+    { classifyWorkflowAbort, WorkflowRuntimeInterruption },
+    {
+      readRetainedWorkflowSessionStartupFailure,
+      readWorkflowSessionStartupError,
+      readWorkflowSessionStartupRefusal,
+      rethrowWorkflowSessionStartupFailure,
+    },
+  ] = await Promise.all([
+    import('./coordinator'),
+    import('./workflowSessionStartupFailure'),
+  ]);
   const observation = new AbortController();
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
   let address = input.retainedOperation;
@@ -759,11 +787,13 @@ export async function runObservedWorkflowSessionStartup(
                 return snapshot;
               }
               const fetchSignal = scopeState?.signal ?? callerSignal;
-              const promise = fetchServerFeaturesSnapshot({
-                serverUrl: serverHttpBaseUrl,
-                token: input.request.credentials.token,
-                signal: fetchSignal,
-              });
+              const promise = import('@/features/serverFeaturesClient').then(({ fetchServerFeaturesSnapshot }) =>
+                fetchServerFeaturesSnapshot({
+                  serverUrl: serverHttpBaseUrl,
+                  token: input.request.credentials.token,
+                  signal: fetchSignal,
+                }),
+              );
               let entry: CachedFeaturesEntry | undefined;
               if (scopeState && !scopeState.disposed && !scopeState.signal?.aborted) {
                 entry = {
@@ -786,13 +816,22 @@ export async function runObservedWorkflowSessionStartup(
               observedFeaturesSnapshot = snapshot;
               return snapshot;
             };
+            const { enrichCliActionApprovalContext } = await import('@/session/actions/enrichCliActionApprovalContext');
             const context = await enrichCliActionApprovalContext({ context: input.actionAdmission.context,
               fixedServerId: host.serverId, machineId: host.machineId,
               resolveServerFeaturesSnapshot: () => resolveScopedFeatures(operation.signal),
             });
             let spawnFailure: unknown;
             const sessionId = context.defaultSessionId ?? 'cli';
-            const { createCliActionExecutorHarness } = await import('@/session/actions/createCliActionExecutorHarness');
+            const [
+              { createCliActionExecutorHarness },
+              { createActionSettingsProvider },
+              { canReadPrivateSessionDefaults },
+            ] = await Promise.all([
+              import('@/session/actions/createCliActionExecutorHarness'),
+              import('@/settings/actionsSettingsProvider'),
+              import('@/session/creation/cliManagedSessionDefaultsContext'),
+            ]);
             operation.signal.throwIfAborted();
             const activeScopeState = readActiveStartupScopeState(input.runStartupScope);
             const useScopedAccountSettings = Boolean(
@@ -822,7 +861,7 @@ export async function runObservedWorkflowSessionStartup(
               machineAdmissionTransport: input.request.machineAdmissionTransport,
               resolveFeatures: resolveScopedFeatures,
               useScopedAccountSettings,
-            }, createCliActionExecutorHarness);
+            }, { createHarness: createCliActionExecutorHarness, createActionSettingsProvider });
             if (!cachedHarness && activeScopeState && !activeScopeState.disposed && !activeScopeState.signal?.aborted) {
               activeScopeState.harnesses.push({
                 credentials: input.request.credentials,
@@ -873,7 +912,7 @@ export async function runObservedWorkflowSessionStartup(
                 })
               : undefined;
             const savedSecretOperationContext = scopedSettingsSnapshot
-              ? createInvocationSavedSecretOperationContextV1({
+              ? (await import('@/settings/secrets/savedSecretOperationContext')).createInvocationSavedSecretOperationContextV1({
                   credentials: input.request.credentials,
                   snapshot: scopedSettingsSnapshot,
                   serverHttpBaseUrl,
@@ -917,7 +956,7 @@ export async function runObservedWorkflowSessionStartup(
             }
             const refusal = readWorkflowSessionStartupRefusal(error);
             if (refusal) return { ok: true, result: refusal };
-            rethrowWorkflowSessionStartupFailure(error, input.request.spawnNonce);
+            throw rethrowWorkflowSessionStartupFailure(error, input.request.spawnNonce);
           }
         } });
       // Start observing as soon as correspondence is retained, even when the

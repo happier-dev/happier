@@ -212,8 +212,9 @@ export async function resolveRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   const readTextAsset = params.readReleaseTextAsset ?? ((url: string) => readRemoteReleaseTextAsset({
     url, runRemoteText: params.runRemoteText!, // The input union requires exactly this boundary when no reader is supplied.
   }));
-  const checksumsText = await readTextAsset(bundle.checksums.url);
-  const checksumsSig = await readTextAsset(bundle.checksumsSig.url);
+  const [checksumsText, checksumsSig] = params.readReleaseTextAsset
+    ? await Promise.all([readTextAsset(bundle.checksums.url), readTextAsset(bundle.checksumsSig.url)])
+    : [await readTextAsset(bundle.checksums.url), await readTextAsset(bundle.checksumsSig.url)];
   const verify = params.verifyMinisign ?? verifyMinisign;
   const minisignPublicKey = String(params.minisignPublicKey ?? '').trim() || DEFAULT_MINISIGN_PUBLIC_KEY;
   if (!verify({

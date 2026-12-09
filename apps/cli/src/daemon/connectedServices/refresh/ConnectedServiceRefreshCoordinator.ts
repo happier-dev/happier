@@ -37,8 +37,7 @@ import {
   resolveConnectedServiceAccountMode,
   type ConnectedServiceAccountMode,
 } from '@/cloud/connectedServices/resolveConnectedServiceAccountMode';
-import {
-  ConnectedServiceMaterializationBlockedError,
+import type {
   materializeConnectedServicesForSpawn,
 } from '../materialize/materializeConnectedServicesForSpawn';
 import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resolveConnectedServiceMaterializedRootDir';
@@ -3338,6 +3337,10 @@ export class ConnectedServiceRefreshCoordinator {
           })
         : null;
       let rematerializedTarget = target;
+      const {
+        ConnectedServiceMaterializationBlockedError,
+        materializeConnectedServicesForSpawn,
+      } = await import('../materialize/materializeConnectedServicesForSpawn');
       try {
         const materialized = await this.runCurrentAccountOperation(() => materializeConnectedServicesForSpawn({ ...(signal ? { signal } : {}),
           agentId: target.agentId,

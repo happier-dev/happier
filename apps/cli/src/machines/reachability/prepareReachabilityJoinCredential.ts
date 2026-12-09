@@ -7,17 +7,13 @@ import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { createAccountPluginSecretCustodyRouter } from '@/plugins/runtime/context/accountPluginSecretCustody';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { logger } from '@/ui/logger';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
-import { writeMachineConnectorSecretGrantForHost, prepareMachineConnectorSecretGrantRemovalForHost,
-  type MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
+import type { MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 
 const refuse = (code: string): never => { throw Object.assign(new Error(code), { code }); };
 
@@ -55,8 +51,12 @@ export async function withReachabilityJoinCredential<T>(input: Readonly<{
   await assertCurrent();
   const credentials = requester?.credentials ?? input.runtime.credentials;
   const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? input.runtime.serverHttpBaseUrl;
-  let localContext: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
+  let localContext: ReturnType<typeof import('@/settings/secrets/savedSecretOperationContext').createInvocationSavedSecretOperationContextV1> | undefined;
   const operationContext = requester?.savedSecretOperationContext ?? await (async () => {
+    const [{ bootstrapAccountSettingsContext }, { createInvocationSavedSecretOperationContextV1 }] = await Promise.all([
+      import('@/settings/accountSettings/bootstrapAccountSettingsContext'),
+      import('@/settings/secrets/savedSecretOperationContext'),
+    ]);
     const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => bootstrapAccountSettingsContext({
       credentials, signal: input.signal, mode: 'blocking', refresh: 'force', publication: 'invocation',
       honorAccountSettingsModeEnv: false, shouldCommit: () => !input.signal.aborted,
@@ -69,6 +69,15 @@ export async function withReachabilityJoinCredential<T>(input: Readonly<{
   })();
   const identity = readInstallationIdentityIfExistsSync(input.installationIdentityFile);
   if (!identity || identity.installationId !== input.target.installationId) return refuse('credential_unavailable');
+  const [
+    { readInstallationXWingPublicKey },
+    { createAccountPluginSecretCustodyRouter },
+    { writeMachineConnectorSecretGrantForHost, prepareMachineConnectorSecretGrantRemovalForHost },
+  ] = await Promise.all([
+    import('@/daemon/identity/readInstallationXWingPublicKey'),
+    import('@/plugins/runtime/context/accountPluginSecretCustody'),
+    import('@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost'),
+  ]);
   const installationXWingPublicKey = decodeBase64(
     await readInstallationXWingPublicKey(identity, input.installationIdentityFile), 'base64url');
   const subject = reachabilityConnectorSubject(input.selection, input.target);

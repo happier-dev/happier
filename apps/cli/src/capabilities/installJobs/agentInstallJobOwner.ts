@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveCanonicalAgentIdFromFlavor } from '@happier-dev/agents';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
-import { installAgentCliForRuntime } from '@happier-dev/cli-common/agents';
+import type { installAgentCliForRuntime } from '@happier-dev/cli-common/agents';
 import { buildAgentInstallJobCliStepId, DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallCancelRequestSchema, type AgentInstallJobUpdate } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AgentInstallJob, AgentInstallJobEvent, AgentInstallJobOutcome, DaemonAgentInstallStartRequest, DaemonAgentInstallReadRequest, DaemonAgentInstallCancelRequest, DaemonAgentInstallStartResponse, DaemonAgentInstallReadResponse, DaemonAgentInstallCancelResponse, DaemonAgentInstallListResponse } from '@happier-dev/protocol';
@@ -22,7 +22,6 @@ import type { TrackedSession } from '@/daemon/types';
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectAgentIsolationLaunchRefusal } from '@/daemon/agentIsolation/agentIsolationLaunchRefusal';
-import { executeAgentInstall } from './executeAgentInstall';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 export type AgentInstallJobRegistry = Readonly<{
@@ -282,6 +281,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
       // before even a synchronously rejected install can settle.
       job.completion = Promise.resolve().then(async () => {
         if (!account?.executeMember) {
+          const { executeAgentInstall } = await import('./executeAgentInstall');
           const result = await executeAgentInstall(request, job.controller.signal, {
             accountId: requestedAccountId, registry, agent, definition, env,
             platform: host.platform, arch: host.architecture, installerDeps: options.installerDeps,
