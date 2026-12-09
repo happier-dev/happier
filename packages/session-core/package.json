@@ -48,6 +48,20 @@
       "import": "./dist/state/index.js",
       "default": "./dist/state/index.js"
     },
+    "./state/metadata": {
+      "happier-source": "./src/state/metadata.ts",
+      "types": "./dist/state/metadata.d.ts",
+      "react-native": "./dist/state/metadata.js",
+      "import": "./dist/state/metadata.js",
+      "default": "./dist/state/metadata.js"
+    },
+    "./state/agentState": {
+      "happier-source": "./src/state/agentState.ts",
+      "types": "./dist/state/agentState.d.ts",
+      "react-native": "./dist/state/agentState.js",
+      "import": "./dist/state/agentState.js",
+      "default": "./dist/state/agentState.js"
+    },
     "./tools": {
       "happier-source": "./src/tools/index.ts",
       "types": "./dist/tools/index.d.ts",
@@ -82,6 +96,20 @@
       "react-native": "./dist/transcript/index.js",
       "import": "./dist/transcript/index.js",
       "default": "./dist/transcript/index.js"
+    },
+    "./transcript/currentness": {
+      "happier-source": "./src/transcript/currentness.ts",
+      "types": "./dist/transcript/currentness.d.ts",
+      "react-native": "./dist/transcript/currentness.js",
+      "import": "./dist/transcript/currentness.js",
+      "default": "./dist/transcript/currentness.js"
+    },
+    "./transcript/orderedMessages": {
+      "happier-source": "./src/transcript/orderedMessages.ts",
+      "types": "./dist/transcript/orderedMessages.d.ts",
+      "react-native": "./dist/transcript/orderedMessages.js",
+      "import": "./dist/transcript/orderedMessages.js",
+      "default": "./dist/transcript/orderedMessages.js"
     }
   },
   "files": [

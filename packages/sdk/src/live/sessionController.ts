@@ -1,22 +1,28 @@
+import { AgentStateSchema } from '@happier-dev/session-core/state/agentState';
+import { MetadataSchema } from '@happier-dev/session-core/state/metadata';
 import {
-  AgentStateSchema, MetadataSchema, advanceSessionReceivedMessageCurrentness, applyReducedMessages,
-  createRawMessageNormalizationSequenceState, createReducer, createTranscriptStreamSegmentAssembler,
-  interpretTranscriptStreamSegment, isSessionMessageRevisionHeld, isSessionMessageRowCurrent, listPendingRequests,
-  normalizeRawMessageInSequence, rawRecordSchema, reducer,
-  type NormalizedMessage, type OrderedTranscript, type PendingRequestFacts,
-} from '@happier-dev/session-core';
-import { readSharedMetadataActionConfirmationState, readSharedMetadataPresentationCompletedRequests } from '@happier-dev/session-core/pending';
+  createRawMessageNormalizationSequenceState, normalizeRawMessageInSequence, rawRecordSchema,
+  type NormalizedMessage,
+} from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { createTranscriptStreamSegmentAssembler, interpretTranscriptStreamSegment } from '@happier-dev/session-core/live';
+import {
+  advanceSessionReceivedMessageCurrentness, isSessionMessageRevisionHeld, isSessionMessageRowCurrent,
+} from '@happier-dev/session-core/transcript/currentness';
+import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/session-core/transcript/orderedMessages';
+import {
+  listPendingRequests, readSharedMetadataActionConfirmationState, readSharedMetadataPresentationCompletedRequests,
+  type PendingRequestFacts,
+} from '@happier-dev/session-core/pending';
 import { buildChangesReadRequest, ChangesResponseSchema, CurrentCursorResponseSchema, readSessionUpdatedMessageChangeHintV1 } from '@happier-dev/protocol/changes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { SessionEffectiveAccessV1Schema } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionTurnLifecycleStatusV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnLifecycleStatusV1';
-import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import type { SessionEffectiveAccessV1, SessionMessageV1, SessionMessagesPageV1, TranscriptOpenedFollowOutputV1 } from '@happier-dev/protocol';
-import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import {
   callSocketRpc, createHappierSocket, fetchSessionMessagesPage, followSession,
   openSessionStateValue, openSessionStoredContent, repairSessionMessagesTargets,
@@ -48,8 +54,10 @@ function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function readSnapshot(value: unknown, sessionId: string): SessionSnapshot {
-  const parsed = V2SessionByIdResponseSchema.safeParse(value);
+type V2SessionByIdResponseSchemaType = typeof import('@happier-dev/protocol/sessions/control/contract').V2SessionByIdResponseSchema;
+
+function readSnapshot(schema: V2SessionByIdResponseSchemaType, value: unknown, sessionId: string): SessionSnapshot {
+  const parsed = schema.safeParse(value);
   const session = parsed.success ? parsed.data.session : null;
   if (!session || session.id !== sessionId || (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee')) {
     throw new HappierTransportError('Invalid live Session snapshot.', { code: 'invalid_session_snapshot' });
@@ -73,6 +81,18 @@ let transcriptSourceModulePromise: Promise<typeof import('@happier-dev/agents/ru
 function loadTranscriptSourceModule() {
   transcriptSourceModulePromise ??= import('@happier-dev/agents/runtime/facets/transcriptSource');
   return transcriptSourceModulePromise;
+}
+
+let sessionControlContractModulePromise: Promise<typeof import('@happier-dev/protocol/sessions/control/contract')> | undefined;
+function loadSessionControlContractModule() {
+  sessionControlContractModulePromise ??= import('@happier-dev/protocol/sessions/control/contract');
+  return sessionControlContractModulePromise;
+}
+
+let sessionTurnModulePromise: Promise<typeof import('@happier-dev/protocol/sessions/turns/sessionTurnV1')> | undefined;
+function loadSessionTurnModule() {
+  sessionTurnModulePromise ??= import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+  return sessionTurnModulePromise;
 }
 
 const emptyTranscript = (): OrderedTranscript => ({ messageIdsOldestFirst: [], messagesById: {} });
@@ -111,6 +131,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   let unregisterCleanup: (() => void) | undefined;
   let closePromise: Promise<void> | undefined;
   let streamOpening = Promise.resolve();
+  let sessionByIdResponseSchema: V2SessionByIdResponseSchemaType | undefined;
 
   const assertCurrent = (captured = signal) => {
     if (params.closeSignal.aborted || owner.signal.aborted) throw new HappierClientClosedError();
@@ -169,8 +190,12 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       const knownTurnIds = new Set(facts.sessionTurns?.turns.map(turn => turn.turnId));
       if (openQuestionTurnIds.every(turnId => knownTurnIds.has(turnId))) return;
     }
-    const turns = SessionTurnsProjectionV1Schema.parse(await params.read(
-      `/v1/sessions/${encodeURIComponent(params.sessionId)}/turns`, captured));
+    const [{ SessionTurnsProjectionV1Schema }, rawTurns] = await Promise.all([
+      loadSessionTurnModule(),
+      params.read(`/v1/sessions/${encodeURIComponent(params.sessionId)}/turns`, captured),
+    ]);
+    assertCurrent(captured);
+    const turns = SessionTurnsProjectionV1Schema.parse(rawTurns);
     assertCurrent(captured);
     facts = { ...facts, sessionTurns: turns };
     refreshPending();
@@ -412,7 +437,13 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     // during bootstrap is included in subsequent change-feed reconciliation.
     if (params.options?.transport !== 'action') changesCursor = CurrentCursorResponseSchema.parse(await params.read('/v2/cursor', signal)).cursor;
     assertCurrent();
-    const initial = readSnapshot(await params.read(sessionPath, signal), params.sessionId);
+    const [{ V2SessionByIdResponseSchema }, rawInitial] = await Promise.all([
+      loadSessionControlContractModule(),
+      params.read(sessionPath, signal),
+    ]);
+    assertCurrent();
+    sessionByIdResponseSchema = V2SessionByIdResponseSchema;
+    const initial = readSnapshot(sessionByIdResponseSchema, rawInitial, params.sessionId);
     assertCurrent();
     selected = params.options?.transport === undefined || params.options.transport === 'auto'
       ? initial.encryptionMode === 'plain' || params.hasContentCredential ? 'socket' : 'action'
@@ -454,7 +485,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       const beforeConnect = async () => {
         const changes = await readChanges(captured);
         if (!firstConnect || changes.changed || changes.reset) {
-          await updateSnapshot(readSnapshot(await params.read(sessionPath, captured), params.sessionId), captured, true);
+          await updateSnapshot(readSnapshot(sessionByIdResponseSchema!, await params.read(sessionPath, captured), params.sessionId), captured, true);
         }
         firstConnect = false;
         return changes;
@@ -500,7 +531,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         connect: async () => {
           if (!firstConnect) {
             reset();
-            await updateSnapshot(readSnapshot(await params.read(sessionPath, captured), params.sessionId), captured);
+            await updateSnapshot(readSnapshot(sessionByIdResponseSchema!, await params.read(sessionPath, captured), params.sessionId), captured);
           }
           firstConnect = false;
           assertCurrent(captured);
@@ -518,7 +549,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
               const targets = page.changes?.flatMap((change) => change.kind === 'revision' ? [{ messageId: change.messageId, seq: change.seq }] : []) ?? [];
               await repairOpenedMessages(targets, captured);
               if (page.changes?.some((change) => change.kind === 'session')) {
-                await updateSnapshot(readSnapshot(await params.read(sessionPath, captured), params.sessionId), captured);
+                await updateSnapshot(readSnapshot(sessionByIdResponseSchema!, await params.read(sessionPath, captured), params.sessionId), captured);
               } else if (page.agentState) {
                 await refreshQuestionTurns(captured);
               }
@@ -541,7 +572,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       };
     };
     supervisor = createManagedConnectionSupervisor({ ...DEFAULT_MANAGED_CONNECTION_POLICY, createTransport,
-      probeReadiness: async () => { try { readSnapshot(await params.read(sessionPath, signal), params.sessionId); return { status: 'ready' }; } catch (error) { return probeFailure(error); } },
+      probeReadiness: async () => { try { readSnapshot(sessionByIdResponseSchema!, await params.read(sessionPath, signal), params.sessionId); return { status: 'ready' }; } catch (error) { return probeFailure(error); } },
       classifyTransportErrorToProbeResult: probeFailure,
       onStateChange: (state) => publish({ connection: state.phase === 'shutting_down' ? 'closed'
         : state.phase === 'connecting' || state.phase === 'idle' ? state.lastConnectedAt === null ? 'connecting' : 'reconnecting' : state.phase }),

@@ -12,7 +12,7 @@ import { createAcpConfigOptionOverridesV1Schema, createAcpSessionModeOverrideV1S
 import { createSessionPermissionModeSchema } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import { createSessionRollbackRangesV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { createSessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
-import { createSessionSystemSessionV1Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { createSessionSystemSessionV1Schema } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1, RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
