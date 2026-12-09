@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -267,6 +268,121 @@ describe('switchConnectionToActiveServer', () => {
         expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
     });
 
+    it('shares one Home bootstrap when equal cold restores and the mounted Account reader overlap', async () => {
+        const home = await addHome('concurrent-personal-home');
+        if (!home.credentials) throw new Error('The Home needs a signed-in Account');
+        const readStarted = createDeferred<void>();
+        const releaseRead = createDeferred<void>();
+        releases.add(() => releaseRead.resolve());
+        const currentnessPath = '/v1/account/encryption/currentness';
+        homes.answer(home.serverId, currentnessPath, {
+            select: async () => {
+                readStarted.resolve();
+                await releaseRead.promise;
+                return { body: createPlainAccountEncryptionCurrentnessFixture() };
+            },
+        });
+        homes.answer(home.serverId, '/v1/machines', { body: [] });
+
+        await selectHome(home);
+        const first = connection.restoreConnectionToActiveServer(home.credentials);
+        await readStarted.promise;
+        const second = connection.restoreConnectionToActiveServer({ ...home.credentials });
+        const mounted = connection.switchConnectionToActiveServer();
+        const outcomes = Promise.allSettled([first, second, mounted]);
+        releaseRead.resolve();
+
+        const endpoints = [
+            currentnessPath, '/v1/features/authenticated', '/v2/cursor',
+            '/v1/account/profile?includeDeploymentArrival=1&includeRepairCandidates=1',
+            '/v2/account/settings', '/v1/machines?includeRevoked=true&revokedProjection=compact&daemonStateScope=active',
+        ];
+        await outcomes;
+        await vi.waitFor(() => {
+            const paths = homes.requests
+                .filter(request => request.serverId === home.serverId && request.method === 'GET')
+                .map(request => request.path);
+            const counts = endpoints.map(endpoint => paths.filter(path => path === endpoint).length);
+            expect(counts, paths.join(', ')).toEqual([1, 1, 1, 1, 1, 1]);
+        });
+        expect((await outcomes).map(outcome => outcome.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
+    });
+
+    it('defers cold Account reads until authenticated feature discovery has resolved the Home descriptor', async () => {
+        const home = await addHome('cold-descriptor-home');
+        if (!home.credentials) throw new Error('The Home needs a signed-in Account');
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const descriptor = {
+            v: 1 as const, homeServerIdentityId: 'srv_cold_descriptor_home',
+            canonicalServerUrl: home.serverUrl, revision: 1,
+            endpoints: [{ kind: 'https' as const, url: home.serverUrl }],
+        };
+        await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation', descriptor });
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+        });
+        homes.answer(home.serverId, '/v1/features', { body: features });
+        const entered = createDeferred<void>();
+        const releaseFeatures = createDeferred<void>();
+        releases.add(() => releaseFeatures.resolve());
+        homes.answer(home.serverId, '/v1/features/authenticated', {
+            select: async () => {
+                entered.resolve();
+                await releaseFeatures.promise;
+                return { body: { ...features, homeConnectionDescriptor: { ...descriptor, revision: 2 } } };
+            },
+        });
+        homes.answer(home.serverId, '/v1/machines', { body: [] });
+
+        await selectHome(home);
+        const restore = connection.restoreConnectionToActiveServer(home.credentials);
+        const outcome = restore.then(() => 'restored', () => 'failed');
+        try {
+            await entered.promise;
+            await flushHookEffects();
+            const bootPaths = ['/v1/account/encryption/currentness', '/v2/cursor',
+                '/v1/account/profile?includeDeploymentArrival=1&includeRepairCandidates=1', '/v2/account/settings'];
+            const counts = () => bootPaths.map(path => homes.requests.filter(request => request.path === path).length);
+            expect(counts()).toEqual([0, 0, 0, 0]);
+            releaseFeatures.resolve();
+            await expect(outcome).resolves.toBe('restored');
+            await expect(connection.switchConnectionToActiveServer()).resolves.toEqual(home.credentials);
+            await vi.waitFor(() => expect(counts()).toEqual([1, 1, 1, 1]));
+        } finally {
+            releaseFeatures.resolve();
+            await outcome;
+        }
+    });
+
+    it('settles both concurrent cold restores when the only currentness request fails', async () => {
+        const home = await addHomeWithFailedAdmission('concurrent-failed-personal-home');
+        const readStarted = createDeferred<void>();
+        const releaseRead = createDeferred<void>();
+        releases.add(() => releaseRead.resolve());
+        const currentnessPath = '/v1/account/encryption/currentness';
+        homes.answer(home.serverId, currentnessPath, {
+            select: async () => {
+                readStarted.resolve();
+                await releaseRead.promise;
+                return { dispatchThenFail: true };
+            },
+        });
+
+        await selectHome(home);
+        const first = connection.restoreConnectionToActiveServer(home.credentials);
+        await readStarted.promise;
+        const second = connection.restoreConnectionToActiveServer({ ...home.credentials });
+        const outcomes = Promise.allSettled([first, second]);
+        await flushHookEffects();
+        releaseRead.resolve();
+
+        expect({
+            requests: homes.requestsFor(currentnessPath).length,
+            rejected: (await outcomes).filter(outcome => outcome.status === 'rejected').length,
+            applied: connection.isAppliedActiveServerRuntimeAvailable(),
+        }).toEqual({ requests: 1, rejected: 2, applied: false });
+    });
+
     it('keeps failed cold-restore recovery credentials with their own Home after a switch', async () => {
         const homeA = await addHomeWithFailedAdmission('cold-restore-original');
         const homeB = await addHomeWithFailedAdmission('cold-restore-selected');
@@ -314,11 +430,14 @@ describe('switchConnectionToActiveServer', () => {
         const original = await selectHome(homeA);
         const restore = connection.restoreConnectionToActiveServer(homeA.credentials);
         await readStarted.promise;
+        const joined = connection.restoreConnectionToActiveServer({ ...homeA.credentials });
+        const cancelled = Promise.allSettled([restore, joined]);
         await selectHome(homeB);
         const fresh = await selectHome(homeA);
         expect(fresh.generation).not.toBe(original.generation);
         finishRead.resolve();
-        await expect(restore).rejects.toThrow();
+        expect((await cancelled).map(outcome => outcome.status)).toEqual(['rejected', 'rejected']);
+        expect(homes.requestsFor('/v1/account/encryption/currentness')).toHaveLength(1);
         await flushHookEffects();
         const { invalidateAllServerReachabilitySupervisors, peekServerReachabilityState } = await import(
             '@/sync/runtime/connectivity/serverReachabilitySupervisorPool'
