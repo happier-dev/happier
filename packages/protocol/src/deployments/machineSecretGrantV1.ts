@@ -1,3 +1,15 @@
+import { AutomationEventPositiveSafeIntegerV1Schema } from '../automations/automationColumnBoundsV1.js';
+import {
+    ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES,
+    ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
+    signInitialAccountMlDsa65Proof,
+    verifyAccountMlDsa65,
+} from '../crypto/accountMlDsa65.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { MachineInstallationBindingPayloadV1Schema, MachineInstallationBindingV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
+import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../machines/peer/mediation/strictBase64Url.js';
 import { z } from '../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { openXWingBoxV1, sealXWingBoxV1 } from '../crypto/xWingBoxV1.js';
@@ -160,4 +172,69 @@ export function parseMachineSecretGrantSubjectKey(key: string): MachineSecretGra
                     : { ...common, provider: { pluginId: subject[0], localId: subject[1] }, connectorId: subject[2] });
         return parsed.success && machineSecretGrantSubjectKey(parsed.data) === key ? parsed.data : null;
     } catch { return null; }
+}
+
+const hostedRunOriginDomain = 'happier:hosted-restricted-run-grant-origin:v1';
+const utf8 = new TextEncoder();
+
+export const HostedRestrictedRunGrantOriginScopeV1Schema = lazyZodSchema(() =>
+    z.strictObject({
+        ...z.omit(MachineInstallationBindingPayloadV1Schema, { v: true }).shape,
+        automationId: id,
+        templateVersion: AutomationEventPositiveSafeIntegerV1Schema,
+        armingGrantId: id,
+        runId: id,
+        automationRunId: id,
+        managedId: id,
+    }));
+export type HostedRestrictedRunGrantOriginScopeV1 = z.infer<typeof HostedRestrictedRunGrantOriginScopeV1Schema>;
+
+/** Detached proof over an exact arm, placement and delivered box. */
+export const HostedRestrictedRunGrantOriginV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1),
+    accountSignature: MachineInstallationBindingV1Schema.shape.accountSignature,
+}));
+export type HostedRestrictedRunGrantOriginV1 = z.infer<typeof HostedRestrictedRunGrantOriginV1Schema>;
+
+function hostedRunGrantSigningInput(scope: HostedRestrictedRunGrantOriginScopeV1, sealedContent: string): Uint8Array {
+    return utf8.encode(createCanonicalJsonSigningInput({
+        domain: hostedRunOriginDomain,
+        scope,
+        sealedContentSha256: computeSha256HexDigest(sealedContent),
+    }));
+}
+
+/** The trusted custodian signs only after authenticating the placement and sealing the arm. */
+export async function signHostedRestrictedRunGrantOriginV1(input: Readonly<{
+    scope: HostedRestrictedRunGrantOriginScopeV1;
+    sealedContent: string;
+    accountMlDsa65Pk: string;
+    recoverySecret: Uint8Array;
+    randomBytes: (length: number) => Uint8Array;
+}>): Promise<HostedRestrictedRunGrantOriginV1 | null> {
+    const scope = HostedRestrictedRunGrantOriginScopeV1Schema.parse(input.scope);
+    const sealedBox = sealedContent.parse(input.sealedContent);
+    const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    if (!accountKey || input.recoverySecret.length !== 32) return null;
+    const message = hostedRunGrantSigningInput(scope, sealedBox);
+    const signature = await signInitialAccountMlDsa65Proof(message, input.recoverySecret, input.randomBytes);
+    if (!await verifyAccountMlDsa65(message, signature, accountKey)) return null;
+    return { v: 1, accountSignature: encodeCanonicalBase64Url(signature) };
+}
+
+/** Call with the current arm and verified installation, and the current Account key from trusted state. */
+export async function verifyHostedRestrictedRunGrantOriginV1(input: Readonly<{
+    scope: HostedRestrictedRunGrantOriginScopeV1;
+    sealedContent: string;
+    accountMlDsa65Pk: string;
+    proof: unknown;
+}>): Promise<boolean> {
+    const proof = HostedRestrictedRunGrantOriginV1Schema.safeParse(input.proof);
+    const scope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse(input.scope);
+    const sealedBox = sealedContent.safeParse(input.sealedContent);
+    if (!proof.success || !scope.success || !sealedBox.success) return false;
+    const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+    const signature = decodeCanonicalBase64UrlFixedLength(proof.data.accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    if (!accountKey || !signature) return false;
+    return await verifyAccountMlDsa65(hostedRunGrantSigningInput(scope.data, sealedBox.data), signature, accountKey);
 }

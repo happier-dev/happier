@@ -1,3 +1,8 @@
+import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
+import { deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
+import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
 import { describe, expect, it } from 'vitest';
 import * as contract from './machineSecretGrantV1.js';
 
@@ -50,5 +55,80 @@ describe('MachineSecretGrantV1', () => {
             resourceRevision: 3, resourceId: 'resource', installationId: 'installation', machineId: 'machine',
             environmentId: 'environment', kind: 'secret', v: 1,
         }));
+    });
+});
+
+const randomBytes = (length: number) => new Uint8Array(length).fill(7);
+const key = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
+
+async function accountKey(secret: Uint8Array) {
+    return key(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)));
+}
+
+async function fixture() {
+    const recoverySecret = new Uint8Array(32).fill(1);
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(2));
+    const scope: contract.HostedRestrictedRunGrantOriginScopeV1 = {
+        homeId: 'srv_originFixture',
+        accountId: 'owner',
+        automationId: 'workflow',
+        templateVersion: 3,
+        armingGrantId: 'arm',
+        runId: 'run',
+        automationRunId: 'automation-run',
+        managedId: 'managed',
+        machineId: 'guest',
+        installationId: 'guest-installation',
+        installationEd25519Pk: key(deriveEd25519KeyPair(new Uint8Array(32).fill(3)).publicKey),
+        installationXWingPk: key(recipient.publicKey),
+    };
+    const sealedContent = await contract.sealMachineSecretGrantBoxV1({
+        plaintext: new Uint8Array([19]),
+        recipientXWingPublicKey: recipient.publicKey,
+        context: new Uint8Array([13]),
+        randomBytes,
+    });
+    const accountMlDsa65Pk = await accountKey(recoverySecret);
+    return { scope, sealedContent, accountMlDsa65Pk, recoverySecret, randomBytes };
+}
+
+describe('hosted Restricted Run grant origin', () => {
+    it('authenticates a custodian delivery for the current enrolled installation and exact arm', async () => {
+        const input = await fixture();
+        const proof = await contract.signHostedRestrictedRunGrantOriginV1(input);
+        expect(proof).toMatchObject({ v: 1, accountSignature: expect.any(String) });
+        expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...input, proof })).toBe(true);
+    });
+
+    it('rejects a re-arm, another Run or recipient, a changed ciphertext and a stale Account signer', async () => {
+        const input = await fixture();
+        const proof = await contract.signHostedRestrictedRunGrantOriginV1(input);
+        const replacement = await createXWingDraft11Recipient(new Uint8Array(32).fill(9));
+        const replacementEd25519 = deriveEd25519KeyPair(new Uint8Array(32).fill(9)).publicKey;
+        const staleAccountKey = await accountKey(new Uint8Array(32).fill(10));
+        const ciphertext = decodeBase64(input.sealedContent);
+        ciphertext[ciphertext.length - 1] ^= 1;
+        const alternativeClaims = [
+            { scope: { ...input.scope, homeId: 'srv_otherHome' } },
+            { scope: { ...input.scope, accountId: 'other-owner' } },
+            { scope: { ...input.scope, automationId: 'other-workflow' } },
+            { scope: { ...input.scope, templateVersion: input.scope.templateVersion + 1 } },
+            { scope: { ...input.scope, armingGrantId: 'second-arm' } },
+            { scope: { ...input.scope, runId: 'other-run' } },
+            { scope: { ...input.scope, automationRunId: 'other-automation-run' } },
+            { scope: { ...input.scope, managedId: 'other-managed' } },
+            { scope: { ...input.scope, machineId: 'other-machine' } },
+            { scope: { ...input.scope, installationId: 'other-installation' } },
+            { scope: { ...input.scope, installationXWingPk: key(replacement.publicKey) } },
+            { scope: { ...input.scope, installationEd25519Pk: key(replacementEd25519) } },
+            { accountMlDsa65Pk: staleAccountKey },
+            { sealedContent: encodeBase64(ciphertext) },
+            { sealedContent: '' },
+            { proof: null },
+        ];
+        for (const claim of alternativeClaims) {
+            expect(await contract.verifyHostedRestrictedRunGrantOriginV1({ ...input, proof, ...claim })).toBe(false);
+        }
+        expect(await contract.signHostedRestrictedRunGrantOriginV1({ ...input, accountMlDsa65Pk: staleAccountKey })).toBeNull();
     });
 });
