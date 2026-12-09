@@ -200,6 +200,7 @@ function writePublicComposerAgent(dir: string): string {
       let historyPromptCount = 0;
       let retainedPromptCount = 0;
       let retainedPreviousInput = null;
+      let nativeOpenMethod = null;
       let recoveryPromptCount = 0;
       let permissionAfterSteerPromptCount = 0;
       let grokInterjectPromptCount = 0;
@@ -365,6 +366,8 @@ function writePublicComposerAgent(dir: string): string {
                         loadSession: true,
                         sessionCapabilities: { fork: {} },
                       }
+                    : scenario === 'kimi-native-reopen'
+                      ? { loadSession: true, sessionCapabilities: { resume: {} } }
                     : scenario.startsWith('history-fork')
                       || scenario.startsWith('agy-api-key-')
                       || scenario === 'resume-replay'
@@ -600,6 +603,16 @@ function writePublicComposerAgent(dir: string): string {
               selectedMode = request.params.modeId;
               ok(request.id, {});
             }
+          } else if (scenario === 'kimi-native-reopen' && ['session/load', 'session/resume'].includes(request.method)) {
+            const retained = JSON.parse(readFileSync(join(request.params.cwd, 'native-session.json'), 'utf8'));
+            if (request.params.sessionId !== retained.id) {
+              send({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Unknown native session' } });
+              continue;
+            }
+            nativeOpenMethod = request.method;
+            retainedPreviousInput = retained.previousInput;
+            if (nativeOpenMethod === 'session/load') userUpdate(retained.id, retainedPreviousInput);
+            ok(request.id, { modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } });
           } else if (request.method === 'session/load') {
             if (scenario.startsWith('history-fork') && (
               request.params.sessionId !== 'provider-history-forked'
@@ -853,6 +866,9 @@ function writePublicComposerAgent(dir: string): string {
                 } else update(sessionId, quota);
                 ok(request.id, { stopReason: 'end_turn' });
               }
+            } else if (scenario === 'kimi-native-reopen') {
+              update(sessionId, JSON.stringify({ nativeOpenMethod, retainedPreviousInput, prompt: request.params.prompt }));
+              ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario === 'retained-conversation') {
               retainedPromptCount += 1;
               update(sessionId, JSON.stringify({ turn: retainedPromptCount, previousInput: retainedPreviousInput,
@@ -2734,6 +2750,47 @@ describe('createPublicAcpSession', () => {
         await vi.waitFor(() => expect(fixture.readModes().currentModeId).toBe('yolo'));
       } finally { await session.dispose(); }
       expect(fixture.readModes()).toEqual({ modes: null });
+    });
+  });
+
+  it('continues a native Kimi conversation without replaying its history into an existing Happier transcript', async () => {
+    await withTempDir('happier-public-kimi-reopen-', async dir => {
+      const fixture = createFixture(dir, 'kimi-native-reopen');
+      const { signal } = fixture.dependencies;
+      const pluginId = KIMI_PLUGIN_MANIFEST.id;
+      const sessionId = 'happier-session';
+      const providerSessionId = 'native-kimi-session';
+      const retainedPreviousInput = 'The project codename is Juniper.';
+      await writeFile(path.join(dir, 'native-session.json'), JSON.stringify({
+        id: providerSessionId, previousInput: retainedPreviousInput,
+      }));
+      const runtime = await createKimiAgentRuntime({
+        plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'kimi' }, signal,
+      });
+      const agent = PluginAgentContributionV2Schema.parse(KIMI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi'));
+      const dependencies = { ...fixture.dependencies, agentId: 'kimi', pluginId };
+      const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        protocols: { acp: {
+          // Substitute the ACP process. This fixture has no Kimi wire journal.
+          open: (request, options) => createPublicAcpSession(request, {
+            ...options, transport: fixture.options.transport, providerTurnSource: undefined,
+          }, dependencies),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+        } },
+      });
+      try {
+        const session = await runtime.sessions!.open({ kind: 'resume', sessionId, cwd: dir, providerSessionId }, context.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => events.push(event));
+        try {
+          const text = 'What is the project codename?';
+          await session.send({ inputIds: ['follow-up'], input: { text }, delivery: { kind: 'newTurn', turnId: 'follow-up' } });
+          await collectUntil(events, 'turn-complete');
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: JSON.stringify({
+            nativeOpenMethod: 'session/resume', retainedPreviousInput, prompt: [{ type: 'text', text }],
+          }) }));
+        } finally { subscription.dispose(); await session.dispose(); }
+      } finally { await context.dispose(); }
     });
   });
 

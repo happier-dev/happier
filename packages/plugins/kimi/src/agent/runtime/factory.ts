@@ -12,6 +12,8 @@ const options: AgentAcpRuntimeOptions = {
     args: [...KIMI_ACP_COMMAND.args],
     timeouts: { initializeMs: 90_000, idleMs: 500 },
   },
+  // Both ACP open methods restore the same native state; only load replays history.
+  preferSessionResume: true,
   initialSessionModeId: KIMI_BUILD_MODE_ID,
   resolveSessionModeIds: resolveKimiSessionModeIds,
   providerTurnSource: createKimiWireSource(),
