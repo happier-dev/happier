@@ -176,18 +176,55 @@ export type SocialPublishedPost = Readonly<{
 }>;
 
 const DAY = 86_400_000;
+const MAX_FORMATTER_CACHE = 64;
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
 
-function startOfDay(at: number, timeZone: string): number {
-  // The calendar day in the person's zone: the offset at `at` is enough for day bucketing.
-  const parts = new Intl.DateTimeFormat('en-US', {
+function getDateTimeFormatter(
+  key: string,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  let formatter = dateTimeFormatters.get(key);
+  if (!formatter) {
+    if (dateTimeFormatters.size >= MAX_FORMATTER_CACHE) {
+      const oldest = dateTimeFormatters.keys().next().value;
+      if (oldest !== undefined) dateTimeFormatters.delete(oldest);
+    }
+    formatter = new Intl.DateTimeFormat(locale, options);
+    dateTimeFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
+function zonedDayFormatter(timeZone: string): Intl.DateTimeFormat {
+  return getDateTimeFormatter(`ymd\0${timeZone}`, 'en-US', {
     timeZone,
     year: 'numeric',
     month: 'numeric',
     day: 'numeric',
-  }).formatToParts(at);
-  const value = (type: string) =>
-    Number(parts.find((part) => part.type === type)?.value);
-  return Date.UTC(value('year'), value('month') - 1, value('day'));
+  });
+}
+
+function zonedDate(
+  at: number,
+  timeZone: string,
+): Readonly<{ year: number; month: number; day: number }> {
+  const parts = zonedDayFormatter(timeZone).formatToParts(at);
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  for (const part of parts) {
+    if (part.type === 'year') year = Number(part.value);
+    else if (part.type === 'month') month = Number(part.value);
+    else if (part.type === 'day') day = Number(part.value);
+  }
+  return { year, month, day };
+}
+
+function startOfDay(at: number, timeZone: string): number {
+  // The calendar day in the person's zone: the offset at `at` is enough for day bucketing.
+  const { year, month, day } = zonedDate(at, timeZone);
+  return Date.UTC(year, month - 1, day);
 }
 
 /** Whole calendar days from `now` to `at` in the person's zone (0 today, 1 tomorrow). */
@@ -201,17 +238,72 @@ export function socialCalendarDays(
   );
 }
 
-function dayGroup(
-  at: number,
-  now: number,
-  timeZone: string,
-): SocialQueueGroupKey {
-  const days = socialCalendarDays(at, now, timeZone);
+function dayGroupFromDays(days: number): SocialQueueGroupKey {
   if (days <= 0) return 'today';
   if (days === 1) return 'tomorrow';
   if (days < 7) return 'thisWeek';
   if (days < 14) return 'nextWeek';
   return 'later';
+}
+
+export function formatSocialDate(
+  at: number,
+  locale: string,
+  timeZone: string,
+): string {
+  return getDateTimeFormatter(`shortDate\0${locale}\0${timeZone}`, locale, {
+    timeZone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  }).format(at);
+}
+
+export function formatSocialTime(
+  at: number,
+  locale: string,
+  timeZone: string,
+): string {
+  return getDateTimeFormatter(`shortTime\0${locale}\0${timeZone}`, locale, {
+    timeZone,
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(at);
+}
+
+export function formatSocialMonthYear(
+  at: number,
+  locale: string,
+  timeZone: string,
+): string {
+  return getDateTimeFormatter(`monthYear\0${locale}\0${timeZone}`, locale, {
+    timeZone,
+    month: 'long',
+    year: 'numeric',
+  }).format(at);
+}
+
+export function formatSocialMonthDay(
+  at: number,
+  locale: string,
+  timeZone: string,
+): string {
+  return getDateTimeFormatter(`monthDay\0${locale}\0${timeZone}`, locale, {
+    timeZone,
+    month: 'short',
+    day: 'numeric',
+  }).format(at);
+}
+
+export function formatSocialWeekday(
+  at: number,
+  locale: string,
+  timeZone: string,
+): string {
+  return getDateTimeFormatter(`weekday\0${locale}\0${timeZone}`, locale, {
+    timeZone,
+    weekday: 'short',
+  }).format(at);
 }
 
 function fileParts(
@@ -284,7 +376,9 @@ export function projectSocialPublished(input: Readonly<{
     reason: input.analytics === 'available' ? 'noAttribution' : 'analyticsMissing' };
   const replies = new Map<string, SocialInboxEntry[]>();
   for (const entry of input.replies ?? []) {
-    replies.set(entry.scheduledPostId, [...(replies.get(entry.scheduledPostId) ?? []), entry]);
+    const existing = replies.get(entry.scheduledPostId);
+    if (existing) existing.push(entry);
+    else replies.set(entry.scheduledPostId, [entry]);
   }
   return input.posts.flatMap(post => {
     const account = accounts.get(accountKey(post.account.accountId, post.account.service.localId, post.account.service.pluginId));
@@ -311,6 +405,15 @@ export function accountKey(id: string, network: string, pluginId = SOCIAL_PLUGIN
   return JSON.stringify([pluginId, network, id]);
 }
 
+const QUEUE_GROUP_RANK: Readonly<Record<SocialQueueGroupKey, number>> = {
+  needsYou: 0,
+  today: 1,
+  tomorrow: 2,
+  thisWeek: 3,
+  nextWeek: 4,
+  later: 5,
+};
+
 export function projectSocialQueue(
   input: Readonly<{
     posts: readonly SocialScheduledPostFacts[];
@@ -323,6 +426,7 @@ export function projectSocialQueue(
     input.accounts.map((account) => [account.id, account]),
   );
   const qualifiedAccounts = new Map(input.accounts.map(account => [accountKey(account.id, account.network, account.service?.pluginId), account]));
+  const nowDay = startOfDay(input.now, input.timeZone);
   const queued: SocialQueuedPost[] = [];
   for (const post of input.posts) {
     const account = post.service ? qualifiedAccounts.get(accountKey(post.accountId, post.service.localId, post.service.pluginId)) : accounts.get(post.accountId);
@@ -347,14 +451,12 @@ export function projectSocialQueue(
       group:
         attention !== null
           ? 'needsYou'
-          : dayGroup(post.scheduledAt, input.now, input.timeZone),
+          : dayGroupFromDays(Math.round((startOfDay(post.scheduledAt, input.timeZone) - nowDay) / DAY)),
     });
   }
-  const rank = (group: SocialQueueGroupKey) =>
-    SOCIAL_QUEUE_GROUPS.indexOf(group);
   return queued.sort(
     (left, right) =>
-      rank(left.group) - rank(right.group) ||
+      QUEUE_GROUP_RANK[left.group] - QUEUE_GROUP_RANK[right.group] ||
       left.scheduledAt - right.scheduledAt,
   );
 }
@@ -547,21 +649,10 @@ export function describeSocialWhen(
   timeZone: string,
 ): SocialWhen {
   const days = socialCalendarDays(at, now, timeZone);
-  const date = new Intl.DateTimeFormat(locale, {
-    timeZone,
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  }).format(at);
-  const time = new Intl.DateTimeFormat(locale, {
-    timeZone,
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(at);
   return {
     day: days === 0 ? 'today' : days === 1 ? 'tomorrow' : 'date',
-    date,
-    time,
+    date: formatSocialDate(at, locale, timeZone),
+    time: formatSocialTime(at, locale, timeZone),
   };
 }
 
@@ -604,12 +695,6 @@ export type SocialCalendarEntry = Readonly<{
   status: SocialCalendarStatus;
   campaign?: string;
 }>;
-
-function zonedDate(at: number, timeZone: string): Readonly<{ year: number; month: number; day: number }> {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(at);
-  const value = (type: string) => Number(parts.find((part) => part.type === type)?.value);
-  return { year: value('year'), month: value('month'), day: value('day') };
-}
 
 const pad = (value: number) => String(value).padStart(2, '0');
 function dateKeyOfUtcDay(utcDay: number): string {
@@ -735,40 +820,49 @@ export function projectSocialCampaigns(input: Readonly<{
   published: readonly SocialPublishedPost[];
   now: number;
 }>): readonly SocialCampaign[] {
-  const byTag = new Map<string, { scheduled: SocialQueuedPost[]; published: SocialPublishedPost[]; lists: string[] }>();
+  const byTag = new Map<string, {
+    scheduled: SocialQueuedPost[];
+    published: SocialPublishedPost[];
+    lists: Set<string>;
+    first: number;
+    last: number;
+  }>();
   const entry = (tag: string) => {
-    const found = byTag.get(tag) ?? { scheduled: [], published: [], lists: [] };
-    byTag.set(tag, found);
+    let found = byTag.get(tag);
+    if (!found) {
+      found = { scheduled: [], published: [], lists: new Set(), first: Infinity, last: -Infinity };
+      byTag.set(tag, found);
+    }
     return found;
   };
-  const attach = (lists: string[], ids: readonly string[] | undefined) => {
-    for (const id of ids ?? []) if (!lists.includes(id)) lists.push(id);
+  const attach = (lists: Set<string>, ids: readonly string[] | undefined) => {
+    for (const id of ids ?? []) lists.add(id);
   };
   for (const post of input.queue) {
     if (post.campaign === undefined) continue;
     const found = entry(post.campaign);
     found.scheduled.push(post);
+    if (post.scheduledAt < found.first) found.first = post.scheduledAt;
+    if (post.scheduledAt > found.last) found.last = post.scheduledAt;
     attach(found.lists, post.keywordListIds);
   }
   for (const post of input.published) {
     if (post.campaign === undefined) continue;
     const found = entry(post.campaign);
     found.published.push(post);
+    if (post.publishedAt < found.first) found.first = post.publishedAt;
+    if (post.publishedAt > found.last) found.last = post.publishedAt;
     attach(found.lists, post.keywordListIds);
   }
-  const campaigns = [...byTag].map(([tag, found]): SocialCampaign => {
-    const times = [...found.scheduled.map((post) => post.scheduledAt), ...found.published.map((post) => post.publishedAt)];
-    const first = Math.min(...times);
-    const last = Math.max(...times);
-    return {
-      tag,
-      state: found.scheduled.length > 0 || last >= input.now - 7 * DAY ? 'running' : 'ended',
-      first, last,
-      scheduled: [...found.scheduled].sort((left, right) => left.scheduledAt - right.scheduledAt),
-      published: [...found.published].sort((left, right) => right.publishedAt - left.publishedAt),
-      keywordListIds: found.lists,
-    };
-  });
+  const campaigns = [...byTag].map(([tag, found]): SocialCampaign => ({
+    tag,
+    state: found.scheduled.length > 0 || found.last >= input.now - 7 * DAY ? 'running' : 'ended',
+    first: found.first,
+    last: found.last,
+    scheduled: [...found.scheduled].sort((left, right) => left.scheduledAt - right.scheduledAt),
+    published: [...found.published].sort((left, right) => right.publishedAt - left.publishedAt),
+    keywordListIds: [...found.lists],
+  }));
   return campaigns.sort((left, right) =>
     (left.state === right.state ? 0 : left.state === 'running' ? -1 : 1) || right.last - left.last);
 }

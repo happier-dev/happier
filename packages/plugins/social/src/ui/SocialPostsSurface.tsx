@@ -24,6 +24,7 @@ import {
 /** Stand-ins while there is nothing to read: no SEO site to name an environment, or no hosted credentials requested. */
 const NO_SITES = async (): Promise<readonly SocialSeoSite[]> => [];
 const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
+const EMPTY_CLOUD_CREDENTIALS: Readonly<Record<string, readonly HostedCredentialChoice[]>> = Object.freeze({});
 const INITIAL_INBOX_STATE = {
   items: [] as readonly SocialInboxEntry[],
   nextCursor: null as string | null,
@@ -158,6 +159,13 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   const published = useMemo(() => projectSocialPublished({ posts: rows, accounts, analytics, ...(replies ? { replies } : {}) }),
     [rows, accounts, analytics, replies]);
   const projects = useMemo(() => scheduleProjects(rows), [rows]);
+  const rowsById = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
+  const clock = useMemo(() => ({ now, timeZone, locale }), [now, timeZone, locale]);
+  const cloudSites = useMemo(
+    () => sites.flatMap(site => site.id && site.displayName ? [{ id: site.id, displayName: site.displayName }] : []),
+    [sites],
+  );
+  const cloudCredentials = credentialsRead?.status === 'fulfilled' ? credentialsRead.value : EMPTY_CLOUD_CREDENTIALS;
   const publish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerSchedule = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.schedule));
@@ -171,7 +179,7 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   // A page has no Machine or workspace, so work that needs a project (scheduling, follow-ups, files) runs in a
   // Session placed at the post's saved project when there is one.
   const openAgent = (task: string, post?: Readonly<{ id: string }>) => {
-    const project = (post ? rows.find(row => row.id === post.id) : rows.find(row => row.automation?.project))?.automation?.project;
+    const project = (post ? rowsById.get(post.id) : rows.find(row => row.automation?.project))?.automation?.project;
     return hostApi.openSideChat({ kind: 'seed', seed: {
       prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
       ...(project && accountScope ? { placement: {
@@ -181,7 +189,7 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   };
 
   const publishParts = async (post: SocialQueuedPost, start: number) => {
-    const row = rows.find(row => row.id === post.id);
+    const row = rowsById.get(post.id);
     if (!row) return;
     if (post.account.reconnectRequired) {
       await hostApi.openConnectedAccounts({ service: row.account.service, accountId: row.account.accountId });
@@ -283,12 +291,12 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     accounts={accounts}
     queue={queue}
     published={published}
-    clock={{ now, timeZone, locale }}
+    clock={clock}
     networkMark={renderNetworkMark}
     onTabChange={next => { if (next === 'replies') setRepliesOpened(true); }}
     repliesPaging={{ hasMore: inbox.nextCursor !== null, loading: inbox.loading, loadMore: loadMoreInbox }}
     renderScheduledContext={post => {
-      const row = rows.find(row => row.id === post.id);
+      const row = rowsById.get(post.id);
       if (!row) return null;
       return <ScheduledPostContext key={row.id} hostApi={hostApi} row={row} reload={reloadHistory}
         undo={async receipt => {
@@ -302,8 +310,8 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
         }} />;
     }}
     scheduleProjects={projects}
-    cloudSites={sites.flatMap(site => site.id && site.displayName ? [{ id: site.id, displayName: site.displayName }] : [])}
-    cloudCredentials={credentialsRead?.status === 'fulfilled' ? credentialsRead.value : {}}
+    cloudSites={cloudSites}
+    cloudCredentials={cloudCredentials}
     {...(plugins ? { plugins } : {})}
     {...(handoff ? { initialCompose: true, initialComposeMedia: handoff.attached, ...(handoff.text ? { initialComposeText: handoff.text } : {}) } : {})}
     composer={{
@@ -336,7 +344,7 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
       reschedule: post => openAgent('Help me reschedule this missed post.', post),
       relinkFile: post => openAgent('Help me relink the missing attachment for this post.', post),
       saveScheduled: async (post, patch) => {
-        const row = rows.find(row => row.id === post.id);
+        const row = rowsById.get(post.id);
         if (!row) return false;
         if (patch.parts && findUnboundMedia(patch.parts)) {
           await openAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
@@ -350,7 +358,7 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
         return result.status === 'success';
       },
       reconcile: async (post, resolution) => {
-        const row = rows.find(row => row.id === post.id);
+        const row = rowsById.get(post.id);
         if (!row) return false;
         const result = await reconcile.execute({ ...providerOperand(row.account), scheduledPostId: row.id, resolution });
         if (result.status === 'success' || result.status === 'error') reloadHistory();
@@ -366,13 +374,13 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
       openLink: url => hostApi.openExternalLink(url),
       replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${post.id} for my review.`),
       renderPublishedMetrics: (post, narrow) => <PublishedMetrics key={`${post.account.network}:${post.account.id}:${post.id}`}
-        host={hostApi} post={post} clock={{ now, timeZone, locale }} narrow={narrow}
+        host={hostApi} post={post} clock={clock} narrow={narrow}
         {...(telemetryFor(post) ? { telemetry: telemetryFor(post)! } : {})}
         {...(analytics === 'available' ? {} : { onAddAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.') })} />,
       addAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.'),
       scheduleAutoPlug: async (post, plug) => {
         // The follow-up is an Automation on a project: the post's own, else the one the queue last scheduled from.
-        const row = rows.find(row => row.id === post.recordId);
+        const row = rowsById.get(post.recordId);
         const project = (row && rowProject(row)) ?? projects[0];
         if (!project) {
           // No project is known here, so a Session in one schedules it; the page claims nothing until it does.

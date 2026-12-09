@@ -4,6 +4,7 @@ import { publication, asObject, field, header, json, jsonBody, list, refusal, re
 
 export const LINKEDIN_API = 'https://api.linkedin.com';
 const apiHeaders = { 'linkedin-version': '202610', 'x-restli-protocol-version': '2.0.0' };
+const MAX_LINKEDIN_MEDIA_CONCURRENCY = 6;
 
 export async function linkedInIdentity(transport: Transport, token: string) {
     const data = jsonBody(await request(transport, { url: LINKEDIN_API + '/v2/userinfo' }, { token }));
@@ -67,9 +68,26 @@ export function linkedinAdapter(transport: Transport, { token, identity, scopes 
         countLength: text => measureApprovalPostLength(text, 'chars'),
         createPublication(part) { return publication(() => this.publish(part)); },
         async publish(part) {
-            const uploaded = [];
-            for (const media of part.media ?? []) {
-                uploaded.push(media.type === 'video/mp4' ? await uploadVideo(media) : await uploadImage(media));
+            const attachments = part.media ?? [];
+            const uploaded = new Array<{ id: string; altText?: string }>(attachments.length);
+            if (attachments.length > 0) {
+                const concurrency = Math.min(MAX_LINKEDIN_MEDIA_CONCURRENCY, attachments.length);
+                let nextIndex = 0;
+                let failed = false;
+                await Promise.all(Array.from({ length: concurrency }, async () => {
+                    while (!failed) {
+                        transport.signal.throwIfAborted();
+                        const index = nextIndex++;
+                        if (index >= attachments.length) return;
+                        const media = attachments[index]!;
+                        try {
+                            uploaded[index] = media.type === 'video/mp4' ? await uploadVideo(media) : await uploadImage(media);
+                        } catch (error) {
+                            failed = true;
+                            throw error;
+                        }
+                    }
+                }));
             }
             const content = uploaded.length === 0 ? undefined : uploaded.length === 1
                 ? { media: uploaded[0] } : { multiImage: { images: uploaded } };

@@ -32,6 +32,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 type CrawlOptions = Readonly<{ lookup?: CrawlLookup; minHostDelayMs?: number; maxPages?: number }>;
 const MAX_RATE_LIMIT_RETRIES = 2;
 const MAX_RETRY_AFTER_MS = 5_000;
+const MAX_CRAWL_CONCURRENCY = 6;
 
 function retryDelay(headers: Headers, attempt: number): number {
     const seconds = headers.get('retry-after')?.trim() ?? '';
@@ -67,16 +68,18 @@ export async function crawlSite(
             for (let attempt = 0;; attempt++) {
                 signal.throwIfAborted();
                 if (!hasRequest()) return { error: 'request_limit_reached' } as const;
-                const delay = (nextRequestAt.get(target.hostname) ?? 0) - performance.now();
+                requests++;
+                const now = performance.now();
+                const scheduledAt = Math.max(now, nextRequestAt.get(target.hostname) ?? 0);
+                nextRequestAt.set(target.hostname, scheduledAt + minHostDelayMs);
+                const delay = scheduledAt - now;
                 if (delay > 0) await timers.setTimeout(Math.ceil(delay), undefined, { signal });
                 signal.throwIfAborted();
-                requests++;
                 deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
                 const requestSignal = AbortSignal.any([signal, deadline]);
                 const lookup = publicCrawlConnection(target, options.lookup);
                 const connection = await Promise.race([lookup, aborted(requestSignal, lookup).then(() => { throw requestSignal.reason; })]);
                 requestSignal.throwIfAborted();
-                nextRequestAt.set(target.hostname, performance.now() + minHostDelayMs);
                 const response = http ? { ...await http.request(input, { signal: requestSignal }), ttfbMs: null }
                     : await requestPinnedPage(target, connection, input, requestSignal);
                 const headers = new Headers(response.headers);
@@ -243,20 +246,71 @@ export async function crawlSite(
         }
     }
     const useSitemap = sitemapStatus === 'present' || sitemapPages.size > 0;
-    const queue = useSitemap ? sitemapPages : new Set([base.href]);
+    const queue = useSitemap ? [...sitemapPages] : [base.href];
+    const queued = new Set<string>(queue);
+    const claimed = new Set<string>(pages.keys());
     const pageLimit = Math.min(options.maxPages ?? Infinity, useSitemap ? Infinity : site.noSitemapPageLimit);
-    for (const url of queue) {
-        if (!pages.has(url)) {
-            if (!hasRequest()) break;
-            if (pages.size >= pageLimit) { truncated = true; break; }
+    let cursor = 0;
+    let stopped = false;
+    const inFlight = new Set<Promise<void>>();
+    let firstError: unknown = undefined;
+    let hasError = false;
+
+    const enqueue = (candidate: string) => {
+        if (!queued.has(candidate) && mayFetch(new URL(candidate))) {
+            queued.add(candidate);
+            queue.push(candidate);
         }
-        await visit(url, useSitemap);
-        if (!useSitemap) {
-            for (const outgoing of links.get(url) ?? []) if (mayFetch(new URL(outgoing))) queue.add(outgoing);
-            const redirected = pages.get(url)?.redirectUrl;
-            if (redirected && mayFetch(new URL(redirected))) queue.add(redirected);
+    };
+
+    const launchNext = () => {
+        while (!stopped && !hasError && inFlight.size < MAX_CRAWL_CONCURRENCY && cursor < queue.length) {
+            const url = queue[cursor++]!;
+            const existing = pages.get(url);
+            if (existing) {
+                existing.inSitemap ||= useSitemap;
+                if (!useSitemap) {
+                    for (const outgoing of links.get(url) ?? []) enqueue(outgoing);
+                    if (existing.redirectUrl) enqueue(existing.redirectUrl);
+                }
+                continue;
+            }
+            if (claimed.has(url)) continue;
+            if (!hasRequest()) {
+                stopped = true;
+                break;
+            }
+            if (claimed.size >= pageLimit) {
+                truncated = true;
+                stopped = true;
+                break;
+            }
+            claimed.add(url);
+            const task = visit(url, useSitemap).then(page => {
+                if (!useSitemap) {
+                    for (const outgoing of links.get(url) ?? []) enqueue(outgoing);
+                    if (page.redirectUrl) enqueue(page.redirectUrl);
+                }
+            }).catch(error => {
+                if (!hasError) {
+                    hasError = true;
+                    firstError = error;
+                }
+            }).finally(() => {
+                inFlight.delete(task);
+            });
+            inFlight.add(task);
         }
+    };
+
+    launchNext();
+    while (inFlight.size > 0) {
+        await Promise.race(inFlight);
+        if (hasError) break;
+        launchNext();
     }
+    if (inFlight.size > 0) await Promise.allSettled(inFlight);
+    if (hasError) throw firstError;
     for (const url of llmsLinks) {
         const code = statuses.get(url) ?? null;
         if (code !== null && code >= 400 && ![429, 503].includes(code)) llms.brokenLinks.push(url);

@@ -100,39 +100,66 @@ type InboxItem = { scheduledPostId: string; account: QualifiedConnectedAccountRe
     | { status: 'unavailable'; code: string }
 );
 
+const MAX_REPLIES_INBOX_CONCURRENCY = 6;
+
 export async function repliesInbox(input: ProviderOperand & { cursor?: string }, context: PluginInvocationContext) {
     const { services, signal } = context;
     const account = input.account !== undefined || input.contributedAccount ? await selectedAccount(context, input) : undefined;
     const page = await collection(context).query({
         index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor,
     }, { signal });
-    let adapter: Promise<Adapter> | undefined;
-    const items: InboxItem[] = [];
+    const tasks: Array<{ scheduledPostId: string; account: QualifiedConnectedAccountRef; postId: string; postUrl: string }> = [];
     for (const { value } of page.rows) {
         if (account && !sameQualifiedConnectedAccountRef(account, value.account)) continue;
         const outcome = asObject(value.outcome);
         for (const post of recordedPosts(outcome)) {
-            const source = { scheduledPostId: value.id, account: value.account, postId: post.id, postUrl: post.url };
+            tasks.push({ scheduledPostId: value.id, account: value.account, postId: post.id, postUrl: post.url });
+        }
+    }
+    if (tasks.length === 0) return { items: [], nextCursor: page.nextCursor ?? null };
+
+    let adapter: Promise<Adapter> | undefined;
+    const items = new Array<InboxItem>(tasks.length);
+    const concurrency = Math.min(MAX_REPLIES_INBOX_CONCURRENCY, tasks.length);
+    let nextIndex = 0;
+    let fatalError: unknown = undefined;
+    let hasFatalError = false;
+
+    async function worker() {
+        while (!hasFatalError) {
+            signal.throwIfAborted();
+            const index = nextIndex++;
+            if (index >= tasks.length) return;
+            const source = tasks[index]!;
             try {
                 let result: Replies;
                 if (account) {
                     adapter ??= provider(context, account);
-                    result = await readReplies(await adapter, post.id);
+                    result = await readReplies(await adapter, source.postId);
                 } else {
-                    const operand = value.account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
+                    const operand = source.account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
                     const read = await services.actions.execute({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.repliesList },
-                        { [operand]: value.account, postId: post.id }, { signal });
+                        { [operand]: source.account, postId: source.postId }, { signal });
                     if (isPluginActionApprovalRequestCreated(read)) throw refusal('approval_required');
                     result = replyPage.parse(read);
                 }
-                items.push({ ...source, status: 'available' as const, replies: result.items, nextCursor: result.nextCursor });
+                items[index] = { ...source, status: 'available' as const, replies: result.items, nextCursor: result.nextCursor };
             } catch (error) {
                 signal.throwIfAborted();
-                if (!isPluginError(error)) throw error;
-                items.push({ ...source, status: 'unavailable' as const, code: error.code });
+                if (!isPluginError(error)) {
+                    if (!hasFatalError) {
+                        hasFatalError = true;
+                        fatalError = error;
+                    }
+                    throw error;
+                }
+                items[index] = { ...source, status: 'unavailable' as const, code: error.code };
             }
         }
     }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (hasFatalError) throw fatalError;
     return { items, nextCursor: page.nextCursor ?? null };
 }
 

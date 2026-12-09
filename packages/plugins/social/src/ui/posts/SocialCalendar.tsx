@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { memo, useMemo, useState, type ReactElement } from 'react';
 import {
   Button,
   Heading,
@@ -16,6 +16,10 @@ import {
   HappierPressable,
 } from '@happier-dev/plugin-ui/components';
 import {
+  formatSocialDate,
+  formatSocialMonthDay,
+  formatSocialMonthYear,
+  formatSocialWeekday,
   projectSocialCalendar,
   shiftSocialCalendarAnchor,
   socialCalendarRange,
@@ -92,34 +96,21 @@ function periodTitle(
   clock: SocialClock,
 ): string {
   if (view === 'month') {
-    return new Intl.DateTimeFormat(clock.locale, {
-      timeZone: clock.timeZone,
-      month: 'long',
-      year: 'numeric',
-    }).format(anchor);
+    return formatSocialMonthYear(anchor, clock.locale, clock.timeZone);
   }
   const first = days[0]!;
   const last = days.at(-1)!;
   const day = (date: string) =>
-    new Intl.DateTimeFormat(clock.locale, {
-      timeZone: 'UTC',
-      month: 'short',
-      day: 'numeric',
-    }).format(Date.parse(`${date}T12:00:00Z`));
+    formatSocialMonthDay(Date.parse(`${date}T12:00:00Z`), clock.locale, 'UTC');
   return `${day(first.date)} – ${day(last.date)}`;
 }
 
 function dayTitle(date: string, clock: SocialClock): string {
-  return new Intl.DateTimeFormat(clock.locale, {
-    timeZone: 'UTC',
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  }).format(Date.parse(`${date}T12:00:00Z`));
+  return formatSocialDate(Date.parse(`${date}T12:00:00Z`), clock.locale, 'UTC');
 }
 
 /** One post on the grid: its state dot, its network mark, the time and the first words; pressing it opens the post. */
-function PostPill(
+const PostPill = memo(function PostPill(
   props: Readonly<{
     entry: SocialCalendarEntry;
     clock: SocialClock;
@@ -157,7 +148,7 @@ function PostPill(
       <Text variant="meta" numberOfLines={1} value={entry.text} />
     </HappierPressable>
   );
-}
+});
 
 function MonthGrid(
   props: Readonly<{
@@ -171,19 +162,27 @@ function MonthGrid(
 ): ReactElement {
   const t = usePluginTranslation();
   const theme = usePluginTheme();
-  const weeks: SocialCalendarDay[][] = [];
-  props.days.forEach((day, index) => {
-    if (index % 7 === 0) weeks.push([]);
-    weeks.at(-1)!.push(day);
-  });
-  const weekdays = props.days
-    .slice(0, 7)
-    .map((day) =>
-      new Intl.DateTimeFormat(props.clock.locale, {
-        timeZone: 'UTC',
-        weekday: 'short',
-      }).format(Date.parse(`${day.date}T12:00:00Z`)),
-    );
+  const weeks = useMemo(() => {
+    const grouped: SocialCalendarDay[][] = [];
+    props.days.forEach((day, index) => {
+      if (index % 7 === 0) grouped.push([]);
+      grouped.at(-1)!.push(day);
+    });
+    return grouped;
+  }, [props.days]);
+  const weekdays = useMemo(
+    () =>
+      props.days
+        .slice(0, 7)
+        .map((day) =>
+          formatSocialWeekday(
+            Date.parse(`${day.date}T12:00:00Z`),
+            props.clock.locale,
+            'UTC',
+          ),
+        ),
+    [props.clock.locale, props.days],
+  );
   return (
     <Stack testID="social.calendar.month">
       <Row>

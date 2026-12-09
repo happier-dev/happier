@@ -60,11 +60,20 @@ export function fitPosthogDiscoveredEnvironments(
     if (whole.reason !== 'tokenTooLarge') return null;
 
     let fitted: PosthogDiscoveredEnvironmentFit | null = null;
-    for (let count = 1; count < discovered.length; count += 1) {
-        const prefix = discovered.slice(0, count);
+    let low = 1;
+    let high = discovered.length - 1;
+    while (low <= high) {
+        const mid = (low + high) >>> 1;
+        const prefix = discovered.slice(0, mid);
         const encoding = encode(prefix);
-        if (!encoding.ok) break;
-        fitted = { environments: prefix, token: encoding.token, bounded: true };
+        if (encoding.ok) {
+            fitted = { environments: prefix, token: encoding.token, bounded: true };
+            low = mid + 1;
+        } else if (encoding.reason === 'tokenTooLarge') {
+            high = mid - 1;
+        } else {
+            return null;
+        }
     }
     return fitted;
 }

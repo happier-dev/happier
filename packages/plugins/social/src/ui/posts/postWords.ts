@@ -3,6 +3,7 @@ import { Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { HappierSocialNetwork } from '@happier-dev/plugin-ui/components';
 import {
   describeSocialWhen,
+  formatSocialTime,
   type SocialAccountFacts,
   type SocialNetwork,
   type SocialPostAttention,
@@ -77,7 +78,7 @@ export function whenWords(
 }
 
 export function timeWords(at: number, clock: SocialClock): string {
-  return describeSocialWhen(at, clock.now, clock.locale, clock.timeZone).time;
+  return formatSocialTime(at, clock.locale, clock.timeZone);
 }
 
 export function groupTitle(
@@ -175,9 +176,21 @@ export function attentionWords(
   }
 }
 
+const MAX_COMPACT_NUMBER_CACHE = 32;
+const compactNumberFormatters = new Map<string, Intl.NumberFormat>();
+
 export function compactNumber(value: number, locale: string): string {
-  return new Intl.NumberFormat(locale, {
-    notation: 'compact',
-    maximumFractionDigits: 1,
-  }).format(value);
+  let formatter = compactNumberFormatters.get(locale);
+  if (!formatter) {
+    if (compactNumberFormatters.size >= MAX_COMPACT_NUMBER_CACHE) {
+      const oldest = compactNumberFormatters.keys().next().value;
+      if (oldest !== undefined) compactNumberFormatters.delete(oldest);
+    }
+    formatter = new Intl.NumberFormat(locale, {
+      notation: 'compact',
+      maximumFractionDigits: 1,
+    });
+    compactNumberFormatters.set(locale, formatter);
+  }
+  return formatter.format(value);
 }

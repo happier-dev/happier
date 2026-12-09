@@ -209,6 +209,8 @@ export async function schedule(request: ReturnType<typeof scheduleInput.parse>, 
     return { scheduledPostId, automationId };
 }
 
+const MAX_CLOUD_MEDIA_HANDOFF_CONCURRENCY = 6;
+
 async function prepareCloudMediaHandoffs(
     parts: readonly StoredPart[], binding: { scheduledPostId: string; scheduledAt: number; teamId: string | null; providerId: string },
     context: PluginInvocationContext,
@@ -217,25 +219,40 @@ async function prepareCloudMediaHandoffs(
     if (attachments.length === 0) return [];
     const requesterAccountId = context.requesterAccount?.accountId;
     if (!requesterAccountId) throw refusal('connected_account_not_authorized');
-    const handoffs: ScheduledMediaHandoff[] = [];
-    for (const media of attachments) {
-        const revision = media.artifactRevision;
-        if (!media.artifactId || !revision || revision.headerVersion === undefined) {
-            throw refusal('artifact_source_unavailable');
+    const handoffs = new Array<ScheduledMediaHandoff>(attachments.length);
+    const concurrency = Math.min(MAX_CLOUD_MEDIA_HANDOFF_CONCURRENCY, attachments.length);
+    let nextIndex = 0;
+    let failed = false;
+
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+        while (!failed) {
+            context.signal.throwIfAborted();
+            const index = nextIndex++;
+            if (index >= attachments.length) return;
+            const media = attachments[index]!;
+            try {
+                const revision = media.artifactRevision;
+                if (!media.artifactId || !revision || revision.headerVersion === undefined) {
+                    throw refusal('artifact_source_unavailable');
+                }
+                let handoff: ScheduledMediaHandoff | undefined;
+                const result = await context.services.actions.execute('artifact.get', {
+                    artifactId: media.artifactId, revision,
+                }, { signal: context.signal, artifactBinaryTransfer: { scheduledMediaHandoff: {
+                    request: { requesterAccountId, teamId: binding.teamId, scheduledPostId: binding.scheduledPostId,
+                        scheduledAt: binding.scheduledAt, provider: binding.providerId, artifactId: media.artifactId,
+                        revision: { headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion } },
+                    prepared: value => { handoff = value; },
+                } } });
+                if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
+                if (!handoff) throw refusal('artifact_source_unavailable');
+                handoffs[index] = handoff;
+            } catch (error) {
+                failed = true;
+                throw error;
+            }
         }
-        let handoff: ScheduledMediaHandoff | undefined;
-        const result = await context.services.actions.execute('artifact.get', {
-            artifactId: media.artifactId, revision,
-        }, { signal: context.signal, artifactBinaryTransfer: { scheduledMediaHandoff: {
-            request: { requesterAccountId, teamId: binding.teamId, scheduledPostId: binding.scheduledPostId,
-                scheduledAt: binding.scheduledAt, provider: binding.providerId, artifactId: media.artifactId,
-                revision: { headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion } },
-            prepared: value => { handoff = value; },
-        } } });
-        if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
-        if (!handoff) throw refusal('artifact_source_unavailable');
-        handoffs.push(handoff);
-    }
+    }));
     return handoffs;
 }
 

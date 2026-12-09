@@ -12,6 +12,7 @@ export const FACEBOOK_VIDEO = 'https://graph-video.facebook.com';
 export const THREADS_GRAPH = 'https://graph.threads.net';
 export const META_GRAPH_VERSION = '/v24.0';
 const containerLifetime = 24 * 60 * 60 * 1000;
+const MAX_CAROUSEL_CONCURRENCY = 6;
 
 function newContainer(id: unknown): Container {
     const createdAt = Date.now();
@@ -81,17 +82,38 @@ function containerProvider(io: Transport, { identity, token }: Grant, network: '
         const first = media[0];
         let fields: Record<string, string>;
         if (ig && media.length > 1) {
-            const children: string[] = [];
-            for (const [index, attachment] of media.entries()) {
-                const child = newContainer((await requestGraph(edge, {
-                    ...mediaFields(attachment, urls[index]!, ig, true), is_carousel_item: 'true',
-                })).id);
-                if (attachment.type === 'video/mp4') {
-                    const inspection = await waitForContainer(io, child, options, inspectPublication);
-                    if (inspection.status !== 'ready') return inspection;
+            const children = new Array<string>(media.length);
+            const inspections = new Array<Exclude<Awaited<ReturnType<typeof waitForContainer>>, { status: 'ready' }> | undefined>(media.length);
+            const concurrency = Math.min(MAX_CAROUSEL_CONCURRENCY, media.length);
+            let nextIndex = 0;
+            let failed = false;
+            await Promise.all(Array.from({ length: concurrency }, async () => {
+                while (!failed) {
+                    io.signal.throwIfAborted();
+                    const index = nextIndex++;
+                    if (index >= media.length) return;
+                    const attachment = media[index]!;
+                    try {
+                        const child = newContainer((await requestGraph(edge, {
+                            ...mediaFields(attachment, urls[index]!, ig, true), is_carousel_item: 'true',
+                        })).id);
+                        if (attachment.type === 'video/mp4') {
+                            const inspection = await waitForContainer(io, child, options, inspectPublication);
+                            if (inspection.status !== 'ready') {
+                                inspections[index] = inspection;
+                                failed = true;
+                                return;
+                            }
+                        }
+                        children[index] = child.id;
+                    } catch (error) {
+                        failed = true;
+                        throw error;
+                    }
                 }
-                children.push(child.id);
-            }
+            }));
+            const nonReady = inspections.find(inspection => inspection !== undefined);
+            if (nonReady) return nonReady;
             fields = { media_type: 'CAROUSEL', children: children.join(',') };
         } else {
             fields = first ? mediaFields(first, urls[0]!, ig, false) : { media_type: 'TEXT' };

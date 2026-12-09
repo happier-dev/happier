@@ -49,8 +49,31 @@ export function formatCompact(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
 
+const MAX_FORMATTER_CACHE = 32;
+const dayFormatters = new Map<string, Intl.DateTimeFormat>();
+const timeFormatters = new Map<string, Intl.DateTimeFormat>();
+const weekdayDayFormatters = new Map<string, Intl.DateTimeFormat>();
+let searchDayFormatter: Intl.DateTimeFormat | null = null;
+
+function cachedFormatter(
+  cache: Map<string, Intl.DateTimeFormat>,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  let formatter = cache.get(locale);
+  if (!formatter) {
+    if (cache.size >= MAX_FORMATTER_CACHE) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    formatter = new Intl.DateTimeFormat(locale, options);
+    cache.set(locale, formatter);
+  }
+  return formatter;
+}
+
 export function formatDay(date: string, locale = 'en-US'): string {
-  return new Intl.DateTimeFormat(locale, {
+  return cachedFormatter(dayFormatters, locale, {
     month: 'short',
     day: 'numeric',
     timeZone: 'UTC',
@@ -59,12 +82,13 @@ export function formatDay(date: string, locale = 'en-US'): string {
 
 /** The Search Console day a moment falls on (its data is reported in Pacific time). */
 export function searchDay(at: number): string {
-  return new Intl.DateTimeFormat('en-CA', {
+  searchDayFormatter ??= new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Los_Angeles',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(at);
+  });
+  return searchDayFormatter.format(at);
 }
 
 export function formatMoment(
@@ -72,14 +96,14 @@ export function formatMoment(
   now: number,
   locale = 'en-US',
 ): string {
-  const time = new Intl.DateTimeFormat(locale, {
+  const time = cachedFormatter(timeFormatters, locale, {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
     timeZone: 'UTC',
   }).format(at);
   if (searchDay(at) === searchDay(now)) return `Today, ${time}`;
-  const day = new Intl.DateTimeFormat(locale, {
+  const day = cachedFormatter(weekdayDayFormatters, locale, {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
