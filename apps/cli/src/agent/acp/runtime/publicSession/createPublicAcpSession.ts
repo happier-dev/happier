@@ -819,7 +819,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let bufferedMessages: AgentSessionPreAdmissionBuffer<ProjectedBackendMessage> | null = null;
   let bufferedMessageFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null = null;
   const readBufferedMessageFailure = () => bufferedMessageFailure;
-  const emittedToolCalls = new Map<string, Readonly<{ turnId: string; toolName: string }>>();
+  const emittedToolCalls = new Map<string, Readonly<{ turnId: string; toolName: string; sidechainId: string | null }>>();
   const attributeSubagentToolCall = options.definition?.subagentActivity?.createToolCallAttribution() ?? null;
   // The transcript identity each generic subagent launch threads its child output under.
   const subagentLaunchSidechainIds = new Map<string, string>();
@@ -1029,7 +1029,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if (!turnId) return;
       if (message.callLocalId) emittedToolCalls.delete(message.callLocalId);
       const toolName = origin?.toolName ?? message.toolName ?? '';
-      const subagentSidechainId = resolveSubagentSidechainId(message.callId, toolName, undefined);
+      const subagentSidechainId = origin?.sidechainId ?? resolveSubagentSidechainId(message.callId, toolName, undefined);
       if (subagentSidechainId) {
         publish({
           kind: 'tool-result',
@@ -1117,9 +1117,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       case 'tool-call': {
         const input = AgentRuntimeJsonValueV1Schema.safeParse(message.args);
-        const subagentSidechainId = resolveSubagentSidechainId(
-          message.callId, message.toolName, input.success ? input.data : undefined,
-        );
+        const subagent = message.nativeSubagent;
+        const subagentSidechainId = subagent?.kind === 'childTool'
+          ? subagentLaunchSidechainIds.get(subagent.launchToolCallId) ?? null
+          : resolveSubagentSidechainId(message.callId, message.toolName, input.success ? input.data : undefined);
         if (!subagentSidechainId) {
           turn.assistantSegmentText = '';
           turn.lastModelOutputText = '';
@@ -1129,7 +1130,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           if (message.localId) {
             const origin = emittedToolCalls.get(message.localId);
             if (origin ? origin.turnId !== turnId : message.lateUpdate) return;
-            emittedToolCalls.set(message.localId, { turnId, toolName });
+            emittedToolCalls.set(message.localId, { turnId, toolName, sidechainId: subagentSidechainId });
           }
           if (subagentSidechainId) {
             publish({ kind: 'tool-call', turnId, toolCallId: message.callId, toolName, input: input.data, sidechainId: subagentSidechainId }, message);
@@ -1140,7 +1141,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           const sidechainId = dependencies.sidechainSession && 'sessionId' in request && isSubagentLaunch
             ? createAcpToolIdentity({ sessionId: request.sessionId, turnId, sidechainId: null, toolCallId: message.callId }).callLocalId
             : null;
-          if (isSubagentLaunch && attributeSubagentToolCall) subagentLaunchSidechainIds.set(message.callId, sidechainId ?? message.callId);
+          if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
+            subagentLaunchSidechainIds.set(message.callId, sidechainId ?? message.callId);
+          }
           publish({
             kind: 'tool-call',
             turnId,

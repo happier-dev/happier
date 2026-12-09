@@ -320,6 +320,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     project(update: JsonValue): Readonly<{
       toolMetadata?: Readonly<{
         internal?: boolean;
+        /** Provider evidence for a native delegation tool or a tool executed by that child. */
+        nativeSubagent?: Readonly<{ kind: 'launch' } | { kind: 'childTool'; launchToolCallId: string }>;
         /**
          * The Agent's own automatic review of this tool call: approved without asking, or escalated to
          * the user, with the review mode and the reason (`trigger`) when it names one. The host keeps it

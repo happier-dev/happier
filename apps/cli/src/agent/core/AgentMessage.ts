@@ -12,6 +12,7 @@
  * @module AgentMessage
  */
 
+import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExecutionRunEventV1 } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
 
 /** Unique identifier for an agent session */
@@ -50,6 +51,9 @@ export interface StatusMessage {
   detail?: string;
 }
 
+type AcpSessionUpdateProjector = NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['project'];
+type AcpSessionUpdateToolMetadata = NonNullable<NonNullable<ReturnType<AcpSessionUpdateProjector>>['toolMetadata']>;
+
 /**
  * Tool call message - agent is calling a tool
  */
@@ -60,6 +64,8 @@ export interface ToolCallMessage {
   callId: ToolCallId;
   /** Stable bounded transcript identity for revision-capable producers. */
   localId?: string;
+  /** Native delegation lineage established by the provider's update. */
+  nativeSubagent?: AcpSessionUpdateToolMetadata['nativeSubagent'];
   /** This observation enriches an existing call after the ACP accumulator settled it. */
   lateUpdate?: true;
 }

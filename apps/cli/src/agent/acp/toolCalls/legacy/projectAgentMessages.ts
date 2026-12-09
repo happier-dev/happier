@@ -14,15 +14,17 @@ export function readLegacyAcpToolResultValue(result: MergedAcpToolResult): unkno
 
 export function projectLegacyAcpToolCallMessage(call: MergedAcpToolCall, lateUpdate: boolean): AgentMessage {
     const input = isRecord(call.rawInput) ? call.rawInput : {};
+    const { nativeSubagent, ...toolMetadata } = call.toolMetadata ?? {};
     return {
         type: 'tool-call',
-        toolName: call.toolName,
+        toolName: nativeSubagent?.kind === 'launch' ? 'SubAgent' : call.toolName,
+        ...(nativeSubagent ? { nativeSubagent } : {}),
         args: {
             ...input,
             ...(call.locations ? { locations: call.locations } : {}),
             _acp: {
                 ...(call.name !== undefined ? { name: call.name } : {}),
-                ...call.toolMetadata,
+                ...toolMetadata,
                 ...(call.kind ? { kind: call.kind } : {}),
                 ...(call.title !== undefined ? { title: call.title } : {}),
                 ...(call.content ? { content: call.content } : {}),

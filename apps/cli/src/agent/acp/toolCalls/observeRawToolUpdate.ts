@@ -1,3 +1,5 @@
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+
 import type { AcpToolCallAccumulator } from './AcpToolCallAccumulator';
 import type {
     AcpToolAccumulatorEmission,
@@ -65,6 +67,14 @@ export function readRawAcpToolObservationPatch(
         if (isRecord(mcp) && typeof mcp.server === 'string' && mcp.server.trim()
             && typeof mcp.tool === 'string' && mcp.tool.trim()) {
             metadata.mcp = Object.freeze({ server: mcp.server, tool: mcp.tool });
+        }
+        const subagent = update.toolMetadata.nativeSubagent;
+        if (isRecord(subagent)) {
+            if (subagent.kind === 'launch') metadata.nativeSubagent = { kind: 'launch' };
+            if (subagent.kind === 'childTool') {
+                const launchToolCallId = readNonBlankOpaqueIdentifier(subagent.launchToolCallId);
+                if (launchToolCallId) metadata.nativeSubagent = { kind: 'childTool', launchToolCallId };
+            }
         }
         if (typeof update.toolMetadata.internal === 'boolean') metadata.internal = update.toolMetadata.internal;
         const autoReview = update.toolMetadata.autoReview;

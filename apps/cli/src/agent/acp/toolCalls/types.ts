@@ -1,3 +1,4 @@
+import type { ToolCallMessage } from '@/agent/core/AgentMessage';
 import type { McpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 
 export type AcpToolAutoReview = Readonly<{ decision: 'approved' | 'escalated'; mode?: string; trigger?: string }>;
@@ -5,6 +6,7 @@ export type AcpToolAutoReview = Readonly<{ decision: 'approved' | 'escalated'; m
 export type AcpToolMetadata = Readonly<{
     mcp?: McpToolIdentityV1;
     internal?: boolean;
+    nativeSubagent?: ToolCallMessage['nativeSubagent'];
     /** The Agent's own automatic review verdict for this call (auto-approved or asked the user). */
     autoReview?: AcpToolAutoReview;
 }>;
