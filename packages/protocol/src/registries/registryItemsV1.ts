@@ -7,6 +7,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { RegistryProvenanceV1Schema } from './registryProvenanceV1.js';
 import {
   isWave2CommunityArtifactKindV1,
+  type Wave2CommunityArtifactKindV1,
   RegistryKindV1Schema,
   RegistryPackageContentPathV1Schema,
   WAVE2_COMMUNITY_ARTIFACT_KINDS_V1,
@@ -233,6 +234,8 @@ export const RegistryItemPayloadV1Schema = lazyZodSchema(() => z.union([z.discri
   z.strictObject({ kind: z.literal('plugin'), git: PluginGitCatalogSourceV1Schema, catalog: PluginGitCatalogPointerV1Schema }),
 ]));
 export type RegistryItemPayloadV1 = z.infer<typeof RegistryItemPayloadV1Schema>;
+const isWave2CommunityPayloadV1 = (payload: RegistryItemPayloadV1): payload is Extract<RegistryItemPayloadV1, { kind: Wave2CommunityArtifactKindV1 }> =>
+  isWave2CommunityArtifactKindV1(payload.kind);
 export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
   summary: RegistryItemSummaryV1Schema, payload: RegistryItemPayloadV1Schema,
   fetchedAt: z.number().check(z.int(), z.nonnegative()),
@@ -247,7 +250,7 @@ export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
       : item.payload.ref.kind === 'packageContent' ? item.payload.ref.pluginVersion : item.payload.ref.digest
     : item.payload.kind === 'pet' ? undefined
     : item.payload.kind === 'theme' || item.payload.kind === 'asset' || item.payload.kind === 'designTemplate'
-      || item.payload.kind === 'workflow' || isWave2CommunityArtifactKindV1(item.payload.kind) ? item.payload.version
+      || item.payload.kind === 'workflow' || isWave2CommunityPayloadV1(item.payload) ? item.payload.version
     : item.payload.kind === 'designSystem' ? item.payload.state === 'published' ? item.payload.version : item.payload.ref.commit
     : item.payload.kind === 'agent' ? item.payload.agent.version
       : item.payload.kind === 'mcpServer' ? item.payload.server.version
