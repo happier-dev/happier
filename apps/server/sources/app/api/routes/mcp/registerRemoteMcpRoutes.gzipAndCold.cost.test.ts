@@ -64,7 +64,8 @@ describe("registerRemoteMcpRoutes W50-C gzip wire negotiation & cold index cost 
             expect(plainRes.statusCode).toBe(200);
             expect(plainRes.headers["content-encoding"]).toBeUndefined();
             expect(String(plainRes.headers["vary"] ?? "").toLowerCase()).toContain("accept-encoding");
-            const baselineTools = (plainRes.json() as { result: { tools: unknown[] } }).result.tools;
+            const baselineResult = (plainRes.json() as { result: { resultType?: string; tools: unknown[] } }).result;
+            const baselineTools = baselineResult.tools;
             expect(baselineTools.length).toBeGreaterThan(500);
 
             // Warm up gzip tail cache once (exactly 1 deflateRawSync call).
@@ -100,7 +101,7 @@ describe("registerRemoteMcpRoutes W50-C gzip wire negotiation & cold index cost 
             zlibCounters.deflateSyncCalls = 0;
             for (const id of idCases) {
                 const expectedUtf8 = Buffer.from(
-                    JSON.stringify({ jsonrpc: "2.0", id, result: { tools: baselineTools } }),
+                    JSON.stringify({ jsonrpc: "2.0", id, result: baselineResult }),
                     "utf8",
                 );
                 const res = await app.inject({
@@ -108,7 +109,7 @@ describe("registerRemoteMcpRoutes W50-C gzip wire negotiation & cold index cost 
                     url: "/mcp",
                     headers: {
                         "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
-                        "accept-encoding": "br, gzip;q=0.8, deflate",
+                        "accept-encoding": "gzip;q=0.8, deflate",
                     },
                     payload: { jsonrpc: "2.0", id, method: "tools/list" },
                 });
@@ -128,7 +129,7 @@ describe("registerRemoteMcpRoutes W50-C gzip wire negotiation & cold index cost 
             expect(zlibCounters.deflateSyncCalls).toBe(0);
 
             // Explicit q=0 or identity must receive uncompressed byte-exact payload without Content-Encoding.
-            for (const header of ["identity", "gzip;q=0", "br, gzip;q=0.000"]) {
+            for (const header of ["identity", "gzip;q=0", "br;q=0, gzip;q=0.000"]) {
                 const res = await app.inject({
                     method: "POST",
                     url: "/mcp",

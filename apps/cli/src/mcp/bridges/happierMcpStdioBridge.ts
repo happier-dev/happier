@@ -59,7 +59,9 @@ async function main() {
         { name: 'happier-stdio-bridge', version: '1.0.0' },
         { capabilities: {} }
       );
-      const transport = new StreamableHTTPClientTransport(new URL(baseUrl));
+      const transport = new StreamableHTTPClientTransport(new URL(baseUrl), {
+        requestInit: { headers: { "accept-encoding": "br, gzip, deflate" } },
+      });
       try {
         await client.connect(transport);
         httpClient = client;

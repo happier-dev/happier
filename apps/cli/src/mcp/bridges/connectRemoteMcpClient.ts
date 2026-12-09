@@ -153,6 +153,11 @@ export async function connectRemoteMcpClient(
   const headers = { ...config.headers };
   // Configured headers can contain materialized Saved Secrets under arbitrary names.
   const configuredPrivateHeaderNames = new Set(new Headers(headers).keys());
+  // Node fetch (undici) defaults to gzip/deflate only; advertise Brotli so Remote
+  // MCP endpoints serve pre-baked Brotli responses and undici transparently decodes them.
+  if (config.transport === "http" && !configuredPrivateHeaderNames.has("accept-encoding")) {
+    headers["accept-encoding"] = "br, gzip, deflate";
+  }
   let canonicalMcpOAuthResourceUrl: ((url: string) => string) | null = null;
   let canonicalResource: string | null = null;
   let requestAuth: Awaited<ReturnType<typeof import('@happier-dev/plugin-sdk/connected-accounts/request-auth').createConnectedAccountRequestAuthClient>> | null = null;
