@@ -1191,9 +1191,9 @@ describe('finite managed wake original Action authority (real storage)', () => {
             controller: test.target.controller, expectedIntentRevision: test.row.intentRevision,
             requestId: randomUUID(), purpose: { kind: 'accepted-input-start', target: test.target } });
         const token = await auth.createToken(test.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
-        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
-        enableAuthentication(app); registerManagedMachineRoutes(app); await app.ready();
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerManagedMachineRoutes(app);
+        await app.ready();
         const invoke = (path: string, root = actionOrigin, proofPath = path, body = input) => app.inject({ method: 'POST', url: path,
             headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}`,
                 [MANAGED_POLICY_PROOF_HEADER]: encodeManagedPolicyProofV1(createManagedPolicyProofV1({ correlation: {
