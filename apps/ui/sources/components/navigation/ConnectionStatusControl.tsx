@@ -80,7 +80,7 @@ import {
 } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { presentSocketStatus } from '@/sync/api/session/socketStatusPresentation';
 
 /**
@@ -520,6 +520,11 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
     const accountServiceSummary = useHomeAccountServiceSummary(props.renderTrigger ? displayServerProfile : null);
     const displayServerUrl = displayServerProfile?.serverUrl
         ?? (displayUsesActiveSnapshot ? activeServerSnapshot.serverUrl : '');
+    // What the person sees as the Home's address: the one this device reaches it through. `displayServerUrl`
+    // stays the identity-side value (canonical fallback, transport detail rows).
+    const displayHomeAddress = displayServerProfile
+        ? resolveHomeDisplayAddress(displayServerProfile)
+        : toServerUrlDisplay(displayServerUrl);
     const diagnosticsHomeIdentity = displayServerProfile?.serverIdentityId ?? displayServerId;
     // The popover shows technical facts on its Connection details step; the full-screen surface
     // keeps its disclosure. Either way, transport facts are observed only while shown.
@@ -834,7 +839,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
                 testID="connection-popover-home"
                 icon="house"
                 title={activeServerLabel}
-                subtitle={toServerUrlDisplay(displayServerUrl)}
+                subtitle={displayHomeAddress}
                 statusLabel={t(homeSummary.statusLabelKey)}
                 statusColor={homeSummaryPresentation.color}
             />
@@ -859,7 +864,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
                     testID="connection-popover-relay"
                     icon="hard-drives"
                     title={t(irohTransportTitleKey)}
-                    subtitle={toServerUrlDisplay(displayServerUrl)}
+                    subtitle={displayHomeAddress}
                     statusLabel={t(relayPresentation.labelKey)}
                     statusColor={relayPresentation.color}
                     onRetry={canRetryRelayConnection ? handleRetry : undefined}

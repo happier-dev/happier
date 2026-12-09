@@ -11,7 +11,6 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { ITEM_ROW_ACTIONS_COMPACT_THRESHOLD_PX, type ItemAction } from '@/components/ui/lists/itemActions';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { t } from '@/text';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import {
     areServerProfileIdentifiersEquivalent,
     resolveServerProfileScopeId,
@@ -25,7 +24,7 @@ import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serve
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { Icon } from '@/components/ui/icons/Icon';
-import { resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import {
     resolveCurrentHomeAttention,
     resolveHomeRowActions,
@@ -117,7 +116,7 @@ export function SavedServersSection(props: SavedServersSectionProps) {
     const namedRows = rows.map((row): HomeRowModel => ({
         ...row,
         accessibleName: (labelCounts.get(row.label.trim().toLocaleLowerCase()) ?? 0) > 1
-            ? `${row.label}, ${toServerUrlDisplay(row.profile.serverUrl)}`
+            ? `${row.label}, ${resolveHomeDisplayAddress(row.profile)}`
             : row.label,
     }));
     const current = namedRows.find((row) => row.isActive) ?? null;

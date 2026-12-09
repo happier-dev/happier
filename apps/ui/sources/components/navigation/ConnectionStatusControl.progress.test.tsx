@@ -103,6 +103,35 @@ describe('ConnectionStatusControl connection details', () => {
         </InjectedAuthProvider>);
     }
 
+    it('names the Home by the address the person kept, not the advertised one', async () => {
+        await homes.reset();
+        const advertised = 'https://studio.tailnet.example.ts.net:53443';
+        const entered = 'http://127.0.0.1:53288';
+        const identity = 'srv_studio_kept';
+        const homeId = await homes.addHome({ name: 'Studio', serverUrl: advertised, serverIdentityId: identity, accountId: 'studio-account' });
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({
+            descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: identity },
+            source: 'url',
+            addressSelection: { serverIdentityId: identity, enteredUrl: entered, canonicalServerUrl: advertised, useCanonical: false },
+        });
+        storage.getState().activateProfileScope({ serverId: homeId, accountId: 'studio-account' });
+        storage.getState().applyMachines([], true, { sourceServerId: homeId, sourceAccountId: 'studio-account' });
+        storage.getState().markMachineListSettled(homeId);
+        storage.setState({ socketStatus: 'connected', endpointStatus: 'online', syncError: null, lastSyncAt: Date.now() });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <ConnectionStatusControl variant="fullScreen" />
+        </InjectedAuthProvider>);
+        await act(async () => {
+            await pressTestInstanceAsync(screen.findByTestId('connection-details-disclosure'));
+        });
+        const text = screen.findByTestId('connection-popover-home')!.findAll((node) => typeof node.props?.children === 'string')
+            .map((node) => node.props.children as string).join(' ');
+        expect(text).toContain('127.0.0.1:53288');
+        expect(text).not.toContain('tailnet.example.ts.net');
+    });
+
     it('says when the Home last synced as a relative time and keeps the exact time one hover or long-press away', async () => {
         const syncedAt = Date.now() - 5_000;
         storage.setState({ socketStatus: 'connected', endpointStatus: 'online', syncError: null, lastSyncAt: syncedAt });

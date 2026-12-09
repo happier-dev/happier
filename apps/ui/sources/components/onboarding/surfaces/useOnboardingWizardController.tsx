@@ -32,7 +32,7 @@ import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage, resolveHomeConnectLink } from '@/components/homes/add/homeConnectPresentation';
 import { openAddHome } from '@/components/homes/add/openAddHome';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useEndpointReachabilityRemediationController } from '@/components/settings/server/hooks/useEndpointReachabilityRemediationController';
 import { canConnectHomeByAddress, resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
@@ -1344,7 +1344,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             title: selectedSavedRelayProfile && relayProfileId
                 ? resolveHomeDisplayLabel(selectedSavedRelayProfile, relayProfileId)
                 : t('setupOnboarding.currentRelayTitle'),
-            subtitle: toServerUrlDisplay(lockedRelayUrl),
+            subtitle: selectedSavedRelayProfile ? resolveHomeDisplayAddress(selectedSavedRelayProfile) : toServerUrlDisplay(lockedRelayUrl),
             subtitleTruncation: 'middle',
         }]
         : addHomePaths.map((path) => {

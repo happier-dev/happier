@@ -30,6 +30,24 @@ describe('serverSelectionResolver', () => {
             .toEqual([t('settingsAccount.thisHomeTitle'), 'https://home-b.example.test']);
     });
 
+    it('shows the address the person kept, not the advertised one, as the target address', async () => {
+        const { getServerSelectionTargetSubtitle } = await import('./serverSelectionTargets');
+        const targets = listServerSelectionTargets({
+            serverProfiles: [{
+                id: 'kept-home', name: 'Studio', serverUrl: 'https://advertised.example.test:53443',
+                canonicalServerUrl: 'https://advertised.example.test:53443', serverIdentityId: 'srv_kept',
+                addressSelection: {
+                    serverIdentityId: 'srv_kept', enteredUrl: 'http://127.0.0.1:53288',
+                    canonicalServerUrl: 'https://advertised.example.test:53443', useCanonical: false,
+                },
+            }],
+            groupProfiles: [],
+        });
+        const subtitle = getServerSelectionTargetSubtitle(targets.find((target) => target.kind === 'server')!);
+        expect(subtitle).toContain('127.0.0.1:53288');
+        expect(subtitle).not.toContain('advertised.example.test');
+    });
+
     it('uses the Home name for a selection whose saved label is its host', () => {
         const profile = { id: 'named-home', name: 'localhost:52753', serverUrl: 'http://localhost:52753' };
         primeServerFeaturesSnapshot({ serverId: profile.id, snapshot: {

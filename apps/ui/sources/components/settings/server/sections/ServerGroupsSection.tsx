@@ -7,10 +7,9 @@ import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { SERVERS_SETTINGS } from '@/components/settings/server/serverSettings';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 
 type ServerGroupsSectionProps = Readonly<{
     groupSelectionPresentation: 'grouped' | 'flat-with-badge';
@@ -56,7 +55,7 @@ export function ServerGroupsSection(props: ServerGroupsSectionProps) {
                             key={`multi-server-${profile.id}`}
                             testID={`server-group-member-${profile.id}`}
                             title={resolveHomeDisplayLabel(profile, profile.id)}
-                            subtitle={toServerUrlDisplay(profile.serverUrl)}
+                            subtitle={resolveHomeDisplayAddress(profile)}
                             rightElement={(
                                 <Icon
                                     name={selected ? 'check-circle' : 'circle'}

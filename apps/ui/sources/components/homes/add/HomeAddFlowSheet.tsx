@@ -409,6 +409,9 @@ function AddHomeSheetResult(
   });
   const actionsRef = React.useRef(actions);
   actionsRef.current = actions;
+  // Canonical on purpose, unlike the display readers (`resolveHomeDisplayAddress`): this field is
+  // copied to reach the Home from other devices, so it must stay the address they can use, not the one
+  // this device kept.
   const address = toServerUrlDisplay(
     profile.canonicalServerUrl ?? profile.serverUrl,
   );

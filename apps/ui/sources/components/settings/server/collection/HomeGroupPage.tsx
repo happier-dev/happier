@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HomeMark } from '@/components/homes/HomeMark';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { parseServerSettingsRouteParams } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { ServerGroupsSection } from '@/components/settings/server/sections/ServerGroupsSection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -20,7 +20,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -217,7 +216,7 @@ const NewHomeGroupPage = React.memo(function NewHomeGroupPage() {
                             key={profile.id}
                             testID={`settings.homes.groupDraft.member.${profile.id}`}
                             title={resolveHomeDisplayLabel(profile, profile.id)}
-                            subtitle={toServerUrlDisplay(profile.serverUrl)}
+                            subtitle={resolveHomeDisplayAddress(profile)}
                             rightElement={(
                                 <Icon
                                     name={selected ? 'check-circle' : 'circle'}

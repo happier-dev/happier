@@ -54,6 +54,27 @@ describe('buildHomeCollection', () => {
     });
 });
 
+describe('describeHomeRow address', () => {
+    const KEPT = 'http://127.0.0.1:53288';
+    const ADVERTISED = 'https://advertised.example.test:53443';
+    const kept = (): ServerProfile => profile('kept-home', {
+        serverUrl: ADVERTISED,
+        canonicalServerUrl: ADVERTISED,
+        serverIdentityId: 'srv_kept',
+        addressSelection: { serverIdentityId: 'srv_kept', enteredUrl: KEPT, canonicalServerUrl: ADVERTISED, useCanonical: false },
+    } as Partial<ServerProfile>);
+
+    it('names the address this device reaches an unnamed Home through when the person kept the entered one', () => {
+        const collection = buildHomeCollection({
+            servers: [kept()], groups: [], activeServerId: 'other', activeGroupId: null, deviceDefaultServerId: null,
+            authStatusByServerId: {}, homeConnectionSummaryByServerId: {},
+        });
+        const text = describeHomeRow(collection.homes[0]!);
+        expect(text).toContain('127.0.0.1:53288');
+        expect(text).not.toContain('advertised.example.test');
+    });
+});
+
 describe('Home row status', () => {
     const summary = (kind: string, statusKey: string) => ({ kind, statusKey, statusLabelKey: 'status.unknown', action: 'none' }) as never;
     const homes = (kinds: Record<string, [string, string]>) => buildHomeCollection({

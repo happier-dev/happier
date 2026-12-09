@@ -3,7 +3,7 @@ import {
     type HomeConnectionStatusKey,
     type HomeConnectionSummary,
 } from '@/components/navigation/connectionStatus/resolveHomeConnectionSummary';
-import { resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -12,7 +12,6 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import type { ServerSelectionGroup } from '@/sync/domains/server/selection/serverSelectionTypes';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import type { CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 
@@ -25,6 +24,7 @@ export type HomeCollectionRow = Readonly<{
     id: string;
     profile: ServerProfile;
     title: string;
+    /** The Home's canonical address (its identity mark); display readers use `resolveHomeDisplayAddress`. */
     serverUrl: string;
     current: boolean;
     deviceDefault: boolean;
@@ -52,10 +52,10 @@ export function describeHomeRow(row: HomeCollectionRow): string {
     const facts: string[] = [];
     // A generic human title must not erase the identifier that distinguishes
     // unnamed Homes. Keep it in metadata even when there is also a status fact.
-    if (!resolveHomeDisplayName(row.profile)) facts.push(toServerUrlDisplay(row.serverUrl));
+    if (!resolveHomeDisplayName(row.profile)) facts.push(resolveHomeDisplayAddress(row.profile));
     if (isServerProfilePersonalHomeBootstrapCompleted(row.profile)) facts.push(t('homesJourneys.livesOnThisComputer'));
     if (row.current) facts.push(t('addFlows.homesInUse'));
-    if (facts.length === 0) facts.push(toServerUrlDisplay(row.serverUrl));
+    if (facts.length === 0) facts.push(resolveHomeDisplayAddress(row.profile));
     return facts.join(' · ');
 }
 

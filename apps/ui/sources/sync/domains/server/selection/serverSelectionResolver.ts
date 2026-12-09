@@ -1,3 +1,4 @@
+import { resolveHomeConnectionAddress } from '../homeAddressSelection';
 import {
     ALL_HOMES_MINIMUM_HOME_COUNT,
     ALL_HOMES_SELECTION_TARGET_ID,
@@ -168,7 +169,8 @@ export function listServerSelectionTargets(params: Readonly<{
                 id,
                 serverId: id,
                 name: resolveHomeDisplayLabel(profile, id, params.currentServerId),
-                serverUrl: normalizeId(profile.serverUrl),
+                // The address this device reaches the Home through: what the picker shows to tell Homes apart.
+                serverUrl: normalizeId(resolveHomeConnectionAddress(profile)),
             };
         }),
         ...groups.map(toGroupSelectionTarget),

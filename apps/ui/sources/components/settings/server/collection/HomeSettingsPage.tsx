@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HomeMark } from '@/components/homes/HomeMark';
 import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { homeAdministrationOverviewPath, homeAdministrationRuntimePath } from '@/components/settings/home/governance/homeAdministrationRoutes';
-import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
 import { HomeDeviceApprovalSection } from '@/components/settings/server/sections/HomeDeviceApprovalSection';
 import { resolveCurrentHomeAttention, resolveHomeRowActions, type HomeRowMenuAction } from '@/components/settings/server/sections/homeRowActions';
@@ -23,7 +23,6 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { useHomeAdministrationSettingsAdmission } from '@/hooks/home/useHomeAdministrationSettingsAdmission';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isServerProfilePersonalHomeBootstrapCompleted } from '@/sync/domains/server/serverProfiles';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { retrySessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { t } from '@/text';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -132,7 +131,7 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
                 testID="settings.homes.home.header"
                 alwaysShowTitle
                 title={row.title}
-                description={toServerUrlDisplay(row.serverUrl)}
+                description={resolveHomeDisplayAddress(profile)}
                 meta={meta}
                 leading={<HomeMark serverUrl={row.serverUrl} size="page" />}
                 actions={(

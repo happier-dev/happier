@@ -78,6 +78,28 @@ describe('Home group draft', () => {
         expect(label).toContain('home-b.example.test');
     });
 
+    it('lists a member Home at the address the person kept, not the advertised one', async () => {
+        const profiles = new MMKV({ id: scopedStorageId('server-profiles', process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE!) });
+        const state = JSON.parse(profiles.getString('server-state-v1')!);
+        state.servers['home-b'] = {
+            ...state.servers['home-b'],
+            serverUrl: 'https://advertised.example.test:53443',
+            canonicalServerUrl: 'https://advertised.example.test:53443',
+            serverIdentityId: 'srv_kept',
+            addressSelection: {
+                serverIdentityId: 'srv_kept', enteredUrl: 'http://127.0.0.1:53288',
+                canonicalServerUrl: 'https://advertised.example.test:53443', useCanonical: false,
+            },
+        };
+        profiles.set('server-state-v1', JSON.stringify(state));
+        resetServerProfilesRuntimeForTests();
+        const screen = await renderDraft();
+        const row = screen.findByTestId('settings.homes.groupDraft.member.home-b')!;
+        const subtitles = row.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children as string);
+        expect(subtitles.some((text) => text.includes('127.0.0.1:53288'))).toBe(true);
+        expect(subtitles.some((text) => text.includes('advertised.example.test'))).toBe(false);
+    });
+
     it('leaves the generic creation title to phone navigation and retains a named draft identity', async () => {
         const screen = await renderDraft(true);
         const headingTexts = () => screen.root.findAll((node) =>
