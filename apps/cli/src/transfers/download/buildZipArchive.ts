@@ -14,10 +14,10 @@ export async function buildZipArchive(input: Readonly<{
   maxTotalBytes: number;
   maxOutputBytes: number;
 }>): Promise<void> {
-  const { default: archiver } = await import('archiver');
+  const { ZipArchive } = await import('archiver');
   await mkdir(dirname(input.zipPath), { recursive: true });
 
-  const archive = archiver('zip', { zlib: { level: 9 } });
+  const archive = new ZipArchive({ zlib: { level: 9 } });
   const output = createWriteStream(input.zipPath);
 
   const closePromise = new Promise<void>((resolvePromise, rejectPromise) => {

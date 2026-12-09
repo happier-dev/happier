@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import { createRequire } from 'node:module';
 
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import * as tar from 'tar';
 import { describe, expect, it } from 'vitest';
 
@@ -72,7 +72,7 @@ async function createTarGz(sourceDir: string, archivePath: string, entries: read
 }
 
 async function createZip(sourceDir: string, archivePath: string, entries: readonly string[]): Promise<void> {
-  const archive = archiver('zip');
+  const archive = new ZipArchive();
   const output = createWriteStream(archivePath);
   const done = new Promise<void>((resolve, reject) => {
     output.on('close', () => resolve());
