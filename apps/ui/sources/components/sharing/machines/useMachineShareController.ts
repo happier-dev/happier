@@ -122,7 +122,6 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     const activeMutationTokenRef = React.useRef<number | null>(null);
     const nextMutationTokenRef = React.useRef(0);
     const postMutationLoadRef = React.useRef<Readonly<{ token: number; promise: Promise<boolean> }> | null>(null);
-    const inFlightLoadRef = React.useRef<Promise<boolean> | null>(null);
     const response = identity !== null && responseIdentity.current === identity ? state.response : null;
     const groupLabelInputs = React.useMemo(() => response ? [
         ...response.grants.flatMap(row => row.principal.kind === 'group' && row.display.groupName !== undefined
@@ -188,7 +187,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         });
         const request = new AbortController();
         pending.current = request;
-        const promise = (async (): Promise<boolean> => {
+        return (async (): Promise<boolean> => {
             const result = await execute('machines.access.grants.list', target, { ...context, signal: request.signal }).catch(() => null);
             if (request.signal.aborted || lifetime.signal.aborted) return false;
             const parsed = result?.ok ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result) : null;
@@ -223,11 +222,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                 } else clearProjection(issue);
                 return false;
             }
-        })().finally(() => {
-            if (inFlightLoadRef.current === promise) inFlightLoadRef.current = null;
-        });
-        inFlightLoadRef.current = promise;
-        return promise;
+        })();
     }, [execute, target, context, machineId, machineName, clearProjection, scope?.serverId, scope?.accountId, identity]);
     React.useEffect(() => {
         if (!scope) return;
@@ -257,7 +252,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                 if (promise) postMutationLoadRef.current = { token: activeToken, promise };
                 return;
             }
-            if (inFlightLoadRef.current) return;
+            // A wake may carry a newer change (a revocation) than a read already in flight: supersede it.
             void refreshCensus();
         }, { reconnect: 'refresh' });
         const stopCredentials = subscribeHomeCredentialChange(event => {
@@ -281,7 +276,6 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             unsubscribe(); stopCredentials(); stopPresentation(); lifetime.abort(); pending.current?.abort();
             activeMutationTokenRef.current = null;
             postMutationLoadRef.current = null;
-            inFlightLoadRef.current = null;
         };
     }, [load, presentation, scope?.serverId, scope?.accountId, machineId, machineName, clearProjection]);
     // A read that failed while the Home was still being reached (right after a restart) has not settled into a

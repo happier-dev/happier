@@ -235,8 +235,9 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             // A successor's unavailable observation does not hide explicit review/repair.
             expect(current?.guestExecution.canEnableSeparateUsers).toBe(true);
             expect(screen.findAllByTestId('machine-share-separate-users-turn-on').length).toBeGreaterThan(0);
-            // Security offers the same policy as its one run-as choice.
-            await vi.waitFor(() => expect(screen!.findAllByTestId('machine-security-agents-run-as:member').length).toBeGreaterThan(0));
+            // Security names the same policy as its one run-as value; the choice itself lives in Settings (owner, 12-04).
+            await vi.waitFor(() => expect(findTestInstanceByTypeWithProps(screen!, Item, { testID: 'machine-security-admin-isolation' })?.props.detail)
+                .toBe(t('machineDetailPage.security.admin.agentsRunAsDaemon')));
             expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-security-admin-isolation' })?.props.subtitle)
                 .toBe(t('machineDetailPage.security.admin.isolationOff'));
             expect(home.requests.filter(request => request.path.startsWith('/v1/machines/') && request.method !== 'GET')).toEqual([]);
