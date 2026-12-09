@@ -297,6 +297,7 @@ describe("Machine setup rename and optional Preset creation", () => {
 
     for (const provider of ["postgres", "mysql"] as const) {
         const url = process.env[provider === "postgres" ? "HAPPIER_TEST_POSTGRES_DATABASE_URL" : "HAPPIER_TEST_MYSQL_DATABASE_URL"];
+        // Use the released Home upgrade contract's allowance for native MySQL deploys.
         (url ? it : it.skip)(`preserves retained setup through real ${provider} deploys and matches a fresh schema`, async () => {
             const stage = await mkdtemp(join(tmpdir(), `happier-machine-setup-${provider}-`));
             const id = `setup_${randomUUID().replaceAll("-", "")}`;
@@ -341,6 +342,6 @@ describe("Machine setup rename and optional Preset creation", () => {
                 await admin.$disconnect();
                 await rm(stage, { recursive: true, force: true });
             }
-        }, 120_000);
+        }, provider === "mysql" ? 300_000 : 120_000);
     }
 });
