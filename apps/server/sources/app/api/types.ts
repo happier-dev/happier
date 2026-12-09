@@ -121,6 +121,7 @@ declare module 'fastify' {
     interface FastifyInstance {
         /** Sole live Session publisher locality resolver; offline locality remains unavailable. */
         resolveCurrentSessionMachine?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<string | null>;
+        resolveCurrentSessionMachines?: (input: Readonly<{ accountId: string; sessionIds: readonly string[] }>) => Promise<ReadonlyMap<string, string>>;
         /** Same publisher owner, exposing its request-local initial-mint fact. */
         resolveCurrentSessionPublisher?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<CurrentSessionPublisherAuthority | null>;
         disconnectApiTokenSockets?: (tokenIds: readonly string[]) => void;

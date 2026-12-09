@@ -1,4 +1,5 @@
 import Fastify, { type InjectOptions } from "fastify";
+import type { Server } from "socket.io";
 import { randomUUID, randomBytes } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -35,6 +36,9 @@ import { openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV2 } from "
 import { auth } from "@/app/auth/auth";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { resolveCurrentSessionPublishersFromServer } from "@/app/api/socket/externalActionDispatcher";
+import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -83,6 +87,7 @@ describe("authRoutes (API-token management) (integration)", () => {
     afterEach(async () => {
         harness.resetEnv();
         await db.sessionMessage.deleteMany();
+        await db.accessKey.deleteMany();
         await db.session.deleteMany();
         await db.machine.deleteMany();
         await db.account.deleteMany();
@@ -237,6 +242,60 @@ describe("authRoutes (API-token management) (integration)", () => {
             await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
                 headers: bearer(signed), payload: { tokenId } });
             expect((await auth.verifyPat(fresh.json().token)).ok).toBe(false);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("discovers all Session targets in one socket census when minting a child token", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+        const sessionIds = [randomUUID(), randomUUID()];
+        const parent = await auth.createApiToken({
+            accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, 'Machine parent'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [machineId] } },
+        });
+        const expectedRooms = sessionIds.map(sessionId => getAccountSessionSocketRoom(account.id, sessionId));
+        const discovered: Array<string | string[]> = [];
+        const sockets = new Map<string, { data: Record<string, unknown> }>();
+        const io = { in: (room: string | string[]) => ({ fetchSockets: async () => {
+            discovered.push(room);
+            return [room].flat().flatMap(name => {
+                const socket = sockets.get(name);
+                return socket ? [socket] : [];
+            });
+        } }) } as unknown as Server;
+        const presence = createSessionPublisherPresence();
+        const app = createTestApp();
+        app.resolveCurrentSessionMachines = async input => {
+            const publishers = await resolveCurrentSessionPublishersFromServer({ ...input, io, presence });
+            return new Map([...publishers].map(([sessionId, publisher]) => [sessionId, publisher.machineId]));
+        };
+        const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: sessionIds, machines: [] } };
+        const mint = async () => app.inject({ method: 'POST', url: '/v1/auth/api-tokens/children/create',
+            headers: bearer(parent.token), payload: { tokenId: randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, 'Session child'),
+                expiresAt: new Date(Date.now() + 60_000).toISOString(), grant } });
+        try {
+            const withoutPublishers = await mint();
+            expect(withoutPublishers.statusCode, withoutPublishers.body).toBe(400);
+            expect(withoutPublishers.json()).toEqual({ error: 'api_token_child_invalid' });
+            expect(discovered).toEqual([expectedRooms]);
+
+            for (const sessionId of sessionIds) {
+                await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(), metadata: '{}' } });
+                await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId, data: 'opaque' } });
+                const socket = { data: {} as Record<string, unknown> };
+                const result = await presence.registerPublisher({ socket, binding: { accountId: account.id, machineId, sessionId },
+                    completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+                expect(result).toMatchObject({ status: 'registered' });
+                sockets.set(getAccountSessionSocketRoom(account.id, sessionId), socket);
+            }
+            const withPublishers = await mint();
+            expect(withPublishers.statusCode, withPublishers.body).toBe(200);
+            expect(withPublishers.json().apiToken.grant).toEqual(grant);
+            expect(discovered).toEqual([expectedRooms, expectedRooms]);
         } finally {
             await app.close();
         }

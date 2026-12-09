@@ -509,59 +509,72 @@ function requiresSessionInputAdmissionV2(request: Readonly<{
         && parsed.data.recipient !== undefined;
 }
 
+export async function resolveCurrentSessionPublishersFromServer(params: Readonly<{
+    io: Server;
+    presence?: SessionPublisherPresenceForExternalAction;
+    accountId: string;
+    sessionIds: readonly string[];
+}>): Promise<ReadonlyMap<string, CurrentSessionPublisherAuthority>> {
+    const sessionIds = new Set(params.sessionIds);
+    if (!params.presence || sessionIds.size === 0) return new Map();
+    const presence = params.presence;
+    const resolveAuthorities = async (sockets: readonly SocketDataCarrier[]) => {
+        type Projection = NonNullable<ReturnType<typeof readSessionPublisherAuthorityProjection>>;
+        const bySession = new Map<string, Map<string, Projection>>();
+        for (const socket of sockets) {
+            const projection = readSessionPublisherAuthorityProjection(socket.data);
+            if (!projection || projection.accountId !== params.accountId || !sessionIds.has(projection.sessionId)) continue;
+            const key = `${projection.machineId}\0${projection.committedFenceMs}\0${projection.publisherGeneration}`;
+            let projections = bySession.get(projection.sessionId);
+            if (!projections) {
+                projections = new Map();
+                bySession.set(projection.sessionId, projections);
+            }
+            if (!projections.has(key)) projections.set(key, projection);
+        }
+        const byId = new Map<string, CurrentSessionPublisherAuthority>();
+        for (const [sessionId, projections] of bySession) {
+            const resolved = await Promise.all([...projections.values()].map(projection => (
+                runDispatchPhase('publisher_currentness', undefined, () => (
+                    presence.resolveProjectedCurrentPublisher({
+                        expectedAccountId: params.accountId,
+                        expectedSessionId: sessionId,
+                        projection,
+                    })
+                ))
+            )));
+            const authorities = new Map<string, CurrentSessionPublisherAuthority>();
+            for (const authority of resolved) {
+                if (authority.kind === 'ready' && authority.value) {
+                    authorities.set(authority.value.machineId, authority.value);
+                }
+            }
+            if (authorities.size === 1) byId.set(sessionId, [...authorities.values()][0]!);
+        }
+        return byId;
+    };
+    const rooms = [...sessionIds].map(sessionId => getAccountSessionSocketRoom(params.accountId, sessionId));
+    const snapshot = await runDispatchPhase('session_publishers', undefined, () => readSocketRoomSnapshot({
+        io: params.io,
+        // Session-scoped Runners may be absent from the Account-wide room.
+        room: rooms.length === 1 ? rooms[0]! : rooms,
+        // A partial census suffices only when it proves every requested publisher.
+        acceptPartial: async sockets => (await resolveAuthorities(sockets)).size === sessionIds.size,
+    }));
+    if (snapshot.kind === 'failed') return new Map();
+    // Discovery is an asynchronous transport boundary. Revalidate each positive
+    // result after settlement so replacement or revocation cannot survive it.
+    return await resolveAuthorities(snapshot.value.sockets);
+}
+
 export async function resolveCurrentSessionPublisherFromServer(params: Readonly<{
     io: Server;
     presence?: SessionPublisherPresenceForExternalAction;
     accountId: string;
     sessionId: string;
 }>): Promise<CurrentSessionPublisherAuthority | null> {
-    if (!params.presence) return null;
-    const presence = params.presence;
-    const resolveAuthority = async (sockets: readonly SocketDataCarrier[]) => {
-        const distinctProjections = new Map<string, NonNullable<ReturnType<typeof readSessionPublisherAuthorityProjection>>>();
-        for (const socket of sockets) {
-            const projection = readSessionPublisherAuthorityProjection(socket.data);
-            if (!projection) continue;
-            const key = `${projection.accountId}\0${projection.sessionId}\0${projection.machineId}\0${projection.committedFenceMs}\0${projection.publisherGeneration}`;
-            if (!distinctProjections.has(key)) distinctProjections.set(key, projection);
-        }
-        const resolved = await Promise.all([...distinctProjections.values()].map(projection => (
-            runDispatchPhase('publisher_currentness', undefined, () => (
-                presence.resolveProjectedCurrentPublisher({
-                    expectedAccountId: params.accountId,
-                    expectedSessionId: params.sessionId,
-                    projection,
-                })
-            ))
-        )));
-        const authorities = new Map<string, CurrentSessionPublisherAuthority>();
-        for (const authority of resolved) {
-            if (authority.kind === 'ready' && authority.value) {
-                authorities.set(authority.value.machineId, authority.value);
-            }
-        }
-        return authorities.size === 1 ? [...authorities.values()][0]! : null;
-    };
-    const snapshot = await runDispatchPhase('session_publishers', undefined, async () => {
-        // The per-account Session room is the exact set of this Account's
-        // sockets scoped to this Session, and it is what every Session-scoped
-        // client joins — including a restricted Runner, which is deliberately
-        // kept out of the Account-wide `user:` room. Resolving a Session
-        // target from that Account-wide room therefore missed exactly the
-        // publisher a Session target names.
-        return await readSocketRoomSnapshot({
-            io: params.io,
-            room: getAccountSessionSocketRoom(params.accountId, params.sessionId),
-            // A room member alone cannot select placement. The canonical owner
-            // first proves its globally unique committed publisher generation,
-            // current fence and Machine access before accepting that carrier.
-            acceptPartial: async sockets => (await resolveAuthority(sockets)) !== null,
-        });
-    });
-    if (snapshot.kind === 'failed') return null;
-    // Discovery is an asynchronous transport boundary. Revalidate its positive
-    // evidence after settlement; replacement or revocation cannot survive it.
-    return await resolveAuthority(snapshot.value.sockets);
+    return (await resolveCurrentSessionPublishersFromServer({ ...params, sessionIds: [params.sessionId] }))
+        .get(params.sessionId) ?? null;
 }
 
 /** The existing placement reader projects the same current publisher owner. */

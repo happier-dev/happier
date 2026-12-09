@@ -73,7 +73,7 @@ import { accessKeyHandler } from "./socket/accessKeyHandler";
 import { createServerRpcForwarder } from "./socket/serverRpcForwarder";
 import { createManagedPluginWebhookDispatcher } from "./socket/managedPluginWebhookDispatcher";
 import { createAutomationReplyHandoffDaemonDispatcher } from "./socket/automationReplyHandoffDispatcher";
-import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, resolveCurrentSessionPublisherFromServer } from "./socket/externalActionDispatcher";
+import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, resolveCurrentSessionPublisherFromServer, resolveCurrentSessionPublishersFromServer } from "./socket/externalActionDispatcher";
 import {
     createSessionServerStartAutomationIngress,
     createSessionServerStartDaemonDispatcher,
@@ -334,6 +334,10 @@ export function startSocket(app: Fastify): () => Promise<void> {
         ...input, io, presence: sessionPublisherPresence,
     });
     app.resolveCurrentSessionMachine = resolveCurrentSessionMachine;
+    app.resolveCurrentSessionMachines = async input => {
+        const publishers = await resolveCurrentSessionPublishersFromServer({ ...input, io, presence: sessionPublisherPresence });
+        return new Map([...publishers].map(([sessionId, publisher]) => [sessionId, publisher.machineId]));
+    };
     app.resolveCurrentSessionPublisher = input => resolveCurrentSessionPublisherFromServer({
         ...input, io, presence: sessionPublisherPresence,
     });

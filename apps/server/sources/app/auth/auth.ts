@@ -1644,21 +1644,21 @@ class AuthModule {
         principal: VerifiedApiTokenPrincipal;
         tokenId: string; label: PrivateLabelStoredV1; expiresAt: Date; grant: ApiTokenGrantV1;
         requireCreatedByChildTokenId?: string;
-        resolveSessionMachine?: (sessionId: string) => Promise<string | null>;
+        resolveSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
     }>): Promise<CreatedApiToken> {
         if (params.principal.parentTokenId !== null) throw new ApiTokenOperationError("api_token_child_forbidden");
         return this.mintApiToken({ accountId: params.principal.accountId, tokenId: params.tokenId,
             label: params.label, expiresAt: params.expiresAt, grant: params.grant }, new Date(), {
             parentTokenId: params.principal.credentialId,
             requireCreatedByChildTokenId: params.requireCreatedByChildTokenId,
-            resolveSessionMachine: params.resolveSessionMachine,
+            resolveSessionMachines: params.resolveSessionMachines,
         });
     }
 
     private async mintApiToken(params: CreateApiTokenParams, nowInput: Date, child?: Readonly<{
         parentTokenId: string;
         requireCreatedByChildTokenId?: string;
-        resolveSessionMachine?: (sessionId: string) => Promise<string | null>;
+        resolveSessionMachines?: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
     }>): Promise<CreatedApiToken> {
         const accountId = params.accountId.trim();
         if (!accountId) {
@@ -1693,12 +1693,9 @@ class AuthModule {
         // Discovery may cross Socket.IO's adapter boundary. Keep it outside the
         // interactive transaction, then revalidate the exact access relationship
         // under the same owner fence as the parent grant and child write.
-        const resolvedSessionMachines = new Map<string, string | null>();
-        if (child && grant.targets && child.resolveSessionMachine) {
-            for (const sessionId of grant.targets.sessions) {
-                resolvedSessionMachines.set(sessionId, await child.resolveSessionMachine(sessionId));
-            }
-        }
+        const resolvedSessionMachines = grant.targets && child?.resolveSessionMachines
+            ? await child.resolveSessionMachines(grant.targets.sessions)
+            : new Map<string, string>();
         // Root mints are Account-local: the Account fence precedes every admission
         // read, so they use inTx's ReadCommitted default. Child admission additionally
         // composes parent, Session/Machine access, creator-child, and count predicates

@@ -307,10 +307,11 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         if (request.authTokenKind !== "api_token" || !request.apiTokenPrincipal) return reply.code(403).send({ error: "api_token_required" });
         try {
+            const resolveSessionMachines = app.resolveCurrentSessionMachines;
             const created = await auth.createChildApiToken({
                 principal: request.apiTokenPrincipal, ...request.body, expiresAt: new Date(request.body.expiresAt),
-                resolveSessionMachine: app.resolveCurrentSessionMachine
-                    ? (sessionId) => app.resolveCurrentSessionMachine!({ accountId: request.userId, sessionId }) : undefined,
+                resolveSessionMachines: resolveSessionMachines
+                    ? sessionIds => resolveSessionMachines({ accountId: request.userId, sessionIds }) : undefined,
             });
             return reply.send(serializeCreatedApiToken(created));
         } catch (error) {
