@@ -1,4 +1,3 @@
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { MemorySearchScope } from '@happier-dev/protocol/memory/memorySearch';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
@@ -8,6 +7,13 @@ import {
     type SessionTranscriptPublicationConstraint,
 } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { inReadSnapshot } from '@/storage/inTx';
+
+// `SESSION_TRANSCRIPT_PUBLICATION_SELECT` selects only scalar publication columns (no `metadata`/`agentState`),
+// so wrapping it in `withSessionContentSelect` + `decodeSessionStoredContent` is a no-op O(N) scan.
+const VISIBLE_SESSION_CONSTRAINT_SELECT = {
+    id: true,
+    ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+} as const;
 
 /** Resolve current access and publication ceilings, narrowing Session scope at the query owner. */
 export async function readHomeSearchVisibleSessionConstraints(input: Readonly<{
@@ -27,7 +33,7 @@ export async function readHomeSearchVisibleSessionConstraints(input: Readonly<{
             where: input.scope.type === 'session'
                 ? { AND: [accessWhere, { id: input.scope.sessionId }] }
                 : accessWhere,
-            select: withSessionContentSelect({ id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT }),
-        }).then(decodeSessionStoredContent);
+            select: VISIBLE_SESSION_CONSTRAINT_SELECT,
+        });
     }));
 }

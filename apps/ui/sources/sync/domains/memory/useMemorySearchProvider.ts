@@ -91,6 +91,7 @@ function resolveHomeUnavailableReason(
 }
 
 export function resolveHomeMemorySearchReadiness(capability: unknown): HomeMemorySearchReadiness {
+    if (!capability || typeof capability !== 'object') return 'unknown';
     const parsed = HomeSearchCapabilitiesSchema.safeParse(capability);
     if (!parsed.success) return 'unknown';
     if (parsed.data.reason === 'indexing') return 'indexing';
@@ -142,11 +143,15 @@ export function useMemorySearchProvider(
         : { scopeKind: 'runtime' });
     const daemonMemorySearchEnabled = useFeatureEnabled(enabled ? 'memory.search' : null);
     // This fetch must be independent of profile provenance: its result is the
-    // authority used to choose the provider.
-    const featuresSnapshot = useServerFeaturesRuntimeSnapshot({ enabled });
+    // authority used to choose the provider. Only enable the ambient runtime
+    // snapshot when no exact serverId was requested.
+    const featuresSnapshot = useServerFeaturesRuntimeSnapshot({
+        enabled: enabled && requestedServerId.length === 0,
+    });
     const scopedFeaturesSnapshot = useServerFeaturesSnapshotForServerId(requestedServerId, {
         enabled: enabled && requestedServerId.length > 0,
     });
+    const effectiveFeaturesSnapshot = requestedServerId ? scopedFeaturesSnapshot : featuresSnapshot;
     const activeServerId = requestedServerId || (isAmbient
         ? resolveServerProfileScopeIdForIdentifier(activeServer.serverId)
         : '');
@@ -188,7 +193,6 @@ export function useMemorySearchProvider(
         && daemonTarget === null && !selectionServesRequestedHome;
     const decision = React.useMemo((): MemorySearchProvider => {
         if (!enabled) return NO_MEMORY_SEARCH_PROVIDER;
-        const effectiveFeaturesSnapshot = requestedServerId ? scopedFeaturesSnapshot : featuresSnapshot;
         const capability = effectiveFeaturesSnapshot.status === 'ready'
             ? effectiveFeaturesSnapshot.features.capabilities.homeSearch
             : undefined;
@@ -285,10 +289,8 @@ export function useMemorySearchProvider(
         daemonMachineId,
         daemonMemorySearchEnabled,
         daemonServerId,
-        featuresSnapshot,
+        effectiveFeaturesSnapshot,
         homeSearchFeatureEnabled,
-        requestedServerId,
-        scopedFeaturesSnapshot,
     ]);
     return React.useMemo(
         () => machineChoiceNeeded ? { ...decision, machineChoiceNeeded: true as const } : decision,

@@ -82,6 +82,11 @@ export function ensureMemoryIndexQueueSchema(db: SqliteDatabaseSync): void {
   `);
 
   db.exec(`
+    CREATE INDEX IF NOT EXISTS memory_worker_runs_started_at_idx
+    ON memory_worker_runs(startedAtMs DESC);
+  `);
+
+  db.exec(`
     CREATE TABLE IF NOT EXISTS memory_worker_run_skip_reasons (
       runId TEXT NOT NULL,
       reason TEXT NOT NULL,
@@ -180,7 +185,10 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
     FROM memory_session_index_state;
   `);
   const latestRunStmt = db.prepare(`
-    SELECT *
+    SELECT
+      runId, startedAtMs, finishedAtMs, trigger, indexMode, sessionsConsidered,
+      sessionsProcessed, sessionsIndexed, sessionsSkipped, sessionsFailed, rawRowsFetched,
+      semanticRowsFound, lightShardsCreated, deepChunksCreated, errorCode, errorMessage
     FROM memory_worker_runs
     ORDER BY startedAtMs DESC
     LIMIT 1;
@@ -239,30 +247,39 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
     recordMemoryWorkerRun: (run: MemoryWorkerRunUpdate) => {
       const runId = String(run.runId ?? '').trim();
       if (!runId) return;
-      upsertRunStmt.run(
-        runId,
-        intOrZero(run.startedAtMs),
-        nullableInt(run.finishedAtMs),
-        nullableText(run.trigger) ?? 'unknown',
-        nullableText(run.indexMode) ?? 'unknown',
-        intOrZero(run.sessionsConsidered),
-        intOrZero(run.sessionsProcessed),
-        intOrZero(run.sessionsIndexed),
-        intOrZero(run.sessionsSkipped),
-        intOrZero(run.sessionsFailed),
-        intOrZero(run.rawRowsFetched),
-        intOrZero(run.semanticRowsFound),
-        intOrZero(run.lightShardsCreated),
-        intOrZero(run.deepChunksCreated),
-        nullableText(run.errorCode),
-        nullableText(run.errorMessage),
-      );
-      deleteRunSkipReasonsStmt.run(runId);
-      for (const [reason, count] of Object.entries(run.skipReasons ?? {})) {
-        const normalizedReason = nullableText(reason);
-        const normalizedCount = intOrZero(count);
-        if (!normalizedReason || normalizedCount <= 0) continue;
-        insertRunSkipReasonStmt.run(runId, normalizedReason, normalizedCount);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        upsertRunStmt.run(
+          runId,
+          intOrZero(run.startedAtMs),
+          nullableInt(run.finishedAtMs),
+          nullableText(run.trigger) ?? 'unknown',
+          nullableText(run.indexMode) ?? 'unknown',
+          intOrZero(run.sessionsConsidered),
+          intOrZero(run.sessionsProcessed),
+          intOrZero(run.sessionsIndexed),
+          intOrZero(run.sessionsSkipped),
+          intOrZero(run.sessionsFailed),
+          intOrZero(run.rawRowsFetched),
+          intOrZero(run.semanticRowsFound),
+          intOrZero(run.lightShardsCreated),
+          intOrZero(run.deepChunksCreated),
+          nullableText(run.errorCode),
+          nullableText(run.errorMessage),
+        );
+        deleteRunSkipReasonsStmt.run(runId);
+        if (run.skipReasons) {
+          for (const [reason, count] of Object.entries(run.skipReasons)) {
+            const normalizedReason = nullableText(reason);
+            const normalizedCount = intOrZero(count);
+            if (!normalizedReason || normalizedCount <= 0) continue;
+            insertRunSkipReasonStmt.run(runId, normalizedReason, normalizedCount);
+          }
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
       }
     },
     getMemoryIndexQueueTelemetry: () => {
@@ -286,11 +303,16 @@ export function createMemoryIndexQueueDb(db: SqliteDatabaseSync): MemoryIndexQue
             deepChunksCreated: intOrZero(latestRun.deepChunksCreated),
             errorCode: nullableText(latestRun.errorCode),
             errorMessage: nullableText(latestRun.errorMessage),
-            skipReasons: Object.fromEntries(
-              (latestRunSkipReasonsStmt.all(String(latestRun.runId)) as any[])
-                .map((row): [string, number] => [String(row.reason ?? ''), intOrZero(row.count)])
-                .filter(([reason, count]) => reason.length > 0 && count > 0),
-            ) as Record<string, number>,
+            skipReasons: (() => {
+              const map: Record<string, number> = {};
+              const rows = latestRunSkipReasonsStmt.all(String(latestRun.runId)) as Array<{ reason?: unknown; count?: unknown }>;
+              for (const row of rows) {
+                const reason = String(row.reason ?? '');
+                const count = intOrZero(row.count);
+                if (reason.length > 0 && count > 0) map[reason] = count;
+              }
+              return map;
+            })(),
           }
         : null;
 

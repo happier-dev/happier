@@ -7,6 +7,13 @@ export type HomeSearchRequestContext = Readonly<{
     visibleSessions?: readonly SessionTranscriptPublicationConstraint[];
 }>;
 
+/** Tracks queries already admitted by Fastify's `MemorySearchQueryV1Schema` route validator. */
+const validatedRouteQueries = new WeakSet<object>();
+
+export function markHomeSearchQueryValidated(query: MemorySearchQueryV1): void {
+    validatedRouteQueries.add(query);
+}
+
 export type HomeSearchService = Readonly<{
     capability(): ReturnType<typeof resolveHomeSearchCapability>;
     search(query: MemorySearchQueryV1, context?: HomeSearchRequestContext): MemorySearchResultV1;
@@ -34,11 +41,17 @@ export function createHomeSearchService(params: Readonly<{
     return {
         capability,
         search(query, context) {
-            const parsed = MemorySearchQueryV1Schema.safeParse(query);
-            if (!parsed.success) {
-                return { v: 1, ok: false, errorCode: 'memory_invalid_query', error: 'Invalid Home search query' };
+            let data: MemorySearchQueryV1;
+            if (query && typeof query === 'object' && validatedRouteQueries.has(query)) {
+                data = query;
+            } else {
+                const parsed = MemorySearchQueryV1Schema.safeParse(query);
+                if (!parsed.success) {
+                    return { v: 1, ok: false, errorCode: 'memory_invalid_query', error: 'Invalid Home search query' };
+                }
+                data = parsed.data;
             }
-            if (parsed.data.scope.type === 'project') {
+            if (data.scope.type === 'project') {
                 return { v: 1, ok: false, errorCode: 'memory_project_scope_unsupported',
                     error: 'Project memory search requires a selected daemon.' };
             }
@@ -62,48 +75,58 @@ export function createHomeSearchService(params: Readonly<{
                 };
             }
             const db = params.db;
-            const scope = parsed.data.scope;
+            const scope = data.scope;
             try {
-                const eligibleSessionIdSet = parsed.data.eligibleSessionIds === undefined
-                    ? undefined
-                    : new Set(parsed.data.eligibleSessionIds);
-                if (context?.visibleSessions && scope.type === 'session'
-                    && !context.visibleSessions.some((constraint) => constraint.sessionId === scope.sessionId)) {
-                    return { v: 1, ok: true, hits: [] };
+                let searchableConstraints: readonly SessionTranscriptPublicationConstraint[] | undefined;
+                if (scope.type === 'session') {
+                    if (data.eligibleSessionIds !== undefined && !data.eligibleSessionIds.includes(scope.sessionId)) {
+                        return { v: 1, ok: true, hits: [] };
+                    }
+                    if (context?.visibleSessions) {
+                        const matched: SessionTranscriptPublicationConstraint[] = [];
+                        for (let i = 0; i < context.visibleSessions.length; i += 1) {
+                            const constraint = context.visibleSessions[i]!;
+                            if (constraint.sessionId === scope.sessionId) matched.push(constraint);
+                        }
+                        if (matched.length === 0) {
+                            return { v: 1, ok: true, hits: [] };
+                        }
+                        searchableConstraints = matched;
+                    }
+                } else if (context?.visibleSessions) {
+                    if (data.eligibleSessionIds === undefined) {
+                        searchableConstraints = context.visibleSessions;
+                    } else {
+                        const eligibleSessionIdSet = new Set(data.eligibleSessionIds);
+                        const filtered: SessionTranscriptPublicationConstraint[] = [];
+                        for (let i = 0; i < context.visibleSessions.length; i += 1) {
+                            const constraint = context.visibleSessions[i]!;
+                            if (eligibleSessionIdSet.has(constraint.sessionId)) filtered.push(constraint);
+                        }
+                        searchableConstraints = filtered;
+                    }
+                } else if (data.eligibleSessionIds !== undefined) {
+                    const eligibleSessionIdSet = new Set(data.eligibleSessionIds);
+                    const constraints: SessionTranscriptPublicationConstraint[] = [];
+                    for (const sessionId of eligibleSessionIdSet) {
+                        constraints.push({ sessionId, maximumSeq: null });
+                    }
+                    searchableConstraints = constraints;
                 }
-                if (
-                    eligibleSessionIdSet
-                    && scope.type === 'session'
-                    && !eligibleSessionIdSet.has(scope.sessionId)
-                ) {
-                    return { v: 1, ok: true, hits: [] };
-                }
-                const scopedConstraints = scope.type === 'session'
-                    ? context?.visibleSessions
-                        ? context.visibleSessions.filter((constraint) => constraint.sessionId === scope.sessionId)
-                        : undefined
-                    : context?.visibleSessions
-                        ?? (eligibleSessionIdSet
-                            ? [...eligibleSessionIdSet].map((sessionId) => ({ sessionId, maximumSeq: null }))
-                            : undefined);
-                const searchableConstraints = scopedConstraints === undefined
-                    ? undefined
-                    : eligibleSessionIdSet === undefined
-                        ? scopedConstraints
-                        : scopedConstraints.filter((constraint) => eligibleSessionIdSet.has(constraint.sessionId));
                 const hits = db.search({
-                    query: parsed.data.query,
-                    sessionId: searchableConstraints === undefined && parsed.data.scope.type === 'session'
-                        ? parsed.data.scope.sessionId
+                    query: data.query,
+                    sessionId: searchableConstraints === undefined && scope.type === 'session'
+                        ? scope.sessionId
                         : undefined,
                     sessionConstraints: searchableConstraints,
-                    maxResults: parsed.data.maxResults,
+                    maxResults: data.maxResults,
                 });
-                const minScore = parsed.data.minScore ?? 0;
-                return {
-                    v: 1,
-                    ok: true,
-                    hits: hits.filter((hit) => hit.score >= minScore).map((hit) => ({
+                const minScore = data.minScore ?? 0;
+                const projectedHits = [];
+                for (let i = 0; i < hits.length; i += 1) {
+                    const hit = hits[i]!;
+                    if (hit.score < minScore) continue;
+                    projectedHits.push({
                         sessionId: hit.sessionId,
                         seqFrom: hit.seqFrom,
                         seqTo: hit.seqTo,
@@ -113,7 +136,12 @@ export function createHomeSearchService(params: Readonly<{
                         score: hit.score,
                         homeServerIdentityId: params.homeServerIdentityId,
                         role: hit.role,
-                    })),
+                    });
+                }
+                return {
+                    v: 1,
+                    ok: true,
+                    hits: projectedHits,
                 };
             } catch (error) {
                 params.onFailure?.(error);

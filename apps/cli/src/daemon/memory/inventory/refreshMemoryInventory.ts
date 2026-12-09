@@ -10,6 +10,36 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 
 import { selectSessionsForBackfill } from './selectSessionsForBackfill';
 
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+function updateLocalityHashField(hash: ReturnType<typeof createHash>, value: unknown): void {
+  if (value === undefined) {
+    hash.update('u\0');
+    return;
+  }
+  if (value === null) {
+    hash.update('n\0');
+    return;
+  }
+  if (typeof value === 'string') {
+    hash.update('s:');
+    hash.update(String(value.length));
+    hash.update(':');
+    hash.update(value);
+    hash.update('\0');
+    return;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    hash.update(typeof value === 'number' ? 'd:' : 'b:');
+    hash.update(String(value));
+    hash.update('\0');
+    return;
+  }
+  hash.update('o:');
+  hash.update(String(value));
+  hash.update('\0');
+}
+
 /** Locality comes from the canonical opened owner metadata, including E2EE. */
 export function isMemorySessionOnMachine(params: Readonly<{
   session: RawSessionListRow;
@@ -54,16 +84,28 @@ export function createMemorySessionLocalityReader(params: Readonly<{
         && session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
         && envelope?.t === 'encrypted' && typeof envelope.c === 'string'
         ? envelope.c : null;
-      // Legacy locality also depends on Session content-key/access selection
-      // and its released raw locality fallback. Presence/recency is unrelated.
-      const legacy = session as RawSessionListRow & Readonly<{ machineId?: unknown; host?: unknown; homeDir?: unknown }>;
-      const contentKey = ciphertext !== null ? JSON.stringify([1, ciphertext])
-        : accountEncryptionMode === 'e2ee' && (session.metadataLayoutVersion === undefined || session.metadataLayoutVersion === 0)
-          ? JSON.stringify([0, session.encryptionMode, session.metadata, session.dataEncryptionKey,
-            readSessionAccessProjectionRoleV1(session), legacy.machineId, legacy.host, legacy.homeDir]) : null;
       // Remember a digest of the inputs, not the inputs: owner ciphertext is kilobytes
       // per Session and this reader lives as long as the worker that pages every Session.
-      const contentDigest = contentKey === null ? null : createHash('sha256').update(contentKey).digest('base64');
+      // Stream fields straight into SHA-256 without copying kilobytes via JSON.stringify.
+      let contentDigest: string | null = null;
+      if (ciphertext !== null) {
+        const hash = createHash('sha256');
+        hash.update('1\0');
+        hash.update(ciphertext);
+        contentDigest = hash.digest('base64');
+      } else if (accountEncryptionMode === 'e2ee' && (session.metadataLayoutVersion === undefined || session.metadataLayoutVersion === 0)) {
+        const legacy = session as RawSessionListRow & Readonly<{ machineId?: unknown; host?: unknown; homeDir?: unknown }>;
+        const hash = createHash('sha256');
+        hash.update('0\0');
+        updateLocalityHashField(hash, session.encryptionMode);
+        updateLocalityHashField(hash, session.metadata);
+        updateLocalityHashField(hash, session.dataEncryptionKey);
+        updateLocalityHashField(hash, readSessionAccessProjectionRoleV1(session));
+        updateLocalityHashField(hash, legacy.machineId);
+        updateLocalityHashField(hash, legacy.host);
+        updateLocalityHashField(hash, legacy.homeDir);
+        contentDigest = hash.digest('base64');
+      }
       const retained = ownerLocality.get(session.id);
       if (contentDigest !== null && retained?.key === contentDigest) return retained.local;
       const local = isMemorySessionOnMachine({ ...params, session, accountEncryptionMode });
@@ -186,12 +228,14 @@ export function resolveMemoryInventorySessionEligibility(params: Readonly<{
   if (archivedAt !== null && archivedAt !== undefined && !params.includeArchivedSessions) {
     return null;
   }
-  const selected = selectSessionsForBackfill({
-    sessions: [params.session],
-    backfillPolicy: params.backfillPolicy,
-    nowMs: params.nowMs,
-  });
-  if (!selected.sessionIds.includes(sessionId)) return null;
+  if (params.backfillPolicy === 'last_30_days') {
+    const now = Number.isFinite(params.nowMs) ? Math.max(0, Math.trunc(params.nowMs)) : 0;
+    const threshold = Math.max(0, now - THIRTY_DAYS_MS);
+    const updatedAtMs = readMeaningfulActivityAtMs(params.session);
+    if (updatedAtMs > 0 && updatedAtMs < threshold) {
+      return null;
+    }
+  }
   const enabledAtMs = Math.max(0, Math.trunc(params.enabledAtMs));
   return {
     sessionId,

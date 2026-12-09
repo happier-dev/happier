@@ -17,22 +17,37 @@ export function useConversationSearch(input: Readonly<{
 }>) {
     const presentationActive = useLayoutPresentationActive();
     const enabled = input.enabled !== false && presentationActive;
+    const isEmptyQuery = input.query.query.trim().length === 0;
     // Per-request admission belongs to the Account operation. A successful Retry
     // must not invalidate its own still-running search as it restores reachability.
-    const selectedMachineIds = input.machineIds === undefined ? undefined : [...new Set(input.machineIds)].sort();
-    const intentKey = stableJsonStringify([input.accountLifetime?.scope, input.query, selectedMachineIds, input.mode, input.providers,
-        enabled, input.source && [input.source.agentId, input.source.sourceKey, input.source.source, input.source.contentSearch], input.includeThreads]);
+    const selectedMachineIds = !enabled || input.machineIds === undefined
+        ? undefined
+        : [...new Set(input.machineIds)].sort();
+    const intentKey = enabled
+        ? stableJsonStringify([input.accountLifetime?.scope, input.query, selectedMachineIds, input.mode, input.providers,
+            enabled, input.source && [input.source.agentId, input.source.sourceKey, input.source.source, input.source.contentSearch], input.includeThreads])
+        : 'disabled';
     // Presence is admission input at each Account operation, not new search
     // intent. Heartbeats and inventory refreshes must not erase hits or cursors.
     const presence = useMachinePresenceMembership(input.accountLifetime?.scope.serverId ?? null);
     // Empty-query reads only discover which sources can be searched. Refresh
     // that admission when presence recovers, without retiring an actual query's
     // hits, Stop state or producer cursors on background presence changes.
-    const availabilityKey = input.query.query.trim().length === 0
-        ? JSON.stringify(selectedMachineIds === undefined ? presence.onlineMachineIds
-            : presence.onlineMachineIds.filter(id => selectedMachineIds.includes(id)))
-        : null;
-    const key = JSON.stringify([intentKey, availabilityKey]);
+    let availabilityKey: string | null = null;
+    if (enabled && isEmptyQuery) {
+        if (selectedMachineIds === undefined) {
+            availabilityKey = presence.onlineMachineIds.join('\u0000');
+        } else {
+            const selectedSet = new Set(selectedMachineIds);
+            const onlineSelected: string[] = [];
+            for (let i = 0; i < presence.onlineMachineIds.length; i += 1) {
+                const id = presence.onlineMachineIds[i]!;
+                if (selectedSet.has(id)) onlineSelected.push(id);
+            }
+            availabilityKey = onlineSelected.join('\u0000');
+        }
+    }
+    const key = availabilityKey === null ? intentKey : `${intentKey}\u0001${availabilityKey}`;
     const [revision, reload] = React.useReducer(value => value + 1, 0);
     const [state, setState] = React.useState<Readonly<{
         key: string; result: ConversationSearchResult | null; loading: boolean; error: unknown; cancelled?: boolean;
@@ -116,18 +131,38 @@ export function useConversationSearch(input: Readonly<{
                 const sameProducer = (value: Readonly<{ machineId: string | null; sourceKey?: string }>) => value.machineId === target.machineId && value.sourceKey === target.sourceKey;
                 const failures = [...(previous.result.failures ?? []).filter(value => !sameProducer(value)), ...(page.failures ?? [])];
                 const continuations = [...(previous.result.continuations ?? []).filter(value => !sameProducer(value)), ...(page.continuations ?? [])];
+                const resetSourceKeys = page.resetSources && page.resetSources.length > 0
+                    ? new Set(page.resetSources.map(source => `${source.machineId}\u0000${source.sourceKey}`))
+                    : null;
+                const completedStandardSourceKeys = page.completedStandardSources && page.completedStandardSources.length > 0
+                    ? new Set(page.completedStandardSources.map(source => `${source.machineId}\u0000${source.agentId}\u0000${source.sourceKey}`))
+                    : null;
+                const pageMachineById = new Map(page.machines.map(value => [value.machineId, value]));
+                const partialMachineIds = new Set<string>();
+                for (const value of failures) {
+                    if (value.machineId) partialMachineIds.add(value.machineId);
+                }
+                for (const value of continuations) {
+                    if (value.machineId) partialMachineIds.add(value.machineId);
+                }
+                const retainedHits = resetSourceKeys === null && completedStandardSourceKeys === null
+                    ? previous.result.hits
+                    : previous.result.hits.filter(row => {
+                        if (row.mode === 'standard') {
+                            return resetSourceKeys === null || !resetSourceKeys.has(`${row.machineId}\u0000${row.sourceKey}`);
+                        }
+                        const hit = row.hit;
+                        return completedStandardSourceKeys === null
+                            || !isMemoryExternalTranscriptSearchHitV1(hit)
+                            || !completedStandardSourceKeys.has(`${row.machineId}\u0000${hit.source.agentId}\u0000${hit.source.sourceKey}`);
+                    });
                 return { key, loading: false, error: null, result: { ...previous.result,
                     ...(page.homeStatus !== undefined ? { homeStatus: page.homeStatus } : {}),
-                    hits: mergeConversationSearchHits([...previous.result.hits.filter(row => {
-                        if (row.mode === 'standard') return !page.resetSources?.some(source => row.machineId === source.machineId && row.sourceKey === source.sourceKey);
-                        const hit = row.hit;
-                        return !isMemoryExternalTranscriptSearchHitV1(hit) || !page.completedStandardSources?.some(source =>
-                            row.machineId === source.machineId && hit.source.agentId === source.agentId && hit.source.sourceKey === source.sourceKey);
-                    }), ...page.hits], previous.result.sources),
+                    hits: mergeConversationSearchHits([...retainedHits, ...page.hits], previous.result.sources),
                     machines: previous.result.machines.map(machine => {
-                        const next = page.machines.find(value => value.machineId === machine.machineId);
-                        return { ...machine, ...next, ...(next?.status === 'ok' && (failures.some(value => value.machineId === machine.machineId)
-                            || continuations.some(value => value.machineId === machine.machineId)) ? { status: 'partial' as const } : {}) };
+                        const next = pageMachineById.get(machine.machineId);
+                        return { ...machine, ...next, ...(next?.status === 'ok' && partialMachineIds.has(machine.machineId)
+                            ? { status: 'partial' as const } : {}) };
                     }),
                     failures, continuations,
                 } };

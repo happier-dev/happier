@@ -22,6 +22,9 @@ import type {
 } from './_types';
 import { useSelectionListVirtualizedFocusReveal } from './useSelectionListVirtualizedFocusReveal';
 
+const extractVirtualizedOptionKey = (option: SelectionListOption): string => option.id;
+const resolveVirtualizedOptionItemType = (option: SelectionListOption): string => (option.openStep ? 'drilldown' : 'option');
+
 const stylesheet = StyleSheet.create(() => ({
     container: {
         flexDirection: 'column',
@@ -131,11 +134,21 @@ export function SelectionListVirtualizedSection(
     const rowIndexOffset = props.rowIndexOffset;
     const { rootTestID, stepId, onSelect, onPushStep } = props;
     const options = props.section.options;
+    const optionIndexById = React.useMemo(() => {
+        const byId = new Map<string, number>();
+        for (let i = 0; i < options.length; i += 1) {
+            const id = options[i]!.id;
+            if (!byId.has(id)) byId.set(id, i);
+        }
+        return byId;
+    }, [options]);
     // Focus, selection and set position reach rows through the row-state provider below, so the
     // cell renderer (the list's `extraData`) changes only with the row configuration and options.
-    const renderRow = React.useCallback(
-        (option: SelectionListOption): React.ReactElement => {
-            const index = options.findIndex((candidate) => candidate.id === option.id);
+    const renderItem = React.useCallback(
+        ({ item: option, index: providedIndex }: { item: SelectionListOption; index?: number }): React.ReactElement => {
+            const index = typeof providedIndex === 'number' && options[providedIndex]?.id === option.id
+                ? providedIndex
+                : (optionIndexById.get(option.id) ?? -1);
             return (
                 <SelectionListVirtualizedOptionRow
                     key={option.id}
@@ -146,12 +159,12 @@ export function SelectionListVirtualizedSection(
                     onSelect={onSelect}
                     onPushStep={onPushStep}
                     positionInSet={index + 1}
-                    nextOption={options[index + 1] ?? null}
+                    nextOption={index >= 0 ? (options[index + 1] ?? null) : null}
                     {...(rowIndexOffset === undefined ? {} : { rowIndex: rowIndexOffset + index + 1 })}
                 />
             );
         },
-        [rootTestID, stepId, onSelect, onPushStep, options, rowIndexOffset, measureMode],
+        [rootTestID, stepId, onSelect, onPushStep, options, optionIndexById, rowIndexOffset, measureMode],
     );
 
     const headerTestId = selectionListTestId(sectionTestId, 'header');
@@ -167,12 +180,7 @@ export function SelectionListVirtualizedSection(
     // scroll behavior.
     const virtualizedListRef = React.useRef<VirtualizedListRef | null>(null);
     const revealOptionId = measureMode ? null : props.scrollTargetOptionId ?? null;
-    const revealItemIndex = React.useMemo(
-        () => revealOptionId === null
-            ? -1
-            : props.section.options.findIndex((option) => option.id === revealOptionId),
-        [revealOptionId, props.section.options],
-    );
+    const revealItemIndex = revealOptionId === null ? -1 : (optionIndexById.get(revealOptionId) ?? -1);
     const { onViewportLayout } = useSelectionListVirtualizedFocusReveal({
         listRef: virtualizedListRef,
         focusedItemIndex: revealItemIndex,
@@ -209,10 +217,10 @@ export function SelectionListVirtualizedSection(
                     ref={virtualizedListRef}
                     testID={measureMode ? undefined : selectionListTestId(sectionTestId, 'virtualized')}
                     data={props.section.options as SelectionListOption[]}
-                    extraData={renderRow}
-                    keyExtractor={(option: SelectionListOption) => option.id}
-                    renderItem={({ item }: { item: SelectionListOption }) => renderRow(item)}
-                    getItemType={(option: SelectionListOption) => (option.openStep ? 'drilldown' : 'option')}
+                    extraData={renderItem}
+                    keyExtractor={extractVirtualizedOptionKey}
+                    renderItem={renderItem}
+                    getItemType={resolveVirtualizedOptionItemType}
                     estimatedItemSize={SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX}
                     recycleItems={false}
                     keyboardShouldPersistTaps="handled"

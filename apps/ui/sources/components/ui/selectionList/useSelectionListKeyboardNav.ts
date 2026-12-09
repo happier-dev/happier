@@ -1,4 +1,3 @@
-import { resolveHappierRovingSelection, type HappierRovingEntry } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 
 import type { SelectionListQuickActionShortcut, SelectionListVirtualizedOptionSource } from './_types';
@@ -198,7 +197,7 @@ function resolveDefaultFocusedIndex(
 }
 
 type RovingFocusState = Readonly<{
-    /** The seed identity this position was resolved for; see `resolveFocusSeedKey`. */
+    /** The seed identity this position was resolved for. */
     seedKey: string;
     /** Canonical focused identity, kept with its last position as one atomic focus state. */
     optionId: string | null;
@@ -218,37 +217,6 @@ function resolveVirtualizedOptionSourceToken(source: SelectionListVirtualizedOpt
     nextVirtualizedOptionSourceToken += 1;
     virtualizedOptionSourceTokens.set(source, nextVirtualizedOptionSourceToken);
     return nextVirtualizedOptionSourceToken;
-}
-
-/**
- * Identity of everything that re-seeds default focus. When it changes, the
- * previous position was resolved for a list, mode, or query that no longer
- * exists and must be re-derived.
- *
- * `inputValue` participates only in search mode: a value-mode input IS the
- * user's typed value, so re-seeding on every keystroke would fight the caret.
- */
-function resolveFocusSeedKey(params: SelectionListRovingFocusParams): string {
-    const {
-        flatVisibleOptionIds,
-        preferredFocusedOptionId,
-        inputMode,
-        inputValue,
-        virtualizedOptionSource,
-    } = params;
-    const optionIdentity = virtualizedOptionSource
-        ? `source:${resolveVirtualizedOptionSourceToken(virtualizedOptionSource)}:${virtualizedOptionSource.optionCount}:${virtualizedOptionSource.stateKey}`
-        : [
-            flatVisibleOptionIds.join(FOCUS_SEED_OPTION_SEPARATOR),
-            String(flatVisibleOptionIds.length),
-        ].join(FOCUS_SEED_FIELD_SEPARATOR);
-    return [
-        optionIdentity,
-        inputMode ?? '',
-        preferredFocusedOptionId ?? '',
-        String(params.autoFocusFirstOption !== false),
-        inputMode === 'value' ? '' : inputValue,
-    ].join(FOCUS_SEED_FIELD_SEPARATOR);
 }
 
 function resolveReseededFocusedIndex(
@@ -332,23 +300,27 @@ export function useSelectionListRovingFocus(
         virtualizedOptionSource,
     } = params;
     const virtualizedOptionSourceStateKey = virtualizedOptionSource?.stateKey;
+    const optionIdentity = React.useMemo(
+        () => virtualizedOptionSource
+            ? `source:${resolveVirtualizedOptionSourceToken(virtualizedOptionSource)}:${virtualizedOptionSource.optionCount}:${virtualizedOptionSource.stateKey}`
+            : `${flatVisibleOptionIds.join(FOCUS_SEED_OPTION_SEPARATOR)}${FOCUS_SEED_FIELD_SEPARATOR}${flatVisibleOptionIds.length}`,
+        [flatVisibleOptionIds, virtualizedOptionSource, virtualizedOptionSourceStateKey],
+    );
+    const effectiveInputValue = inputMode === 'value' ? '' : inputValue;
     const seedKey = React.useMemo(
-        () => resolveFocusSeedKey({
-            flatVisibleOptionIds,
-            preferredFocusedOptionId,
-            autoFocusFirstOption,
-            inputMode,
-            inputValue,
-            ...(virtualizedOptionSource === undefined ? {} : { virtualizedOptionSource }),
-        }),
+        () => [
+            optionIdentity,
+            inputMode ?? '',
+            preferredFocusedOptionId ?? '',
+            String(autoFocusFirstOption !== false),
+            effectiveInputValue,
+        ].join(FOCUS_SEED_FIELD_SEPARATOR),
         [
-            flatVisibleOptionIds,
+            optionIdentity,
             preferredFocusedOptionId,
             autoFocusFirstOption,
             inputMode,
-            inputValue,
-            virtualizedOptionSource,
-            virtualizedOptionSourceStateKey,
+            effectiveInputValue,
         ],
     );
 
@@ -456,21 +428,23 @@ export function useSelectionListRovingFocus(
 }
 
 /**
- * The flat (non-virtualized) navigation array holds only focusable options, so it binds the shared
- * collection roving owner as a combobox: ↑/↓ wrap, Home/End take the ends, and from no active row the
- * list is entered at its first (↓, Home) or last (↑, End) option. Returns -1 for an empty list.
+ * The flat (non-virtualized) navigation array holds only focusable options, so it implements the
+ * combobox roving contract in O(1) without allocating a shadow entries array per keystroke:
+ * ↑/↓ wrap, Home/End take the ends, and from no active row the list is entered at its first
+ * (↓, Home) or last (↑, End) option. Returns -1 for an empty list.
  */
 function moveFlatRovingFocus(length: number, current: number, key: 'ArrowDown' | 'ArrowUp' | 'Home' | 'End'): number {
-    return resolveHappierRovingSelection({
-        entries: Array.from({ length }, () => FOCUSABLE_ROVING_ENTRY),
-        currentIndex: current,
-        key,
-        rtl: false,
-        enterFromNone: true,
-    }) ?? -1;
+    if (length <= 0) return -1;
+    if (key === 'Home') return 0;
+    if (key === 'End') return length - 1;
+    const validCurrent = Number.isInteger(current) && current >= 0 && current < length;
+    if (!validCurrent) {
+        return key === 'ArrowDown' ? 0 : length - 1;
+    }
+    return key === 'ArrowDown'
+        ? (current + 1) % length
+        : (current - 1 + length) % length;
 }
-
-const FOCUSABLE_ROVING_ENTRY: HappierRovingEntry = Object.freeze({ disabled: false });
 
 function resolveFocusableOptionId(
     flatVisibleOptionIds: ReadonlyArray<string>,
@@ -723,7 +697,7 @@ export function useSelectionListKeyboardNav(
             }
             case 'End': {
                 if (isComposing === true) return false;
-                let last = moveFlatRovingFocus(flatVisibleOptionIds.length, -1, 'End');
+                let last: number;
                 if (virtualizedOptionSource) {
                     last = -1;
                     for (let index = virtualizedOptionSource.items.length - 1; index >= 0; index -= 1) {
@@ -733,6 +707,8 @@ export function useSelectionListKeyboardNav(
                         last = item.optionIndex;
                         break;
                     }
+                } else {
+                    last = moveFlatRovingFocus(flatVisibleOptionIds.length, -1, 'End');
                 }
                 if (last >= 0) setFocusedIndex(last);
                 return consume(event);

@@ -61,22 +61,72 @@ async function getExternalMemoryWindow(params: ExternalMemoryWindowRequest): Pro
       }
     }
     if (!page) break;
-    const snippets = extractExternalMemoryTranscriptItems(page.items, contentPolicy).map(item => ({
-      source: params.source, sourceItemId: item.sourceItemId, ...(cursor ? { cursor } : {}),
-      createdAtMs: item.createdAtMs,
-      text: `${item.role === 'user' ? 'User' : 'Assistant'}: ${redactBugReportSensitiveText(item.text).trim()}`,
-    }));
+    const extractItem = (rawItem: (typeof page.items)[number]): MemoryExternalSnippetV1 | null => {
+      const extracted = extractExternalMemoryTranscriptItems([rawItem], contentPolicy)[0];
+      if (!extracted) return null;
+      // `extractExternalMemoryTranscriptItems` already redacts and trims `extracted.text`.
+      return {
+        source: params.source,
+        sourceItemId: extracted.sourceItemId,
+        ...(cursor ? { cursor } : {}),
+        createdAtMs: extracted.createdAtMs,
+        text: `${extracted.role === 'user' ? 'User' : 'Assistant'}: ${extracted.text}`,
+      };
+    };
     if (target) {
       // Readers page older history but return each page in transcript order.
-      before = [...snippets.slice(-(padding - before.length)), ...before];
+      // Extract only the trailing `padding - before.length` indexable items needed.
+      const needed = padding - before.length;
+      if (needed > 0) {
+        const older: MemoryExternalSnippetV1[] = [];
+        for (let i = page.items.length - 1; i >= 0 && older.length < needed; i -= 1) {
+          const snippet = extractItem(page.items[i]!);
+          if (snippet) older.push(snippet);
+        }
+        if (older.length > 0) {
+          older.reverse();
+          before = [...older, ...before];
+        }
+      }
     } else {
-      const index = snippets.findIndex(item => item.sourceItemId === params.sourceItemId);
-      if (index >= 0) {
-        target = snippets[index];
-        before = snippets.slice(Math.max(0, index - padding), index);
-        after = [...snippets.slice(index + 1, index + 1 + padding), ...newerContext].slice(0, padding);
+      let targetRawIndex = -1;
+      let targetSnippet: MemoryExternalSnippetV1 | undefined;
+      for (let i = 0; i < page.items.length; i += 1) {
+        const rawItem = page.items[i]!;
+        if (rawItem.id !== params.sourceItemId) continue;
+        const snippet = extractItem(rawItem);
+        if (snippet) {
+          targetRawIndex = i;
+          targetSnippet = snippet;
+          break;
+        }
+      }
+      if (targetSnippet !== undefined && targetRawIndex >= 0) {
+        target = targetSnippet;
+        const beforePage: MemoryExternalSnippetV1[] = [];
+        for (let i = targetRawIndex - 1; i >= 0 && beforePage.length < padding; i -= 1) {
+          const snippet = extractItem(page.items[i]!);
+          if (snippet) beforePage.push(snippet);
+        }
+        beforePage.reverse();
+        before = beforePage;
+        const afterPage: MemoryExternalSnippetV1[] = [];
+        for (let i = targetRawIndex + 1; i < page.items.length && afterPage.length < padding; i += 1) {
+          const snippet = extractItem(page.items[i]!);
+          if (snippet) afterPage.push(snippet);
+        }
+        after = afterPage.length >= padding
+          ? afterPage
+          : [...afterPage, ...newerContext].slice(0, padding);
+      } else if (padding > 0) {
+        const nextNewer: MemoryExternalSnippetV1[] = [];
+        for (let i = 0; i < page.items.length && nextNewer.length < padding; i += 1) {
+          const snippet = extractItem(page.items[i]!);
+          if (snippet) nextNewer.push(snippet);
+        }
+        newerContext = nextNewer;
       } else {
-        newerContext = snippets.slice(0, padding);
+        newerContext = [];
       }
     }
     if (target && after.length < padding && recoverNewerPadding) {
