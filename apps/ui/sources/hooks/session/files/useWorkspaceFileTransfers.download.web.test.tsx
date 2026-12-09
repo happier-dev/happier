@@ -42,8 +42,11 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         const secureStorage = createDesktopSecureStorageBoundary();
         // Recognizing the desktop host also selects OS credential custody. Keep
         // that real Account path alive with the canonical secure-storage port.
-        const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
-            if (command.startsWith('desktop_secure_storage_')) return await secureStorage.invoke(command, args);
+        const invoke = vi.fn<DesktopFileInvoke>(async (command, args) => {
+            if (command.startsWith('desktop_secure_storage_')) {
+                if (args instanceof Uint8Array) throw new Error('Secure storage expects JSON arguments');
+                return await secureStorage.invoke(command, args);
+            }
             // Desktop uses these IPC commands instead of the mobile SDK port
             // already installed by the transfer harness. Routing, grants and
             // encrypted HTTP bytes still pass through their real owners.
@@ -112,7 +115,12 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         const path = '/tmp/happier-downloads/file-123/report.txt';
         const invoke = installTauriFileBoundary(async (command, args) => {
             if (command === 'desktop_download_cache_create') return path;
-            if (command === 'desktop_download_cache_write') bytes.push(...args!.bytes as number[]);
+            if (command === 'desktop_download_cache_write') {
+                if (!(args instanceof Uint8Array)) throw new Error('Expected binary desktop write');
+                const pathLength = new DataView(args.buffer, args.byteOffset, args.byteLength).getUint32(0, true);
+                expect(new TextDecoder().decode(args.subarray(4, 4 + pathLength))).toBe(path);
+                bytes.push(...args.subarray(4 + pathLength));
+            }
         });
         const click = vi.spyOn(browser.window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
         const hook = await renderTransfers();

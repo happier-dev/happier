@@ -9,6 +9,7 @@ import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { PreparedTransferRpcRequestV1Schema, PreparedTransferRpcResponseV1Schema, resolvePreparedTransferRpcPhaseV1 } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { ComposerContentHandleV1Schema, ComposerContentInspectRequestV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
+import { isFiniteTransferRecipientPublicKeyBase64 } from '@happier-dev/transfers';
 import { vi } from 'vitest';
 
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
@@ -59,6 +60,8 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     host?: 'desktop';
     name?: string;
     bytes?: Uint8Array;
+    /** Bytes emitted by the daemon when testing a mismatch with the prepared manifest. */
+    servedDownloadBytes?: Uint8Array;
     advertisedDownloadSizeBytes?: number;
     downloadChunkSizeBytes?: number;
     downloadEndpointPorts?: readonly number[];
@@ -70,6 +73,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
 }> = {}) {
     const nativeTunnelStarts: unknown[] = [];
     const nativeTunnelStops: string[] = [];
+    let activeNativeGrantId: string | undefined;
     const endpointId = 'b'.repeat(64);
     const localPort = 48126;
     function startTunnel(request: unknown) {
@@ -101,16 +105,18 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     const { storage } = await import('@/sync/domains/state/storage');
     const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-    const { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+    const { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
     const { createTransferManifestHasher } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher');
 
     const name = options.name ?? 'clip.mp4';
     const bytes = options.bytes ?? new Uint8Array([1, 2, 3]);
+    const servedDownloadBytes = options.servedDownloadBytes ?? bytes;
     const advertisedSizeBytes = options.advertisedDownloadSizeBytes ?? bytes.byteLength;
     const accountId = 'workspace-download-account';
+    const homeId = 'srv_workspace_download';
     const homes = createHomeGovernanceHarness();
     const serverId = await homes.addHome({ name: 'Workspace download', serverUrl: 'https://workspace-download.example.test',
-        serverIdentityId: 'srv_workspace_download', accountId, currentAccount: true });
+        serverIdentityId: homeId, accountId, currentAccount: true });
     // Transfer and media Actions share the Account's index from their first admission (72aafe1653c).
     homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
     const scope = { serverId, machineId: 'workspace-download-machine', rootPath: '/repo' };
@@ -166,6 +172,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     }[] = [];
     const importRecipients = new Map<string, ReturnType<typeof createTransferRecipientKeyPair>>();
     const publications = new Map<string, string>();
+    const finiteDownloads = new Map<string, { recipient: string; sender: Awaited<ReturnType<typeof startFiniteTransfer>> }>();
     const manifestHasher = createTransferManifestHasher();
     manifestHasher.update(bytes);
     const manifestHash = manifestHasher.digestManifestHash();
@@ -184,7 +191,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                 authorizationToken: 'prepared-file-token', expiresAt: Date.now() + 60_000 })) };
     }
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-    async function preparedResponse(path: string, recipientPublicKeyBase64: string, body?: unknown): Promise<Response> {
+    async function preparedResponse(path: string, recipientPublicKeyBase64: string, body?: unknown, carrierGrantId?: string): Promise<Response> {
         const importMatch = /^\/machine-transfers\/direct\/imports\/([^/]+)\/(chunks\/(0|[1-9]\d*)|finalize|abort)$/.exec(path);
         if (importMatch) {
             const upload = uploads.find(candidate => candidate.uploadId === importMatch[1]);
@@ -232,7 +239,18 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         const transferId = publications.get(match[1]!)!;
         const chunkSize = options.downloadChunkSizeBytes ?? Math.max(1, bytes.byteLength);
         const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / chunkSize));
-        if (match[2] === 'open') return json({ transferId, manifestHash, totalChunks, sizeBytes: advertisedSizeBytes });
+        if (match[2] === 'open') {
+            const manifest = { transferId, manifestHash, totalChunks, sizeBytes: advertisedSizeBytes };
+            if (!isFiniteTransferRecipientPublicKeyBase64(recipientPublicKeyBase64)) return json(manifest);
+            const existing = finiteDownloads.get(transferId);
+            if (existing?.recipient === recipientPublicKeyBase64) return json(existing.sender.manifest);
+            const sender = await startFiniteTransfer({
+                context: { homeId, accountId, grantId: carrierGrantId ?? transferId, transferId, direction: 'download' },
+                manifest, recipientPublicKeyBase64,
+            });
+            finiteDownloads.set(transferId, { recipient: recipientPublicKeyBase64, sender });
+            return json(sender.manifest);
+        }
         if (match[2] === 'complete') {
             if (!body || typeof body !== 'object' || !('success' in body) || body.success !== false) options.onCompleted?.();
             return json({ success: true });
@@ -244,15 +262,18 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             if (failChunk) { failChunk = false; return json({ error: 'read_failed' }, 500); }
             const sequence = Number(match[3]);
             if (sequence >= totalChunks) throw new Error(`Unexpected prepared transfer chunk: ${path}`);
-            const payload = bytes.subarray(sequence * chunkSize, (sequence + 1) * chunkSize);
+            const payload = servedDownloadBytes.subarray(sequence * chunkSize, (sequence + 1) * chunkSize);
+            const finite = finiteDownloads.get(transferId);
+            if (finite) return json({ transferId, kind: 'chunk', sequence, payloadBase64: await finite.sender.sealChunk(sequence, payload) });
             const envelope = await createEncryptedTransferChunkEnvelope({ transferId, sequence, payload, recipientPublicKeyBase64 });
             return json({ transferId, kind: 'chunk', sequence, ...envelope });
         } finally { deferred?.settle(); }
     }
     // Fault injection stays at the actual HTTP response boundary, after the
     // real publication/encryption producer, for both native and Socket carriers.
-    async function respondPrepared(path: string, recipientPublicKeyBase64: string, body?: unknown, signal?: AbortSignal | null) {
-        const response = await preparedResponse(path, recipientPublicKeyBase64, body);
+    async function respondPrepared(path: string, recipientPublicKeyBase64: string, body?: unknown, signal?: AbortSignal | null,
+        carrierGrantId?: string) {
+        const response = await preparedResponse(path, recipientPublicKeyBase64, body, carrierGrantId);
         return options.preparedHttpResponse ? await options.preparedHttpResponse({ path, signal }, response) : response;
     }
     const native: NativeIrohModule = {
@@ -365,6 +386,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                 payload: { v: 2, grantId: `workspace-download-grant-${nativeTunnelStarts.length}`, accountId, machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope, iat: issuedAt, exp: issuedAt + request.ttlMs, aud: 'happier-daemon-route-grant', endpointFingerprint: request.endpointFingerprint, proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url, iroh: request.iroh },
                 signature: { keyId: 'workspace-download-key', alg: 'Ed25519', valueBase64Url: btoa(String.fromCharCode(...new Uint8Array(64).fill(4))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '') },
             });
+            activeNativeGrantId = grant.payload.grantId;
             return json({ ok: true, grant });
         }
         if (!url.pathname.startsWith('/machine-transfers/direct/')) {
@@ -372,7 +394,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             throw new Error(`Unexpected transfer HTTP: ${url}`);
         }
         return await respondPrepared(url.pathname, new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '',
-            typeof init?.body === 'string' && init.body.length > 0 ? JSON.parse(init.body) : undefined, init?.signal);
+            typeof init?.body === 'string' && init.body.length > 0 ? JSON.parse(init.body) : undefined, init?.signal, activeNativeGrantId);
     };
     setRuntimeFetch(request);
     return {

@@ -72,7 +72,9 @@ describe('prepared file download destination failures', () => {
                 allocated = false;
             } },
         });
-        await chunk.entered;
+        await Promise.race([chunk.entered, result.then(outcome => {
+            throw new Error('Transfer settled before entering its first chunk', { cause: outcome });
+        })]);
         controller.abort();
         chunk.release();
         await expect(result).resolves.toMatchObject({ ok: false });

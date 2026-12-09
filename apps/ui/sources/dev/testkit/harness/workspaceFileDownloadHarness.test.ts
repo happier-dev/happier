@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
+import { MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkspaceFileDownloadHarness } from './workspaceFileDownloadHarness';
 import { downloadDaemonWorkspaceFileToDestination, uploadDaemonWorkspaceFileFromReader } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransfers';
@@ -33,7 +34,8 @@ describe('workspace download genuine boundary harness', () => {
         const route = await resolveMachineCarrierRoute(harness.scope.machineId, harness.scope.serverId);
         if (route.kind === 'unavailable') throw new Error('Composer fixture Machine carrier was unavailable');
         return () => downloadBulkJsonPayloadViaDirectExport({ machineId: harness.scope.machineId, serverId: harness.scope.serverId,
-            request: { t: 'composer_media_stage_inspect_v1', handle, offset: 0, maxBytes: handle.sizeBytes },
+            request: { t: 'composer_media_stage_inspect_v1', handle, offset: 0,
+                maxBytes: Math.min(handle.sizeBytes, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1) },
             parsePayload, timeoutMs, acquirePreparedCarrier: prepared => route.acquire(prepared) });
     }
     it('downloads a mapped workspace file preview and closes its one native tunnel', async () => {
@@ -218,13 +220,11 @@ describe('workspace download genuine boundary harness', () => {
         } finally { vi.useRealTimers(); }
     });
     it('derives the admitted chunk count from the JSON byte budget instead of a fixed one-million limit', async () => {
-        const download = await prepareJsonDownload({ preparedHttpResponse: async ({ path }, response) => {
-            if (path.endsWith('/open')) {
-                const { sizeBytes: _sizeBytes, ...metadata } = await response.json();
-                return Response.json({ ...metadata, totalChunks: 1_000_001 });
-            }
-            return path.endsWith('/chunks/0') ? Response.json({}) : response;
-        } });
+        const download = await prepareJsonDownload({
+            bytes: new Uint8Array(1_000_001),
+            downloadChunkSizeBytes: 1,
+            preparedHttpResponse: ({ path }, response) => path.endsWith('/chunks/0') ? Response.json({}) : response,
+        });
         expect(await download()).toEqual({ ok: false, error: 'Direct export chunk returned invalid payload' });
         expect(harness.requests.filter(request => /\/(open|chunks\/0)$/.test(new URL(request.url).pathname))).toHaveLength(2);
     });

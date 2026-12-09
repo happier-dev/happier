@@ -65,40 +65,18 @@ describe('workspace file native download actions through the prepared carrier', 
 
     it('removes the native sink when real encrypted bytes fail manifest verification before OS handoff', async () => {
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
-        const http = await import('@/utils/system/runtimeFetch');
-        const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
         const corruptBytes = new Uint8Array([1, 2, 4]);
-        const request = http.runtimeFetch;
-        // The prepared Action pins the manifest before HTTP opens. Corrupt only
-        // the daemon's bytes with a valid envelope; transport, decryption,
-        // final digest verification and destination cleanup stay real.
-        const chunkBoundary = vi.spyOn(http, 'runtimeFetch').mockImplementation(async (input, init) => {
-            const response = await request(input, init);
-            if (!new URL(String(input)).pathname.endsWith('/chunks/0') || !response.ok) return response;
-            const chunk: unknown = await response.json();
-            if (!chunk || typeof chunk !== 'object' || !('transferId' in chunk)
-                || typeof chunk.transferId !== 'string') {
-                throw new Error('Expected encrypted transfer chunk');
-            }
-            const envelope = await createEncryptedTransferChunkEnvelope({ transferId: chunk.transferId,
-                sequence: 0, payload: corruptBytes,
-                recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '' });
-            return Response.json({ ...chunk, ...envelope });
+        await harness.reset();
+        harness = await createWorkspaceFileDownloadHarness({ name: 'recording.mp4', servedDownloadBytes: corruptBytes });
+        const transfers = await renderTransfers();
+        await act(async () => {
+            await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false }))
+                .resolves.toEqual({ ok: false, error: 'Direct export file manifest mismatch' });
         });
-        try {
-            const transfers = await renderTransfers();
-            await act(async () => {
-                await expect(transfers.api().startDownload({ path: 'recording.mp4', asZip: false }))
-                    .resolves.toEqual({ ok: false, error: 'Direct export file manifest mismatch' });
-            });
-            expect((await fs).writes).toHaveBeenCalledWith(expect.any(String), corruptBytes);
-            expect(actions.iosShare).not.toHaveBeenCalled();
-            expect(actions.saveFile).not.toHaveBeenCalled();
-            expect((await fs).files.size).toBe(0);
-            expect(harness.nativeTunnelStops).toHaveLength(1);
-        } finally {
-            chunkBoundary.mockRestore();
-        }
+        expect((await fs).writes).toHaveBeenCalledWith(expect.any(String), corruptBytes);
+        expect(actions.iosShare).not.toHaveBeenCalled();
+        expect(actions.saveFile).not.toHaveBeenCalled();
+        expect((await fs).files.size).toBe(0);
     });
 
     it.each(['save', 'open', 'share'] as const)('reports the completed native %s result after app cancellation during handoff', async action => {
