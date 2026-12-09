@@ -3,10 +3,8 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readRecordedCliDistBuildManifestFingerprint } from '@happier-dev/cli-common/cliDistBuildManifest';
-import {
-  readDefaultManagedReleaseChannelSync,
-  resolveInstalledFirstPartyComponentPaths,
-} from '@happier-dev/cli-common/firstPartyRuntime';
+import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime/resolveInstalledComponentPaths';
+import { readDefaultManagedReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import { PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { projectPath } from '@/projectPath';
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';

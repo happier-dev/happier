@@ -23,7 +23,8 @@ import {
   resolveExplicitJavaScriptRuntimeCommand,
   resolveJavaScriptRuntimeCommand,
 } from './managedJavaScriptRuntime.js';
-import { resolveManagedToolsRoot } from './managedToolsRoot.js';
+import { resolveAgentCliManagedInstallRootForRuntime } from './managedToolsRoot.js';
+export { resolveAgentCliManagedInstallRootForRuntime } from './managedToolsRoot.js';
 import { resolveManagedPackageBin } from './managedPackageBin.js';
 
 export type AgentCliResolutionSource = 'override' | 'system' | 'managed';
@@ -90,19 +91,19 @@ type AgentCliLookupId = BundledAgentId | (typeof legacyCustomAcpCompat.LEGACY_CO
 const AGENT_CLI_SOURCE_OVERRIDE_FILE_EXTENSIONS = /\.(?:[cm]?[jt]sx?)$/i;
 const AGENT_CLI_SHEBANG_RUNTIME_FILE_EXTENSIONS = /\.(?:[cm]?tsx?|jsx)$/i;
 
-function readBackendCliSourcePreferenceMap(processEnv: NodeJS.ProcessEnv): Partial<Record<string, AgentCliSourcePreference>> {
+function readBackendCliSourcePreferenceMap(processEnv: NodeJS.ProcessEnv): Partial<Record<string, AgentCliSourcePreference>> | null {
   const raw = typeof processEnv.HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON === 'string'
     ? processEnv.HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON.trim()
     : '';
-  if (!raw) return {};
+  if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).filter(([, value]) => value === 'system-first' || value === 'managed-first'),
-    ) as Partial<Record<string, AgentCliSourcePreference>>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const entries = Object.entries(parsed).filter(([, value]) => value === 'system-first' || value === 'managed-first');
+    if (entries.length === 0) return null;
+    return Object.fromEntries(entries) as Partial<Record<string, AgentCliSourcePreference>>;
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -121,6 +122,7 @@ export function readBackendCliSourcePreferenceForAgent(
   processEnv: NodeJS.ProcessEnv = process.env,
 ): AgentCliSourcePreference {
   const preferences = readBackendCliSourcePreferenceMap(processEnv);
+  if (!preferences) return sourcePreferenceDefault;
   const bundledAgentId = isBundledAgentId(agentId) ? agentId : null;
   const buildTargetKeyV2 = (target: Parameters<typeof buildBackendTargetKeyV2>[0]): string | null => {
     try {
@@ -234,25 +236,6 @@ function resolveAgentCliOverride(runtimeSpec: AgentCliRuntimeDescriptor, process
   }
   if (!isAbsolute(override)) return null;
   return agentCliCandidatePathExists(runtimeSpec, override) ? override : null;
-}
-
-export function resolveAgentCliManagedInstallRootForRuntime(
-  runtimeSpec: Pick<AgentCliRuntimeDescriptor, 'id'> & Partial<Pick<AgentCliRuntimeDescriptor, 'managedInstall'>>,
-  opts: Readonly<{ happyHomeDir?: string | null; processEnv?: NodeJS.ProcessEnv; target?: AgentCliTargetPlatform }> = {},
-): string {
-  const processEnv = opts.processEnv ?? process.env;
-  const env = typeof opts.happyHomeDir === 'string' && opts.happyHomeDir.trim().length > 0
-    ? { ...processEnv, HAPPIER_HOME_DIR: opts.happyHomeDir.trim() }
-    : processEnv;
-  // On-disk layout contract: tools/providers/<agentId> is where existing managed installs live (kept in R.16).
-  // Another platform's install (a Session target) is staged beside it; this Machine's own platform is the one root.
-  // A pinned release names its own root there, so a catalog pin change stages that release instead of reusing the old one.
-  if (!isHostTargetPlatform(opts.target)) {
-    const root = join(resolveManagedToolsRoot(env), 'targets', `${opts.target!.platform}-${opts.target!.arch}`, 'providers', runtimeSpec.id);
-    const releaseTag = runtimeSpec.managedInstall?.kind === 'github_release_binary' ? runtimeSpec.managedInstall.releaseTag : undefined;
-    return releaseTag ? join(root, releaseTag) : root;
-  }
-  return join(resolveManagedToolsRoot(env), 'providers', runtimeSpec.id);
 }
 
 export function resolveAgentCliManagedCommandPathForRuntime(

@@ -5,7 +5,7 @@ import { withWorkspaceBundleLock } from '../../../workspaceBundleLock.mjs';
 import { execFileWithDeadline, ExecFileTerminationError } from '../../process/index.js';
 import { buildManagedUvEnvironment, ensureManagedUvCommand } from '../managedUv.js';
 import { readManagedAcpInstallNamespace } from '../managedAcpInstallIdentity.js';
-import { resolveAgentCliManagedInstallRootForRuntime } from '../resolution.js';
+import { resolveAgentCliManagedInstallRootForRuntime } from '../managedToolsRoot.js';
 import { normalizePypiProjectName } from '../pypiWheelAsset/resolve.js';
 import type { AgentInstallProgressCallback } from '../installProgress.js';
 

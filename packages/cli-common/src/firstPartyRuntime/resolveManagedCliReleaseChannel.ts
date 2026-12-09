@@ -13,6 +13,7 @@ import {
   readDefaultManagedReleaseChannel,
   readDefaultManagedReleaseChannelSync,
 } from './defaultReleaseChannelState.js';
+export { readDefaultManagedReleaseChannelSync } from './defaultReleaseChannelState.js';
 import { readEmbeddedPublicReleaseRingFromPath } from './embeddedPublicReleaseRingMarker.js';
 
 export const STANDARD_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS = [

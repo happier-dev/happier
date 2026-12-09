@@ -58,6 +58,22 @@ vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
     };
 });
 
+vi.mock('@happier-dev/cli-common/firstPartyRuntime/resolveInstalledComponentPaths', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime/resolveInstalledComponentPaths')>();
+    return {
+        ...actual,
+        resolveInstalledFirstPartyComponentPaths: resolveInstalledFirstPartyComponentPathsMock,
+    };
+});
+
+vi.mock('@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel')>();
+    return {
+        ...actual,
+        readDefaultManagedReleaseChannelSync: readDefaultManagedReleaseChannelSyncMock,
+    };
+});
+
 vi.mock('@/projectPath', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/projectPath')>();
     return {

@@ -7,7 +7,91 @@ import { parseHappierToolsShellBridgeCommand } from '@happier-dev/protocol/tools
 import type { HappierToolsShellBridgeCommand } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { resolveHappierRuntimeContextEnvFromConfiguration } from '@/utils/env/resolveHappierRuntimeContextEnvFromConfiguration';
-import { supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
+import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+
+const SHELL_BRIDGE_CACHE_ENV_KEYS = [
+  'HAPPIER_HOME_DIR',
+  'HOME',
+  'USERPROFILE',
+  'PATH',
+  'PATHEXT',
+  'HAPPIER_CLI_SUBPROCESS_RUNTIME',
+  'HAPPIER_CLI_SUBPROCESS_ENTRYPOINT',
+  'HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK',
+  'HAPPIER_CLI_SUBPROCESS_PREFER_TSX',
+  'HAPPIER_CLI_SUBPROCESS_STACK_RUNTIME_STATE_PATH',
+  'HAPPIER_CLI_SUBPROCESS_DIST_ENTRYPOINT',
+  'HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT',
+  'HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD',
+  'HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED',
+  'HAPPIER_VARIANT',
+  'HAPPIER_STACK_REPO_DIR',
+  'HAPPIER_STACK_CLI_ROOT_DIR',
+  'HAPPIER_STACK_STACK',
+  'HAPPIER_STACK_ENV_FILE',
+  'HAPPIER_STACK_CLI_HOME_DIR',
+  'HAPPIER_STACK_STORAGE_DIR',
+  'HAPPIER_WINDOWS_SESSION_RUNNER_BINARY',
+  'HAPPIER_JS_RUNTIME_PATH',
+  'HAPPIER_MANAGED_TOOLS_ROOT',
+  'HAPPIER_PUBLIC_RELEASE_CHANNEL',
+  'HAPPIER_RELEASE_CHANNEL',
+  'HAPPIER_SHELL_BRIDGE_CONTEXT_ENV',
+  'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID',
+] as const;
+
+const MAX_SHELL_BRIDGE_PREFIX_CACHE_ENTRIES = 16;
+const cachedShellBridgePrefixByScopeKey = new Map<string, string>();
+
+function buildShellBridgePrefixCacheKey(): string {
+  const env = sessionProcessEnvironment();
+  const posixLocalTransport = supportsSessionMcpLocalTransport();
+  const parts: string[] = [
+    process.platform,
+    posixLocalTransport ? '1' : '0',
+    process.execPath,
+    process.argv[0] ?? '',
+    process.argv[1] ?? '',
+    process.execArgv.join('\u0001'),
+    sessionWorkingDirectory(),
+    process.env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID ?? '',
+  ];
+  for (const key of SHELL_BRIDGE_CACHE_ENV_KEYS) {
+    parts.push(env[key] ?? '');
+  }
+  if (!posixLocalTransport) {
+    parts.push(
+      configuration.shellBridgeContextEnvMode,
+      configuration.happyHomeDir,
+      configuration.activeServerId,
+      configuration.serverUrl,
+      configuration.apiServerUrl,
+      configuration.webappUrl,
+    );
+  }
+  return parts.join('\u0000');
+}
+
+function resolveCachedHappierToolsShellBridgePrefix(): string {
+  const cacheKey = buildShellBridgePrefixCacheKey();
+  const cached = cachedShellBridgePrefixByScopeKey.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const launchSpec = buildHappyCliSubprocessLaunchSpec(['tools']);
+  const command = buildPosixShellCommand([launchSpec.filePath, ...launchSpec.args]);
+  const env = { ...resolveHappierToolsShellBridgeContextEnv(), ...(launchSpec.env ?? {}) };
+  const prefix = Object.keys(env).length === 0
+    ? command
+    : `${buildPosixShellEnvironmentAssignments(env)} ${command}`;
+
+  if (cachedShellBridgePrefixByScopeKey.size >= MAX_SHELL_BRIDGE_PREFIX_CACHE_ENTRIES) {
+    const oldestKey = cachedShellBridgePrefixByScopeKey.keys().next().value;
+    if (oldestKey !== undefined) cachedShellBridgePrefixByScopeKey.delete(oldestKey);
+  }
+  cachedShellBridgePrefixByScopeKey.set(cacheKey, prefix);
+  return prefix;
+}
 
 /**
  * Build the POSIX shell command a shell_bridge provider runs to invoke
@@ -33,11 +117,10 @@ function withAgentBridgeMarker(args: readonly string[]): string[] {
 }
 
 export function buildHappierToolsShellBridgeCommand(args: readonly string[]): string {
-  const launchSpec = buildHappyCliSubprocessLaunchSpec(['tools', ...withAgentBridgeMarker(args)]);
-  const command = buildPosixShellCommand([launchSpec.filePath, ...launchSpec.args]);
-  const env = { ...resolveHappierToolsShellBridgeContextEnv(), ...(launchSpec.env ?? {}) };
-  if (Object.keys(env).length === 0) return command;
-  return `${buildPosixShellEnvironmentAssignments(env)} ${command}`;
+  const prefix = resolveCachedHappierToolsShellBridgePrefix();
+  const bridgedArgs = withAgentBridgeMarker(args);
+  if (bridgedArgs.length === 0) return prefix;
+  return `${prefix} ${buildPosixShellCommand(bridgedArgs)}`;
 }
 
 function resolveHappierToolsShellBridgeContextEnv(): Record<string, string> {
