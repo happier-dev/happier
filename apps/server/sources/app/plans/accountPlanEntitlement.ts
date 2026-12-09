@@ -391,9 +391,9 @@ export async function readAlwaysOnCapacityInTx(tx: Tx, accountId: string, table:
     limits: AccountLimitsV1; plan: PlanDefinitionV1 | null; graceEndsAt?: Date | null;
 }) {
     const { selfHosted, monthlyOffer, status } = resolveAlwaysOnPlan(table, resolved.plan, resolved.graceEndsAt ?? null);
-    const purchased = await readAccountPlanAddOnsInTx(tx, accountId, monthlyOffer?.addOns);
-    const managedUnits = purchased.managedServers?.units ?? 0;
-    const monitorUnits = purchased.serverMonitors?.units ?? 0;
+    const purchased = status === 'active' ? await readAccountPlanAddOnsInTx(tx, accountId, monthlyOffer?.addOns) : null;
+    const managedUnits = purchased?.managedServers?.units ?? 0;
+    const monitorUnits = purchased?.serverMonitors?.units ?? 0;
     const includedManagedServers = selfHosted ? null : resolved.limits.includedManagedServers ?? 0;
     const includedServerMonitors = selfHosted ? null : resolved.limits.includedServerMonitors ?? 0;
     return {
@@ -404,13 +404,13 @@ export async function readAlwaysOnCapacityInTx(tx: Tx, accountId: string, table:
             included: includedManagedServers,
             addOnUnits: managedUnits,
             effective: includedManagedServers === null ? null : Math.min(Number.MAX_SAFE_INTEGER,
-                includedManagedServers + (status === 'active' ? managedUnits : 0)),
+                includedManagedServers + managedUnits),
         },
         serverMonitors: {
             included: includedServerMonitors,
             addOnUnits: monitorUnits,
             effective: includedServerMonitors === null ? null : Math.min(Number.MAX_SAFE_INTEGER,
-                includedServerMonitors + (status === 'active' ? monitorUnits * SERVER_MONITOR_ADD_ON_PACK_SIZE : 0)),
+                includedServerMonitors + monitorUnits * SERVER_MONITOR_ADD_ON_PACK_SIZE),
         },
     };
 }
@@ -567,13 +567,13 @@ export async function readHostedAccountLimitsInTx(
     accountId: string,
     env: NodeJS.ProcessEnv,
     now = new Date(),
-    options: Readonly<{ includeVoiceBilling?: boolean }> = {},
+    options: Readonly<{ includeVoiceBilling?: boolean; includeAlwaysOn?: boolean }> = {},
 ): Promise<HostedAccountLimitsResult> {
     const table = resolveLimitTable(env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
     const entitlement = await readHostedBaseEntitlementInTx(tx, accountId, table, now, options);
     if (!entitlement.ok) return entitlement;
-    const capacity = table.config?.alwaysOn
+    const capacity = options.includeAlwaysOn && table.config?.alwaysOn
         ? await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved) : null;
     return resolveHostedAccountLimits(table, entitlement, capacity);
 }
@@ -972,7 +972,7 @@ export async function admitServerMonitorProbeInTx(
         return { ok: false, error: 'server_monitor_probe_limit', limit: 0, current: 0, park: true };
     }
     if (table.plans.size === 0) return { ok: true, allowance: { kind: 'unlimited' } };
-    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
+    const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false, includeAlwaysOn: true });
     if (!hosted.ok) return hosted;
     const monitorsAllowance = monitor.bundledMachineId
         ? (hosted.allowances.managedServers.kind !== 'disabled' ? hosted.allowances.managedServers : hosted.allowances.includedManagedServers)

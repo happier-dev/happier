@@ -31,6 +31,7 @@ import {
     admitServerMonitorProbeInTx,
     admitWebhookDeliveryInTx,
     readAccountLimitsInTx,
+    readAccountAlwaysOnCapacityInTx,
     readAccountPlanEntitlementInTx,
     readAccountEntitlementPageInTx,
     readHostedAccountLimitsInTx,
@@ -272,6 +273,43 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(await reserve(teammate.id, "growth_crawl_pages", 1)).toEqual({
             ok: false, error: "bucket_limit_exceeded", limit: 5_000, used: 5_000,
         });
+    });
+
+    it("reads purchased Always-On units only for capacity consumers with active entitlement", async () => {
+        const now = new Date();
+        const managedProductId = randomUUID();
+        const env = { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            ...JSON.parse(CLOUD_ENV.HAPPIER_PLANS__CONFIG),
+            alwaysOn: { planId: PRO.id, managedServers: { polarProductId: managedProductId, amountMinor: 400 },
+                serverMonitors: { polarProductId: randomUUID(), amountMinor: 500 } },
+        }) };
+        const active = await db.account.create({ data: { publicKey: randomUUID(), plan: PRO.id, planSource: "polar",
+            planEndsAt: new Date(now.getTime() + DAY_MS) } });
+        const free = await db.account.create({ data: { publicKey: randomUUID() } });
+        const cacheKey = (id: string) => `billing.polar-monthly-add-ons.v1:${id}`;
+        await db.simpleCache.createMany({ data: [active, free].map(({ id }) => ({
+            key: cacheKey(id),
+            value: JSON.stringify({ managedServers: { productId: managedProductId, units: 2 }, serverMonitors: null }),
+        })) });
+        const reads: string[] = [];
+        const client = await createDbMaintenanceClient("sqlite", undefined, { log: [{ emit: "event", level: "query" }] });
+        onDbClientQuery(client, event => {
+            if (/^\s*SELECT\b.*SimpleCache/is.test(event.query)) reads.push(event.params);
+        });
+        await client.$connect();
+        try {
+            const base = await client.$transaction(tx => readHostedAccountLimitsInTx(tx, active.id, env, now));
+            const available = await client.$transaction(tx => readAccountAlwaysOnCapacityInTx(tx, free.id, resolveLimitTable(env), now));
+            expect(reads).toEqual([]);
+            expect(base).toMatchObject({ ok: true, plan: { id: PRO.id } });
+            expect(available).toMatchObject({ status: "available", managedServers: { addOnUnits: 0 } });
+
+            const capacity = await client.$transaction(tx => readAccountAlwaysOnCapacityInTx(tx, active.id, resolveLimitTable(env), now));
+            expect(capacity).toMatchObject({ status: "active", managedServers: { addOnUnits: 2 } });
+            expect(reads).toHaveLength(1);
+        } finally {
+            await client.$disconnect();
+        }
     });
 
     it("keeps retention grace separate from the winning plan’s Voice payment block", async () => {
