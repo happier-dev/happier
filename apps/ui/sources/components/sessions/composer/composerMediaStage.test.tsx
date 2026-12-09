@@ -12,16 +12,19 @@ vi.mock('expo-router', async () => {
     return createExpoRouterMock().module;
 });
 
+// Prepare the real presentation graph before timing the draft-to-stage interaction.
+const { useAttachmentDraftManager } = await import('@/components/sessions/attachments/useAttachmentDraftManager');
+const { projectAgentInputAttachmentRowItems } = await import('@/components/sessions/agentInput/agentInputContracts');
+const { AgentInputAttachmentsRow } = await import('@/components/sessions/agentInput/components/AgentInputAttachmentsRow');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { ModalProvider } = await import('@/modal');
+await import('@/components/ui/media/stage/MediaStage');
+
 describe('Composer draft media stage', () => {
     it.each([
         { mimeType: 'image/png', boards: 1 },
         { mimeType: 'image/jpeg', boards: 0 },
     ])('keeps $mimeType presentation from draft intake through the real row and stage', async ({ mimeType, boards }) => {
-        const { useAttachmentDraftManager } = await import('@/components/sessions/attachments/useAttachmentDraftManager');
-        const { projectAgentInputAttachmentRowItems } = await import('@/components/sessions/agentInput/agentInputContracts');
-        const { AgentInputAttachmentsRow } = await import('@/components/sessions/agentInput/components/AgentInputAttachmentsRow');
-        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-        const { ModalProvider } = await import('@/modal');
         // The draft owns this pre-materialized URI. A filename or URI extension cannot supply its MIME.
         function DraftRow() {
             const manager = useAttachmentDraftManager({ enabled: true, maxFileBytes: 24, initialDrafts: [{
@@ -34,6 +37,7 @@ describe('Composer draft media stage', () => {
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider><DraftRow /></ModalProvider></InjectedAuthProvider>);
         try {
             await screen.pressByTestIdAsync('agent-input-attachment-image:capture');
+            await act(async () => { await vi.dynamicImportSettled(); });
             expect(screen.findByTestId('media-stage-image')!.props.source).toEqual({ uri: 'blob:composer-capture' });
             await act(async () => screen.findByTestId('media-stage-image')!.props.onLoad({ source: { width: 100, height: 60 } }));
             expect(screen.findAllHostsByTestId('media-stage-image-checkerboard')).toHaveLength(boards);

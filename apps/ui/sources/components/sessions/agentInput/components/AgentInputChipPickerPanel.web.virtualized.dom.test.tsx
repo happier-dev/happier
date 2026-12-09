@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { lightTheme } from '@/theme';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
+import { SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX } from '@/components/ui/selectionList/_constants';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -71,12 +72,20 @@ function measuredRect(element: Element): DOMRectReadOnly {
         return rect(windowWidth, contentHeight);
     }
 
-    const row = htmlElement.querySelector<HTMLElement>('[data-row-height]');
-    if (row) return rect(windowWidth, Number(row.dataset.rowHeight ?? 56));
+    const rowSelector = '[data-row-height], [role="option"]';
+    const row = htmlElement.matches(rowSelector) ? htmlElement : htmlElement.querySelector<HTMLElement>(rowSelector);
+    // Only the recycler cell and its descendants take the row's height. Its containing
+    // viewport and content boxes keep their own geometry when the catalog changes.
+    const cell = row?.closest<HTMLElement>('[style*="position: absolute"]');
+    if (row && (row === htmlElement || cell?.contains(htmlElement))) {
+        return rect(windowWidth, Number(row.dataset.rowHeight)
+            || Number.parseFloat(window.getComputedStyle(row).minHeight)
+            || SELECTION_LIST_VIRTUALIZED_ROW_ESTIMATED_HEIGHT_PX);
+    }
 
     return rect(
         windowWidth,
-        Number.parseFloat(htmlElement.style.height || '') || 400,
+        Number.parseFloat(htmlElement.style.height || '') || 0,
     );
 }
 
@@ -139,46 +148,6 @@ vi.mock('react-native-unistyles', () => ({
 }));
 vi.mock('@/text', () => ({ t: (key: string) => key }));
 vi.mock('@/modal/components/card', () => ({ ModalCloseButton: () => null }));
-vi.mock('@/components/ui/text/Text', async () => {
-    const { TextInput } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
-    return {
-        Text: (props: React.PropsWithChildren<Record<string, unknown>>) => (
-            <span>{props.children}</span>
-        ),
-        TextInput,
-    };
-});
-vi.mock('@/components/ui/lists/Item', () => ({
-    Item: (props: Record<string, unknown>) => (
-        <button
-            aria-label={typeof props.accessibilityLabel === 'string' ? props.accessibilityLabel : undefined}
-            aria-posinset={typeof props.accessibilityPositionInSet === 'number'
-                ? props.accessibilityPositionInSet
-                : undefined}
-            aria-selected={props.selected === true ? 'true' : 'false'}
-            aria-setsize={typeof props.accessibilitySetSize === 'number'
-                ? props.accessibilitySetSize
-                : undefined}
-            data-testid={typeof props.testID === 'string' ? props.testID : undefined}
-            disabled={props.disabled === true}
-            id={typeof props.webId === 'string' ? props.webId : undefined}
-            onClick={typeof props.onPress === 'function'
-                ? () => (props.onPress as () => void)()
-                : undefined}
-            role={typeof props.webRole === 'string' ? props.webRole : undefined}
-            type="button"
-        >
-            {props.title as React.ReactNode}
-            {props.rightElement as React.ReactNode}
-        </button>
-    ),
-}));
-vi.mock('@/components/ui/lists/ItemGroup', () => ({
-    ItemGroup: (props: React.PropsWithChildren) => <>{props.children}</>,
-}));
-vi.mock('@/components/ui/lists/ItemList', () => ({
-    ItemListStatic: (props: React.PropsWithChildren) => <>{props.children}</>,
-}));
 vi.mock('./AgentInputChipPickerDetailPane', () => ({
     AgentInputChipPickerDetailPane: (props: {
         option: { renderDetailContent?: (context: { onRequestClose: () => void }) => React.ReactNode };
