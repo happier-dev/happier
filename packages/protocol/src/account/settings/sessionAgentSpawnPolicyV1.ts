@@ -13,13 +13,20 @@ export const MachineReachV1Schema = lazyZodSchema(() => z.discriminatedUnion('ki
 ]));
 export type MachineReachV1 = z.infer<typeof MachineReachV1Schema>;
 
+export const ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1 = 'account.machineDriveReach.get' as const;
+export const ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1 = 'account.machineDriveReach.set' as const;
+export const MACHINE_DRIVE_REACH_GET_ACTION_ID_V1 = 'machines.driveReach.get' as const;
+export const MACHINE_DRIVE_REACH_SET_ACTION_ID_V1 = 'machines.driveReach.set' as const;
+
 export const ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1 = '/v1/account/machine-drive-reach';
 export const CALLER_MACHINE_DRIVE_REACH_PATH_V1 = '/v1/machines/self/drive-reach';
-export const MACHINE_DRIVE_REACH_PATH_V1 = '/v1/machines/:id/drive-reach';
+export const MACHINE_DRIVE_REACH_PATH_V1 = '/v1/machines/:machineId/drive-reach';
 
 export function bindMachineDriveReachPathV1(machineId: string): string {
-  return MACHINE_DRIVE_REACH_PATH_V1.replace(':id', encodeURIComponent(machineId));
+  return MACHINE_DRIVE_REACH_PATH_V1.replace(':machineId', encodeURIComponent(machineId));
 }
+
+const trimmedMachineId = () => z.string().check(z.trim(), z.minLength(1));
 
 export const MachineDriveReachWriteV1Schema = lazyZodSchema(() => z.strictObject({
   rule: z.nullable(MachineReachV1Schema),
@@ -37,6 +44,25 @@ export const MachineDriveReachAccountWriteV1Schema = lazyZodSchema(() => z.stric
   ...MachineDriveReachWriteV1Schema.shape,
   ifUnset: z.optional(z.literal(true)),
 }));
+
+export const MachineDriveReachGetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: trimmedMachineId(),
+}));
+export type MachineDriveReachGetInputV1 = z.infer<typeof MachineDriveReachGetInputV1Schema>;
+
+export const MachineDriveReachSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: trimmedMachineId(),
+  ...MachineDriveReachWriteV1Schema.shape,
+}));
+export type MachineDriveReachSetInputV1 = z.infer<typeof MachineDriveReachSetInputV1Schema>;
+
+export const AccountMachineDriveReachGetInputV1Schema = lazyZodSchema(() => z.strictObject({}));
+export type AccountMachineDriveReachGetInputV1 = z.infer<typeof AccountMachineDriveReachGetInputV1Schema>;
+
+export const MachineDriveReachFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.enum(['not_found', 'present_user_required']),
+}));
+export type MachineDriveReachFailureV1 = z.infer<typeof MachineDriveReachFailureV1Schema>;
 
 export const MachineReachDenialDetailsV1Schema = lazyZodSchema(() => z.strictObject({
   rule: MachineReachV1Schema,

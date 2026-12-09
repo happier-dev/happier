@@ -10,6 +10,7 @@ export type { PublicActionInputById, PublicActionResultById };
 export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "account.avatar.remove",
   "account.avatar.set",
+  "account.machineDriveReach.set",
   "account.credentials.forgetAll",
   "account.delete",
   "account.name.set",
@@ -421,6 +422,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.localHistory.keep",
   "machines.localHistory.letGo",
   "machines.localHistory.retention.set",
+  "machines.driveReach.set",
   "machines.maintenance.set",
   "machines.managed.acquire",
   "machines.managed.bootstrap.respond",
@@ -1158,6 +1160,10 @@ export type GeneratedActions = Readonly<{
       readonly forgetAll: (input: PublicActionInputById["account.credentials.forgetAll"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.credentials.forgetAll">>;
     }> ;
     readonly delete: (input: PublicActionInputById["account.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.delete">>;
+    readonly machineDriveReach: Readonly<{
+      readonly get: (input: PublicActionInputById["account.machineDriveReach.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.machineDriveReach.get">>;
+      readonly set: (input: PublicActionInputById["account.machineDriveReach.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.machineDriveReach.set">>;
+    }> ;
     readonly name: Readonly<{
       readonly set: (input: PublicActionInputById["account.name.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"account.name.set">>;
     }> ;
@@ -2393,6 +2399,10 @@ export type GeneratedActions = Readonly<{
       readonly status: Readonly<{
         readonly get: (input: PublicActionInputById["machines.localHistory.status.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.status.get">>;
       }> ;
+    }> ;
+    readonly driveReach: Readonly<{
+      readonly get: (input: PublicActionInputById["machines.driveReach.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.driveReach.get">>;
+      readonly set: (input: PublicActionInputById["machines.driveReach.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.driveReach.set">>;
     }> ;
     readonly maintenance: Readonly<{
       readonly get: (input: PublicActionInputById["machines.maintenance.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.maintenance.get">>;
@@ -4489,6 +4499,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         forgetAll: (input: PublicActionInputById["account.credentials.forgetAll"], options?: ActionExecutionOptions) => execute("account.credentials.forgetAll", input, options),
       },
       delete: (input: PublicActionInputById["account.delete"], options?: ActionExecutionOptions) => execute("account.delete", input, options),
+      machineDriveReach: {
+        get: (input: PublicActionInputById["account.machineDriveReach.get"], options?: ActionExecutionOptions) => execute("account.machineDriveReach.get", input, options),
+        set: (input: PublicActionInputById["account.machineDriveReach.set"], options?: ActionExecutionOptions) => execute("account.machineDriveReach.set", input, options),
+      },
       name: {
         set: (input: PublicActionInputById["account.name.set"], options?: ActionExecutionOptions) => execute("account.name.set", input, options),
       },
@@ -5724,6 +5738,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         status: {
           get: (input: PublicActionInputById["machines.localHistory.status.get"], options?: ActionExecutionOptions) => execute("machines.localHistory.status.get", input, options),
         },
+      },
+      driveReach: {
+        get: (input: PublicActionInputById["machines.driveReach.get"], options?: ActionExecutionOptions) => execute("machines.driveReach.get", input, options),
+        set: (input: PublicActionInputById["machines.driveReach.set"], options?: ActionExecutionOptions) => execute("machines.driveReach.set", input, options),
       },
       maintenance: {
         get: (input: PublicActionInputById["machines.maintenance.get"], options?: ActionExecutionOptions) => execute("machines.maintenance.get", input, options),

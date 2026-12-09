@@ -27,6 +27,8 @@ import { deriveActionInputHints } from './schemaInputHints.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
+  ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
+  MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1, MACHINE_MAINTENANCE_SET_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Home runtime Action parity', () => {
@@ -99,6 +101,72 @@ describe('Home runtime Action parity', () => {
     expect(readHomeDomainActionErrorV1({ ok: false, error: 'machine_access_denied' })).toEqual({
       code: 'machine_access_denied',
       details: { ok: false, error: 'machine_access_denied' },
+    });
+  });
+  it('exposes Machine Drive Reach get/set Actions across UI, CLI, SDK, Agent, and MCP with approval on set', () => {
+    const machineGet = getActionSpec(MACHINE_DRIVE_REACH_GET_ACTION_ID_V1);
+    const machineSet = getActionSpec(MACHINE_DRIVE_REACH_SET_ACTION_ID_V1);
+    const accountGet = getActionSpec(ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1);
+    const accountSet = getActionSpec(ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1);
+
+    for (const spec of [machineGet, machineSet, accountGet, accountSet]) {
+      expect(spec.surfaces, spec.id).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, api: true });
+      expect(PublicActionIdSchema.safeParse(spec.id).success, spec.id).toBe(true);
+      expect(isActionDiscoverableOnToolSurface(spec, 'agent'), spec.id).toBe(true);
+      expect(isActionDiscoverableOnToolSurface(spec, 'mcp'), spec.id).toBe(true);
+    }
+
+    expect(machineGet.cli?.commands[0]?.path).toEqual(['machines', 'drive-reach', 'get']);
+    expect(machineSet.cli?.commands[0]?.path).toEqual(['machines', 'drive-reach', 'set']);
+    expect(accountGet.cli?.commands[0]?.path).toEqual(['account', 'machine-drive-reach', 'get']);
+    expect(accountSet.cli?.commands[0]?.path).toEqual(['account', 'machine-drive-reach', 'set']);
+
+    expect(bindHomeDomainActionHttpRequestV1(MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, { machineId: 'box/1' })).toEqual({
+      method: 'GET',
+      path: '/v1/machines/box%2F1/drive-reach',
+      body: undefined,
+    });
+    expect(bindHomeDomainActionHttpRequestV1(MACHINE_DRIVE_REACH_SET_ACTION_ID_V1, {
+      machineId: 'box/1',
+      rule: { kind: 'own_machine' },
+    })).toEqual({
+      method: 'PUT',
+      path: '/v1/machines/box%2F1/drive-reach',
+      body: { rule: { kind: 'own_machine' } },
+    });
+    expect(bindHomeDomainActionHttpRequestV1(ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, {})).toEqual({
+      method: 'GET',
+      path: '/v1/account/machine-drive-reach',
+      body: undefined,
+    });
+    expect(bindHomeDomainActionHttpRequestV1(ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1, {
+      rule: { kind: 'machines', machineIds: ['vps-1'] },
+    })).toEqual({
+      method: 'PUT',
+      path: '/v1/account/machine-drive-reach',
+      body: { rule: { kind: 'machines', machineIds: ['vps-1'] } },
+    });
+
+    for (const spec of [machineSet, accountSet]) {
+      expect(resolveActionApprovalRouting({
+        actionId: spec.id,
+        spec,
+        context: { surface: 'agent', authority: 'account_automation' },
+      }).required, spec.id).toBe(true);
+      expect(resolveActionApprovalRouting({
+        actionId: spec.id,
+        spec,
+        context: { surface: 'mcp', authority: 'account_automation' },
+      }).required, spec.id).toBe(true);
+    }
+
+    expect(readHomeDomainActionErrorV1({ error: 'not_found' })).toEqual({
+      code: 'not_found',
+      details: { error: 'not_found' },
+    });
+    expect(readHomeDomainActionErrorV1({ error: 'present_user_required' })).toEqual({
+      code: 'present_user_required',
+      details: { error: 'present_user_required' },
     });
   });
   it('discovers Team resource reads and policy changes on MCP with the owning approval policy', () => {

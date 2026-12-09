@@ -21,6 +21,7 @@ import {
 import { bindMachineDriveReachPathV1, type MachineReachV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
+import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
 
 vi.mock('socket.io-client', async (importOriginal) =>
   (
@@ -67,6 +68,7 @@ vi.mock(
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 await loadSyncSingletonForTests();
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { MachineAgentReachSection } = await import('./MachineAgentReachSection');
 const { DropdownMenu } =
   await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -79,6 +81,7 @@ const inherited = { kind: 'machines', machineIds: ['vps-1', 'vps-2'] } as const;
 const baseline = storage.getState();
 
 beforeEach(async () => {
+  resetScopedHomeActionExecutorsForTests();
   home.override = null;
   account = await createSecretSettingsTestHarness({
     handleRequest: async (path, init) => {
@@ -107,6 +110,7 @@ beforeEach(async () => {
 afterEach(async () => {
   standardCleanup();
   await account.dispose();
+  resetScopedHomeActionExecutorsForTests();
   administrationTargetSelection.controller.reset();
   storage.setState(baseline, true);
 });

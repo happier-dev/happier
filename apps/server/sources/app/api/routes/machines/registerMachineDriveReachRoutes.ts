@@ -1,8 +1,10 @@
 import { z } from 'zod/mini';
 import {
-    ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
+    ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
+    ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
     CALLER_MACHINE_DRIVE_REACH_PATH_V1,
-    MACHINE_DRIVE_REACH_PATH_V1,
+    MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
+    MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
     MachineDriveReachReadV1Schema,
     MachineDriveReachMachineReadV1Schema,
     MachineDriveReachAccountWriteV1Schema,
@@ -15,12 +17,13 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/ac
 import { machineDriveReachFields, readEffectiveMachineDriveReachInTx, resolveMachineDriveReach, resolveStoredMachineDriveReach } from '@/app/machines/machineDriveReach';
 import { getActivePrismaRuntime } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import type { Fastify } from '../../types';
 
 const missing = z.strictObject({ error: z.literal('not_found') });
 const responses = { 200: MachineDriveReachReadV1Schema, 403: PresentUserRequiredResponseSchema, 404: missing };
 const machineResponses = { ...responses, 200: MachineDriveReachMachineReadV1Schema };
-const params = z.strictObject({ id: z.string().check(z.minLength(1)) });
+const params = z.strictObject({ machineId: z.string().check(z.minLength(1)) });
 const ownership = { revokedAt: null, replacedByMachineId: null } as const;
 
 export function registerMachineDriveReachRoutes(app: Fastify): void {
@@ -32,12 +35,12 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
         rule: await inReadSnapshot(async tx => (await readEffectiveMachineDriveReachInTx(tx, request.authMachineId ?? null)).rule),
     }));
 
-    app.get(MACHINE_DRIVE_REACH_PATH_V1, {
+    app.get(homeDomainActionPathForMethod(MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, 'GET'), {
         preHandler: appSignIn,
         schema: { params, response: machineResponses },
     }, async (request, reply) => {
         const row = await inReadSnapshot(tx => tx.machine.findFirst({
-            where: { id: request.params.id, accountId: request.userId, ...ownership },
+            where: { id: request.params.machineId, accountId: request.userId, ...ownership },
             select: machineDriveReachFields,
         }));
         if (!row) return reply.code(404).send({ error: 'not_found' });
@@ -48,7 +51,7 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
         });
     });
 
-    app.put(MACHINE_DRIVE_REACH_PATH_V1, {
+    app.put(homeDomainActionPathForMethod(MACHINE_DRIVE_REACH_SET_ACTION_ID_V1, 'PUT'), {
         preHandler: appSignIn,
         schema: { params, body: MachineDriveReachWriteV1Schema, response: machineResponses },
     }, async (request, reply) => {
@@ -59,12 +62,12 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
             const credential = await auth.isSignedCredentialCurrent(tx, { accountId, signInId, tokenEpoch });
             if (credential?.signIn?.machineId !== null) return { error: 'present_user_required' } as const;
             const update = await tx.machine.updateMany({
-                where: { id: request.params.id, accountId, ...ownership },
+                where: { id: request.params.machineId, accountId, ...ownership },
                 data: { driveReach: rule ?? getActivePrismaRuntime().DbNull },
             });
             if (update.count === 0) return { error: 'not_found' } as const;
             const row = await tx.machine.findUniqueOrThrow({
-                where: { accountId_id: { accountId, id: request.params.id } },
+                where: { accountId_id: { accountId, id: request.params.machineId } },
                 select: machineDriveReachFields,
             });
             const accountDefault = resolveMachineDriveReach({ ...row, driveReach: null });
@@ -75,7 +78,7 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
         return reply.send(result);
     });
 
-    app.get(ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1, {
+    app.get(homeDomainActionPathForMethod(ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, 'GET'), {
         preHandler: appSignIn,
         schema: { response: responses },
     }, async (request, reply) => {
@@ -86,7 +89,7 @@ export function registerMachineDriveReachRoutes(app: Fastify): void {
         return reply.send({ rule, override: account.machineDriveReach == null ? null : rule });
     });
 
-    app.put(ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1, {
+    app.put(homeDomainActionPathForMethod(ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1, 'PUT'), {
         preHandler: appSignIn,
         schema: {
             body: MachineDriveReachAccountWriteV1Schema,
