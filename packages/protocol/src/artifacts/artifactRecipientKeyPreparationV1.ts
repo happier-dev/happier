@@ -46,7 +46,7 @@ export function prepareArtifactRecipientKeyEnvelopesV1(params: Readonly<{
 
 /** Prepare both Artifact channels from one verified, admitted recipient. */
 export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typeof prepareArtifactRecipientKeyEnvelopesV1>[0]
-  & Readonly<{ homeId?: string }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
+  & Readonly<{ homeId?: string; contentPurpose?: 'artifact' | 'account-notice' }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
   if (!pqcWriterActivationEnabled) return prepareArtifactRecipientKeyEnvelopesV1(params);
   const prepared: ArtifactRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
@@ -59,10 +59,10 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Parameters<typ
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     }
     if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey })) continue;
-    const seal = (dataKey: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
+    const seal = (dataKey: Uint8Array, purpose: 'artifact' | 'account-notice' | 'artifact-provenance') =>
       sealAccountRecipientDataKey({ dataKey, purpose, randomBytes: params.randomBytes, recipient: { kind: 'other', recipient } });
     const current = !params.replaceExisting && row.recipientContentPublicKeyFingerprint === recipient.bindingFingerprint;
-    const encryptedDataKey = current && row.encryptedDataKey ? row.encryptedDataKey : (await seal(params.dataKey, 'artifact')).encryptedDataKey;
+    const encryptedDataKey = current && row.encryptedDataKey ? row.encryptedDataKey : (await seal(params.dataKey, params.contentPurpose ?? 'artifact')).encryptedDataKey;
     prepared.push({ recipientAccountId: recipient.recipientAccountId, recipientContentPublicKeyFingerprint: recipient.bindingFingerprint, encryptedDataKey,
       ...(params.provenanceDataKey ? { encryptedProvenanceDataKey: current && row.encryptedProvenanceDataKey
         ? row.encryptedProvenanceDataKey : (await seal(params.provenanceDataKey, 'artifact-provenance')).encryptedDataKey } : {}),

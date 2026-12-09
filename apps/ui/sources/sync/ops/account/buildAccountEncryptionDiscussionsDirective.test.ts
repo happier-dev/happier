@@ -1,5 +1,8 @@
+import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import { describe, expect, it } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { Encryption } from '@/sync/encryption/encryption';
@@ -8,10 +11,22 @@ import { hashBinaryContent, openBinaryContent, createBinaryContentEncryption } f
 import type { BinaryBlobStoredContentV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { decodeBase64 } from '@/encryption/base64';
 
+async function prepareDiscussionTransitionTarget() {
+    const recoverySecret = new Uint8Array(32).fill(7);
+    const homeId = 'srv_discussion_conversion_test';
+    const accountId = 'owner';
+    const encryption = await Encryption.create(recoverySecret);
+    if (!pqcWriterActivationEnabled) {
+        return { encryption, scope: { scope: { serverId: 'home', accountId }, isCurrent: () => true } };
+    }
+    const serverId = await saveAccountResourceRecipientTestHome(homeId);
+    const { verified } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret });
+    return { encryption, targetAccountRecipient: verified, scope: { scope: { serverId, accountId }, isCurrent: () => true } };
+}
+
 describe('Account Discussion conversion client', () => {
     it('opens and reseals a teammate reaction and changes its equality token with the Discussion key', async () => {
-        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const scope = { scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true };
+        const { encryption, scope, targetAccountRecipient } = await prepareDiscussionTransitionTarget();
         const titleContent = { t: 'plain' as const, v: { v: 1, title: 'Reactions' } };
         const content = { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Discuss' }] } };
         const reaction = { kind: 'unicode' as const, emoji: '👍' };
@@ -24,8 +39,10 @@ describe('Account Discussion conversion client', () => {
                 dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
             } };
         const encrypted = await buildAccountEncryptionDiscussionsDirective({ inventory: { items: [item] }, fromMode: 'plain', toMode: 'e2ee',
-            sourceEncryption: null, targetEncryption: encryption, scope });
+            sourceEncryption: null, targetEncryption: encryption, targetAccountRecipient, scope });
         const converted = encrypted.items[0]!;
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(converted.dataEncryptionKey))
+            .toBe(pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG);
         const [change] = converted.messages[0]!.reactions ?? [];
         expect(change?.expected).toEqual(source);
         expect(change?.replacement).toMatchObject({ targetKind: 'discussion_message', targetId: 'message', actorId: 'teammate',
@@ -45,8 +62,7 @@ describe('Account Discussion conversion client', () => {
     });
 
     it('reseals folder leaf bytes through staged custody and retains empty directories in both directions', async () => {
-        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const scope = { scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true };
+        const { encryption, scope, targetAccountRecipient } = await prepareDiscussionTransitionTarget();
         const bytes = Uint8Array.of(0, 255, 18, 23);
         const blobId = 'a70dc166-a682-42cf-a1bf-09cc07dadcaa';
         const reference = { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length, sha256: hashBinaryContent(bytes) };
@@ -72,7 +88,7 @@ describe('Account Discussion conversion client', () => {
                 contentSha256: hashBinaryContent(decodeBase64(next.t === 'plain' ? next.v : next.c)) };
         };
         const encrypted = await buildAccountEncryptionDiscussionsDirective({ inventory, fromMode: 'plain', toMode: 'e2ee',
-            sourceEncryption: null, targetEncryption: encryption, scope, readAttachment, stageAttachment });
+            sourceEncryption: null, targetEncryption: encryption, targetAccountRecipient, scope, readAttachment, stageAttachment });
         const original = inventory.items[0]!;
         if (!('recipients' in original)) throw new Error('Expected the independent Discussion census');
         const converted = encrypted.items[0]!;
@@ -82,7 +98,7 @@ describe('Account Discussion conversion client', () => {
             content: { t: 'encrypted', uploadId: '36f558cc-8c97-45a9-b71c-7c4764bc5a78',
                 contentSha256: hashBinaryContent(decodeBase64(encryptedContent.t === 'plain' ? encryptedContent.v : encryptedContent.c)) } }]);
         expect(JSON.stringify(converted.messages[0]!.attachments)).not.toContain('AP8SFw==');
-        const dataKey = await encryption.decryptEncryptionKey(converted.dataEncryptionKey, scope.scope);
+        const dataKey = await encryption.decryptEncryptionKey(converted.dataEncryptionKey, { ...scope.scope, dataKeyPurpose: 'discussion' });
         expect(await openBinaryContent({ reference, content: encryptedContent, mode: 'e2ee', encryption: createBinaryContentEncryption(dataKey!) })).toEqual(bytes);
         const reverse = DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [{ ...original,
             titleContent: converted.titleContent, dataEncryptionKey: converted.dataEncryptionKey,
@@ -98,7 +114,7 @@ describe('Account Discussion conversion client', () => {
         expect(acquisitions).toBe(2);
     });
     it('refuses a retained byte binding absent from the opened message before changing Account mode', async () => {
-        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const { encryption, scope, targetAccountRecipient } = await prepareDiscussionTransitionTarget();
         const inventory = { items: [{ discussionId: 'discussion',
             titleContent: { t: 'plain' as const, v: { v: 1, title: 'Private title' } },
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -108,13 +124,11 @@ describe('Account Discussion conversion client', () => {
                 access: 'owner' as const, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] },
         }] };
         await expect(buildAccountEncryptionDiscussionsDirective({ inventory, fromMode: 'plain', toMode: 'e2ee',
-            sourceEncryption: null, targetEncryption: encryption,
-            scope: { scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true },
+            sourceEncryption: null, targetEncryption: encryption, targetAccountRecipient, scope,
         })).rejects.toThrow('attachment census');
     });
     it('uses the resource DEK codec to preserve title and every message in both directions', async () => {
-        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const scope = { scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true };
+        const { encryption, scope, targetAccountRecipient } = await prepareDiscussionTransitionTarget();
         const titleContent = { t: 'plain' as const, v: { v: 1, title: 'Private title' } };
         const content = { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Private message' }] } };
         const inventory = DiscussionAccountEncryptionInventoryV1Schema.parse({ items: [{ discussionId: 'discussion', titleContent,
@@ -123,7 +137,7 @@ describe('Account Discussion conversion client', () => {
                 dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
             } }] });
         const encrypted = await buildAccountEncryptionDiscussionsDirective({ inventory, fromMode: 'plain', toMode: 'e2ee',
-            sourceEncryption: null, targetEncryption: encryption, scope });
+            sourceEncryption: null, targetEncryption: encryption, targetAccountRecipient, scope });
         const original = inventory.items[0]!;
         if (!('recipients' in original)) throw new Error('Expected the independent Discussion census');
         const converted = encrypted.items[0]!;

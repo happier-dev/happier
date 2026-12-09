@@ -4,7 +4,7 @@ import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machin
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { pqcWriterActivationEnabled } from "@happier-dev/protocol/crypto/pqcWriterActivation";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
-import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionLeaveResponseV1Schema } from "@happier-dev/protocol/discussions/access";
 import { DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import * as privacyKit from "privacy-kit";
@@ -18,8 +18,10 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { readAccountPqModeConversionBindingInTx, readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { matchDiscussionAccountEncryptionMigrationPostStateInTx, migrateDiscussionAccountEncryptionInTx } from "./accountEncryptionMigration";
 import { createDiscussion, postDiscussionMessage } from "./mutations";
 import { getDiscussion, listDiscussions, readDiscussionMessages } from "./queries";
 import { filterDiscussionsWithCurrentReadAccessInTx, readDiscussionAttentionAccessInTx, resolveDiscussionContextInTx } from "./access";
@@ -76,6 +78,59 @@ describe("Discussion grant service (SQLite)", () => {
             ok: true,
             value: { discussion: { keyReadiness: true, dataEncryptionKey: inviteeEnvelope.encryptedDataKey } },
         });
+    });
+
+    it.skipIf(!pqcWriterActivationEnabled)('converts an independent Discussion with current owner and participant envelopes', async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 183 });
+        const peer = await createRotatedE2eeAccount({ seed: 184 });
+        const proof = await inTx(tx => readCurrentAccountPqBindingInTx(tx, owner.accountId));
+        if (!proof) throw new Error('Missing current owner binding');
+        await db.account.update({ where: { id: owner.accountId }, data: { encryptionMode: 'plain' } });
+        const target = await inTx(tx => readAccountPqModeConversionBindingInTx(tx, owner.accountId, proof.proof));
+        const peerKey = await inTx(tx => readAccountSealRecipientInTx(tx, peer.accountId));
+        if (!target || peerKey.kind !== 'other') throw new Error('Missing conversion recipients');
+        const targetRecipient = projectVerifiedOtherResourceRecipientV1(target.binding);
+        const title = { t: 'plain' as const, v: { v: 1 as const, title: 'Convert this Discussion' } };
+        const content = { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Retained message' }] } };
+        const created = await createDiscussion({ actorAccountId: owner.accountId, authentication, request: {
+            creationLocalId: crypto.randomUUID(), titleContent: title,
+            firstMessage: { localId: crypto.randomUUID(), content, mentionedAccountIds: [] },
+        } });
+        if (!created.ok || !created.value.firstMessage) throw new Error('Missing source Discussion');
+        const row = created.value.discussion;
+        await db.discussionGrant.create({ data: { discussionId: row.id, principalKind: 'account', accountId: peer.accountId,
+            accessLevel: 'view', createdByAccountId: owner.accountId } });
+        const dataKey = tweetnacl.randomBytes(32);
+        const kem = await loadXWingDraft11();
+        const seal = (recipient: typeof targetRecipient) => prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient, purpose: 'discussion', dataKey, kem, randomBytes: tweetnacl.randomBytes,
+        });
+        const ownerEnvelope = seal(targetRecipient);
+        const peerEnvelope = seal(peerKey.recipient);
+        const item = { discussionId: row.id, expectedDataEncryptionKey: (await db.discussion.findUniqueOrThrow({ where: { id: row.id } })).dataEncryptionKey,
+            expectedTitleContent: title, titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
+            dataEncryptionKey: ownerEnvelope.encryptedDataKey, recipientKeyEnvelopes: [peerEnvelope],
+            messages: [{ id: created.value.firstMessage.id, expectedContent: content, content: { t: 'encrypted' as const, c: 'opaque-message' } }] };
+        const directive = { items: [{ ...item, expectedDataEncryptionKey: privacyKit.encodeBase64(item.expectedDataEncryptionKey) }] };
+        const convert = (request: typeof directive) => inTx(async tx => {
+            const result = await migrateDiscussionAccountEncryptionInTx(tx, { accountId: owner.accountId, authentication,
+                fromMode: 'plain', toMode: 'e2ee', targetRecipient, directive: request });
+            if (result.status === 'applied') {
+                await tx.account.update({ where: { id: owner.accountId }, data: { encryptionMode: 'e2ee' } });
+            }
+            return result;
+        });
+        expect(await convert({ items: [{ ...directive.items[0]!, recipientKeyEnvelopes: [{ ...peerEnvelope,
+            recipientContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint }] }] }))
+            .toEqual({ status: 'migration_incomplete' });
+        expect(await db.discussionKeyEnvelope.count({ where: { discussionId: row.id } })).toBe(0);
+        expect(await convert(directive)).toEqual({ status: 'applied' });
+        expect(await getDiscussion({ actorAccountId: peer.accountId, discussionId: row.id, authentication })).toMatchObject({
+            ok: true, value: { discussion: { keyReadiness: true, dataEncryptionKey: peerEnvelope.encryptedDataKey } },
+        });
+        expect(await inTx(tx => matchDiscussionAccountEncryptionMigrationPostStateInTx(tx, {
+            accountId: owner.accountId, toMode: 'e2ee', directive,
+        }))).toEqual({ status: 'matched' });
     });
 
     async function fixture() {

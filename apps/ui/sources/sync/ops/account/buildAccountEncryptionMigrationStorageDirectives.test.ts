@@ -1,8 +1,10 @@
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import { describe, expect, it } from 'vitest';
 import { HappyError } from '@/utils/errors/errors';
 import { createHash, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ArtifactBlobStoredContentV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import {
@@ -28,6 +30,8 @@ import {
 import {
     sealEncryptedDataKeyEnvelopeV1,
     openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import {
     WorkflowDefinitionArtifactHeaderV1Schema} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
@@ -117,6 +121,8 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             headerVersion: 1, bodyVersion: 1, header: encodePlainArtifactStoredContent({ kind: 'review.v1', title: 'Review' }),
             body: encodePlainArtifactStoredContent({ body: 'Review' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [], reviewGraph: graph };
         const input = { ...emptyTransitionInventories, fromMode: 'plain' as const, toMode: 'e2ee' as const, sourceEncryption: null,
+            targetAccountRecipient: pqcWriterActivationEnabled ? (await makeSignedAccountResourceRecipient({ homeId: 'srv_artifact_conversion_test',
+            accountId: 'account-a', recoverySecret: new Uint8Array(32).fill(31) })).verified : undefined,
             targetEncryption: encryption, machines: [], todos: [], sessions: [], artifacts: [row],
             sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials };
         const sealed = await buildAccountEncryptionMigrationStorageDirectives(input);
@@ -165,8 +171,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const common = { ...emptyTransitionInventories, machines: [], todos: [], sessions: [],
             sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials };
 
+        const targetAccountRecipient = pqcWriterActivationEnabled ? (await makeSignedAccountResourceRecipient({ homeId: 'srv_artifact_conversion_test',
+            accountId: 'account-a', recoverySecret: new Uint8Array(32).fill(29) })).verified : undefined;
         const encrypted = await buildAccountEncryptionMigrationStorageDirectives({ ...common,
-            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: firstAccountEncryption,
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: firstAccountEncryption, targetAccountRecipient,
             artifacts: [row] });
         if (encrypted.artifacts.action !== 'migrate') throw new Error('Expected Artifact conversion');
         const encryptedItem = encrypted.artifacts.items[0]!;
@@ -179,6 +187,8 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
 
         const rotated = await buildAccountEncryptionMigrationStorageDirectives({ ...common,
             fromMode: 'e2ee', toMode: 'e2ee', sourceEncryption: firstAccountEncryption,
+            targetAccountRecipient: pqcWriterActivationEnabled ? (await makeSignedAccountResourceRecipient({ homeId: 'srv_artifact_conversion_test',
+            accountId: 'account-a', recoverySecret: new Uint8Array(32).fill(30) })).verified : undefined,
             targetEncryption: rotatedAccountEncryption, sessionSourceCredentials: legacyCredentials,
             artifacts: [{ ...row, headerVersion: 2, bodyVersion: 2, header: encryptedItem.header,
                 body: encryptedItem.body, dataEncryptionKey: encryptedItem.dataEncryptionKey,
@@ -211,7 +221,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const wrongBinding = AutomationTriggerDefinitionStoredPayloadV1Schema.parse({ v: 1,
             binding: { ...binding, triggerRevision: binding.triggerRevision + 1 }, definition });
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...common,
-            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: firstAccountEncryption,
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: firstAccountEncryption, targetAccountRecipient,
             artifacts: [{ ...row, actionTriggerDefinitions: [{ ...sourceDefinitions[0]!,
                 content: { t: 'plain' as const, v: wrongBinding } }] }],
         })).rejects.toThrow('artifact_action_trigger_definition_migration_binding_mismatch');
@@ -583,12 +593,14 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const encrypted = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
             ...{ stageArtifactBlob },
             fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: encryption, artifacts: [row],
+            targetAccountRecipient: pqcWriterActivationEnabled ? (await makeSignedAccountResourceRecipient({ homeId: 'srv_artifact_conversion_test',
+            accountId: 'account-a', recoverySecret: new Uint8Array(32).fill(7) })).verified : undefined,
             readArtifactBlob: async (_id, blobId) => ({ blobId, content: { t: 'plain' as const,
                 v: Buffer.from(payloads[references.findIndex(ref => ref.blobId === blobId)]!).toString('base64') } }),
         });
         if (encrypted.artifacts.action !== 'migrate') throw new Error('Missing directive');
         const item = encrypted.artifacts.items[0]!;
-        const key = await encryption.decryptEncryptionKey(item.dataEncryptionKey);
+        const key = await encryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'artifact' });
         if (!key) throw new Error('Missing target Artifact key');
         const codec = new ArtifactEncryption(key);
         expect(item.blobs.map(blob => blob.blobId)).toEqual(references.map(ref => ref.blobId));
@@ -636,8 +648,54 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(plain.workspace.items.map(item => JSON.parse(Buffer.from(item.value, 'base64').toString('utf8')))).toEqual(keys.map(() => ({ t: 'plain', v: record })));
     });
 
+    it.skipIf(!pqcWriterActivationEnabled)('keeps the original Account Notice key purpose and refuses a flipped inventory hint', async () => {
+        const secret = new Uint8Array(32).fill(7);
+        const owner = await makeSignedAccountResourceRecipient({ homeId: 'srv_artifact_conversion_notice',
+            accountId: 'account-a', recoverySecret: secret });
+        const encryption = await Encryption.create(secret);
+        const dataKey = randomBytes(32);
+        const content = new ArtifactEncryption(dataKey);
+        const header = { v: 1, title: 'Recent sign-in', kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
+            status: 'open', type: 'update', resolved: false, signInId: 'notice-after-rotation',
+            source: { kind: 'host', topic: 'account_sign_in' } };
+        const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: owner.verified },
+            purpose: 'account-notice', dataKey, randomBytes });
+        const row = { id: 'notice', ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+            dataKeyPurpose: 'account-notice' as const, dataEncryptionKey: envelope.encryptedDataKey,
+            header: await content.encryptHeader(header), headerVersion: 1,
+            body: await content.encryptBody({ body: 'Notice body' }), bodyVersion: 1, revisions: [] };
+        const inputs = { ...emptyTransitionInventories, machines: [], todos: [], sessions: [],
+            sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: tokenOnlyCredentials,
+            fromMode: 'e2ee' as const, toMode: 'plain' as const, sourceEncryption: encryption, targetEncryption: null };
+        const plain = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, artifacts: [row] });
+        if (plain.artifacts.action !== 'migrate') throw new Error('Missing Notice conversion');
+        expect(decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header)).toEqual(header);
+        await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
+            artifacts: [{ ...row, dataKeyPurpose: 'artifact' as const }] })).rejects.toThrow('Failed to open Artifact data key');
+
+        const plainRow = plain.artifacts.items[0]!;
+        const reprotected = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: encryption,
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            targetAccountRecipient: owner.verified,
+            artifacts: [{ ...row, header: plainRow.header, body: plainRow.body, dataEncryptionKey: plainRow.dataEncryptionKey }] });
+        if (reprotected.artifacts.action !== 'migrate') throw new Error('Missing protected Notice conversion');
+        const replacement = reprotected.artifacts.items[0]!.dataEncryptionKey;
+        const replacementKey = await encryption.decryptEncryptionKey(replacement, { dataKeyPurpose: 'account-notice' });
+        if (!replacementKey) throw new Error('Missing replacement Notice key');
+        await expect(new ArtifactEncryption(replacementKey).decryptHeaderRaw(reprotected.artifacts.items[0]!.header)).resolves.toEqual(header);
+        await expect(encryption.decryptEncryptionKey(replacement, { dataKeyPurpose: 'artifact' })).resolves.toBeNull();
+    });
+
     it('wraps the replacement Artifact key for current recipients and emits no envelopes for a plain target', async () => {
-        const targetEncryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const ownerSecret = new Uint8Array(32).fill(7);
+        const targetEncryption = await Encryption.create(ownerSecret);
+        const homeId = 'srv_artifact_conversion_test';
+        const owner = pqcWriterActivationEnabled
+            ? await makeSignedAccountResourceRecipient({ homeId, accountId: 'account-a', recoverySecret: ownerSecret }) : null;
+        const peer = pqcWriterActivationEnabled
+            ? await makeSignedAccountResourceRecipient({ homeId, accountId: 'peer', recoverySecret: new Uint8Array(32).fill(23) }) : null;
+        const serverId = owner ? await saveAccountResourceRecipientTestHome(homeId) : 'home-a';
         const artifactId = '11111111-1111-4111-8111-111111111111';
         const signingSecret = randomBytes(32);
         const signingPublic = ed25519.getPublicKey(signingSecret);
@@ -665,20 +723,29 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials };
         const result = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
             fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption, artifacts: rows,
+            scope: { ...inputs.scope, scope: { ...inputs.scope.scope, serverId } },
+            targetAccountRecipient: owner?.verified,
             readArtifactRecipients: async () => ({ artifactId, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain',
                 dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [{ recipientAccountId: 'peer',
                     contentKey: { status: 'available', accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'),
                         contentPublicKey: Buffer.from(contentPublic).toString('base64'), contentPublicKeySignature: Buffer.from(signature).toString('base64') },
-                    contentPublicKeyFingerprint: fingerprint, encryptedDataKey: oldEnvelope, recipientContentPublicKeyFingerprint: fingerprint }] }),
+                    ...peer?.projection, contentPublicKeyFingerprint: peer?.verified.bindingFingerprint ?? fingerprint,
+                    encryptedDataKey: oldEnvelope, recipientContentPublicKeyFingerprint: fingerprint }] }),
         });
         if (result.artifacts.action !== 'migrate') throw new Error('Missing Artifact directive');
         const item = result.artifacts.items[0]!;
         expect(item.expectedDataEncryptionKey).toBe(ARTIFACT_PLAIN_DATA_KEY_MARKER);
         expect(item).toMatchObject({ expectedProvenance: rows[0]!.provenance, expectedProvenanceDataEncryptionKey: null });
         expect(item.recipientKeyEnvelopes?.map(row => row.recipientAccountId)).toEqual(['peer']);
-        const ownerKey = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey);
+        const tag = pqcWriterActivationEnabled ? ENCRYPTED_DATA_KEY_OTHER_TAG : ENCRYPTED_DATA_KEY_LEGACY_TAG;
+        expect([
+            readEncryptedDataKeyEnvelopeV1Base64Tag(item.dataEncryptionKey),
+            readEncryptedDataKeyEnvelopeV1Base64Tag(item.provenanceDataEncryptionKey ?? ''),
+            readEncryptedDataKeyEnvelopeV1Base64Tag(item.recipientKeyEnvelopes?.[0]?.encryptedDataKey ?? ''),
+        ]).toEqual([tag, tag, tag]);
+        const ownerKey = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'artifact' });
         expect(ownerKey).not.toBeNull();
-        const privateKey = await targetEncryption.decryptEncryptionKey(item.provenanceDataEncryptionKey!);
+        const privateKey = await targetEncryption.decryptEncryptionKey(item.provenanceDataEncryptionKey!, { dataKeyPurpose: 'artifact-provenance' });
         expect(privateKey).not.toBeNull();
         expect(privateKey).not.toEqual(ownerKey);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 4,
@@ -697,10 +764,17 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(item.revisions[0]!.expectedProvenance).toBe(rows[0]!.revisions[0]!.provenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 1,
             provenance: item.revisions[0]!.provenance, dataKey: privateKey })).resolves.toEqual(retainedProvenance);
-        expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(Buffer.from(item.recipientKeyEnvelopes![0]!.encryptedDataKey, 'base64')),
-            recipientSecretKeyOrSeed: contentSecret })).toEqual(ownerKey);
-        expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(Buffer.from(item.recipientKeyEnvelopes[0]!.encryptedProvenanceDataKey!, 'base64')),
-            recipientSecretKeyOrSeed: contentSecret })).toEqual(privateKey);
+        const peerEnvelope = item.recipientKeyEnvelopes![0]!;
+        if (peer) {
+            const peerEncryption = await Encryption.create(new Uint8Array(32).fill(23));
+            await expect(peerEncryption.decryptEncryptionKey(peerEnvelope.encryptedDataKey, { dataKeyPurpose: 'artifact' })).resolves.toEqual(ownerKey);
+            await expect(peerEncryption.decryptEncryptionKey(peerEnvelope.encryptedProvenanceDataKey!, { dataKeyPurpose: 'artifact-provenance' })).resolves.toEqual(privateKey);
+        } else {
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(Buffer.from(peerEnvelope.encryptedDataKey, 'base64')),
+                recipientSecretKeyOrSeed: contentSecret })).toEqual(ownerKey);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: new Uint8Array(Buffer.from(peerEnvelope.encryptedProvenanceDataKey!, 'base64')),
+                recipientSecretKeyOrSeed: contentSecret })).toEqual(privateKey);
+        }
         const plain = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs, fromMode: 'e2ee', toMode: 'plain',
             sourceEncryption: targetEncryption, targetEncryption: null, sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
             artifacts: [{ ...rows[0]!, header: item.header, body: item.body, dataEncryptionKey: item.dataEncryptionKey,

@@ -39,8 +39,8 @@ import { ArtifactRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/art
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { canWriteClassicalRecipientEnvelopeSetInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, homeMaySetArtifactAccountLimit, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
@@ -64,6 +64,7 @@ import {
 } from "./artifactClassification";
 import {
     readArtifactForCallerInTx,
+    readArtifactRecipientCensusInTx,
     readArtifactRecipientPublicationsInTx,
     readArtifactHintPublicationsInTx,
     resolveArtifactAudiencesInTx,
@@ -86,7 +87,7 @@ import { admitArtifactMemoryDecisionInTx, type ArtifactMemoryDecisionWriteContex
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
-import { mayManageResourceGrants, resourceGrantRelationsSelect, resolveResourceGrantTeamIdsFromFacts } from '@/app/teams/resourceGrantAccess';
+import { mayManageResourceGrants, resourceGrantRelationsSelect, resolveResourceGrantTeamIdsFromFacts, validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, withArtifactAccessFactsInTx } from './artifactGrantStorageAdapter';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
 import { mayRestoreArtifactFolderInheritanceInTx } from './artifactSharedFolderService';
@@ -305,14 +306,6 @@ async function admitArtifactOwnerRecipientInTx(tx: Tx, input: Readonly<{
     return current?.recipient.bindingFingerprint === input.expectedOwnerContentPublicKeyFingerprint;
 }
 
-function hasClassicalArtifactOwnerEnvelope(params: Readonly<{
-    dataEncryptionKey: Uint8Array;
-    provenanceDataEncryptionKey?: Uint8Array | null;
-}>): boolean {
-    return isLegacyEncryptedDataKeyEnvelopeV1(params.dataEncryptionKey)
-        || (params.provenanceDataEncryptionKey != null && isLegacyEncryptedDataKeyEnvelopeV1(params.provenanceDataEncryptionKey));
-}
-
 function privateDirectiveBytes(value: string | null | undefined): Uint8Array<ArrayBuffer> | null {
     return value == null ? null : new Uint8Array(privacyKit.decodeBase64(value));
 }
@@ -439,6 +432,7 @@ export async function matchArtifactAccountEncryptionMigrationPostStateInTx(
                 header: opened.header,
                 body: opened.body,
                 dataEncryptionKey: row.dataEncryptionKey,
+                accountRecipientAdmitted: true,
             })
         ) {
             return { status: "mismatch" };
@@ -454,8 +448,14 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
     toMode: "plain" | "e2ee";
     directive: AccountEncryptionMigrateArtifactsDirective;
     preparedBlobs?: PreparedArtifactAccountEncryptionConversionBlobs;
+    targetRecipient?: VerifiedOtherResourceRecipientV1;
     markChanged?: (artifactId: string) => Promise<unknown>;
 }>): Promise<ArtifactAccountEncryptionMigrationResult> {
+    const protectedE2ee = pqcWriterActivationEnabled && params.toMode === "e2ee";
+    const targetRecipient = params.targetRecipient;
+    const matchesReplacementEnvelope = (envelope: string) => protectedE2ee
+        ? readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG
+        : isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope));
     if (params.directive.action === 'migrate') {
         const parents = await params.tx.artifact.findMany({ where: { accountId: params.accountId },
             select: { id: true }, orderBy: { id: 'asc' } });
@@ -544,7 +544,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         const provenanceDataEncryptionKey = privateDirectiveBytes(item.provenanceDataEncryptionKey);
         if (Boolean(sourceProvenance) !== Boolean(provenance)
             || !artifactProvenanceMatchesAccountMode({ mode: params.toMode, artifactId: row.id,
-                bodyVersion: row.bodyVersion + 1, provenance, provenanceDataEncryptionKey })) return { status: 'invalid_content' };
+                bodyVersion: row.bodyVersion + 1, provenance, provenanceDataEncryptionKey, accountRecipientAdmitted: protectedE2ee })) return { status: 'invalid_content' };
         const storedProvenance = provenance == null ? null : params.toMode === 'plain'
             ? storePlainArtifactDbBytes({ accountId: params.accountId, artifactId: row.id, field: 'provenance', content: provenance }) : provenance;
         if (provenance && !storedProvenance) return { status: 'invalid_content' };
@@ -572,9 +572,9 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             return { status: "invalid_content" };
         }
         if (!ArtifactRecipientKeyEnvelopesV1Schema.safeParse(item.recipientKeyEnvelopes).success
-            || item.recipientKeyEnvelopes.some(envelope => !isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedDataKey)))
+            || item.recipientKeyEnvelopes.some(envelope => !matchesReplacementEnvelope(envelope.encryptedDataKey))
             || item.recipientKeyEnvelopes.some(envelope => envelope.encryptedProvenanceDataKey !== undefined
-                && (!provenanceDataEncryptionKey || !isLegacyEncryptedDataKeyEnvelopeV1(privacyKit.decodeBase64(envelope.encryptedProvenanceDataKey))))
+                && (!provenanceDataEncryptionKey || !matchesReplacementEnvelope(envelope.encryptedProvenanceDataKey)))
             || (item.recipientKeyEnvelopes.length > 0 && params.toMode === "plain")) {
             return { status: "invalid_content" };
         }
@@ -583,11 +583,32 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         const dataEncryptionKey = new Uint8Array(
             Buffer.from(item.dataEncryptionKey, "base64"),
         );
+        if (protectedE2ee) {
+            if (!targetRecipient || targetRecipient.recipientAccountId !== params.accountId
+                || readEncryptedDataKeyEnvelopeV1Tag(dataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG
+                || (provenanceDataEncryptionKey !== null
+                    && readEncryptedDataKeyEnvelopeV1Tag(provenanceDataEncryptionKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG)) {
+                return { status: "invalid_content" };
+            }
+            const classification = artifactClassificationFromRelations({ pluginUiArtifact: row.pluginUiArtifact,
+                packageAssetRelease: row.packageAssetRelease }, params.accountId);
+            const census = classification.kind === 'ordinary'
+                ? await readArtifactRecipientCensusInTx(params.tx, { actorAccountId: params.accountId, artifactId: row.id })
+                : null;
+            if (census?.ok === false || !await validateResourceAccountEncryptionMigrationKeysInTx(params.tx, {
+                ownerAccountId: params.accountId, toMode: params.toMode, targetRecipient, recipients: census?.value.recipients ?? [],
+                recipientKeyEnvelopes: [{ recipientAccountId: params.accountId, encryptedDataKey: item.dataEncryptionKey,
+                    recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }, ...item.recipientKeyEnvelopes],
+            }) || (provenanceDataEncryptionKey !== null && item.recipientKeyEnvelopes.some(envelope => !envelope.encryptedProvenanceDataKey))) {
+                return { status: "migration_incomplete" };
+            }
+        }
         if (!artifactStoredContentMatchesAccountMode({
             mode: params.toMode,
             header,
             body,
             dataEncryptionKey,
+            accountRecipientAdmitted: protectedE2ee,
         })) {
             return { status: "invalid_content" };
         }
@@ -645,7 +666,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             const provenance = privateDirectiveBytes(target.provenance);
             if (Boolean(sourceProvenance) !== Boolean(provenance)
                 || !artifactProvenanceMatchesAccountMode({ mode: params.toMode, artifactId: row.id,
-                    bodyVersion: revision.bodyVersion, provenance, provenanceDataEncryptionKey })) return { status: 'invalid_content' };
+                    bodyVersion: revision.bodyVersion, provenance, provenanceDataEncryptionKey, accountRecipientAdmitted: protectedE2ee })) return { status: 'invalid_content' };
             const storedProvenance = provenance == null ? null : params.toMode === 'plain'
                 ? storePlainArtifactDbBytes({ accountId: params.accountId, artifactId: row.id, field: 'provenance', content: provenance }) : provenance;
             if (provenance && !storedProvenance) return { status: 'invalid_content' };
@@ -674,11 +695,6 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 packageAssetRelease: row.packageAssetRelease }, params.accountId).kind === "ordinary",
             revisions,
         });
-    }
-
-    if (pqcWriterActivationEnabled && params.toMode === "e2ee" && [...prepared.values()].some(hasClassicalArtifactOwnerEnvelope)
-        && !await canWriteClassicalRecipientEnvelopeSetInTx(params.tx, [params.accountId])) {
-        return { status: "invalid_content" };
     }
 
     const pluginIdByArtifactId = new Map(
@@ -794,9 +810,18 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         await params.tx.artifactKeyEnvelope.deleteMany({ where: { artifactId: item.artifactId } });
         const notifiedRecipients = new Set<string>();
         if (params.toMode === "e2ee") {
+            const facts = protectedE2ee && item.recipientKeyEnvelopes.length > 0
+                ? await artifactGrantStorageAdapter.readAccessFactsInTx(params.tx, item.artifactId)
+                : undefined;
+            if (facts === null || (facts && facts.ownerAccountId !== params.accountId)) {
+                throw new ArtifactAccountEncryptionMigrationConflictError();
+            }
             const committed = await applyArtifactRecipientKeyEnvelopesInTx(params.tx, {
                 artifactId: item.artifactId, recipientKeyEnvelopes: item.recipientKeyEnvelopes,
-            });
+            }, facts ? { ...facts, encryptionMode: 'e2ee' } : undefined);
+            if (protectedE2ee && committed.appliedRecipientAccountIds.length !== item.recipientKeyEnvelopes.length) {
+                throw new ArtifactAccountEncryptionMigrationConflictError();
+            }
             for (const accountId of committed.appliedRecipientAccountIds) notifiedRecipients.add(accountId);
         }
         // Removed wraps are also a content change: live, unprepared recipients

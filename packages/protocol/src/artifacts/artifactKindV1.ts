@@ -184,6 +184,13 @@ export function artifactKindHasIndexedChildrenV1(kind: string): boolean {
     || deploymentNoticeEnvironmentIndexedKindV1(kind) === kind;
 }
 
+/** The private Account Notice channel uses its own data-key binding. */
+export function resolveArtifactDataKeyPurposeV1(kindHint: unknown): 'artifact' | 'account-notice' {
+  return typeof kindHint === 'string' && (kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || deploymentNoticeEnvironmentIndexedKindV1(kindHint) !== null)
+    ? 'account-notice'
+    : 'artifact';
+}
+
 export function doesArtifactIndexedKindMatchV1(selection: string, indexedKind: string): boolean {
   return selection === indexedKind
     || (artifactKindHasIndexedChildrenV1(selection) && indexedKind.startsWith(`${selection}#`));

@@ -6958,6 +6958,12 @@ conversion requires a separately approved fragment-acquisition flow; it is not
 supported by this development transition. An older inventory without the audience
 projection is unavailable, rather than evidence that no links exist.
 
+With the PQC writer switch on, the owner-scoped Artifact conversion
+inventory includes a data-key purpose derived from the stored Artifact kind.
+The client opens a Home Account Notice with the `account-notice` purpose,
+checks the opened header's kind and uses that purpose for the replacement key.
+A mismatched purpose refuses conversion before the affected row is written.
+
 Development ordinary Artifact body history uses `ArtifactRevision` rows keyed
 by Artifact id and body version. Successful updates retain the displaced stored
 body bytes in the same transaction; plain server-sealed history uses the same

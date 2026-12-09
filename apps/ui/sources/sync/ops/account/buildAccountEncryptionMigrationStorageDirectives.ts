@@ -1,10 +1,13 @@
-import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent, encodePlainMachineStoredContent, isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { prepareArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -96,6 +99,7 @@ export type AccountEncryptionMigrationArtifactRow = Readonly<{
     actionTriggerDefinitions?: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['actionTriggerDefinitions'];
     ownership: ArtifactAccountEncryptionMigrationOwnershipV1;
     publicAudience: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['publicAudience'];
+    dataKeyPurpose?: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['dataKeyPurpose'];
     header: string;
     headerVersion: number;
     body: string;
@@ -358,7 +362,7 @@ async function openArtifactRow(params: Readonly<{
     const hasPrivateMetadata = params.row.provenance != null || params.row.revisions.some(revision => revision.provenance != null);
     const provenanceDataKey = params.fromMode === 'e2ee' && hasPrivateMetadata && params.row.provenanceDataEncryptionKey
         ? await requireEncryption(params.sourceEncryption, 'encrypted Artifact private metadata')
-            .decryptEncryptionKey(params.row.provenanceDataEncryptionKey)
+            .decryptEncryptionKey(params.row.provenanceDataEncryptionKey, { dataKeyPurpose: 'artifact-provenance', workClass: 'interactive' })
         : null;
     const openProvenance = (bodyVersion: number, provenance?: string | null) => openArtifactPrivateRevisionMetadata({
         mode: params.fromMode, artifactId: params.row.id, bodyVersion, provenance, dataKey: provenanceDataKey,
@@ -390,7 +394,9 @@ async function openArtifactRow(params: Readonly<{
         'encrypted Artifact storage',
     );
     const dataKey =
-        await encryption.decryptEncryptionKey(params.row.dataEncryptionKey);
+        await encryption.decryptEncryptionKey(params.row.dataEncryptionKey, {
+            dataKeyPurpose: params.row.dataKeyPurpose ?? 'artifact', workClass: 'interactive',
+        });
     if (!dataKey) {
         throw new Error(`Failed to open Artifact data key (${params.row.id})`);
     }
@@ -419,6 +425,7 @@ async function buildArtifactDirective(params: Readonly<{
     sourceEncryption: Encryption | null;
     targetEncryption: Encryption | null;
     readRecipients?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>;
+    targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     readBlob?: (artifactId: string, blobId: string) => Promise<ArtifactBlobReadResponseV1>;
     stageBlob?: (artifactId: string, blobId: string, content: ArtifactBlobStoredContentV1) => Promise<ArtifactBlobAccountEncryptionStageV1>;
     scope: AccountEncryptionMigrationScope;
@@ -431,6 +438,10 @@ async function buildArtifactDirective(params: Readonly<{
             row,
             sourceEncryption: params.sourceEncryption,
         });
+        const dataKeyPurpose = resolveArtifactDataKeyPurposeV1(opened.header.kind);
+        if (row.dataKeyPurpose !== undefined && row.dataKeyPurpose !== dataKeyPurpose) {
+            throw new Error(`Artifact data key purpose does not match the opened header (${row.id})`);
+        }
         const ownership = row.ownership;
         if (ownership.kind !== 'ordinary') {
             // Release-owned proof comes only from the qualified migration reader.
@@ -526,10 +537,17 @@ async function buildArtifactDirective(params: Readonly<{
             });
             continue;
         }
-        const targetEncryption = requireEncryption(
-            params.targetEncryption,
-            'target Artifact storage',
-        );
+        const currentRecipient = params.targetAccountRecipient;
+        if (pqcWriterActivationEnabled && currentRecipient?.recipientAccountId !== params.scope.scope.accountId) {
+            throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        }
+        const sealOwnerKey = async (dataKey: Uint8Array, purpose: typeof dataKeyPurpose | 'artifact-provenance') => {
+            if (pqcWriterActivationEnabled && currentRecipient) return (await sealAccountRecipientDataKey({ dataKey, purpose,
+                randomBytes: getRandomBytes, recipient: { kind: 'other', recipient: currentRecipient } })).encryptedDataKey;
+            const encryption = requireEncryption(params.targetEncryption, 'target Artifact storage');
+            return encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy',
+                purpose: purpose === 'account-notice' ? 'artifact' : purpose }), 'base64');
+        };
         if (ownership.kind === 'ordinary' && !params.readRecipients) throw new Error('Artifact migration recipient census is unavailable');
         const census = ownership.kind === 'ordinary' ? await params.readRecipients!(row.id) : null;
         assertAccountEncryptionMigrationScopeCurrent(params.scope);
@@ -559,17 +577,14 @@ async function buildArtifactDirective(params: Readonly<{
             expectedProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null,
             provenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                 mode: 'e2ee', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance, dataKey: provenanceDataKey }),
-            provenanceDataEncryptionKey: provenanceDataKey === null ? null : encodeBase64(
-                await targetEncryption.encryptEncryptionKey(provenanceDataKey, { suite: 'legacy', purpose: 'artifact-provenance' }), 'base64'),
-            recipientKeyEnvelopes: prepareArtifactRecipientKeyEnvelopesV1({ dataKey, provenanceDataKey: provenanceDataKey ?? undefined,
+            provenanceDataEncryptionKey: provenanceDataKey === null ? null : await sealOwnerKey(provenanceDataKey, 'artifact-provenance'),
+            recipientKeyEnvelopes: await sealArtifactRecipientKeyEnvelopesV1({ dataKey, contentPurpose: dataKeyPurpose, provenanceDataKey: provenanceDataKey ?? undefined,
+                homeId: pqcWriterActivationEnabled ? resolvePortableServerIdentityForRoutingId(params.scope.scope.serverId) ?? undefined : undefined,
                 recipients: census ? census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) : [],
                 randomBytes: getRandomBytes, replaceExisting: true }),
             header: await artifactEncryption.encryptHeader(header),
             body: await artifactEncryption.encryptBody(opened.body),
-            dataEncryptionKey: encodeBase64(
-                await targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }),
-                'base64',
-            ),
+            dataEncryptionKey: await sealOwnerKey(dataKey, dataKeyPurpose),
             revisions: await Promise.all(opened.revisions.map(async revision => ({
                 bodyVersion: revision.bodyVersion, expectedBody: revision.expectedBody,
                 body: await artifactEncryption.encryptBody(revision.body),
@@ -776,6 +791,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         sourceEncryption: params.sourceEncryption,
         targetEncryption: params.targetEncryption,
         readRecipients: params.readArtifactRecipients,
+        targetAccountRecipient: params.targetAccountRecipient,
         readBlob: params.readArtifactBlob,
         stageBlob: params.stageArtifactBlob,
         scope: params.scope,
@@ -888,6 +904,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             inventory: params.discussionsInventory, fromMode: params.fromMode, toMode: params.toMode,
             sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope, taskDataKeys,
             readAttachment: params.readDiscussionAttachment, stageAttachment: params.stageDiscussionAttachment,
+            targetAccountRecipient: params.targetAccountRecipient,
         });
     } finally {
         for (const keys of taskDataKeys.values()) {

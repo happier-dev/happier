@@ -21,6 +21,7 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx, readResourceRecipie
     readTargetOwnerRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import tweetnacl from "tweetnacl";
 
+import { readArtifactAccountEncryptionMigrationInventoryInTx } from "@/app/artifacts/artifactAccountEncryptionMigrationInventory";
 import { commitArtifactRecipientKeyEnvelopesInTx } from "@/app/artifacts/artifactAccessService";
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientCensusRow, projectResourceRecipientEnvelope,
     validateResourceAccountEncryptionMigrationKeysInTx, validateResourceRecipientKeyEnvelopes } from "@/app/teams/resourceGrantAccess";
@@ -187,11 +188,19 @@ describe("Home-written seals after Account recovery key rotation", () => {
         expect(readSnapshots).toBe(0);
         expect(writeTransactions).toBe(1);
         expect(artifactId).not.toBeNull();
-        const stored = await db.artifact.findUniqueOrThrow({ where: { id: artifactId! }, select: { dataEncryptionKey: true } });
-        const envelope = new Uint8Array(stored.dataEncryptionKey);
+        const inventory = await inReadSnapshot(tx => readArtifactAccountEncryptionMigrationInventoryInTx({
+            tx, accountId: rotated.accountId, limit: 10,
+        }));
+        const notice = inventory?.items.find(item => item.id === artifactId);
+        if (!notice) throw new Error("Missing the Home notice from the conversion inventory");
+        const envelope = decodeBase64(notice.dataEncryptionKey);
+        const kem = await loadXWingDraft11();
         expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: rotated.retiredContent.secretKey })).toBeNull();
         expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipient: rotated.currentRecipient,
-            purpose: "account-notice", kem: await loadXWingDraft11() })).toHaveLength(32);
+            purpose: "artifact", kem })).toBeNull();
+        expect(notice).toMatchObject({ dataKeyPurpose: "account-notice" });
+        expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipient: rotated.currentRecipient,
+            purpose: "account-notice", kem })).toHaveLength(32);
     });
 
     it("seals webhook delivery content to the current Account key", async () => {

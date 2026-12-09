@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
@@ -10,7 +13,7 @@ import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactions
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { canWriteClassicalRecipientEnvelopeSetInTx, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { classifyReactionRepresentation, readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
-import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import { projectResourceRecipientEnvelope, validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
 import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMigration';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
@@ -97,9 +100,11 @@ function keyMatchesMode(key: string, mode: 'plain' | 'e2ee', taskOwned: boolean,
     if (mode === 'plain') return key === ARTIFACT_PLAIN_DATA_KEY_MARKER;
     try {
         const bytes = privacyKit.decodeBase64(key);
-        if (!taskOwned) return admission === 'write'
-            ? isLegacyEncryptedDataKeyEnvelopeV1(bytes)
-            : readEncryptedDataKeyEnvelopeV1Tag(bytes) !== null;
+        if (!taskOwned) {
+            const tag = readEncryptedDataKeyEnvelopeV1Tag(bytes);
+            if (admission === 'stored') return tag !== null;
+            return pqcWriterActivationEnabled ? tag === ENCRYPTED_DATA_KEY_OTHER_TAG : isLegacyEncryptedDataKeyEnvelopeV1(bytes);
+        }
         return DiscussionWrappedTaskKeyV1Schema.safeParse(new TextDecoder().decode(bytes)).success;
     }
     catch { return false; }
@@ -186,6 +191,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     accountId: string; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee'; directive?: AccountEncryptionMigrateDiscussionsDirectiveV1;
     preparedAttachments?: PreparedDiscussionAttachmentConversions;
     managedTasks?: ReadonlySet<string>;
+    targetRecipient?: VerifiedOtherResourceRecipientV1;
+    authentication?: SessionAccessAuthentication;
 }>): Promise<{ status: 'applied' | 'migration_incomplete' }> {
     const { rows, reactionsByTarget } = await readRows(tx, input.accountId);
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
@@ -260,7 +267,20 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         }
     }
     const audiences = await resolveDiscussionAudiencesInTx(tx, rows.map(row => row.id));
-    if (nonTaskRows.length > 0) {
+    if (pqcWriterActivationEnabled && input.toMode === 'e2ee' && nonTaskRows.length > 0) {
+        const { targetRecipient, authentication } = input;
+        if (!targetRecipient || !authentication) return { status: 'migration_incomplete' };
+        for (const row of nonTaskRows) {
+            const item = items.get(row.id)!;
+            const census = await readDiscussionRecipientCensusInTx(tx, { actorAccountId: input.accountId,
+                discussionId: row.id, authentication });
+            if (!census.ok || !await validateResourceAccountEncryptionMigrationKeysInTx(tx, {
+                ownerAccountId: input.accountId, toMode: input.toMode, targetRecipient, recipients: census.value.recipients,
+                recipientKeyEnvelopes: [{ recipientAccountId: input.accountId, encryptedDataKey: item.dataEncryptionKey,
+                    recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }, ...item.recipientKeyEnvelopes],
+            })) return { status: 'migration_incomplete' };
+        }
+    } else if (nonTaskRows.length > 0) {
         const uniqueOtherRecipientIds = new Set<string>();
         for (const row of nonTaskRows) {
             for (const accountId of audiences.get(row.id) ?? []) {

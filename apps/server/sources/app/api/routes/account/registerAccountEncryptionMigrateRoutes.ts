@@ -1919,6 +1919,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         toMode,
                         directive: artifacts,
                         preparedBlobs: preparedArtifactBlobs,
+                        targetRecipient,
                     });
                 if (artifactMigration.status !== "applied") {
                     throw new AccountEncryptionMigrationDomainRejectedError(
@@ -1931,6 +1932,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     accountId: userId, fromMode: currentMode, toMode, directive: discussions,
                     preparedAttachments: preparedDiscussionAttachments,
                     managedTasks: todoMigration.managedTasks,
+                    targetRecipient,
+                    authentication: readSessionAccessAuthenticationFromRequest(request),
                 });
                 if (discussionMigration.status !== 'applied') {
                     throw new AccountEncryptionMigrationDomainRejectedError('discussions', discussionMigration.status);
