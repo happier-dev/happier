@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createFirstTurnAttachmentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
-
-import { createFirstTurnAttachmentRuntime } from './firstTurnAttachment';
 
 const request = {
     kind: 'resume', sessionId: 'session', cwd: '/repo', providerSessionId: 'original',
@@ -41,7 +40,7 @@ describe('Session first-turn attachment', () => {
             },
         };
         const context = {
-            signal, session: { services: { firstTurnAttachment: (attachment: Parameters<typeof createFirstTurnAttachmentRuntime>[0]) => createFirstTurnAttachmentRuntime(attachment, signal) } },
+            signal, session: { services: {} },
             services: { exec: { ...exec, systemTools: { resolve: async () => {
                 if (outcome === 'missing executable') throw new PluginError({ code: 'plugin_exec_system_tool_unavailable' });
                 return { executable: {} };

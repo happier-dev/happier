@@ -1,11 +1,22 @@
-import type { AgentSessionHostServices, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import { publishAgentSessionInputCustody } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { PluginDiagnosticData } from '../diagnostics.js';
+import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from './session.js';
+import { publishAgentSessionInputCustody } from '@happier-dev/agents/runtime/session/preAdmissionBuffer';
 
 type EventInput<Event = AgentSessionRuntimeEvent> = Event extends AgentSessionRuntimeEvent
     ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'> : never;
 
+type FirstTurnAttachment = Readonly<{
+    request: Extract<AgentSessionOpenRequest, { kind: 'resume' }>;
+    turn(input: Readonly<{ providerSessionId: string; text: string; signal: AbortSignal }>): Promise<
+        | Readonly<{ kind: 'completed'; providerSessionId: string; messages: readonly string[] }>
+        | Readonly<{ kind: 'failed'; providerSessionId: string; messages: readonly string[]; diagnostic: PluginDiagnosticData }>
+        | Readonly<{ kind: 'refused' | 'unconfirmed'; diagnostic: PluginDiagnosticData }>
+    >;
+}>;
+
+/** Adapts a retained provider that attaches and submits input in the same native operation. */
 export function createFirstTurnAttachmentRuntime(
-    { request, turn }: Parameters<NonNullable<AgentSessionHostServices['firstTurnAttachment']>>[0],
+    { request, turn }: FirstTurnAttachment,
     signal: AbortSignal,
 ): AgentSessionRuntime {
     const lifetime = new AbortController();

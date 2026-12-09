@@ -24,6 +24,7 @@ import { createSessionTaskSnapshotPublisher } from '@happier-dev/plugin-sdk/sess
 import {
   createAgentSessionPreAdmissionBuffer,
   createAgentSessionPreAdmissionOutput,
+  createFirstTurnAttachmentRuntime,
   publishAgentSessionInputCustody,
   type AgentSessionPreAdmissionBuffer,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -1028,12 +1029,11 @@ export async function openCodexNativeAppServerSession(
   }
   const processEnv = readLaunchEnvironment(request, context.services.exec);
   if (request.kind === 'resume' && cloud) {
-    const open = context.session.services.firstTurnAttachment;
-    if (!open || request.providerBinding || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
+    if (request.providerBinding || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
       throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
-        message: 'Codex Cloud resume requires the native Cloud login and a host that supports first-turn attachment.' });
+        message: 'Codex Cloud resume requires the native Cloud login.' });
     }
-    return open({ request, turn: createCodexCloudTurn(request, context, processEnv) });
+    return createFirstTurnAttachmentRuntime({ request, turn: createCodexCloudTurn(request, context, processEnv) }, context.signal);
   }
   const initialProviderBinding = parseCodexProviderBindingEngineConfigV1(
     Object.prototype.hasOwnProperty.call(request, 'providerBinding')

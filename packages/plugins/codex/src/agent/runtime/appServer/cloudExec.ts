@@ -1,8 +1,7 @@
-import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntimeContext, createFirstTurnAttachmentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
-type Attachment = Parameters<NonNullable<AgentSessionHostServices['firstTurnAttachment']>>[0];
+type Attachment = Parameters<typeof createFirstTurnAttachmentRuntime>[0];
 
 function readObject(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
