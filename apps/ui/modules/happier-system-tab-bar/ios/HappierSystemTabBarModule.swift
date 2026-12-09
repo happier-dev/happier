@@ -57,6 +57,7 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
   private weak var content: UIViewController?
   private weak var hostWindow: UIWindow?
   private var changingHierarchy = false
+  private var tabSymbolById: [String: String] = [:]
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -82,7 +83,9 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
     // A placement change can remove the selected item as its route hides the bar.
     // Visibility and input must still settle before the next selected item is available.
     defer {
-      controller?.setTabBarHidden(barHidden, animated: false)
+      if let controller, controller.isTabBarHidden != barHidden {
+        controller.setTabBarHidden(barHidden, animated: false)
+      }
       if let controller {
         sessionNavigation.update(bar: controller.tabBar, container: controller.view, content: content?.view,
                                  swipeEnabled: sessionSwipeEnabled && !barHidden,
@@ -113,23 +116,36 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
       updateItems(controller)
       attachContent(controller, in: window)
     }
-    controller?.view.tintColor = accent
+    if let controller, controller.view.tintColor != accent {
+      controller.view.tintColor = accent
+    }
   }
 
   @available(iOS 18.0, *)
   private func updateItems(_ tabs: UITabBarController) {
     let previous = Dictionary(uniqueKeysWithValues: tabs.tabs.map { ($0.identifier, $0) })
+    var nextSymbols: [String: String] = Dictionary(minimumCapacity: items.count)
     let next = items.map { item in
       let tab = previous[item.id] ?? UITab(title: item.title, image: nil, identifier: item.id) { _ in RailContentHost() }
-      tab.title = showLabels ? item.title : ""
-      tab.image = UIImage(systemName: item.sfSymbol)
-      tab.badgeValue = item.badge
-      tab.accessibilityLabel = item.accessibilityLabel ?? item.title
-      tab.preferredPlacement = item.action ? .pinned : .fixed
-      tab.allowsHiding = false
-      if #available(iOS 18.4, *) { tab.isEnabled = !item.disabled }
+      let nextTitle = showLabels ? item.title : ""
+      if tab.title != nextTitle { tab.title = nextTitle }
+      nextSymbols[item.id] = item.sfSymbol
+      if tabSymbolById[item.id] != item.sfSymbol || tab.image == nil {
+        tab.image = UIImage(systemName: item.sfSymbol)
+      }
+      if tab.badgeValue != item.badge { tab.badgeValue = item.badge }
+      let nextAccessibilityLabel = item.accessibilityLabel ?? item.title
+      if tab.accessibilityLabel != nextAccessibilityLabel { tab.accessibilityLabel = nextAccessibilityLabel }
+      let nextPlacement: UITab.Placement = item.action ? .pinned : .fixed
+      if tab.preferredPlacement != nextPlacement { tab.preferredPlacement = nextPlacement }
+      if tab.allowsHiding { tab.allowsHiding = false }
+      if #available(iOS 18.4, *) {
+        let nextEnabled = !item.disabled
+        if tab.isEnabled != nextEnabled { tab.isEnabled = nextEnabled }
+      }
       return tab
     }
+    tabSymbolById = nextSymbols
     if tabs.tabs.map(\.identifier) != next.map(\.identifier) { tabs.setTabs(next, animated: false) }
   }
 
@@ -170,6 +186,7 @@ final class HappierSystemTabBarView: ExpoView, UITabBarControllerDelegate {
     self.controller = nil
     content = nil
     hostWindow = nil
+    tabSymbolById.removeAll(keepingCapacity: false)
   }
 
   private func firstResponder(in view: UIView) -> UIResponder? {

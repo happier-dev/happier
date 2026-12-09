@@ -8,15 +8,20 @@ enum HappierCryptoWorkerContentCodec {
   // Protocol CONTENT_VALUE_MAX_DECODED_BYTES projection; shared fixtures verify parity.
   static let maxDecodedBytes = 100 * 1024 * 1024
   static func encode(_ json: Data) -> Data? {
-    guard let compressed = gzip(json, encode: true) else { return nil }
-    return compressed.count < json.count ? Data([1]) + compressed : Data([0]) + json
+    guard let compressed = gzip(json[...], encode: true) else { return nil }
+    let useCompressed = compressed.count < json.count
+    let body = useCompressed ? compressed : json
+    var frame = Data(capacity: 1 + body.count)
+    frame.append(useCompressed ? 1 : 0)
+    frame.append(body)
+    return frame
   }
 
   static func decode(_ frame: Data) -> Data? {
     guard let encoding = frame.first else { return nil }
     switch encoding {
     case 0: return frame.count - 1 <= maxDecodedBytes ? Data(frame.dropFirst()) : nil
-    case 1: return gzip(Data(frame.dropFirst()), encode: false)
+    case 1: return gzip(frame.dropFirst(), encode: false)
     default: return nil
     }
   }
@@ -25,7 +30,7 @@ enum HappierCryptoWorkerContentCodec {
     bytes.first == 0 || bytes.first == 1 ? decode(bytes) : bytes
   }
 
-  private static func gzip(_ input: Data, encode: Bool) -> Data? {
+  private static func gzip(_ input: Data.SubSequence, encode: Bool) -> Data? {
     var stream = z_stream()
     let initialized = encode
       ? deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
@@ -35,19 +40,22 @@ enum HappierCryptoWorkerContentCodec {
     return input.withUnsafeBytes { bytes -> Data? in
       stream.next_in = UnsafeMutablePointer(mutating: bytes.bindMemory(to: Bytef.self).baseAddress)
       stream.avail_in = uInt(input.count)
-      var output = Data()
-      var chunk = [UInt8](repeating: 0, count: 32 * 1024)
-      while true {
-        let status = chunk.withUnsafeMutableBytes { buffer -> Int32 in
-          stream.next_out = buffer.bindMemory(to: Bytef.self).baseAddress
-          stream.avail_out = uInt(buffer.count)
-          return encode ? deflate(&stream, Z_FINISH) : inflate(&stream, Z_NO_FLUSH)
+      let chunkSize = encode ? min(32 * 1024, max(256, input.count + 64)) : 32 * 1024
+      var output = Data(capacity: encode ? min(32 * 1024, input.count + 32) : min(32 * 1024, max(256, input.count * 4)))
+      return withUnsafeTemporaryAllocation(of: Bytef.self, capacity: chunkSize) { buffer -> Data? in
+        let base = buffer.baseAddress
+        while true {
+          stream.next_out = base
+          stream.avail_out = uInt(chunkSize)
+          let status = encode ? deflate(&stream, Z_FINISH) : inflate(&stream, Z_NO_FLUSH)
+          let produced = chunkSize - Int(stream.avail_out)
+          if !encode && produced > maxDecodedBytes - output.count { return nil }
+          if produced > 0, let base {
+            output.append(base, count: produced)
+          }
+          if status == Z_STREAM_END { return stream.avail_in == 0 ? output : nil }
+          guard status == Z_OK, produced > 0 else { return nil }
         }
-        let produced = chunk.count - Int(stream.avail_out)
-        if !encode && produced > maxDecodedBytes - output.count { return nil }
-        output.append(contentsOf: chunk.prefix(produced))
-        if status == Z_STREAM_END { return stream.avail_in == 0 ? output : nil }
-        guard status == Z_OK, produced > 0 else { return nil }
       }
     }
   }
@@ -72,7 +80,12 @@ enum HappierCryptoWorkerAesGcm {
             let frame = HappierCryptoWorkerContentCodec.encode(json) else { return nil }
       do {
         let sealed = try AES.GCM.seal(frame, using: SymmetricKey(data: key), nonce: AES.GCM.Nonce(data: nonce))
-        return (Data([1]) + nonce + sealed.ciphertext + sealed.tag).base64EncodedString()
+        var result = Data(capacity: 1 + nonce.count + sealed.ciphertext.count + sealed.tag.count)
+        result.append(1)
+        result.append(nonce)
+        result.append(sealed.ciphertext)
+        result.append(sealed.tag)
+        return result.base64EncodedString()
       } catch { return nil }
     }
   }
@@ -100,8 +113,7 @@ enum HappierCryptoWorkerAesGcm {
 
   private static func decryptAesGcm(payload: Data, key: Data) -> Data? {
     do {
-      let combined = payload.dropFirst()
-      let sealedBox = try AES.GCM.SealedBox(combined: Data(combined))
+      let sealedBox = try AES.GCM.SealedBox(combined: payload.dropFirst())
       let symmetricKey = SymmetricKey(data: key)
       return try AES.GCM.open(sealedBox, using: symmetricKey)
     } catch {

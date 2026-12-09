@@ -132,6 +132,12 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   private var dropOffset: Int?
   private var lastHeight: CGFloat = -1
   private var lastEmittedText = ""
+  private var lastPublishedDisplayLength = -1
+  private var lastPublishedWasMarked = false
+  private var lastEmittedScrollY: CGFloat = .nan
+  private var hasAppliedDecorations = false
+  private var cachedThemeColors: [String: UIColor] = [:]
+  private var cachedBaseAttributes: [NSAttributedString.Key: Any]?
   private var initialScrollY: CGFloat = 0
   private var scrollRestoreToken: String?
   private var pendingScrollRestore = false
@@ -195,21 +201,29 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     }
     return result
   }
-  var sourceText: String {
+  var sourceText: String { sourceText(runs: referenceRuns()) }
+  private func sourceText(runs: [(range: NSRange, attachment: ComposerReferenceAttachment)]) -> String {
+    if runs.isEmpty { return textStorage.string }
     let result = NSMutableString(string: textStorage.string)
-    for run in referenceRuns().reversed() { result.replaceCharacters(in: run.range, with: run.attachment.token) }
+    for run in runs.reversed() { result.replaceCharacters(in: run.range, with: run.attachment.token) }
     return result as String
   }
-  var sourceSelection: [String: Int] {
-    let runs = referenceRuns()
+  private func sourceLength(runs: [(range: NSRange, attachment: ComposerReferenceAttachment)]) -> Int {
+    var length = textStorage.length
+    for run in runs { length += (run.attachment.token as NSString).length - run.range.length }
+    return length
+  }
+  var sourceSelection: [String: Int] { sourceSelection(runs: referenceRuns()) }
+  private func sourceSelection(runs: [(range: NSRange, attachment: ComposerReferenceAttachment)]) -> [String: Int] {
     let start = sourceOffset(forDisplay: selectedRange.location, runs: runs)
     if selectedRange.length == 0 {
       return ["start": start, "end": start]
     }
     return ["start": start, "end": sourceOffset(forDisplay: NSMaxRange(selectedRange), runs: runs)]
   }
-  func referenceSnapshots() -> [[String: Any]] {
-    let runs = referenceRuns()
+  func referenceSnapshots() -> [[String: Any]] { referenceSnapshots(runs: referenceRuns()) }
+  private func referenceSnapshots(runs: [(range: NSRange, attachment: ComposerReferenceAttachment)]) -> [[String: Any]] {
+    if runs.isEmpty { return [] }
     return runs.compactMap { run in
       guard let ref = run.attachment.reference["ref"] as? String else { return nil }
       return ["ref": ref, "token": run.attachment.token,
@@ -222,10 +236,17 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
       result + (NSMaxRange(run.range) <= bounded ? (run.attachment.token as NSString).length - run.range.length : 0)
     }
   }
-  private func displayOffset(forSource offset: Int, edge: Int = 0) -> Int {
-    let bounded = min(max(0, offset), (sourceText as NSString).length)
+  private func displayOffset(
+    forSource offset: Int,
+    edge: Int = 0,
+    runs precomputedRuns: [(range: NSRange, attachment: ComposerReferenceAttachment)]? = nil,
+    sourceLength precomputedSourceLength: Int? = nil
+  ) -> Int {
+    let runs = precomputedRuns ?? referenceRuns()
+    let totalSourceLength = precomputedSourceLength ?? sourceLength(runs: runs)
+    let bounded = min(max(0, offset), totalSourceLength)
     var delta = 0
-    for run in referenceRuns() {
+    for run in runs {
       let start = run.range.location + delta
       let end = start + (run.attachment.token as NSString).length
       if bounded > start && bounded < end {
@@ -276,15 +297,15 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
       setSourceSelection(selection)
       mutated = true
     }
-    if update.text != nil { lastEmittedText = value }
+    if update.text != nil { lastEmittedText = value; lastPublishedDisplayLength = textStorage.length }
     return mutated
   }
   private func updateReferencePresentation(selection: [String: Int]) {
     let runs = referenceRuns()
     // The document echoes shifted ranges after typing. Keep UIKit's storage/undo in that case.
     if runs.count == references.count && zip(runs, references).allSatisfy({ run, reference in
-      sourceOffset(forDisplay: run.range.location) == reference["start"] as? Int &&
-      sourceOffset(forDisplay: NSMaxRange(run.range)) == reference["end"] as? Int &&
+      sourceOffset(forDisplay: run.range.location, runs: runs) == reference["start"] as? Int &&
+      sourceOffset(forDisplay: NSMaxRange(run.range), runs: runs) == reference["end"] as? Int &&
       run.attachment.reference["ref"] as? String == reference["ref"] as? String &&
       ((reference["token"] as? String).map { $0 == run.attachment.token } ?? true)
     }) {
@@ -309,8 +330,10 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     let start = selection["start"] ?? 0
     let end = selection["end"] ?? start
     let collapsed = start == end
-    let lower = displayOffset(forSource: min(start, end), edge: collapsed ? 0 : -1)
-    let upper = displayOffset(forSource: max(start, end), edge: collapsed ? 0 : 1)
+    let runs = referenceRuns()
+    let totalSourceLength = sourceLength(runs: runs)
+    let lower = displayOffset(forSource: min(start, end), edge: collapsed ? 0 : -1, runs: runs, sourceLength: totalSourceLength)
+    let upper = displayOffset(forSource: max(start, end), edge: collapsed ? 0 : 1, runs: runs, sourceLength: totalSourceLength)
     selectedRange = NSRange(location: lower, length: upper - lower)
     updateSelectionPresentation()
   }
@@ -345,6 +368,7 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
       attributedText = attributed
     }
     typingAttributes = baseAttributes()
+    lastPublishedDisplayLength = textStorage.length
     rendering = false
     setSourceSelection(selection)
     applyDecorations()
@@ -362,6 +386,7 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
       input.registerCommandUndo(effect: effect, direction: direction == "undo" ? "redo" : "undo")
       input.rendering = true
       input.textStorage.setAttributedString(before)
+      input.hasAppliedDecorations = true
       input.selectedRange = selection
       input.typingAttributes = input.baseAttributes()
       input.rendering = false
@@ -418,17 +443,28 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   }
   private func publishChange(history: [String: Any]? = nil) {
     guard !rendering else { return }
-    let value = sourceText
-    if value != lastEmittedText || history != nil {
+    let runs = referenceRuns()
+    let value = sourceText(runs: runs)
+    let changed = value != lastEmittedText || history != nil
+    let displayLength = textStorage.length
+    let isMarked = markedTextRange != nil
+    // UIKit fires delegate.textViewDidChange during super.insertText/deleteBackward before our override
+    // calls textViewDidChange(self). Skip duplicate layout/decoration/accessibility passes when nothing changed.
+    if !changed && !isMarked && !lastPublishedWasMarked && displayLength == lastPublishedDisplayLength && pendingDocument == nil && !pendingPresentation {
+      return
+    }
+    lastPublishedDisplayLength = displayLength
+    lastPublishedWasMarked = isMarked
+    if changed {
       lastEmittedText = value
       eventCount += 1
-      onChange?(value, sourceSelection, history)
+      onChange?(value, sourceSelection(runs: runs), history)
     }
     updatePlaceholder()
     if markedTextRange == nil { flushDeferredUpdates(); applyDecorations() }
     contentMetricsDirty = true
     accessibilityDirty = true
-    updateSelectionPresentation()
+    updateSelectionPresentation(runs: runs)
     setNeedsLayout()
   }
   func textViewDidChangeSelection(_ textView: UITextView) {
@@ -439,12 +475,12 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   func textViewDidBeginEditing(_ textView: UITextView) { onFocus?() }
   func textViewDidEndEditing(_ textView: UITextView) { flushDeferredUpdates(); onBlur?() }
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    onScroll?(contentOffset.y)
-    updateDropCaret()
-    if !references.isEmpty {
-      accessibilityDirty = true
-      updateAccessibility()
+    let offsetY = contentOffset.y
+    if offsetY != lastEmittedScrollY {
+      lastEmittedScrollY = offsetY
+      onScroll?(offsetY)
     }
+    updateDropCaret()
   }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -639,7 +675,7 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     if #available(iOS 17.0, *) { return }
     if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory { updatePresentation() }
   }
-  func setTheme(_ value: [String: String]) { guard theme != value else { return }; theme = value; updatePresentation() }
+  func setTheme(_ value: [String: String]) { guard theme != value else { return }; theme = value; cachedThemeColors.removeAll(keepingCapacity: true); updatePresentation() }
   func setTypography(_ value: [String: Any]) { guard !NSDictionary(dictionary: typography).isEqual(to: value) else { return }; typography = value; updatePresentation() }
   func setPadding(_ value: [String: Double]) {
     let nextInset = UIEdgeInsets(top: value["top"] ?? 0, left: value["left"] ?? 0, bottom: value["bottom"] ?? 0, right: value["right"] ?? 0)
@@ -659,30 +695,40 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     updateAccessibility()
   }
   private func ink(_ key: String, fallback: UIColor = .label) -> UIColor {
+    if let cached = cachedThemeColors[key] { return cached }
     guard var hex = theme[key]?.trimmingCharacters(in: .whitespacesAndNewlines) else { return fallback }
-    if hex == "transparent" { return .clear }
-    if hex.hasPrefix("rgb(") || hex.hasPrefix("rgba(") {
+    let resolved: UIColor
+    if hex == "transparent" {
+      resolved = .clear
+    } else if hex.hasPrefix("rgb(") || hex.hasPrefix("rgba(") {
       let parts = hex.components(separatedBy: CharacterSet(charactersIn: "(), ")).filter { !$0.isEmpty }
       guard parts.count == 4 || parts.count == 5,
             let red = Double(parts[1]), let green = Double(parts[2]), let blue = Double(parts[3]),
             let alpha = parts.count == 5 ? Double(parts[4]) : 1 else { return fallback }
-      return UIColor(red: CGFloat(red / 255), green: CGFloat(green / 255), blue: CGFloat(blue / 255), alpha: CGFloat(alpha))
+      resolved = UIColor(red: CGFloat(red / 255), green: CGFloat(green / 255), blue: CGFloat(blue / 255), alpha: CGFloat(alpha))
+    } else {
+      guard hex.hasPrefix("#") else { return fallback }
+      hex.removeFirst()
+      if hex.count == 3 || hex.count == 4 { hex = hex.map { "\($0)\($0)" }.joined() }
+      guard (hex.count == 6 || hex.count == 8), let value = UInt64(hex, radix: 16) else { return fallback }
+      let alpha = hex.count == 8 ? CGFloat(value & 255) / 255 : 1
+      let rgb = hex.count == 8 ? value >> 8 : value
+      resolved = UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: alpha)
     }
-    guard hex.hasPrefix("#") else { return fallback }
-    hex.removeFirst()
-    if hex.count == 3 || hex.count == 4 { hex = hex.map { "\($0)\($0)" }.joined() }
-    guard (hex.count == 6 || hex.count == 8), let value = UInt64(hex, radix: 16) else { return fallback }
-    let alpha = hex.count == 8 ? CGFloat(value & 255) / 255 : 1
-    let rgb = hex.count == 8 ? value >> 8 : value
-    return UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: alpha)
+    cachedThemeColors[key] = resolved
+    return resolved
   }
   private func baseAttributes() -> [NSAttributedString.Key: Any] {
+    if let cachedBaseAttributes { return cachedBaseAttributes }
     let paragraph = NSMutableParagraphStyle()
     if let lineHeight = typography["lineHeight"] as? Double { paragraph.minimumLineHeight = UIFontMetrics(forTextStyle: .body).scaledValue(for: CGFloat(lineHeight), compatibleWith: traitCollection) }
-    return [.font: font ?? UIFont.preferredFont(forTextStyle: .body), .foregroundColor: ink("text"), .paragraphStyle: paragraph]
+    let attributes: [NSAttributedString.Key: Any] = [.font: font ?? UIFont.preferredFont(forTextStyle: .body), .foregroundColor: ink("text"), .paragraphStyle: paragraph]
+    cachedBaseAttributes = attributes
+    return attributes
   }
   private func updatePresentation() {
     if markedTextRange != nil { pendingPresentation = true; return }
+    cachedBaseAttributes = nil
     let size = CGFloat(typography["fontSize"] as? Double ?? Double(UIFont.preferredFont(forTextStyle: .body).pointSize))
     let family = typography["fontFamily"] as? String
     let weightNumber = Double(typography["fontWeight"] as? String ?? "400") ?? typography["fontWeight"] as? Double ?? 400
@@ -721,12 +767,19 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
   }
   private func applyDecorations() {
     guard markedTextRange == nil else { return }
+    let base = baseAttributes()
+    if decorations.isEmpty && !hasAppliedDecorations {
+      typingAttributes = base
+      return
+    }
+    let runs = decorations.isEmpty ? [] : referenceRuns()
+    let totalSourceLength = decorations.isEmpty ? 0 : sourceLength(runs: runs)
     textStorage.beginEditing()
     for key in [NSAttributedString.Key.foregroundColor, .backgroundColor, .underlineStyle, .underlineColor, .font, .link] { textStorage.removeAttribute(key, range: fullRange) }
-    textStorage.addAttributes(baseAttributes(), range: fullRange)
+    textStorage.addAttributes(base, range: fullRange)
     for decoration in decorations {
       guard let start = decoration["start"] as? Int, let end = decoration["end"] as? Int, end > start else { continue }
-      let lower = displayOffset(forSource: start, edge: -1), upper = displayOffset(forSource: end, edge: 1)
+      let lower = displayOffset(forSource: start, edge: -1, runs: runs, sourceLength: totalSourceLength), upper = displayOffset(forSource: end, edge: 1, runs: runs, sourceLength: totalSourceLength)
       let treatment = decoration["treatment"] as? String ?? (decoration["treatment"] as? [String: Any])?["kind"] as? String
       var attributes: [NSAttributedString.Key: Any] = [:]
       switch treatment {
@@ -744,7 +797,8 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
       textStorage.addAttributes(attributes, range: NSRange(location: lower, length: upper - lower))
     }
     textStorage.endEditing()
-    typingAttributes = baseAttributes()
+    hasAppliedDecorations = !decorations.isEmpty
+    typingAttributes = base
   }
   /// One CA painter consumes the JS theme/typography owner; no chip has embedded controls.
   private var availableChipWidth: CGFloat {
@@ -800,9 +854,9 @@ final class HappierComposerTextView: UITextView, UITextDropDelegate, UIContextMe
     }
     attachment.bounds = CGRect(x: 0, y: (font.capHeight - height) / 2, width: width, height: height)
   }
-  private func updateSelectionPresentation() {
+  private func updateSelectionPresentation(runs precomputedRuns: [(range: NSRange, attachment: ComposerReferenceAttachment)]? = nil) {
     guard markedTextRange == nil else { return }
-    for run in referenceRuns() {
+    for run in precomputedRuns ?? referenceRuns() {
       let selected = NSIntersectionRange(run.range, selectedRange).length > 0
       if run.attachment.selected != selected {
         run.attachment.selected = selected; drawChip(run.attachment)
