@@ -146,6 +146,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
 }>): Promise<
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean }>
     | Readonly<{ kind: "rejected"; statusCode: 400 | 404 | 503; code: "invalid_payload" | "not_found" | "unavailable" }>
+    | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>
 > {
     const now = params.now ?? new Date();
     const parsedEvent = parseSep3415EventPayloadV1(params.rawBody);
@@ -184,11 +185,30 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
             duplicate: admitted.kind === "rejoined",
         };
     }
-    return {
-        kind: "accepted",
-        deliveryId: parsedEvent.eventId,
-        duplicate: true,
-    };
+    if (admitted.kind === "skipped") {
+        if (admitted.reason === "temporarilyUnavailable") {
+            return { kind: "rejected", statusCode: 503, code: "unavailable" };
+        }
+        return {
+            kind: "accepted",
+            deliveryId: parsedEvent.eventId,
+            duplicate: false,
+        };
+    }
+    if (admitted.reason === "concurrentRunLimitReached" || admitted.reason === "hostedEventLimitReached") {
+        return { kind: "rejected", statusCode: 429, code: "quotaExceeded" };
+    }
+    if (admitted.reason === "automationNotFound" || admitted.reason === "triggerNotFound") {
+        return { kind: "rejected", statusCode: 404, code: "not_found" };
+    }
+    if (admitted.reason === "observationOnly") {
+        return {
+            kind: "accepted",
+            deliveryId: parsedEvent.eventId,
+            duplicate: false,
+        };
+    }
+    return { kind: "rejected", statusCode: 503, code: "unavailable" };
 }
 
 /**

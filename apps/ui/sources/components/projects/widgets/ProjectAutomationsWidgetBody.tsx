@@ -3,6 +3,7 @@ import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/auto
 
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
+import { getProjectSourceSharingAudience } from '@/components/projects/sources/projectSourcesController';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { workflowProjectTargetFromCheckout } from '@/sync/domains/workflows/workflowProjectTarget';
 
@@ -16,6 +17,19 @@ export function ProjectAutomationsWidgetBody(props: Readonly<{ target: ProjectSu
     const subject = React.useMemo((): AutomationSubjectV1 => ({ kind: 'project', serverId: props.serverId, projectKey }),
         [props.serverId, projectKey]);
     const executionContext = React.useMemo(() => checkout ? workflowProjectTargetFromCheckout(checkout) : undefined, [checkout]);
-    const name = props.target.source?.source.name ?? (checkout ? resolveWorkspaceRefDisplayName(checkout) : projectKey);
-    return <SubjectTriggersSection subject={subject} subjectName={name} executionContext={executionContext} presentation="widget" />;
+    const source = props.target.source?.source ?? null;
+    const sourceAudience = React.useMemo(
+        () => getProjectSourceSharingAudience({ current: source, canManage: true, detailStatus: 'ready' }),
+        [source],
+    );
+    const name = source?.name ?? (checkout ? resolveWorkspaceRefDisplayName(checkout) : projectKey);
+    return (
+        <SubjectTriggersSection
+            subject={subject}
+            subjectName={name}
+            sourceAudience={sourceAudience}
+            executionContext={executionContext}
+            presentation="widget"
+        />
+    );
 }

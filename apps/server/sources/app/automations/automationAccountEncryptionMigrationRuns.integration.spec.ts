@@ -2883,4 +2883,254 @@ describe("Automation account-encryption Run migration (integration)", () => {
             templateVersion: seeded.eventAutomation.templateVersion,
         });
     });
+
+    it("exempts verified_webhook_delivery_v1 Run evidence during e2ee <-> plain Account migration and rejects extra keys or target tampering", async () => {
+        const account = await db.account.create({
+            data: {
+                ...createSignedAccountContentBinding(),
+                encryptionMode: "e2ee",
+            },
+        });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const webhookPayload = {
+            kind: "verified_webhook_delivery_v1" as const,
+            deliveryId: "wh_del_1",
+            endpointId: "wh_ep_1",
+            routeId: "wh_route_1",
+            pluginId: "com.example.github",
+            verifierKind: "github_hmac_sha256_v1",
+            webhookContributionId: "github-repository-webhook",
+            handlerActionId: "com.example.github/ingest",
+            sourceInstanceId: "github:org/repo",
+            providerDeliveryId: "gh-delivery-1",
+            deliveryIdentityDigest: "sha256:abcdef0123456789",
+            payloadKind: "json",
+            receivedAtMs: 1_724_000_005_000,
+        };
+        const webhookEvidence = {
+            v: 1 as const,
+            kind: "pluginEvent" as const,
+            eventRef: {
+                pluginId: "com.example.github",
+                localId: "repository-event",
+            },
+            sourceSelectorId: SOURCE_SELECTOR_ID,
+            occurrenceId: "webhook-delivery-1",
+            occurredAt: 1_724_000_005_000,
+            payload: webhookPayload,
+        };
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({
+            triggerId,
+            evidence: webhookEvidence,
+        });
+        const plainWebhookEnvelope = JSON.stringify({ t: "plain", v: webhookEvidence });
+        const e2eeExecutionInput = buildStrictEncryptedExecutionInput({
+            templateVersion: 1,
+            payloadCiphertext: "e2ee-webhook-exec-ciphertext",
+            assignmentMachineIds: ["machine-account-encryption-migration"],
+        });
+        const plainExecutionInput = buildStrictPlainExecutionInput({
+            templateVersion: 1,
+            prompt: "plain webhook exec",
+            evidence: webhookEvidence,
+            assignmentMachineIds: ["machine-account-encryption-migration"],
+        });
+
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: "Webhook E2EE Migration",
+                enabled: false,
+                targetType: "new_session",
+                templateCiphertext: buildEncryptedTemplate("e2ee-webhook-template"),
+                templateVersion: 1,
+            },
+        });
+        const run = await db.automationRun.create({
+            data: {
+                automationId: automation.id,
+                accountId: account.id,
+                state: "succeeded",
+                scheduledAt: new Date("2026-12-09T00:00:00.000Z"),
+                dueAt: new Date("2026-12-09T00:00:00.000Z"),
+                triggerId,
+                causeKind: "trigger",
+                causeTriggerKind: "pluginEvent",
+                causeTriggerRevision: 1,
+                causeEventPluginId: "com.example.github",
+                causeEventLocalId: "repository-event",
+                causeSourceSelectorId: SOURCE_SELECTOR_ID,
+                occurrenceKey,
+                causeOccurredAt: new Date(webhookEvidence.occurredAt),
+                triggerEvidenceEnvelope: plainWebhookEnvelope,
+                occurrenceEvidenceEqualityTag: null,
+                executionInputEnvelope: e2eeExecutionInput,
+                revision: 1,
+            },
+        });
+
+        const inspectedE2ee = await inTx(async (tx) => (
+            await inspectAutomationAccountEncryptionTransitionInTx({
+                tx,
+                accountId: account.id,
+                sourceMode: "e2ee",
+            })
+        ));
+        expect(inspectedE2ee.status).toBe("complete");
+        if (inspectedE2ee.status !== "complete") throw new Error("expected complete inspection");
+        const e2eeWitness = inspectedE2ee.page.items.find(
+            (item) => item.kind === "run" && item.runId === run.id,
+        );
+        if (!e2eeWitness || e2eeWitness.kind !== "run") throw new Error("expected run witness");
+
+        const toPlainStageItem = {
+            kind: "run" as const,
+            runId: run.id,
+            origin: e2eeWitness.origin,
+            expectedRevision: e2eeWitness.revision,
+            cause: e2eeWitness.cause,
+            source: e2eeWitness.source,
+            target: {
+                triggerEvidenceEnvelope: plainWebhookEnvelope,
+                occurrenceEvidenceEqualityTag: null,
+                executionInputEnvelope: plainExecutionInput,
+                workflowAcceptedSnapshotEnvelope: null,
+                workflowCheckpointEnvelope: null,
+                resultEnvelope: null,
+                replyContextEnvelope: null,
+                failureDetailEnvelope: null,
+                summaryCiphertext: null,
+            },
+        } satisfies AutomationAccountEncryptionTransitionStageItem;
+
+        await expect(inTx(async (tx) => (
+            await validateAutomationAccountEncryptionTransitionStageInTx({
+                tx,
+                accountId: account.id,
+                fromMode: "e2ee",
+                toMode: "plain",
+                items: [toPlainStageItem],
+            })
+        ))).resolves.toEqual({ status: "validated" });
+
+        await db.account.update({
+            where: { id: account.id },
+            data: { encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null },
+        });
+        await db.automation.update({
+            where: { id: automation.id },
+            data: { templateCiphertext: buildPlainTemplate("plain-webhook-template") },
+        });
+        await db.automationRun.update({
+            where: { id: run.id },
+            data: { executionInputEnvelope: plainExecutionInput },
+        });
+
+        const inspectedPlain = await inTx(async (tx) => (
+            await inspectAutomationAccountEncryptionTransitionInTx({
+                tx,
+                accountId: account.id,
+                sourceMode: "plain",
+            })
+        ));
+        expect(inspectedPlain.status).toBe("complete");
+        if (inspectedPlain.status !== "complete") throw new Error("expected complete plain inspection");
+        const plainWitness = inspectedPlain.page.items.find(
+            (item) => item.kind === "run" && item.runId === run.id,
+        );
+        if (!plainWitness || plainWitness.kind !== "run") throw new Error("expected plain run witness");
+
+        const toE2eeStageItem = {
+            kind: "run" as const,
+            runId: run.id,
+            origin: plainWitness.origin,
+            expectedRevision: plainWitness.revision,
+            cause: plainWitness.cause,
+            source: plainWitness.source,
+            target: {
+                triggerEvidenceEnvelope: plainWebhookEnvelope,
+                occurrenceEvidenceEqualityTag: null,
+                executionInputEnvelope: e2eeExecutionInput,
+                workflowAcceptedSnapshotEnvelope: null,
+                workflowCheckpointEnvelope: null,
+                resultEnvelope: null,
+                replyContextEnvelope: null,
+                failureDetailEnvelope: null,
+                summaryCiphertext: null,
+            },
+        } satisfies AutomationAccountEncryptionTransitionStageItem;
+
+        await expect(inTx(async (tx) => (
+            await validateAutomationAccountEncryptionTransitionStageInTx({
+                tx,
+                accountId: account.id,
+                fromMode: "plain",
+                toMode: "e2ee",
+                items: [toE2eeStageItem],
+            })
+        ))).resolves.toEqual({ status: "validated" });
+
+        // Negative (b): tampering with target.triggerEvidenceEnvelope (even with same occurrenceKey) must be rejected on plain -> e2ee.
+        const tamperedTargetEnvelope = JSON.stringify({
+            t: "plain",
+            v: {
+                ...webhookEvidence,
+                payload: {
+                    ...webhookPayload,
+                    deliveryId: "wh_del_tampered",
+                },
+            },
+        });
+        await expect(inTx(async (tx) => (
+            await validateAutomationAccountEncryptionTransitionStageInTx({
+                tx,
+                accountId: account.id,
+                fromMode: "plain",
+                toMode: "e2ee",
+                items: [{
+                    ...toE2eeStageItem,
+                    target: {
+                        ...toE2eeStageItem.target,
+                        triggerEvidenceEnvelope: tamperedTargetEnvelope,
+                    },
+                }],
+            })
+        ))).resolves.toEqual({ status: "invalid_content" });
+
+        // Negative (a): extra/arbitrary keys in verified_webhook_delivery_v1 must NOT be exempted.
+        const extraKeyEvidence = {
+            ...webhookEvidence,
+            payload: {
+                ...webhookPayload,
+                secretLeak: "should-not-be-plain",
+            },
+        };
+        const extraKeyEnvelope = JSON.stringify({ t: "plain", v: extraKeyEvidence });
+        await db.automationRun.update({
+            where: { id: run.id },
+            data: {
+                triggerEvidenceEnvelope: extraKeyEnvelope,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: extraKeyEvidence }),
+            },
+        });
+        await expect(inTx(async (tx) => (
+            await validateAutomationAccountEncryptionTransitionStageInTx({
+                tx,
+                accountId: account.id,
+                fromMode: "plain",
+                toMode: "e2ee",
+                items: [{
+                    ...toE2eeStageItem,
+                    source: {
+                        ...toE2eeStageItem.source,
+                        triggerEvidenceEnvelope: extraKeyEnvelope,
+                    },
+                    target: {
+                        ...toE2eeStageItem.target,
+                        triggerEvidenceEnvelope: extraKeyEnvelope,
+                    },
+                }],
+            })
+        ))).resolves.toEqual({ status: "invalid_content" });
+    });
 });

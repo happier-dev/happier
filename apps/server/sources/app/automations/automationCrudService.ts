@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
@@ -3019,6 +3020,33 @@ function assertAutomationRunLegacySummarySource(
     }
 }
 
+const VerifiedWebhookDeliveryEvidencePayloadV1Schema = z.strictObject({
+    kind: z.literal("verified_webhook_delivery_v1"),
+    deliveryId: z.string().min(1),
+    endpointId: z.string().min(1),
+    routeId: z.string().min(1),
+    pluginId: z.string().min(1),
+    verifierKind: z.string().min(1),
+    webhookContributionId: z.string().min(1),
+    handlerActionId: z.string().min(1),
+    sourceInstanceId: z.string().min(1),
+    providerDeliveryId: z.string().min(1),
+    deliveryIdentityDigest: z.string().min(1),
+    payloadKind: z.string().min(1),
+    receivedAtMs: z.number().int().nonnegative(),
+    providerInstallationId: z.string().min(1).optional(),
+});
+
+function isVerifiedWebhookDeliveryEvidenceEnvelope(raw: string | null): boolean {
+    if (raw === null) return false;
+    const outer = validateAutomationStoredContentEnvelopeOuterForMode({ raw, mode: "plain" });
+    if (outer.kind !== "available" || outer.envelope.t !== "plain") return false;
+    const evidence = AutomationOccurrenceEvidenceV1ReadSchema.safeParse(outer.envelope.v);
+    return evidence.success
+        && evidence.data.kind === "pluginEvent"
+        && VerifiedWebhookDeliveryEvidencePayloadV1Schema.safeParse(evidence.data.payload).success;
+}
+
 function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
     row: AutomationAccountEncryptionMigrationRunRow;
     mode: "plain" | "e2ee";
@@ -3091,7 +3119,13 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
         return;
     }
     if (causeCarriesOccurrenceEvidence(cause)) {
-        const evidenceMode = cause.kind === 'trigger' && isHomeMonitorTransitionEventV1(cause.evidence.eventRef)
+        const isExemptVerifiedWebhookDelivery = cause.kind === "trigger"
+            && params.row.triggerEvidenceEnvelope !== null
+            && params.content.triggerEvidenceEnvelope === params.row.triggerEvidenceEnvelope
+            && isVerifiedWebhookDeliveryEvidenceEnvelope(params.row.triggerEvidenceEnvelope)
+            && isVerifiedWebhookDeliveryEvidenceEnvelope(params.content.triggerEvidenceEnvelope);
+        const evidenceMode = (cause.kind === 'trigger' && isHomeMonitorTransitionEventV1(cause.evidence.eventRef))
+            || isExemptVerifiedWebhookDelivery
             ? 'plain' : params.mode;
         if (
             params.row.occurrenceKey === null
@@ -4520,7 +4554,8 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         if (!params.automation.scopeSessionId) {
             throw new AutomationValidationError("Pull-request triggers require a scoped session");
         }
-        const currentness = await fetchAutomationAccountCurrentnessWitnessTx(params.tx, params.accountId);
+        const currentness = params.accountCurrentness
+            ?? await fetchAutomationAccountCurrentnessWitnessTx(params.tx, params.accountId);
         if (!currentness) throw new AutomationStoredContentReadError("contentInvalid");
         const binding = {
             v: 1 as const, automationId: params.automation.id,
@@ -6328,6 +6363,10 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             }
         }
 
+        const accountCurrentness = currentDefinition?.accountCurrentness
+            ?? projectAutomationAccountCurrentnessWitnessFromFence(accountFence)
+            ?? undefined;
+
         for (const item of params.input.triggers) {
             if (!changedTriggerIds.has(item.triggerId)) continue;
             if (item.kind === "new") {
@@ -6340,6 +6379,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     triggerRevision: 0,
                     input: item.trigger,
                     serverIdentityId,
+                    accountCurrentness,
                     now,
                 });
                 await tx.automationTrigger.create({
@@ -6369,6 +6409,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     triggerRevision: nextRevision,
                     input: { ...item.trigger, enabled: nextEnabled },
                     serverIdentityId,
+                    accountCurrentness,
                     now,
                     existing: trigger,
                 });
@@ -6406,7 +6447,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                         accountId: params.accountId, authentication: params.authentication,
                         automation: existing, trigger, enabled: nextEnabled, nextEnvelope: item.triggerDefinitionEnvelope }));
                 } else if (automationTriggerHasPrivateDefinition(trigger)) {
-                    const currentness = await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
+                    const currentness = accountCurrentness
+                        ?? await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
                     if (!currentness) throw new AutomationStoredContentReadError("contentInvalid");
                     const binding = readAutomationTriggerDefinitionBinding({
                         automationId: existing.id,

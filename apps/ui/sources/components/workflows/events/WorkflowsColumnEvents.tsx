@@ -43,7 +43,10 @@ function readOpenWorkflowEventKey(pathname: string): string | null {
 export function useWorkflowsColumnEvents(active: boolean) {
   const { feed, scope } = useWorkflowEventsFeed(active);
   const [filter, setFilter] = React.useState<WorkflowEventFilter>('all');
-  return { feed, scope, filter, setFilter };
+  return React.useMemo(
+    () => ({ feed, scope, filter, setFilter }),
+    [feed, scope, filter],
+  );
 }
 export type WorkflowsColumnEventsState = ReturnType<
   typeof useWorkflowsColumnEvents

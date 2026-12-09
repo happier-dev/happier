@@ -78,12 +78,38 @@ describe('ApprovalProfilePageHeader access', () => {
     expect(
       screen.findByTestId('settings-actions:approval-profile-page:duplicate'),
     ).toBeNull();
-    expect(
-      screen.findByTestId('settings-actions:approval-profile-page:menu'),
-    ).not.toBeNull();
+    const menu = screen.tree.root.find(
+      (node) =>
+        node.props?.testID === 'settings-actions:approval-profile-page:menu' &&
+        Array.isArray(node.props?.actions),
+    );
+    const itemIds = (menu.props.actions as ReadonlyArray<{ id: string }>).map(
+      (item) => item.id,
+    );
+    expect(itemIds).toEqual(['rename', 'delete']);
     expect(screen.getTextContent()).not.toContain(
       'workflows.triggers.guided.profile.sharedBy',
     );
+    await screen.unmount();
+  });
+
+  it('offers Share and Rename to an admin, but gates Delete to the owner', async () => {
+    const screen = await renderHeader('admin');
+    expect(
+      screen.findByTestId('settings-actions:approval-profile-page:share'),
+    ).not.toBeNull();
+    expect(
+      screen.findByTestId('settings-actions:approval-profile-page:duplicate'),
+    ).toBeNull();
+    const menu = screen.tree.root.find(
+      (node) =>
+        node.props?.testID === 'settings-actions:approval-profile-page:menu' &&
+        Array.isArray(node.props?.actions),
+    );
+    const itemIds = (menu.props.actions as ReadonlyArray<{ id: string }>).map(
+      (item) => item.id,
+    );
+    expect(itemIds).toEqual(['rename']);
     await screen.unmount();
   });
 

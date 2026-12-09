@@ -814,17 +814,33 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             expect(await db.automationRun.findMany({ where: { automationId: overlapFixture.automation.id } })).toHaveLength(1);
 
-            // 3. Malformed definitionEnvelope fails closed -> 0 runs admitted (never treated as no-filter)
+            // 3. Malformed definitionEnvelope fails closed (temporarilyUnavailable -> HTTP 503, not 202)
             const malformedFixture = await seedHttpEndpoint({
                 definitionEnvelope: "{not valid json",
             });
-            await postEvent(malformedFixture.opaqueRouteId, {
+            const malformedRes = await postEvent(malformedFixture.opaqueRouteId, {
                 eventId: "evt_malformed_def",
                 name: "issues.opened",
                 timestamp: new Date().toISOString(),
                 data: {},
             });
+            expect(malformedRes.statusCode).toBe(503);
             expect(await db.automationRun.findMany({ where: { automationId: malformedFixture.automation.id } })).toHaveLength(0);
+
+            // 3b. Ineligible admission (noEnabledAssignment) returns HTTP 503 instead of silent 202
+            const noAssignmentFixture = await seedHttpEndpoint({});
+            await db.automationAssignment.updateMany({
+                where: { automationId: noAssignmentFixture.automation.id },
+                data: { enabled: false },
+            });
+            const noAssignmentRes = await postEvent(noAssignmentFixture.opaqueRouteId, {
+                eventId: "evt_no_assignment",
+                name: "issues.opened",
+                timestamp: new Date().toISOString(),
+                data: {},
+            });
+            expect(noAssignmentRes.statusCode).toBe(503);
+            expect(await db.automationRun.findMany({ where: { automationId: noAssignmentFixture.automation.id } })).toHaveLength(0);
 
             // 4. E2EE account fails closed (503) -> 0 runs admitted
             const e2eeFixture = await seedHttpEndpoint({

@@ -47,15 +47,16 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
     const title = profile?.name ?? t('workflows.triggers.guided.profile.notFoundTitle');
     const screenOptions = React.useMemo(() => ({ headerTitle: title }), [title]);
     const access = profileRow?.access ?? null;
-    const manages = access === 'owner' || access === 'admin';
+    const isOwner = access === 'owner';
+    const manages = isOwner || access === 'admin';
     const changes = manages || access === 'edit';
     const menu = React.useMemo<PageHeaderMenuAction[]>(() => profileRow && changes ? [
         { id: 'rename', testID: 'settings-actions:approval-profile-page:rename', title: t('workflows.triggers.guided.profile.rename'),
             onSelect: () => renameApprovalProfile(write, profileRow) },
-        ...(manages ? [{ id: 'delete', testID: 'settings-actions:approval-profile-page:delete', title: t('common.delete'), destructive: true,
+        ...(isOwner ? [{ id: 'delete', testID: 'settings-actions:approval-profile-page:delete', title: t('common.delete'), destructive: true,
             // The profile's page has nothing left to show, so it returns to the Actions list it came from.
             onSelect: async () => { if (await confirmDeleteApprovalProfile(write, profileRow)) router.replace('/settings/actions'); } }] : []),
-    ] : [], [changes, manages, profileRow, router, write]);
+    ] : [], [changes, isOwner, profileRow, router, write]);
     const share = React.useCallback((event?: unknown) => {
         if (!profileRow) return;
         showDocumentShareSheet({ anchor: resolvePressTriggerAnchor(event), kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,

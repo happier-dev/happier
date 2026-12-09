@@ -20,7 +20,15 @@ export function getErrorMessage(err: unknown): string {
     if (err instanceof HappyError || err instanceof WorkflowActionError) {
         const refusal = readActionFailurePresentationV1(err.code,
             err instanceof HappyError ? err.details : err.rawDetails);
-        if (refusal) return refusal.message ?? t('common.requestFailed');
+        if (refusal) {
+            if (refusal.startRefusal) {
+                return refusal.startRefusal.reason === 'automationNotFound'
+                    || refusal.startRefusal.reason === 'triggerNotFound'
+                    ? t('workflows.triggers.checks.startRefusedRemoved')
+                    : t('workflows.triggers.checks.startRefused', { workflow: t('workflows.triggers.checks.aCheckLead') });
+            }
+            return refusal.message ?? t('common.requestFailed');
+        }
     }
 
     if (err instanceof HappyError) {

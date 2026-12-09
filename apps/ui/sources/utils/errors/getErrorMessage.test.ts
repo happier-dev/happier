@@ -16,6 +16,29 @@ describe('getErrorMessage', () => {
         expect(getErrorMessage(new WorkflowActionError({ message: 'PRIVATE', rawCode: 'action_interception_rejected', rawDetails: details }))).toBe(expected);
     });
 
+    it('preserves typed automatic_check_start_refusal messages instead of flattening to Request failed', () => {
+        const removedDetails = {
+            kind: 'automatic_check_start_refusal',
+            automationId: 'auto-1',
+            triggerId: 'trig-1',
+            reason: 'automationNotFound',
+        };
+        const unavailableDetails = {
+            kind: 'automatic_check_start_refusal',
+            automationId: 'auto-1',
+            triggerId: 'trig-1',
+            reason: 'noEnabledAssignment',
+        };
+        expect(getErrorMessage(new HappyError('target_unavailable', false, { code: 'target_unavailable', details: removedDetails })))
+            .toBe('workflows.triggers.checks.startRefusedRemoved');
+        expect(getErrorMessage(new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable', rawDetails: removedDetails })))
+            .toBe('workflows.triggers.checks.startRefusedRemoved');
+        expect(getErrorMessage(new HappyError('target_unavailable', false, { code: 'target_unavailable', details: unavailableDetails })))
+            .toBe('workflows.triggers.checks.startRefused');
+        expect(getErrorMessage(new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable', rawDetails: unavailableDetails })))
+            .toBe('workflows.triggers.checks.startRefused');
+    });
+
     it('presents an unavailable Keep reason without its raw code', () => {
         expect(getErrorMessage('reviewed_marks_unavailable')).toBe('hunkReview.keepUnavailable');
         expect(getErrorMessage(new HappyError('reviewed_marks_unavailable', false, { code: 'reviewed_marks_unavailable' })))

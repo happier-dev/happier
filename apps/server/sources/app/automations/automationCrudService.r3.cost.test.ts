@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    AutomationTriggerIdSchema,
+    sealAutomationTriggerDefinitionStoredEnvelopeV1,
     serializeAutomationStoredWorkflowDefinitionRecipeV2,
 } from '@happier-dev/protocol';
 import type { Tx } from '@/storage/inTx';
@@ -111,6 +113,7 @@ vi.mock('./automationChangePublisher', () => ({
 
 import {
     deleteAutomationTx,
+    reconcileAutomationDefinition,
     runAutomationNow,
     updateAutomation,
 } from './automationCrudService';
@@ -366,5 +369,195 @@ describe('automationCrudService R3-2 cost contract', () => {
 
         expect(result).toEqual({ removedRevision: 1 });
         expect(maxConcurrentDeletes).toBe(3);
+    });
+
+    it('reconcileAutomationDefinition reuses the fenced Account currentness without per-trigger Account reads', async () => {
+        const accountId = 'acct-reconcile-n1';
+        const automationId = 'auto-reconcile-n1';
+        const now = new Date('2026-12-09T00:00:00.000Z');
+        const existingPrTriggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+        const existingCiTriggerId = AutomationTriggerIdSchema.parse('22222222-2222-4222-8222-222222222222');
+        const newPrTriggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333333');
+        const newCiTriggerId = AutomationTriggerIdSchema.parse('44444444-4444-4444-8444-444444444444');
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(makeWorkflowRecipe(1));
+        if (recipe.kind !== 'available') throw new Error('expected valid workflow recipe');
+
+        const makePrEnvelope = (triggerId: string, triggerKind: 'prComment' | 'ciFailed') => JSON.stringify(
+            sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain',
+                binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision: 1, triggerKind },
+                definition: {
+                    kind: triggerKind,
+                    pullRequest: {
+                        repository: 'happier/happier',
+                        number: 42,
+                    },
+                },
+            }),
+        );
+
+        const existingRow = {
+            id: automationId,
+            accountId,
+            name: 'PR Watcher',
+            description: null,
+            enabled: false,
+            scheduleKind: 'interval',
+            scheduleExpr: null,
+            everyMs: 60_000,
+            timezone: null,
+            targetType: null,
+            templateCiphertext: recipe.serialized,
+            templateVersion: 1,
+            nextRunAt: null,
+            lastRunAt: null,
+            createdAt: now,
+            updatedAt: now,
+            workflowDefinitionId: null,
+            scopeSessionId: 'sess-1',
+            managedTargetKind: null,
+            managedMachineId: null,
+            managedMachinePoolId: null,
+            cloudSiteId: null,
+            cloudJobKind: null,
+            cloudScheduledPostId: null,
+            cloudTeamId: null,
+            cloudMediaHandoffs: [],
+            cloudGscTarget: null,
+            cloudDataViewId: null,
+            cloudDataViewRevision: null,
+            assignments: [],
+            triggers: [
+                {
+                    id: existingPrTriggerId,
+                    automationId,
+                    kind: 'prComment',
+                    enabled: true,
+                    revision: 1,
+                    scheduleKind: null,
+                    scheduleExpr: null,
+                    everyMs: null,
+                    timezone: null,
+                    remainingOccurrences: null,
+                    nextRunAt: null,
+                    lastRunAt: null,
+                    eventPluginId: null,
+                    eventLocalId: null,
+                    sourceSelectorId: null,
+                    sourceContractVersion: null,
+                    observationTransport: null,
+                    observationStartsAt: null,
+                    webhookEndpointId: null,
+                    sourceSessionId: 'sess-1',
+                    definitionEnvelope: makePrEnvelope(existingPrTriggerId, 'prComment'),
+                    watchDeadline: null,
+                    createdAt: now,
+                    updatedAt: now,
+                    deletedAt: null,
+                },
+                {
+                    id: existingCiTriggerId,
+                    automationId,
+                    kind: 'ciFailed',
+                    enabled: true,
+                    revision: 1,
+                    scheduleKind: null,
+                    scheduleExpr: null,
+                    everyMs: null,
+                    timezone: null,
+                    remainingOccurrences: null,
+                    nextRunAt: null,
+                    lastRunAt: null,
+                    eventPluginId: null,
+                    eventLocalId: null,
+                    sourceSelectorId: null,
+                    sourceContractVersion: null,
+                    observationTransport: null,
+                    observationStartsAt: null,
+                    webhookEndpointId: null,
+                    sourceSessionId: 'sess-1',
+                    definitionEnvelope: makePrEnvelope(existingCiTriggerId, 'ciFailed'),
+                    watchDeadline: null,
+                    createdAt: now,
+                    updatedAt: now,
+                    deletedAt: null,
+                },
+            ],
+        };
+
+        let accountFindUniqueCalls = 0;
+        state.currentTx = {
+            $queryRaw: vi.fn(async () => []),
+            $queryRawUnsafe: vi.fn(async () => []),
+            session: {
+                findFirst: vi.fn(async () => ({ id: 'sess-1' })),
+            },
+            account: {
+                findUnique: vi.fn(async () => {
+                    accountFindUniqueCalls += 1;
+                    return {
+                        seq: 1,
+                        publicKey: 'pk',
+                        encryptionMode: 'plain',
+                        contentPublicKey: null,
+                        contentPublicKeySig: null,
+                    };
+                }),
+            },
+            automation: {
+                findFirst: vi.fn(async () => existingRow),
+                findUnique: vi.fn(async () => ({ deploymentEnvironmentId: null, templateCiphertext: recipe.serialized })),
+                updateMany: vi.fn(async () => ({ count: 1 })),
+            },
+            automationTrigger: {
+                create: vi.fn(async () => ({})),
+                updateMany: vi.fn(async () => ({ count: 1 })),
+            },
+            automationAssignment: {
+                findMany: vi.fn(async () => []),
+                deleteMany: vi.fn(async () => ({ count: 0 })),
+                createMany: vi.fn(async () => ({ count: 0 })),
+            },
+        } as unknown as Tx;
+
+        const reconciled = await reconcileAutomationDefinition({
+            accountId,
+            automationId,
+            input: {
+                expectedTemplateVersion: 1,
+                name: 'PR Watcher',
+                description: null,
+                enabled: false,
+                executionRecipe: makeWorkflowRecipe(2),
+                assignments: [],
+                removedTriggers: [],
+                triggers: [
+                    { kind: 'existing', triggerId: existingPrTriggerId, expectedRevision: 1, enabled: false },
+                    { kind: 'existing', triggerId: existingCiTriggerId, expectedRevision: 1, enabled: false },
+                    {
+                        kind: 'new',
+                        triggerId: newPrTriggerId,
+                        trigger: {
+                            kind: 'prComment',
+                            enabled: true,
+                            pullRequest: { repository: 'happier/happier', number: 43 },
+                        },
+                    },
+                    {
+                        kind: 'new',
+                        triggerId: newCiTriggerId,
+                        trigger: {
+                            kind: 'ciFailed',
+                            enabled: true,
+                            pullRequest: { repository: 'happier/happier', number: 44 },
+                        },
+                    },
+                ],
+            },
+        });
+
+        expect(reconciled).not.toBeNull();
+        expect(state.accountFenceCalls).toBe(1);
+        expect(accountFindUniqueCalls).toBe(0);
     });
 });
