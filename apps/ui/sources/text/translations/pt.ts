@@ -8974,7 +8974,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     temporaryComputer: {
       publishedTitle: 'Outro computador',
         teamAccess: {
-            title: 'Acesso restrito à equipe',
+            title: 'Acesso à equipe a partir deste computador',
             off: 'Acesso à equipe desativado',
             on: 'Acesso à equipe ativado',
             hint: 'Quando ativado, este computador temporário específico pode usar sua prova de login atual para operações restritas da equipe. Revogar ou desvincular esse login remove o acesso.',

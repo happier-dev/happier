@@ -8872,7 +8872,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         subtitle: 'Prepara un paquete Runner verificado para otro ordenador.',
         continueLater: 'Continuar más tarde',
         teamAccess: {
-            title: 'Acceso restringido al equipo',
+            title: 'Acceso al equipo desde este ordenador',
             off: 'Acceso al equipo desactivado',
             on: 'Acceso al equipo activado',
             hint: 'Al activarlo, este ordenador temporal concreto puede usar tu prueba de inicio de sesión actual para operaciones restringidas del equipo. Revocar o desvincular ese inicio de sesión elimina el acceso.',

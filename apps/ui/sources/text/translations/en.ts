@@ -9530,7 +9530,7 @@ const enNewSession = {
     subtitle: 'Prepare a verified Runner package for another computer.',
     continueLater: 'Continue later',
     teamAccess: {
-      title: 'Restricted Team access',
+      title: 'Team access from this computer',
       off: 'Team access off',
       on: 'Team access on',
       hint: 'When on, this exact temporary computer may use your current sign-in proof for restricted Team operations. Revoking or unlinking that sign-in removes access.',

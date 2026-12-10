@@ -8812,7 +8812,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             subtitle: 'Ein verifiziertes Runner-Paket für einen anderen Computer vorbereiten.',
             continueLater: 'Später fortsetzen',
             teamAccess: {
-                title: 'Eingeschränkter Team-Zugriff',
+                title: 'Team-Zugriff von diesem Computer',
                 off: 'Team-Zugriff aus',
                 on: 'Team-Zugriff an',
                 hint: 'Wenn aktiviert, darf genau dieser temporäre Computer deinen aktuellen Anmeldenachweis für eingeschränkte Team-Vorgänge nutzen. Wird diese Anmeldung widerrufen oder getrennt, entfällt der Zugriff.',

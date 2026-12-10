@@ -8693,7 +8693,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         subtitle: 'Préparer un paquet Runner vérifié pour un autre ordinateur.',
         continueLater: 'Continuer plus tard',
         teamAccess: {
-          title: 'Accès restreint à l’équipe',
+          title: 'Accès à l’équipe depuis cet ordinateur',
           off: 'Accès à l’équipe désactivé',
           on: 'Accès à l’équipe activé',
           hint: 'Une fois activé, cet ordinateur temporaire précis peut utiliser ta preuve de connexion actuelle pour les opérations restreintes de l’équipe. Révoquer ou dissocier cette connexion retire cet accès.',

@@ -7413,6 +7413,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         temporaryComputer: {
           publishedTitle: '另一台電腦',
+            teamAccess: { title: '從這台電腦存取團隊' },
             title: '臨時電腦',
             subtitle: '為另一台電腦準備已驗證的 Runner 套件。',
             continueLater: '稍後繼續',

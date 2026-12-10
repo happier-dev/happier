@@ -8295,7 +8295,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         temporaryComputer: {
           publishedTitle: 'Un altre ordinador',
-            teamAccess: { title: 'Accés restringit a Team', off: 'Accés a Team desactivat', on: 'Accés a Team activat', hint: 'Quan està activat, aquest ordinador temporal concret pot fer servir la prova d’inici de sessió actual per a operacions restringides de Team. Revocar o desenllaçar aquest inici de sessió elimina l’accés.' },
+            teamAccess: { title: 'Accés a Team des d’aquest ordinador', off: 'Accés a Team desactivat', on: 'Accés a Team activat', hint: 'Quan està activat, aquest ordinador temporal concret pot fer servir la prova d’inici de sessió actual per a operacions restringides de Team. Revocar o desenllaçar aquest inici de sessió elimina l’accés.' },
             title: 'Ordinador temporal',
             subtitle: 'Prepara un paquet Runner verificat per a un altre ordinador.',
             continueLater: 'Continua més tard',

@@ -8565,7 +8565,7 @@ export const zhHans: TranslationStructure = {
     temporaryComputer: {
       publishedTitle: '另一台电脑',
       teamAccess: {
-        title: '受限团队访问',
+        title: '从这台电脑访问团队',
         off: '团队访问关闭',
         on: '团队访问开启',
         hint: '开启后，只有这台临时电脑可以使用你当前的登录证明执行受限团队操作。撤销或解除关联此登录将移除访问权限。',

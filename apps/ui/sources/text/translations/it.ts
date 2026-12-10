@@ -9100,7 +9100,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         subtitle: 'Prepara un pacchetto Runner verificato per un altro computer.',
         continueLater: 'Continua più tardi',
         teamAccess: {
-            title: 'Accesso Team limitato',
+            title: 'Accesso al Team da questo computer',
             off: 'Accesso Team disattivato',
             on: 'Accesso Team attivato',
             hint: 'Quando è attivo, questo specifico computer temporaneo può usare la prova del tuo accesso attuale per operazioni Team limitate. Revocare o scollegare quell’accesso rimuove questa possibilità.',

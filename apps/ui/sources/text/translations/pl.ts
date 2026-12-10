@@ -8713,7 +8713,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         subtitle: 'Przygotuj zweryfikowany pakiet Runner dla innego komputera.',
         continueLater: 'Kontynuuj później',
         teamAccess: {
-          title: 'Ograniczony dostęp do zespołu',
+          title: 'Dostęp do zespołu z tego komputera',
           off: 'Dostęp do zespołu wyłączony',
           on: 'Dostęp do zespołu włączony',
           hint: 'Po włączeniu ten konkretny komputer tymczasowy może używać dowodu Twojego bieżącego logowania do ograniczonych operacji zespołu. Unieważnienie lub odłączenie tego logowania odbiera dostęp.',
