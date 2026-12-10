@@ -12,9 +12,16 @@ import { renderSurface } from './comparisonPicker.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
+import { admitConfiguredEntrySourceRow, readConfiguredEntrySourceRow } from '../corpus/configuration/readConfiguredSourceRows.js';
 import { listTriageEntries, type TriageAdmittedSourceV1 } from '../actions/listEntries.js';
 import { TriageListEntriesInputV1Schema, TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1 } from '../actions/listEntriesProtocol.js';
 import { readTriageEntryDetail } from '../actions/readEntryDetail.js';
+import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
+import {
+  TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
+  TriageReobserveEntryInputV1Schema,
+} from '../actions/reobserveEntryProtocol.js';
+import { toTriageWireObservation } from '../projection/listWindowWire.js';
 import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { TriageReadEntryDetailInputV1Schema, TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../actions/entryDetailProtocol.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
@@ -54,7 +61,7 @@ async function mountPicker(options: Readonly<{ getAvailable?: boolean; wrongIden
     sourceAction: { action: { pluginId: source.pluginId, localId: 'read-comparison' }, input: { routingToken: 'opaque' } } } };
   const settlements: EphemeralInputSettlement[] = [];
   const getInputs: unknown[] = [];
-  const reads = { scans: 0, details: 0 };
+  const reads = { scans: 0, details: 0, reobserves: 0 };
   const sharedScope = createTriageEphemeralSharedScopeFixture();
   let published: PluginUiContextEnrichmentV1 | null = null;
   let closeAuthor = () => {};
@@ -80,7 +87,7 @@ async function mountPicker(options: Readonly<{ getAvailable?: boolean; wrongIden
       launchInput: { inputType: { pluginId: 'happier.triage', localId: 'pull-request-comparison' }, semantic: 'scmPullRequestComparison' },
       handlers: {
         publishCurrentUiContext: ({ enrichment }) => { published = enrichment; },
-        executeAction: async ({ action: requested, input }) => {
+        executeAction: async ({ action: requested, input, signal }) => {
           if (requested === 'sessions/read-source-links-v1') return await readTestkitSourceSessionLinks(input, { collections, contributions: admitted });
           if (requested === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) return await listTriageEntries(TriageListEntriesInputV1Schema.parse(input), {
             sourceInstances: collections.sourceInstances, readSourceSnapshot: async () => ({ contributions: admitted }),
@@ -103,6 +110,42 @@ async function mountPicker(options: Readonly<{ getAvailable?: boolean; wrongIden
           if (requested === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) { reads.details += 1; return await readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(input), {
             sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted }),
           }); }
+          if (requested === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+            reads.reobserves += 1;
+            const parsed = TriageReobserveEntryInputV1Schema.parse(input);
+            const result = await reobserveTriageEntry(parsed, {
+              readConfiguredInstance: async (_sourceInstanceId, readOptions) => {
+                const row = await readConfiguredEntrySourceRow(collections.sourceInstances, parsed, readOptions);
+                return admitConfiguredEntrySourceRow(row, parsed.entryRef.source, parsed.forSessionPullRequest)?.value.configured ?? null;
+              },
+              readSourceSnapshot: async () => ({ contributions: admitted }),
+              executeGet: async (_operation, getInput) => {
+                getInputs.push(TriageGetInputV1Schema.parse(getInput));
+                options.onGet?.();
+                const fixtureResult = native.getResult;
+                if (fixtureResult.kind !== 'present') throw new Error('Expected present source fixture');
+                return TriageGetResultV1Schema.parse({
+                  ...fixtureResult,
+                  comparisonSource: comparison,
+                  localRef: options.wrongIdentity
+                    ? { ...fixtureResult.localRef, entryId: 'someone-else' }
+                    : fixtureResult.localRef,
+                });
+              },
+              nowMs: () => Date.now(),
+              ...(signal ? { signal } : {}),
+            });
+            if (result.kind === 'observed') {
+              const { entryRef, ...observation } = result.observation;
+              return {
+                kind: 'observed',
+                entryRef,
+                observation: toTriageWireObservation(observation),
+                ...(result.comparisonSource === undefined ? {} : { comparisonSource: result.comparisonSource }),
+              };
+            }
+            return result.kind === 'unavailable' ? result : { kind: 'rejected' };
+          }
           expect(requested).toEqual(action);
           getInputs.push(TriageGetInputV1Schema.parse(input));
           options.onGet?.();
@@ -223,9 +266,11 @@ describe('mounted Triage comparison picker', () => {
     expect(await invoke({ kind: 'attachEntry', entryRef })).toEqual({ status: 'applied' });
     expect(settlements).toEqual([{ kind: 'completed', input: comparison }]);
   });
-  it('settles exact PR source evidence into its opener without Session navigation', async () => {
-    const { fixture, settlements, getInputs, native, comparison } = await mountPicker();
+  it('settles exact PR source evidence into its opener via a single reobserve-v1 call without Session navigation', async () => {
+    const { fixture, settlements, getInputs, native, comparison, reads } = await mountPicker();
     await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Choose comparison' })); });
+    expect(reads.reobserves).toBe(1);
+    expect(reads.details).toBe(0);
     expect(getInputs).toEqual([native.getInput]);
     expect(settlements).toEqual([{ kind: 'completed', input: comparison }]);
   });

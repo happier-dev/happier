@@ -12,9 +12,8 @@ import type { TriageListRowV1 } from '../projection/listWindow.js';
 import { useTriageListWindow } from './window/useTriageListWindow.js';
 import { readTriageSelectedObservationV1 } from './window/selectedObservation.js';
 import { useTriageRefreshEligibilityNowV1 } from './window/refreshEligibilityClock.js';
-import { readTriageEntryDetailState } from './detail/useTriageEntryDetail.js';
 import { readTriageSourceGetOperationV1, resolveTriageSourceWorkflowSubjectV1 } from './detail/sourceSurface.js';
-import { readTriageComparisonSource } from './detail/readComparison.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryResultV1Schema } from '../actions/reobserveEntryProtocol.js';
 import { TriagePickerHead, TriagePickerRow, resolvePickerStateLabel, resolvePacingReasonDescription, useTriagePickerSnapshot } from '../composer/entryPicker.js';
 import { bindTriageMountedUiActions } from './mountedActions.js';
 import { useTriageCurrentUiContextPublication } from './currentContextPublication.js';
@@ -45,17 +44,29 @@ function useComparisonSelection() {
     setBusy(true);
     setFailed(false);
     try {
-      const detail = await readTriageEntryDetailState(host, {
-        selection: { entryRef: row.entryRef, sourceInstanceId: selected.sourceInstanceId },
-        observation: selected.observation,
-      }, { signal: controller.signal });
+      const reobserved = TriageReobserveEntryResultV1Schema.safeParse(await host.executeAction(
+        TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
+        {
+          v: 1,
+          entryRef: row.entryRef,
+          sourceInstanceId: selected.sourceInstanceId,
+          ...(selected.sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId: selected.sourceInstanceRowId }),
+          ...(selected.observation.locator === undefined ? {} : { lastKnownLocator: selected.observation.locator }),
+          includeComparisonSource: true,
+        },
+        { signal: controller.signal },
+      ));
       if (controller.signal.aborted) return { status: 'unavailable' };
-      if (detail.kind !== 'ready') { setFailed(true); return { status: 'unavailable' }; }
-      const comparison = await readTriageComparisonSource({ host, entryRef: row.entryRef,
-        read: { operation, instance: detail.input.instance }, lastKnownLocator: selected.observation.locator,
-        signal: controller.signal });
-      if (controller.signal.aborted) return { status: 'unavailable' };
-      if (comparison?.kind !== 'pullRequest') { setFailed(true); return { status: 'rejected' }; }
+      if (!reobserved.success) { setFailed(true); return { status: 'rejected' }; }
+      if (reobserved.data.kind === 'unavailable' || reobserved.data.kind === 'invalidCaller') {
+        setFailed(true);
+        return { status: 'unavailable' };
+      }
+      if (reobserved.data.kind !== 'observed' || reobserved.data.comparisonSource?.kind !== 'pullRequest') {
+        setFailed(true);
+        return { status: 'rejected' };
+      }
+      const comparison = reobserved.data.comparisonSource;
       // The finite acknowledgement belongs to the caller; closing its picker only stops acquisition.
       await host.settleEphemeralInput({ kind: 'completed', input: comparison }, { signal });
       return { status: 'applied' };
