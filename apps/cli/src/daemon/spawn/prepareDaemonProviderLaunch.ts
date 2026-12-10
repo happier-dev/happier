@@ -36,7 +36,7 @@ import type {
 } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
-import { resolveSpawnChildEnvironment, type AdmittedProviderToolPrerequisites } from './resolveSpawnChildEnvironment';
+import { resolveSpawnChildEnvironment, type AdmittedProviderToolPrerequisites, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
 import type { SpawnPluginRuntimeLease } from './spawnPluginRuntimeLease';
 import { buildProviderSpawnErrorResult } from './buildProviderSpawnErrorResult';
 import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
@@ -57,6 +57,7 @@ type DaemonProviderLaunchRefusal = Readonly<{
 }>;
 
 export async function prepareDaemonProviderLaunch(input: Readonly<{
+    admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
     agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     signal?: AbortSignal;
     options: SpawnSessionOptions;
@@ -181,6 +182,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
             accountAuthority: input.managedProviderAccountAuthority },
         resolvePrerequisites: async (providerBindingContext) => {
             const providerPrerequisites = await resolveSpawnChildEnvironment({
+                admittedAgentCliLaunch: input.admittedAgentCliLaunch,
                 agentIsolation: input.agentIsolation,
                 happyHomeDir: configuration.happyHomeDir,
                 pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,

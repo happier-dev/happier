@@ -110,8 +110,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     let memberNativeConfig: readonly AgentLaunchSelectedMaterial[] | undefined;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: input.memberAgentCliLaunch,
-        // A member's executable is admitted in its own native scope.
-        admittedAgentCliLaunch: input.memberAgentCliLaunch ? undefined : input.admittedAgentCliLaunch,
+        admittedAgentCliLaunch: input.admittedAgentCliLaunch,
         providerToolPrerequisitesAdmitted: input.providerToolPrerequisitesAdmitted,
         savedSecretOperationContext: input.savedSecretOperationContext,
         happyHomeDir: configuration.happyHomeDir,

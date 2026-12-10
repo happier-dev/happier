@@ -140,7 +140,7 @@ vi.mock('@/agent/catalog/registry', async (importOriginal) => {
   };
 });
 
-vi.mock('@/configuration', () => ({
+vi.mock('@/configuration', async (importOriginal) => ({
   configuration: {
     happyHomeDir: '/tmp/happier-home',
     get activeServerDir() { return hoisted.activeServerDir ?? '/tmp/happier-home/servers/active'; },
@@ -149,6 +149,7 @@ vi.mock('@/configuration', () => ({
     apiServerUrl: 'http://127.0.0.1:53288',
     publicServerUrl: 'http://dev-public.example.test',
     webappUrl: 'http://dev-web.example.test',
+    daemonSpawnHookDispatchTimeoutMs: (await importOriginal<typeof import('@/configuration')>()).configuration.daemonSpawnHookDispatchTimeoutMs,
   },
 }));
 
@@ -215,7 +216,8 @@ vi.mock('../spawn/createSpawnLifecycleCallbacks', () => ({
   createSpawnLifecycleCallbacks: vi.fn(),
 }));
 
-vi.mock('../spawn/routeSpawnModeAndWaitForWebhook', () => ({
+vi.mock('../spawn/routeSpawnModeAndWaitForWebhook', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../spawn/routeSpawnModeAndWaitForWebhook')>(),
   routeSpawnModeAndWaitForWebhook: vi.fn(),
 }));
 
@@ -3958,6 +3960,77 @@ describe('executeSpawnSessionRequest', () => {
         [HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY]: expect.stringContaining(String(materializationKey)),
       }),
     }));
+  });
+
+  it('starts fresh Devin Cloud without its native CLI and refuses the same local selection', async () => {
+    const projection = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
+    hoisted.resolveMergedContributionRegistry.mockImplementation(projection.resolveMergedContributionRegistry);
+    admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+      pluginIds: ['happier.agent.devin'], accountStorageDependencies: { readCredentials: async () => null },
+    } });
+    const { registry, happyHomeDir } = admittedAgentFixture;
+    hoisted.resolveMergedContributionRegistry.mockResolvedValue(registry.contributes);
+    hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValue({
+      registry, source: 'active', release: async () => {},
+    });
+    hoisted.requireCatalogEntry.mockReturnValue(registry.contributes.catalogEntriesById.devin);
+    const backendTarget = { kind: 'backend', sourceKind: 'built_in', backendId: 'devin' } as const;
+    hoisted.resolveSpawnBackendIdentity.mockResolvedValue({ ok: true, normalizedExistingSessionId: '',
+      effectiveResume: '', effectiveBackendTargetV2: backendTarget, sessionAttachPayload: null, catalogAgentId: 'devin' });
+    hoisted.ensureSessionDirectory.mockResolvedValue({ ok: true, directoryCreated: false });
+    const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
+      id: 'devin-cloud-session', metadata: input.metadata,
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: {
+        accountEncryptionMode: 'plain' as const,
+        rawSession: {
+          id: 'devin-cloud-session', seq: 0, encryptionMode: 'plain', metadataVersion: 1,
+          metadata: JSON.stringify(input.metadata), agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+        },
+      },
+    }));
+    committedSessionNetwork.fetchSessionByIdCompat.mockImplementation(async () => ({
+      id: 'devin-cloud-session', seq: 0, encryptionMode: 'plain', metadataVersion: 1,
+      metadata: JSON.stringify(getOrCreateSession.mock.calls[0]?.[0].metadata ?? {}),
+      agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+    }));
+    committedSessionNetwork.fetchAccountEncryptionCurrentness.mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+    const { createSessionAttachFile } = await import('../sessionAttachFile');
+    vi.mocked(createSessionAttachFile).mockResolvedValue({ filePath: join(happyHomeDir, 'attach.json'), cleanup: async () => {} });
+    const childEnvironment = await import('../spawn/resolveSpawnChildEnvironment');
+    const actualChild = await vi.importActual<typeof childEnvironment>('../spawn/resolveSpawnChildEnvironment');
+    vi.mocked(childEnvironment.resolveSpawnChildEnvironment).mockImplementation(actualChild.resolveSpawnChildEnvironment);
+    const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockResolvedValue({ type: 'success', sessionId: 'devin-cloud-session' });
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const input = {
+      ...createParams(), api: { getOrCreateSession } as never,
+      organizationPolicy: { status: 'absent' },
+      activateSessionPurposeBindings: createSpawnPurposeBindingOwner().activateSessionPurposeBindings,
+      processEnv: { PATH: '', HOME: happyHomeDir, USERPROFILE: happyHomeDir },
+      options: { directory: happyHomeDir, backendTarget,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.devin', localId: 'devin' } },
+        connectedServices: { v: 2, bindingsByServiceId: {} } },
+    } as const;
+
+    const local = await executeSpawnSessionRequest(input);
+    expect(local, JSON.stringify(local)).toMatchObject({ type: 'error', errorCode: 'agent_cli_missing' });
+    expect(getOrCreateSession).not.toHaveBeenCalled();
+    expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
+
+    await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+      actualBackendTargets.resolveConcreteBackendTargetRefV2,
+      async () => {
+        const cloud = await executeSpawnSessionRequest({ ...input, options: { ...input.options,
+          runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: 'org-fixture', repo: 'fixture/repo' } },
+        } });
+        expect(cloud, JSON.stringify(cloud)).toMatchObject({ type: 'success', sessionId: 'devin-cloud-session' });
+      },
+    );
+    expect(getOrCreateSession).toHaveBeenCalledTimes(1);
+    expect(routeSpawnModeAndWaitForWebhook).toHaveBeenCalledTimes(1);
   });
 
   describe('a fresh launch selecting directly delivered Team material', () => {

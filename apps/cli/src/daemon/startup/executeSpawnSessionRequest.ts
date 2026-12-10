@@ -26,7 +26,8 @@ import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@
 import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { readControllerWorkspaceActionToolNames } from '@/daemon/agentRuntime/sessionWorkspaceFileActions';
 import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
-import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
+import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { readAgentPrimaryRuntime, readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin,
     retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from '@/daemon/sessions/sessionProjectFilesOrigin';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
@@ -747,6 +748,14 @@ export async function executeSpawnSessionRequest(
                 ?? options.providerBindingMetadataV1
                 ?? null;
             const appliedPluginRuntimeLease = await pluginRuntimeLease.acquire();
+            // The Cloud factory owns its execution prerequisites. The daemon needs no local Agent executable.
+            const cloudAgentCliAdmission: AdmittedSpawnAgentCliLaunch | undefined = catalogAgentId
+                && isCloudRuntimeDescriptor(prepared.runtimeDescriptorV1)
+                && readAgentPrimaryRuntime(
+                    appliedPluginRuntimeLease.registry.contributes.agentDefinitionsById.get(catalogAgentId)?.richDefinition?.definition,
+                )?.cloud === true
+                ? { ok: true }
+                : undefined;
             recordPreparationPhase('plugin_runtime');
             let profileLaunchEnvironment = environmentVariablesValidation.env;
             if (!restrictedBirth && options.profileId) {
@@ -869,6 +878,7 @@ export async function executeSpawnSessionRequest(
             }
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
                 ...(preparedProviderRestart ? { preparedManagedPurpose: preparedProviderRestart.purpose } : {}),
+                admittedAgentCliLaunch: cloudAgentCliAdmission,
                 agentIsolation: params.agentIsolation,
                 signal: params.signal,
                 readModelProjection: params.readRequesterModelProjection ?? createAccountScopedProviderModelProjectionReader({
@@ -1187,7 +1197,7 @@ export async function executeSpawnSessionRequest(
             let launchExistingSessionId = normalizedExistingSessionId;
             let launchSessionAttachPayload = sessionAttachPayload;
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
-            let admittedAgentCliLaunch: AdmittedSpawnAgentCliLaunch | undefined;
+            let admittedAgentCliLaunch = cloudAgentCliAdmission;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             if (!normalizedExistingSessionId) {
@@ -1201,7 +1211,7 @@ export async function executeSpawnSessionRequest(
                 // Member executable admission belongs to the native resolver in
                 // final child-environment preparation, after launch material exists.
                 // The daemon cannot establish presence in that member's private HOME.
-                if (catalogAgentId && !preparedAgentIsolationIdentity.memberIdentity) {
+                if (!admittedAgentCliLaunch && catalogAgentId && !preparedAgentIsolationIdentity.memberIdentity) {
                     const executable = await validateSpawnAgentCliLaunch({
                         agentId: catalogAgentId, options: optionsWithProviderIsolation,
                         happyHomeDir: configuration.happyHomeDir,
@@ -1691,12 +1701,16 @@ export async function executeSpawnSessionRequest(
             } else if (requestAuthPurposeBindings.length > 0) {
                 return await refuseSpawn(projectSpawnValidationFailure('connected_account_request_auth_unavailable'));
             }
+            const memberAgentCliLaunch = createMemberAgentCliLaunchContext({
+                material: connectedServices.agentLaunchMaterials,
+                managedHappierBinaryPath: selectManagedHappierBinaryPath(params.agentIsolation,
+                    connectedServices.agentLaunchMaterials?.memberIdentity, params.agentIsolation?.managedHappierBinaryPath),
+                signal: params.signal,
+            });
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
-                admittedAgentCliLaunch,
+                admittedAgentCliLaunch: cloudAgentCliAdmission ?? (memberAgentCliLaunch ? undefined : admittedAgentCliLaunch),
                 providerToolPrerequisitesAdmitted: daemonProviderLaunch.providerToolPrerequisitesAdmitted,
-                memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: connectedServices.agentLaunchMaterials,
-                    managedHappierBinaryPath: selectManagedHappierBinaryPath(params.agentIsolation,
-                        connectedServices.agentLaunchMaterials?.memberIdentity, params.agentIsolation?.managedHappierBinaryPath), signal: params.signal }),
+                memberAgentCliLaunch,
                 savedSecretOperationContext: acpOperationContext,
                 readMachineResourcesPolicy: params.readMachineResourcesPolicy,
                 options: effectiveOptionsForSpawn,
