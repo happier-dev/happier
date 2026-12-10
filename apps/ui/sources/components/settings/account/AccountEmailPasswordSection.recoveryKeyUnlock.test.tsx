@@ -41,6 +41,9 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { Modal, ModalProvider } = await import('@/modal');
 const { AccountEmailPasswordSection } = await import('./AccountEmailPasswordSection');
 const { resetAccountSecurityProjectionStoreForTests } = await import('./accountSecurityProjectionStore');
+// The confirmation presenter imports the review card on first use; load it during collection so the
+// removal's first presentation is not charged to the test's own wait (47e5e1dfc1d).
+await import('@/components/approvals/ActionConfirmationReview');
 
 const RECOVERY_SECRET = new Uint8Array(32).fill(7);
 const machineKey = deriveAccountMachineKeyFromRecoverySecret(RECOVERY_SECRET);

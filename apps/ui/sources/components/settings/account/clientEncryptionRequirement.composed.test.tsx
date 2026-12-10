@@ -9,7 +9,7 @@ import axios, { type AxiosAdapter } from 'axios';
 import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
@@ -57,17 +57,22 @@ describe('client encryption requirement through the Settings Action', () => {
             expect(effective()).toBe('follow_account');
             await act(async () => { account.replaceSettings(settingsParse({ actionsSettingsV1: { v: 1,
                 actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } } })); });
+            // The person's own control confirms an Ask in place and proposes nothing to the Inbox (a4a360ea3cc).
             let pending: ReturnType<ReturnType<typeof probe.getCurrent>> | undefined;
+            const declined = holdNativeConfirmation();
             await act(async () => { pending = probe.getCurrent()({ anchor }, true); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(declined.presented).toHaveLength(1));
+            expect(account.artifacts.list()).toEqual([]);
             expect(effective()).toBe('follow_account');
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
+            declined.settle(false);
             await act(async () => { await pending; });
             expect(account.settingsWrites).toEqual([]);
+            const approved = holdNativeConfirmation();
             await act(async () => { pending = probe.getCurrent()({ anchor }, true); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
+            await vi.waitFor(() => expect(approved.presented).toHaveLength(1));
+            approved.settle(true);
             await act(async () => { await pending; });
+            expect(account.artifacts.list()).toEqual([]);
             expect(account.persistedSettings.clientEncryptionRequirementV1).toBe('require_e2ee');
             expect(storage.getState().settings.clientEncryptionRequirementLocalV1).toBe('require_e2ee');
             expect(account.persistedRawSettings).not.toHaveProperty('clientEncryptionRequirementLocalV1');
