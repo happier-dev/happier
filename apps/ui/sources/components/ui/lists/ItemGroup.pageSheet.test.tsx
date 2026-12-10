@@ -15,32 +15,9 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 
-// The user's list density is a stored local setting (storage boundary); the density owner itself runs.
-vi.mock('@/sync/store/hooks', async () => {
-    const { createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
-    return {
-        useLocalSetting: createUseLocalSettingMock({ values: { uiItemDensity: 'cozy', uiFontScale: 1 } }),
-        // No signed-in Account at this boundary: list rows that read the active scope see none.
-        useActiveServerAccountScope: () => null,
-        // A row's mounted Action approvals name a known Account actor; none is known here.
-        useUser: () => null,
-        useFriend: () => null,
-    };
-});
-
-// Supply the persisted preference at the storage boundary; exercise the real page-width owner.
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub, createUseLocalSettingMock } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({
-        useLocalSetting: createUseLocalSettingMock({ values: { uiContentWidthMode: 'compact' } }),
-    });
-});
-
-vi.mock('@/sync/domains/state/storageStore', async () => {
-    const { createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
-    const storage = createStorageStoreMock({});
-    return { storage, getStorage: () => storage, useStorage: storage };
-});
+vi.mock('@/sync/domains/state/storageStore', async () =>
+    (await import('./uiListsTestHelpers')).createPageListStorageStoreFixture(),
+);
 
 afterEach(() => {
     standardCleanup();
@@ -304,8 +281,7 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
             bannerInset: leadingInsetPx(page, 'banner', 'banner-body'),
             sheetInset: leadingInsetPx(page, 'sheet', 'sheet-body'),
         }).toEqual({ bannerAbove: 0, sheetAbove: 0, bannerInset: 0, sheetInset: 0 });
-        // A titled one (Variables' disclosed value): its rows on the section's edge, its heading on theirs (optical
-        // inset only). Its heading keeps its own top spacing: an ItemGroup's children stack flush, so without it the
+        // A titled one (Variables' disclosed value): its rows on the section's edge, its heading on the same edge. Its heading keeps its own top spacing: an ItemGroup's children stack flush, so without it the
         // heading touches the table above it (Variables, DBW services review "M1 nested headings").
         const { presentation } = await loadModules();
         const disclosed = page.findAllByTestId('disclosed').find((node) => typeof node.type === 'string')!;
@@ -316,7 +292,7 @@ describe('ItemGroup page sections render through the shared page sheet', () => {
             rowsInset: leadingInsetPx(page, 'disclosed', 'disclosed-body'),
             headingInset: headingStyle.paddingLeft ?? headingStyle.paddingHorizontal,
             headingGap: headingStyle.paddingTop,
-        }).toEqual({ rowsInset: 0, headingInset: presentation.HAPPIER_PAGE_METRICS.headingOpticalInsetPx, headingGap: presentation.HAPPIER_PAGE_METRICS.sectionGapPx });
+        }).toEqual({ rowsInset: 0, headingInset: 0, headingGap: presentation.HAPPIER_PAGE_METRICS.sectionGapPx });
     });
 
     it('bleeds only the rows of a bare section in a contained scope: tiles and notes stay inside the column', async () => {

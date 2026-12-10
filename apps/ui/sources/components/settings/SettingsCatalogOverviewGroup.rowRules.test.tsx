@@ -14,33 +14,9 @@ vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
-// The user's list density is a stored local setting (storage boundary).
-vi.mock('@/sync/store/hooks', async () => {
-  const { createUseLocalSettingMock } =
-    await import('@/dev/testkit/mocks/storage');
-  return {
-    useLocalSetting: createUseLocalSettingMock({
-      values: { uiItemDensity: 'cozy', uiFontScale: 1 },
-    }),
-    useActiveServerAccountScope: () => null,
-    useUser: () => null,
-  };
-});
-vi.mock('@/sync/domains/state/storage', async () => {
-  const { createStorageModuleStub, createUseLocalSettingMock } =
-    await import('@/dev/testkit/mocks/storage');
-  return createStorageModuleStub({
-    useLocalSetting: createUseLocalSettingMock({
-      values: { uiContentWidthMode: 'compact' },
-    }),
-  });
-});
-vi.mock('@/sync/domains/state/storageStore', async () => {
-  const { createStorageStoreMock } =
-    await import('@/dev/testkit/mocks/storage');
-  const storage = createStorageStoreMock({});
-  return { storage, getStorage: () => storage, useStorage: storage };
-});
+vi.mock('@/sync/domains/state/storageStore', async () =>
+  (await import('@/components/ui/lists/uiListsTestHelpers')).createPageListStorageStoreFixture(),
+);
 
 afterEach(() => {
   standardCleanup();

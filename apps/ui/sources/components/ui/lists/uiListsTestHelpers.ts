@@ -1,5 +1,14 @@
 import { vi } from 'vitest';
 
+export async function createPageListStorageStoreFixture() {
+    const { createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+    const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
+    const storage = createStorageStoreMock({
+        localSettings: { ...localSettingsDefaults, uiItemDensity: 'cozy', uiFontScale: 1, uiContentWidthMode: 'compact' },
+    });
+    return { storage, getStorage: () => storage, useStorage: storage };
+}
+
 type UiListsModuleFactory = () => unknown | Promise<unknown>;
 
 type InstallUiListsCommonModuleMocksOptions = Readonly<{
