@@ -375,8 +375,10 @@ describe('SessionPublicLinkSection deferred approval', () => {
         expect(harness.artifacts(serverId).list()).toHaveLength(1);
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(1);
         expect(modal.confirm).not.toHaveBeenCalled();
+        // The admitted narrowing is proven by the one replayed create above. A settled approval keeps only the operands
+        // its Action declares (this spec declares none), so the decision's saved choice is discarded.
         expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({
-            status: 'executed', decision: { narrowedInput: { sessionId: SESSION_ID, isConsentRequired: true, networkOff: true } },
+            status: 'executed', decision: { kind: 'approve', authority: 'present_user', narrowedInput: null },
         });
     });
 
