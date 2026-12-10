@@ -133,7 +133,7 @@ function deterministicRandomBytes(length: number): Uint8Array {
   return Uint8Array.from({ length }, (_, index) => index + 1);
 }
 
-function e2eeSnapshot(fill: number): AccountScopedCryptoMaterialSnapshotV1 {
+function e2eeSnapshot(fill: number) {
   return createAccountScopedCryptoMaterialSnapshotV1({
     accountEncryptionMode: 'e2ee',
     material: { type: 'legacy', secret: new Uint8Array(32).fill(fill) },
@@ -141,7 +141,7 @@ function e2eeSnapshot(fill: number): AccountScopedCryptoMaterialSnapshotV1 {
 }
 
 function e2eeCurrentness(
-  snapshot: AccountScopedCryptoMaterialSnapshotV1,
+  snapshot: ReturnType<typeof e2eeSnapshot>,
   version: number,
 ): AccountEncryptionCurrentnessResponse {
   return createAccountEncryptionCurrentnessFixture({
@@ -157,7 +157,7 @@ function e2eeCurrentness(
 }
 
 function createEncryptedRequest(
-  snapshot: AccountScopedCryptoMaterialSnapshotV1,
+  snapshot: ReturnType<typeof e2eeSnapshot>,
   accountCurrentness = e2eeCurrentness(snapshot, 8),
 ) {
   return {
