@@ -327,7 +327,9 @@ async function runTransactionAttempts<T>(fn: (tx: Tx) => Promise<T>, options: In
         } catch (e) {
             if (attempt) {
                 accountRowClaims.end(attempt);
-                previousAccounts = new Set(attempt.accounts);
+                // Writes are recorded only inside the callback. An attempt that failed before its
+                // callback ran keeps the rows of the last attempt that did, so the claim stays.
+                if (transactionCallbackEntered) previousAccounts = new Set(attempt.accounts);
                 if (e instanceof AccountRowClaimedError) previousAccounts.add(e.accountId);
             }
             releaseClaim?.();

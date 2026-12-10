@@ -196,6 +196,40 @@ describe("inTx", () => {
         expect(transactionRetryGate.activeCount).toBe(0);
     });
 
+    it("keeps the claim on the account rows of a conflict retry that fails before its callback runs", async () => {
+        restoreEnv(envSnapshot);
+        applyEnvValues({
+            HAPPY_DB_PROVIDER: undefined,
+            HAPPIER_DB_PROVIDER: undefined,
+            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: "true",
+        });
+
+        const { inTx } = await import("./inTx");
+        const { accountRowClaims, noteAccountRowWrite } = await import("./transactionRetryGate");
+        let attempts = 0;
+        let claimsDuringLastAttempt = -1;
+        transaction
+            // First attempt bumps the account row and loses a serialization conflict.
+            .mockImplementationOnce(async (fn: any) => {
+                await fn({} as any);
+                throw Object.assign(new Error("write conflict"), { code: "P2034" });
+            })
+            // Its retry cannot start a transaction, so its callback never runs.
+            .mockRejectedValueOnce(Object.assign(new Error("Unable to start a transaction in the given time."), {
+                code: "P2028",
+                meta: { error: "Unable to start a transaction in the given time." },
+            }));
+
+        await expect(inTx(async () => {
+            attempts += 1;
+            if (attempts === 2) claimsDuringLastAttempt = accountRowClaims.claimCount;
+            noteAccountRowWrite("acct-1");
+            return attempts;
+        })).resolves.toBe(2);
+        expect(claimsDuringLastAttempt).toBe(1);
+        expect(accountRowClaims.claimCount).toBe(0);
+    });
+
     it("does not hold a deadline-bound transaction behind a busy account write lane", async () => {
         restoreEnv(envSnapshot);
         applyEnvValues({

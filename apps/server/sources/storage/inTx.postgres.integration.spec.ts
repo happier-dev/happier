@@ -78,7 +78,7 @@ describe.skipIf(!databaseUrl)("inTx on PostgreSQL under contention on one Accoun
             HAPPIER_DB_PROVIDER: undefined,
             HAPPY_DB_PROVIDER: undefined,
             HAPPIER_DB_TX_MAX_RETRIES: "1",
-            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: undefined,
+            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: "true",
         });
         const { failures, seq } = await burst("acct-gated");
         expect(failures).toEqual([]);
@@ -94,7 +94,7 @@ describe.skipIf(!databaseUrl)("inTx on PostgreSQL under contention on one Accoun
             HAPPIER_DB_PROVIDER: undefined,
             HAPPY_DB_PROVIDER: undefined,
             HAPPIER_DB_TX_MAX_RETRIES: "1",
-            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: undefined,
+            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: "true",
         });
         const { inTx } = await import("@/storage/inTx");
         const { noteAccountRowWrite } = await import("@/storage/transactionRetryGate");
@@ -120,7 +120,7 @@ describe.skipIf(!databaseUrl)("inTx on PostgreSQL under contention on one Accoun
             HAPPIER_DB_PROVIDER: undefined,
             HAPPY_DB_PROVIDER: undefined,
             HAPPIER_DB_TX_MAX_RETRIES: "1",
-            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: undefined,
+            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: "true",
         });
         const { failures, seq, attempts } = await burst("acct-lane", { writeLaneKey: "account:acct-lane" });
         expect(failures).toEqual([]);
@@ -133,7 +133,7 @@ describe.skipIf(!databaseUrl)("inTx on PostgreSQL under contention on one Accoun
         applyEnvValues({
             HAPPIER_DB_PROVIDER: undefined,
             HAPPY_DB_PROVIDER: undefined,
-            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: undefined,
+            HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES: "true",
             HAPPIER_DB_TX_RETRY_GATE_MAX_WAIT_MS: "5000",
         });
         const { inTx } = await import("@/storage/inTx");
