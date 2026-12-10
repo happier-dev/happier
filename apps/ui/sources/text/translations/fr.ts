@@ -21447,6 +21447,8 @@ settingsSession: {
           updateDefinition: "Fichier Compose",
           updateDefinitionChanged: "Mis à jour. Le fichier exact se trouve dans les détails techniques.",
           decisionUpdateEnvironment: ({ environment }: { environment: string }) => `Mettre à jour ${environment}`,
+          decisionChangeRecovery: ({ environment }: { environment: string }) => `Modifier la récupération de ${environment}`,
+          approveChangeRecovery: "Modifier la récupération",
           decisionUpdatePreviews: ({ environment }: { environment: string }) => `Mettre à jour les aperçus de ${environment}`,
           updatePreviews: "Aperçus",
           updatePreviewsOn: ({ environment }: { environment: string }) => `Activer les aperçus de ${environment}`,

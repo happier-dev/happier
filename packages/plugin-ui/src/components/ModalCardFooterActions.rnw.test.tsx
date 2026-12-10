@@ -37,11 +37,8 @@ describe('ModalCardFooterActions note', () => {
       {withPrimary ? <View testID="primary" /> : null}
     </HappierModalCardFooterActions>);
     try {
-      const cancel = mount.container.querySelector('[data-testid="cancel"]')!;
-      const primary = mount.container.querySelector('[data-testid="primary"]')!;
-      expect(cancel.nextElementSibling).toBe(primary);
-      expect(cancel.previousElementSibling).not.toBeNull();
-      if (withNote) expect(cancel.previousElementSibling!.querySelector('[data-testid="note"]')).not.toBeNull();
+      const readOrder = [...mount.container.querySelectorAll('[data-testid]')].map(node => node.getAttribute('data-testid'));
+      expect(readOrder).toEqual([...(withNote ? ['note'] : []), 'cancel', ...(withPrimary ? ['primary'] : [])]);
     } finally { mount.unmount(); }
   });
   it('announces a refusal in the footer, and keeps it on a phone sheet instead of dropping it', () => {

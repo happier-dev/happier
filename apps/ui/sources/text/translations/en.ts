@@ -24398,6 +24398,8 @@ const enProjects = {
         updateDefinition: "Compose file",
         updateDefinitionChanged: "Updated. The exact file is under Technical details.",
         decisionUpdateEnvironment: ({ environment }: { environment: string }) => `Update ${environment}`,
+        decisionChangeRecovery: ({ environment }: { environment: string }) => `Change recovery for ${environment}`,
+        approveChangeRecovery: "Change recovery",
         decisionUpdatePreviews: ({ environment }: { environment: string }) => `Update previews for ${environment}`,
         updatePreviews: "Previews",
         updatePreviewsOn: ({ environment }: { environment: string }) => `Turn on previews for ${environment}`,

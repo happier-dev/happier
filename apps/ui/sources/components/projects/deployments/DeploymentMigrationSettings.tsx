@@ -42,9 +42,13 @@ export function DeploymentMigrationSettings(props: Readonly<{
     backupBeforeMigration: backup, migrationFailurePolicy: recovery });
   const save = () => {
     if (!editing || !candidate.success) return;
+    const recoveryChanged = recovery !== (policy.migrationFailurePolicy ?? 'ask');
+    const commandUnchanged = service === policy.migration?.service && argv === policy.migration?.argv.join('\n')
+      && pending === (policy.migration?.pendingCheck?.argv.join('\n') ?? '');
+    const recoveryOnly = recoveryChanged && commandUnchanged && backup === (policy.backupBeforeMigration !== false);
     void change.press(() => editing.actions.updateEnvironment(props.detail.environment, { ownServer: {
-      migration: candidate.data.migration, backupBeforeMigration: backup,
-      ...(recovery !== (policy.migrationFailurePolicy ?? 'ask') ? { migrationFailurePolicy: recovery } : {}),
+      ...(recoveryOnly ? {} : { migration: candidate.data.migration, backupBeforeMigration: backup }),
+      ...(recoveryChanged ? { migrationFailurePolicy: recovery } : {}),
     } })).then(success => { if (success) setEditingCommand(false); });
   };
   return <><ItemGroup testID={id} title={t('projects.deployments.settingsSections.migrationTitle')}
@@ -65,13 +69,14 @@ export function DeploymentMigrationSettings(props: Readonly<{
       <Item title={t('projects.deployments.settingsSections.migrationBackup')} rightElement={<Switch value={backup}
         onValueChange={setBackup} disabled={change.running} />} />
       <SegmentedChoiceItem testID={`${id}.recovery`} testIDPrefix={`${id}.recovery`} accessoryLayout="stacked"
-        title={t('projects.deployments.settingsSections.migrationRecovery')} value={recovery ?? 'ask'} disabled={change.running}
+        title={t('projects.deployments.settingsSections.migrationRecovery')}
+        subtitle={!recovery || recovery === 'ask' ? undefined : t(`projects.deployments.settingsSections.migrationRecoveryWarning.${recovery}`)}
+        value={recovery ?? 'ask'} disabled={change.running}
         options={[
           { id: 'ask', label: t('projects.deployments.settingsSections.migrationAsk') },
           { id: 'restoreBackupAndRollbackCode', label: t('projects.deployments.settingsSections.migrationRestore') },
           { id: 'rollbackCodeOnly', label: t('projects.deployments.settingsSections.migrationCode') },
         ]} onChange={setRecovery} />
-      {recovery !== 'ask' ? <Item title={t('projects.deployments.settingsSections.migrationWarning')} mode="info" /> : null}
     </> : <>
       <Item title={policy.migration?.service ?? t('projects.deployments.settingsSections.migrationNone')}
         subtitle={policy.migration?.argv.join(' · ')} mode="info" />

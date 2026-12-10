@@ -21192,6 +21192,8 @@ settingsSession: {
           updateDefinition: "Compose 文件",
           updateDefinitionChanged: "已更新。确切文件见技术详情。",
           decisionUpdateEnvironment: ({ environment }: { environment: string }) => `更新 ${environment}`,
+          decisionChangeRecovery: ({ environment }: { environment: string }) => `更改${environment}的恢复方式`,
+          approveChangeRecovery: "更改恢复方式",
           decisionUpdatePreviews: ({ environment }: { environment: string }) => `更新 ${environment} 的预览`,
           updatePreviews: "预览",
           updatePreviewsOn: ({ environment }: { environment: string }) => `为 ${environment} 开启预览`,

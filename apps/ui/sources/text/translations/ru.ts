@@ -21531,6 +21531,8 @@ settingsSession: {
           updateDefinition: "Файл Compose",
           updateDefinitionChanged: "Обновлён. Точный файл — в технических деталях.",
           decisionUpdateEnvironment: ({ environment }: { environment: string }) => `Обновить ${environment}`,
+          decisionChangeRecovery: ({ environment }: { environment: string }) => `Изменить восстановление для ${environment}`,
+          approveChangeRecovery: "Изменить восстановление",
           decisionUpdatePreviews: ({ environment }: { environment: string }) => `Обновить превью для ${environment}`,
           updatePreviews: "Превью",
           updatePreviewsOn: ({ environment }: { environment: string }) => `Включить превью для ${environment}`,

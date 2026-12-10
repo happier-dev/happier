@@ -21491,6 +21491,8 @@ settingsSession: {
           updatePreviewsOn: ({ environment }: { environment: string }) => `${environment} のプレビューをオンにする`,
           updatePreviewsOnNote: ({ repository, machine }: { repository: string; machine: string }) => `${repository} の新しいプルリクエストごとに ${machine} 上に専用のコピーが作られます。`,
           updatePreviewsOff: ({ environment }: { environment: string }) => `${environment} のプレビューをオフにする`,
+          decisionChangeRecovery: ({ environment }: { environment: string }) => `${environment}の復旧方法を変更`,
+          approveChangeRecovery: "復旧方法を変更",
           approvePreviewsOn: "プレビューをオンにする",
           approvePreviewsOff: "プレビューをオフにする",
           updatePreviewsChanged: ({ environment }: { environment: string }) => `${environment} のプレビューの作り方を変更する`,

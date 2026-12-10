@@ -21575,6 +21575,8 @@ settingsSession: {
           updateDefinition: "File Compose",
           updateDefinitionChanged: "Aggiornato. Il file esatto è nei dettagli tecnici.",
           decisionUpdateEnvironment: ({ environment }: { environment: string }) => `Aggiorna ${environment}`,
+          decisionChangeRecovery: ({ environment }: { environment: string }) => `Modifica il ripristino per ${environment}`,
+          approveChangeRecovery: "Modifica il ripristino",
           decisionUpdatePreviews: ({ environment }: { environment: string }) => `Aggiorna le anteprime di ${environment}`,
           updatePreviews: "Anteprime",
           updatePreviewsOn: ({ environment }: { environment: string }) => `Attiva le anteprime di ${environment}`,

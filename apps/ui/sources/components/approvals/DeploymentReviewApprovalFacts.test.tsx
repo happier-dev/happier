@@ -50,7 +50,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const { DeploymentReviewApprovalFacts, describeDeploymentReviewDecision, readDeploymentReviewApproval,
   readDeploymentEnvironmentUpdateApproval, describeDeploymentEnvironmentUpdateFields, describeDeploymentEnvironmentUpdateDecision,
   readDeploymentPreviewCreateApproval, describeDeploymentPreviewCreateFields, describeDeploymentPreviewCreateDecision,
-  readDeploymentReviewedNames, describeDeploymentPreviewsSwitchApprove } = await import('./DeploymentReviewApprovalFacts');
+  readDeploymentReviewedNames, describeDeploymentEnvironmentUpdateApprove } = await import('./DeploymentReviewApprovalFacts');
 
 
 const { ApprovalIncludedSteps, readApprovalIncludedSteps } = await import('./ApprovalIncludedSteps');
@@ -591,15 +591,35 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     expect(readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.deploy', actionArgs })).toBeNull();
   });
 
-  it('discloses migration recovery and its data loss warning before approving an Environment update', () => {
+  it.each([
+    ['restoreBackupAndRollbackCode', 'migrationRestore', 'restoreBackupAndRollbackCode'],
+    ['rollbackCodeOnly', 'migrationCode', 'rollbackCodeOnly'],
+    ['ask', 'migrationAsk', null],
+  ] as const)('reviews the exact recovery choice and consequence for %s', (recovery, label, warning) => {
     const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update',
-      actionArgs: { ...actionArgs, patch: { ownServer: { migrationFailurePolicy: 'restoreBackupAndRollbackCode' } } } });
+      actionArgs: { ...actionArgs, patch: { ownServer: { migrationFailurePolicy: recovery } } } });
     expect(approval).not.toBeNull();
     const { rows } = describeDeploymentEnvironmentUpdateFields(approval!, { name: 'Harbor QA', services: ['web'] }, {});
-    expect(rows).toContainEqual(expect.objectContaining({ kind: 'value',
-      value: 'projects.deployments.settingsSections.migrationRestore',
-      note: 'projects.deployments.settingsSections.migrationWarning',
-    }));
+    expect(rows).toEqual([expect.objectContaining({ kind: 'value', path: 'environmentUpdate.migrationRecovery',
+      value: `projects.deployments.settingsSections.${label}`,
+      ...(warning ? { note: `projects.deployments.settingsSections.migrationRecoveryWarning.${warning}` } : {}),
+    })]);
+    if (!warning) expect(rows[0]).not.toHaveProperty('note');
+    expect(describeDeploymentEnvironmentUpdateDecision(approval, 'Harbor QA'))
+      .toBe('projects.deployments.review.decisionChangeRecovery');
+    expect(describeDeploymentEnvironmentUpdateApprove(approval!, null))
+      .toBe('projects.deployments.review.approveChangeRecovery');
+  });
+
+  it('keeps the Environment and general title when recovery and its backup setting change together', () => {
+    const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update',
+      actionArgs: { ...actionArgs, patch: { ownServer: { migrationFailurePolicy: 'rollbackCodeOnly', backupBeforeMigration: true } } } });
+    expect(approval).not.toBeNull();
+    expect(describeDeploymentEnvironmentUpdateDecision(approval, 'Harbor QA'))
+      .toBe('projects.deployments.review.decisionUpdateEnvironment');
+    expect(describeDeploymentEnvironmentUpdateApprove(approval!, null)).toBeNull();
+    const { rows } = describeDeploymentEnvironmentUpdateFields(approval!, { name: 'Harbor QA', services: ['web'] }, {});
+    expect(rows).toContainEqual(expect.objectContaining({ kind: 'value', path: 'environmentUpdate.environment', value: 'Harbor QA' }));
   });
 
   // The previews switch's Save as the Settings page sends it (R20-D2): ids, a boolean and the forge's identity.
@@ -626,9 +646,9 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     expect(describeDeploymentEnvironmentUpdateFields(off!, { name: 'Staging', services: null, previewsOn: true, previewMachine: null }, {})
       .rows.map(row => row.kind === 'value' ? row.value : row.kind)).toEqual(['common.off']);
     // The confirm verb stays short on a phone; the title carries the Environment (R22-D7).
-    expect(describeDeploymentPreviewsSwitchApprove(approval!, false)).toBe('projects.deployments.review.approvePreviewsOn');
-    expect(describeDeploymentPreviewsSwitchApprove(off!, true)).toBe('projects.deployments.review.approvePreviewsOff');
-    expect(describeDeploymentPreviewsSwitchApprove(approval!, true)).toBeNull();
+    expect(describeDeploymentEnvironmentUpdateApprove(approval!, false)).toBe('projects.deployments.review.approvePreviewsOn');
+    expect(describeDeploymentEnvironmentUpdateApprove(off!, true)).toBe('projects.deployments.review.approvePreviewsOff');
+    expect(describeDeploymentEnvironmentUpdateApprove(approval!, true)).toBeNull();
     expect(describeDeploymentEnvironmentUpdateFields(approval!, { name: 'Staging', services: null, previewsOn: true, previewMachine: null }, {})
       .rows.map(row => row.kind === 'value' ? row.value : row.kind)).toEqual(['projects.deployments.review.updatePreviewsChanged']);
   });

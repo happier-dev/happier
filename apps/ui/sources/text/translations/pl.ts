@@ -21401,6 +21401,8 @@ settingsSession: {
           updateDefinition: "Plik Compose",
           updateDefinitionChanged: "Zaktualizowany. Dokładny plik jest w szczegółach technicznych.",
           decisionUpdateEnvironment: ({ environment }: { environment: string }) => `Zaktualizuj ${environment}`,
+          decisionChangeRecovery: ({ environment }: { environment: string }) => `Zmień odzyskiwanie dla ${environment}`,
+          approveChangeRecovery: "Zmień odzyskiwanie",
           decisionUpdatePreviews: ({ environment }: { environment: string }) => `Zaktualizuj podglądy dla ${environment}`,
           updatePreviews: "Podglądy",
           updatePreviewsOn: ({ environment }: { environment: string }) => `Włącz podglądy dla ${environment}`,

@@ -15433,6 +15433,8 @@ settingsSession: {
             targetLinkShareDescription: "訪客可以檢視此連結的資料庫與紀錄（包含重新連結或搬移後），但無法編輯。",
             promotion: deploymentPromotionTranslations['zh-Hant'],
             review: {
+                decisionChangeRecovery: ({ environment }: { environment: string }) => `變更${environment}的復原方式`,
+                approveChangeRecovery: "變更復原方式",
                 localFolder: "本機資料夾",
                 folderFiles: "要傳送的內容",
                 folderExcluded: "排除的檔案",

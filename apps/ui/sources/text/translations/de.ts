@@ -21669,6 +21669,8 @@ settingsSession: {
               updateDefinition: "Compose-Datei",
               updateDefinitionChanged: "Aktualisiert. Die genaue Datei steht unter Technische Details.",
               decisionUpdateEnvironment: ({ environment }: { environment: string }) => `${environment} aktualisieren`,
+              decisionChangeRecovery: ({ environment }: { environment: string }) => `Wiederherstellung ändern für ${environment}`,
+              approveChangeRecovery: "Wiederherstellung ändern",
               decisionUpdatePreviews: ({ environment }: { environment: string }) => `Vorschauen für ${environment} aktualisieren`,
               updatePreviews: "Vorschauen",
               updatePreviewsOn: ({ environment }: { environment: string }) => `Vorschauen für ${environment} einschalten`,

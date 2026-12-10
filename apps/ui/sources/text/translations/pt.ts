@@ -21679,6 +21679,8 @@ settingsSession: {
           updateDefinition: "Arquivo Compose",
           updateDefinitionChanged: "Atualizado. O arquivo exato está em Detalhes técnicos.",
           decisionUpdateEnvironment: ({ environment }: { environment: string }) => `Atualizar ${environment}`,
+          decisionChangeRecovery: ({ environment }: { environment: string }) => `Alterar a recuperação de ${environment}`,
+          approveChangeRecovery: "Alterar a recuperação",
           decisionUpdatePreviews: ({ environment }: { environment: string }) => `Atualizar pré-visualizações de ${environment}`,
           updatePreviews: "Pré-visualizações",
           updatePreviewsOn: ({ environment }: { environment: string }) => `Ativar pré-visualizações para ${environment}`,

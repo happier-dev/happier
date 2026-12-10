@@ -42,14 +42,16 @@ export function HappierModalCardFooterActions(props: HappierModalCardFooterActio
   }
   return <View {...{ dataSet: surfaceBinding.dataSet }} style={[styles.row, { gap: props.gap }, surfaceBinding.style]}>
     <View style={styles.lead}>{props.note}</View>
-    {props.cancel}
-    {props.children}
+    {React.Children.toArray([props.cancel, props.children]).map((action, index) => (
+      <View key={React.isValidElement(action) ? action.key : index} style={styles.wideAction}>{action}</View>
+    ))}
   </View>;
 }
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center' },
   lead: { flex: 1, minWidth: 0 },
+  wideAction: { flexShrink: 1, minWidth: 0 },
   phoneRow: { flexDirection: 'row' },
   phoneStack: { flexDirection: 'column', alignItems: 'stretch' },
   phoneAction: { flex: 1 },

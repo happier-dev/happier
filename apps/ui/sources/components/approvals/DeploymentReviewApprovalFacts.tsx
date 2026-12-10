@@ -744,6 +744,7 @@ export type DeploymentEnvironmentUpdateApproval = Readonly<{
   /** The previews switch or its settings; undefined when the update leaves previews alone. */
   previewTemplate: EnvironmentUpdatePatch['previewTemplate'];
   migrationFailurePolicy?: NonNullable<EnvironmentUpdatePatch['ownServer']>['migrationFailurePolicy'];
+  singlePurpose: 'previews' | 'recovery' | null;
 }>;
 
 /**
@@ -760,8 +761,13 @@ export function readDeploymentEnvironmentUpdateApproval(
   if (!patch.success) return null;
   const migrationFailurePolicy = patch.data.ownServer?.migrationFailurePolicy;
   if (!patch.data.definition && !patch.data.bindings && patch.data.previewTemplate === undefined && migrationFailurePolicy === undefined) return null;
+  let singlePurpose: DeploymentEnvironmentUpdateApproval['singlePurpose'] = null;
+  if (Object.keys(patch.data).length === 1) {
+    if (patch.data.previewTemplate !== undefined) singlePurpose = 'previews';
+    if (migrationFailurePolicy !== undefined && Object.keys(patch.data.ownServer ?? {}).length === 1) singlePurpose = 'recovery';
+  }
   return { environmentId: args.environmentId, definition: patch.data.definition, bindings: patch.data.bindings,
-    previewTemplate: patch.data.previewTemplate, migrationFailurePolicy };
+    previewTemplate: patch.data.previewTemplate, migrationFailurePolicy, singlePurpose };
 }
 
 /** A pull request's preview Create (the previews Workflow's `preview-create`): which Environment it copies, for which PR. */
@@ -879,17 +885,17 @@ export function useDeploymentEnvironmentDecision(
     // A preview copies the Project's app, so it is named by the Project the person knows ("a preview of field-guide-site").
     : describeDeploymentPreviewCreateDecision(previewCreate, projectName ?? environmentName, reviewed);
   if (!title) return null;
-  return { title, approve: (update && describeDeploymentPreviewsSwitchApprove(update, previewsOn)) || title };
+  return { title, approve: (update && describeDeploymentEnvironmentUpdateApprove(update, previewsOn)) || title };
 }
 
-/** A previews switch confirms with its short verb ("Turn on previews"); the title already names the Environment (R22-D7). */
-export function describeDeploymentPreviewsSwitchApprove(
+/** A single-purpose update confirms with its short verb. The title already names the Environment. */
+export function describeDeploymentEnvironmentUpdateApprove(
   approval: DeploymentEnvironmentUpdateApproval,
   previewsOn: boolean | null,
 ): string | null {
-  const next = approval.previewTemplate;
-  if (next === undefined || approval.definition || approval.bindings) return null;
-  if (!next?.enabled) return t('projects.deployments.review.approvePreviewsOff');
+  if (approval.singlePurpose === 'recovery') return t('projects.deployments.review.approveChangeRecovery');
+  if (approval.singlePurpose !== 'previews') return null;
+  if (!approval.previewTemplate?.enabled) return t('projects.deployments.review.approvePreviewsOff');
   return previewsOn === true ? null : t('projects.deployments.review.approvePreviewsOn');
 }
 
@@ -977,17 +983,15 @@ export function describeDeploymentEnvironmentUpdateFields(
   const added = currentServiceSet && nextServices ? nextServices.filter(service => !currentServiceSet.has(service)) : [];
   const set = (approval.bindings?.set ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding] : []);
   const removedVariables = (approval.bindings?.remove ?? []).flatMap(binding => binding.purpose === 'variable' ? [binding] : []);
-  // A previews change says itself in one sentence that names the Environment, so it needs no Environment row.
   const recovery = approval.migrationFailurePolicy;
-  if (previews && !approval.definition && !approval.bindings && recovery === undefined) return { rows: previews, unrepresentable: null };
   return { rows: [
-    ...field('environmentUpdate.environment', t('projects.deployments.review.environment'), current.name),
+    ...(approval.singlePurpose ? [] : field('environmentUpdate.environment', t('projects.deployments.review.environment'), current.name)),
     ...previews ?? [],
     ...(recovery === undefined ? [] : field('environmentUpdate.migrationRecovery', t('projects.deployments.settingsSections.migrationRecovery'),
       t(recovery === 'restoreBackupAndRollbackCode' ? 'projects.deployments.settingsSections.migrationRestore'
         : recovery === 'rollbackCodeOnly' ? 'projects.deployments.settingsSections.migrationCode'
           : 'projects.deployments.settingsSections.migrationAsk'),
-      { note: recovery === 'ask' ? undefined : t('projects.deployments.settingsSections.migrationWarning') })),
+      { note: recovery === 'ask' ? undefined : t(`projects.deployments.settingsSections.migrationRecoveryWarning.${recovery}`) })),
     ...field('environmentUpdate.removedServices', t('projects.deployments.review.updateRemovesServices'), removed.join(', '), {
       note: removed.length ? t('projects.deployments.review.updateRemovesServicesNote') : undefined }),
     ...field('environmentUpdate.addedServices', t('projects.deployments.review.updateAddsServices'), added.join(', ')),
@@ -1064,9 +1068,9 @@ export function describeDeploymentEnvironmentUpdateDecision(
   previewsOn: boolean | null = null,
 ): string | null {
   if (!approval || !subject) return null;
-  const next = approval.previewTemplate;
-  if (next !== undefined && !approval.definition && !approval.bindings && approval.migrationFailurePolicy === undefined) {
-    if (!next?.enabled) return t('projects.deployments.review.updatePreviewsOff', { environment: subject });
+  if (approval.singlePurpose === 'recovery') return t('projects.deployments.review.decisionChangeRecovery', { environment: subject });
+  if (approval.singlePurpose === 'previews') {
+    if (!approval.previewTemplate?.enabled) return t('projects.deployments.review.updatePreviewsOff', { environment: subject });
     return previewsOn === true ? t('projects.deployments.review.decisionUpdatePreviews', { environment: subject })
       : t('projects.deployments.review.updatePreviewsOn', { environment: subject });
   }
