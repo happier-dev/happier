@@ -251,7 +251,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
     let entered = false;
     const release = createDeferred<void>();
     const observation = AgentModelsProbeObservationSchema.parse({ agentId, source: 'dynamic', supportsFreeform: false,
-      availableModels: [{ id: 'native/gpt-6.1-sol', name: 'Sol' }] });
+      availableModels: [{ id: 'native/gpt-6.1-sol', name: 'Sol', searchRank: 0 }] });
     network.setRpcResponder(async request => {
       if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return describeAgent(agentId);
       if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected method: ${request.method}`);
@@ -277,7 +277,7 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
       release.resolve();
       const result = await pending;
       expect(result).toMatchObject({ ok: true, result: {
-        source: 'dynamic', probeObservation: observation, items: [{ modelId: 'native/gpt-6.1-sol', label: 'Sol' }],
+        source: 'dynamic', probeObservation: observation, items: [{ modelId: 'native/gpt-6.1-sol', label: 'Sol', searchRank: 0 }],
       } });
       if (!result.ok || !result.result || typeof result.result !== 'object' || Array.isArray(result.result)) {
         throw new Error('Expected the admitted catalog result');

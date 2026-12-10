@@ -5,7 +5,7 @@ import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue, PluginJsonValueV2 } from '../../identity.js';
 import type { MachinePresetItemV1 } from '../../machineSetup.js';
 import type { ScmComparisonSource } from '../../scm/comparisonSource.js';
-import type { AccessProviderContributionV1, ActionAutomationNoticeV1, AgentUiConditionV1, BoardItemRefV1, EntityDragKindV1, ExtensionSelectionV1, ExternalSessionsSource, FollowPolicyV1, InputPredicate, InputPredicateWithValue, JSONType, LanguageIntelligenceDocumentSymbol, MachineSetupNonAccountPresetSourceEntryV1, MachineSetupSourceFactsMapV1, ManagedSessionMcpPortabilityV1, ManagedSessionMcpReasonCodeV1, PluginActionWorkflowBlockV1, PluginActionWorkflowValueReferenceV1, PluginDeclarativeNodeV2, PluginEventAutomationDeclarationV1, PluginJsonSchemaV2, PluginPolicyExpressionV2, PluginSettingFieldSchemaV2, PluginUiDatabaseConnectionReadReferenceV1, PluginUiJsonObjectV1, ProviderCatalogParserV1, ProviderCommandCatalogParserV1, QualifiedAudienceSelection, SessionTargetV1, SystemTaskJsonValue, UpdatedSelectionV1, VoiceProviderSettingsJsonValueV1, WidgetDefinitionBodyV1, WidgetDefinitionBodyV1Input, WorkflowAcceptedAuthorizationV1, WorkflowSelectionEdit } from './pluginActionDtoSupport.generated.js';
+import type { AccessProviderContributionV1, ActionAutomationNoticeV1, AgentUiConditionV1, BoardItemRefV1, EntityDragKindV1, ExtensionSelectionV1, ExternalSessionsSource, FollowPolicyV1, InputPredicate, InputPredicateWithValue, JSONType, LanguageIntelligenceDocumentSymbol, MachineSetupNonAccountPresetSourceEntryV1, MachineSetupSourceFactsMapV1, ManagedSessionMcpPortabilityV1, ManagedSessionMcpReasonCodeV1, PluginActionWorkflowBlockV1, PluginActionWorkflowValueReferenceV1, PluginDeclarativeNodeV2, PluginEventAutomationDeclarationV1, PluginJsonSchemaV2, PluginPolicyExpressionV2, PluginSettingFieldSchemaV2, PluginUiDatabaseConnectionReadReferenceV1, PluginUiJsonObjectV1, ProbedCatalogOptionValue, ProviderCatalogParserV1, ProviderCommandCatalogParserV1, QualifiedAudienceSelection, SessionTargetV1, SystemTaskJsonValue, UpdatedSelectionV1, VoiceProviderSettingsJsonValueV1, WidgetDefinitionBodyV1, WidgetDefinitionBodyV1Input, WorkflowAcceptedAuthorizationV1, WorkflowSelectionEdit } from './pluginActionDtoSupport.generated.js';
 
 export type ActionDtoShape_00046987b4a7e701 = [
     {
@@ -544,6 +544,9 @@ export type ActionDtoShape_021a92de8d843ed1 = [
 ][0];
 export type ActionDtoShape_021b3ad4e898d3b5 = [
     undefined | ActionDtoShape_edb52dacdf8a8673
+][0];
+export type ActionDtoShape_02268f682a31e4f7 = [
+    ActionDtoShape_f411e15efdc74499 | ActionDtoShape_45a7019e91eec155
 ][0];
 export type ActionDtoShape_0237b3924a8a3631 = [
     ActionDtoShape_585fc63f2e54e05f | ActionDtoShape_681eb8db9e503851 | ActionDtoShape_b8ddae5fc5111dbd
@@ -1662,6 +1665,9 @@ export type ActionDtoShape_061c0c133bbc9f79 = [
         presetId: string;
         content: ActionDtoShape_1f09bbfce508793e;
     }
+][0];
+export type ActionDtoShape_0627eb55d08f2d3e = [
+    undefined | ActionDtoShape_45d46577105ec732
 ][0];
 export type ActionDtoShape_0628d50d7e323614 = [
     undefined | ActionDtoShape_ca6f7b73014d794a
@@ -12685,6 +12691,13 @@ export type ActionDtoShape_3604852c7cf7b8fa = [
         pendingRequest: ActionDtoShape_f7ce56628b54203c;
     }
 ][0];
+export type ActionDtoShape_360f9899861bcc74 = [
+    {
+        value: ProbedCatalogOptionValue;
+        name: string;
+        description?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_3618e0471fc30b1b = [
     undefined | ActionDtoShape_2e2d2cf8c422452c
 ][0];
@@ -16047,6 +16060,15 @@ export type ActionDtoShape_458d62161720828c = [
 export type ActionDtoShape_45922cb943da8234 = [
     undefined | ActionDtoShape_37a9c657ef9bbc80
 ][0];
+export type ActionDtoShape_45a7019e91eec155 = [
+    {
+        [x: string]: unknown;
+        label: string;
+        modelId: string;
+        description?: string | undefined;
+        searchRank?: number | undefined;
+    }
+][0];
 export type ActionDtoShape_45aefa6141b6a9ef = [
     undefined | ActionDtoShape_292930ce58461303
 ][0];
@@ -16091,6 +16113,16 @@ export type ActionDtoShape_45d22d14e3c9734d = [
 ][0];
 export type ActionDtoShape_45d3df05eadce894 = [
     null | undefined | ActionDtoShape_5c13bc496ccc4279
+][0];
+export type ActionDtoShape_45d46577105ec732 = [
+    {
+        profileId?: string | undefined;
+        modelId?: string | undefined;
+        backendTargetKey?: string | undefined;
+        modelSelection?: ActionDtoShape_78f14ecd45adc1d4;
+        connectedServices?: ActionDtoShape_5087de9a360703a2;
+        sessionConfigOptionOverrides?: ActionDtoShape_1782ffbe471bdb4b;
+    }
 ][0];
 export type ActionDtoShape_45db2f755f1ccb76 = [
     {
@@ -25539,6 +25571,9 @@ export type ActionDtoShape_6fffd195e734455c = [
 ][0];
 export type ActionDtoShape_7003e1c0f4f16b9d = [
     undefined | ActionDtoShape_1f3a699f01018ae7
+][0];
+export type ActionDtoShape_700f6f37f9656dbe = [
+    Readonly<ActionDtoShape_ed40b6b2e30f38c8> | undefined
 ][0];
 export type ActionDtoShape_70160a0ba3b9c7d7 = [
     {
@@ -52334,6 +52369,16 @@ export type ActionDtoShape_e6b40ce3addfd83d = [
         droppedSinceLastView: ActionDtoShape_873885ce80d4be68[];
     }
 ][0];
+export type ActionDtoShape_e6b4cec3463f326b = [
+    {
+        catalogId: string;
+        title: string;
+        modelSelector?: ActionDtoShape_0627eb55d08f2d3e;
+        structuredOutput?: 'supported' | 'unknown' | 'unsupported' | undefined;
+        costTier?: 'low' | 'premium' | 'standard' | undefined;
+        effortValues?: string[] | undefined;
+    }
+][0];
 export type ActionDtoShape_e6be68a39829219d = [
     {
         owner: 'active';
@@ -53865,6 +53910,12 @@ export type ActionDtoShape_ed3f157cacd02464 = [
 ][0];
 export type ActionDtoShape_ed4070ccf97f4197 = [
     Record<string, ActionDtoShape_51b44019ac128998> | undefined
+][0];
+export type ActionDtoShape_ed40b6b2e30f38c8 = [
+    {
+        optionIds: readonly string[];
+        forcedValue?: string | undefined;
+    }
 ][0];
 export type ActionDtoShape_ed4346207e509ab6 = [
     {
@@ -55485,6 +55536,15 @@ export type ActionDtoShape_f4062ee0d4f36531 = [
         startLineHash?: `lh1:${string}` | undefined;
         endLineHash?: `lh1:${string}` | undefined;
         selectedTextHash?: `lh1:${string}` | undefined;
+    }
+][0];
+export type ActionDtoShape_f411e15efdc74499 = [
+    {
+        [x: string]: unknown;
+        label: string;
+        id: string;
+        description?: string | undefined;
+        searchRank?: number | undefined;
     }
 ][0];
 export type ActionDtoShape_f41385676a08701e = [

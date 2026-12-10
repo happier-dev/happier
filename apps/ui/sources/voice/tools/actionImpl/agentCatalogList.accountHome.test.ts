@@ -66,7 +66,7 @@ async function restoreVoiceModelHome(teamsEnabled = false, providersEnabled = tr
     const key = buildDynamicModelProbeCacheKey({ machineId, targetKey, providerConnectionId: null, serverId: scope.serverId, cwd: null });
     if (!key) throw new Error('Expected a canonical native model cache key');
     writeDynamicModelProbeCacheSuccess(key, {
-        availableModels: [{ id: 'native-hidden', name: 'Hidden native model' }, { id: 'native-visible', name: 'Visible native model' }],
+        availableModels: [{ id: 'native-hidden', name: 'Hidden native model' }, { id: 'native-visible', name: 'Visible native model', searchRank: -2 }],
         supportsFreeform: false,
     });
     daemon.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, createProviderModelProjectionFixture({ agentTargetKey: targetKey, groups: [] }));
@@ -151,7 +151,7 @@ describe('Voice Agent model catalog at its admitted Account Home', () => {
     it('loads rootless Provider catalog visibility on first demand through the actual model-list owner', async () => {
         const scope = await restoreVoiceModelHome();
         const result = await listAgentModelsForVoiceTool({ agentId: 'claude', machineId, serverId: scope.serverId });
-        expect(result).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ modelId: 'native-visible' })]) });
+        expect(result).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ modelId: 'native-visible', searchRank: -2 })]) });
         expect(result).not.toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ modelId: 'native-hidden' })]) });
     });
 

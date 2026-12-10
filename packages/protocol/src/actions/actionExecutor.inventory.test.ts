@@ -1708,6 +1708,20 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.agentsModelsList).toHaveBeenCalledWith({ agentId: 'claude', machineId: 'm1', limit: 3 }, expect.objectContaining({ surface: 'ui', authority: 'present_user' }));
   });
 
+  it('publishes ordinary model ranks and rejects malformed inventory results in the Action schema', () => {
+    const definition = actionSpecToActionDefinitionV1(getActionSpec('agents.models.list'));
+    const validate = compileProtocolJsonSchema(definition.outputSchema, 'draft-07');
+    expect(validate({ items: [
+      { id: 'vendor/favored', label: 'Favored', searchRank: -2 },
+      { modelId: 'legacy', label: 'Legacy' },
+    ] })).toBe(true);
+    expect(validate({ items: [{ modelId: 'free', label: 'Free', searchRank: 0 }] })).toBe(true);
+    expect(validate({ items: [{ id: 'vendor/favored', label: 'Favored', searchRank: '-2' }] })).toBe(false);
+    expect(validate({ items: 42 })).toBe(false);
+    expect(validate({ items: [], scmDiffSummaryCatalog: { profiles: [], automaticProfiles: [], discoveryTargetKeys: [] } })).toBe(true);
+    expect(validate({ items: [], scmDiffSummaryCatalog: {}, llmTaskRunner: {} })).toBe(false);
+  });
+
   it('routes agents.config_options.list to deps.agentsConfigOptionsList', async () => {
     const deps = createDeps() as ActionExecutorDeps & {
       agentsConfigOptionsList: ReturnType<typeof vi.fn>;

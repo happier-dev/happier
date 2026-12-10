@@ -60,6 +60,23 @@ describe('createCliActionInventoryDeps', () => {
       { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'connected-service-preflight-failed' });
   });
 
+  it('carries search rank in ordinary models Action items without reordering the Machine catalog', async () => {
+    const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
+      callMachineAction: async () => ({ ok: true, result: { agentId: 'codex', source: 'dynamic', supportsFreeform: false,
+        availableModels: [
+          { id: 'plain', name: 'Plain' },
+          { id: 'ranked', name: 'Ranked', searchRank: -2 },
+        ],
+      } }),
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+    const result = await executor.execute('agents.models.list', { agentId: 'codex', machineId: 'worker' },
+      { surface: 'cli', authority: 'present_user' });
+    expect(result).toMatchObject({ ok: true, result: { items: [
+      { id: 'plain', label: 'Plain' }, { id: 'ranked', label: 'Ranked', searchRank: -2 },
+    ] } });
+  });
+
 
   it('offers distinguishable canonical machine names through daemon input discovery without changing target identities', async () => {
     const codec = createMachineContentCodec({ encryptionMode: 'plain' });
@@ -151,12 +168,12 @@ describe('createCliActionInventoryDeps', () => {
     await withNativeInventory(async ({ directory, callsPath }) => {
       const deps = createCliActionInventoryDeps({ token: 'token', sessionId: 'sess-1', mode: 'plain', ctx: null,
         rawSession: { host: 'local-machine', path: directory, metadata: {
-          sessionModelsV1: { provider: 'codex', availableModels: [{ id: 'metadata-model', name: 'Metadata Model' }] },
+          sessionModelsV1: { provider: 'codex', availableModels: [{ id: 'metadata-model', name: 'Metadata Model', searchRank: 0 }] },
         } } });
       await expect(deps.agentsModelsList!({ agentId: 'codex',
         backendTargetKey: 'agent:happier.agent.codex/codex', limit: 10,
       }, { surface: 'cli' })).resolves.toEqual({ agentId: 'codex', items: [
-        { id: 'default', label: 'Default' }, { id: 'metadata-model', label: 'Metadata Model' },
+        { id: 'default', label: 'Default' }, { id: 'metadata-model', label: 'Metadata Model', searchRank: 0 },
       ], supportsFreeform: false, source: 'session_metadata' });
       expect(await readFile(callsPath, 'utf8')).toContain('initialize');
     }, true);

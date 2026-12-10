@@ -18,6 +18,7 @@ import { BackendTargetKeySchema } from '../../backends/targets/backendTargetRef.
 import { BackendTargetKeyV2Schema } from '../../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema, AgentConfigOptionsProbeObservationSchema } from '../../capabilities/agentProbeObservation.js';
+import { AgentModelSearchRankSchema } from '../../models/descriptor.js';
 import { ProbedCatalogOptionValueSchema } from '../../capabilities/probedCatalogOption.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { ScmDiffSummaryModelCatalogObservationV1Schema } from '../settings/scmDiffSummarySettings.js';
@@ -63,6 +64,34 @@ export const AgentInventoryProbeInputSchema = lazyZodSchema(() => z.strictObject
   configOptionOverrides: z.optional(z.record(NonBlankOpaqueIdentifierSchema, ProbedCatalogOptionValueSchema)),
 }));
 export type AgentInventoryProbeInput = z.output<typeof AgentInventoryProbeInputSchema>;
+
+const AgentsModelsListOutputSchema = lazyZodSchema(() => {
+  const model = {
+    label: z.string(),
+    description: z.optional(z.string()),
+    searchRank: z.optional(AgentModelSearchRankSchema),
+  };
+  const items = z.array(z.union([
+    z.looseObject({ id: z.string(), ...model }),
+    z.looseObject({ modelId: z.string(), ...model }),
+  ]));
+  return z.union([
+    z.looseObject({
+      items,
+      agentId: z.optional(z.string()),
+      machineId: z.optional(z.string()),
+      source: z.optional(z.string()),
+      supportsFreeform: z.optional(z.boolean()),
+      probeObservation: z.optional(AgentModelsProbeObservationSchema),
+      llmTaskRunner: z.optional(z.never()),
+      scmDiffSummaryCatalog: z.optional(z.never()),
+    }),
+    z.looseObject({ items, llmTaskRunner: LlmTaskRunnerResolutionWireV1Schema, scmDiffSummaryCatalog: z.optional(z.never()) }),
+    z.looseObject({ items, scmDiffSummaryCatalog: ScmDiffSummaryModelCatalogObservationV1Schema, llmTaskRunner: z.optional(z.never()) }),
+  ]).check(z.superRefine((value, ctx) => {
+    if (!StrictJsonValueSchema.safeParse(value).success) ctx.addIssue({ code: 'custom', message: 'Expected JSON model inventory' });
+  }));
+});
 
 export function inventoryOutputWithProbeObservation(observationSchema: z.ZodMiniType) {
   return lazyZodSchema(() => StrictJsonValueSchema.check(z.superRefine((value, ctx) => {
@@ -424,16 +453,7 @@ function createAgentCatalogActionSpecs() {
       ],
     },
     inputSchema: AgentsModelsListInputSchema,
-    outputSchema: lazyZodSchema(() => inventoryOutputWithProbeObservation(AgentModelsProbeObservationSchema).check(z.superRefine((value, ctx) => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-      if (Object.hasOwn(value, 'llmTaskRunner')) {
-        const resolution = LlmTaskRunnerResolutionWireV1Schema.safeParse(Reflect.get(value, 'llmTaskRunner'));
-        if (!resolution.success) for (const issue of resolution.error.issues) ctx.addIssue({ ...issue, path: ['llmTaskRunner', ...issue.path] });
-      }
-      if (!Object.hasOwn(value, 'scmDiffSummaryCatalog')) return;
-      const catalog = ScmDiffSummaryModelCatalogObservationV1Schema.safeParse(Reflect.get(value, 'scmDiffSummaryCatalog'));
-      if (!catalog.success) for (const issue of catalog.error.issues) ctx.addIssue({ ...issue, path: ['scmDiffSummaryCatalog', ...issue.path] });
-    }))),
+    outputSchema: AgentsModelsListOutputSchema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'agents.config_options.list', executionPlacement: 'machine', approval: {result: 'required'},

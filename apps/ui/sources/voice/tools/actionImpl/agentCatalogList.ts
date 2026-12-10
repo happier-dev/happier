@@ -121,6 +121,7 @@ function buildVoiceToolPreflightModelResult(params: Readonly<{
     modelId: string;
     label: string;
     description?: string;
+    searchRank?: number;
   }>>;
   supportsFreeform: boolean;
   source: 'preflight' | 'unavailable';
@@ -141,6 +142,7 @@ function buildVoiceToolPreflightModelResult(params: Readonly<{
     modelId: String(m.id),
     label: String(m.name),
     ...(typeof m.description === 'string' ? { description: m.description } : {}),
+    ...(m.searchRank !== undefined ? { searchRank: m.searchRank } : {}),
   }));
 
   const withDefault = [{ modelId: 'default', label: 'Default' }, ...dynamic.filter((m) => m.modelId !== 'default')];
@@ -169,6 +171,7 @@ type VoiceToolModelListResult = Readonly<{
     modelId: string;
     label: string;
     description?: string;
+    searchRank?: number;
     providerConnectionId?: string | null;
     providerName?: string;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
@@ -232,6 +235,7 @@ async function projectVoiceToolProviderModels(params: Readonly<{
         value: item.modelId,
         label: item.label,
         ...(item.description ? { description: item.description } : {}),
+        ...(item.searchRank !== undefined ? { searchRank: item.searchRank } : {}),
       })),
       providerGroups: providersEnabled ? projection.groups : [],
       teamCredentialResources: projection.teamCredentialResources,
@@ -257,6 +261,7 @@ async function projectVoiceToolProviderModels(params: Readonly<{
         modelId,
         label: option.label,
         ...(option.description ? { description: option.description } : {}),
+        ...(option.searchRank !== undefined ? { searchRank: option.searchRank } : {}),
         providerConnectionId,
         ...(ref && 'kind' in ref && ref.kind === 'team_credential_provider_model' ? { teamCredentialModel: ref } : {}),
         ...(providerConnectionId

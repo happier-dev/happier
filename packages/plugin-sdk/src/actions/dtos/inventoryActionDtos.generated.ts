@@ -2,7 +2,8 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_093faf3b2166fcb0, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0b407b549a3822d0, ActionDtoShape_103e11c72879e016, ActionDtoShape_107987b54ce4c274, ActionDtoShape_10bbc8a01baf51d6, ActionDtoShape_11256daa6a223ffe, ActionDtoShape_1a62a71973c99b45, ActionDtoShape_221e5d13353883a8, ActionDtoShape_29e393bf59a0f2f9, ActionDtoShape_2f5ae88bba0a7502, ActionDtoShape_334a77f75c851be7, ActionDtoShape_3f11aeb7cda2074b, ActionDtoShape_485ed0ba995139a5, ActionDtoShape_489cc70eb18717f1, ActionDtoShape_49531d7a13e3a6bb, ActionDtoShape_4eab36f9b23371d6, ActionDtoShape_4eb0cfff37f40040, ActionDtoShape_567deb7e537af90e, ActionDtoShape_57660a6b2de70eaa, ActionDtoShape_5d01c753bb9629f4, ActionDtoShape_5eb4c71b759e190d, ActionDtoShape_66b7d607d402735d, ActionDtoShape_67494434d0d74ca3, ActionDtoShape_6900399837864467, ActionDtoShape_6ebefebd9fe5f287, ActionDtoShape_7113e5792cb47bda, ActionDtoShape_72e863710ceabf31, ActionDtoShape_7329bd0273040256, ActionDtoShape_76daaff9e5f83ee9, ActionDtoShape_76e36f76972f046f, ActionDtoShape_79e60e1ba43e1863, ActionDtoShape_7ddbb053a3edb833, ActionDtoShape_84b13554eb7d5c2c, ActionDtoShape_9747e63663e97197, ActionDtoShape_9c9b5b416ec256e9, ActionDtoShape_ad9f3cb9f600c91d, ActionDtoShape_b05479c53d1c18c9, ActionDtoShape_b1076b54ec5747e7, ActionDtoShape_b26ba8999f6bbcdf, ActionDtoShape_b50766f23eaac09d, ActionDtoShape_bcff9626b1434af2, ActionDtoShape_bf8f92c408ca8844, ActionDtoShape_c46071102ef55d90, ActionDtoShape_c4cd5d3a340b05eb, ActionDtoShape_c561bd412a4a6873, ActionDtoShape_d8a7158c20de997e, ActionDtoShape_d9acfd898ba86221, ActionDtoShape_e32d98a8e6309a09, ActionDtoShape_e88d395c5900086c, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_ecd34c1012846a7c, ActionDtoShape_ed6b9f85aa80e3ad, ActionDtoShape_fde7701004131297 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_02268f682a31e4f7, ActionDtoShape_093faf3b2166fcb0, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0b407b549a3822d0, ActionDtoShape_103e11c72879e016, ActionDtoShape_107987b54ce4c274, ActionDtoShape_10bbc8a01baf51d6, ActionDtoShape_11256daa6a223ffe, ActionDtoShape_1a62a71973c99b45, ActionDtoShape_221e5d13353883a8, ActionDtoShape_29e393bf59a0f2f9, ActionDtoShape_2f5ae88bba0a7502, ActionDtoShape_334a77f75c851be7, ActionDtoShape_360f9899861bcc74, ActionDtoShape_3881e73adaa86e9c, ActionDtoShape_3f11aeb7cda2074b, ActionDtoShape_485ed0ba995139a5, ActionDtoShape_489cc70eb18717f1, ActionDtoShape_49531d7a13e3a6bb, ActionDtoShape_4eab36f9b23371d6, ActionDtoShape_4eb0cfff37f40040, ActionDtoShape_567deb7e537af90e, ActionDtoShape_57660a6b2de70eaa, ActionDtoShape_5ab6d11f243a3d52, ActionDtoShape_5d01c753bb9629f4, ActionDtoShape_5eb4c71b759e190d, ActionDtoShape_66b7d607d402735d, ActionDtoShape_67494434d0d74ca3, ActionDtoShape_6900399837864467, ActionDtoShape_6ebefebd9fe5f287, ActionDtoShape_700f6f37f9656dbe, ActionDtoShape_7113e5792cb47bda, ActionDtoShape_72e863710ceabf31, ActionDtoShape_7329bd0273040256, ActionDtoShape_76daaff9e5f83ee9, ActionDtoShape_76e36f76972f046f, ActionDtoShape_79e60e1ba43e1863, ActionDtoShape_7ddbb053a3edb833, ActionDtoShape_81f35dc2fddd004e, ActionDtoShape_84b13554eb7d5c2c, ActionDtoShape_9747e63663e97197, ActionDtoShape_9c9b5b416ec256e9, ActionDtoShape_ad9f3cb9f600c91d, ActionDtoShape_b05479c53d1c18c9, ActionDtoShape_b1076b54ec5747e7, ActionDtoShape_b26ba8999f6bbcdf, ActionDtoShape_b50766f23eaac09d, ActionDtoShape_bcff9626b1434af2, ActionDtoShape_bf8f92c408ca8844, ActionDtoShape_c1cbb98febae6eac, ActionDtoShape_c46071102ef55d90, ActionDtoShape_c4cd5d3a340b05eb, ActionDtoShape_c561bd412a4a6873, ActionDtoShape_d4eae54b9b1320d0, ActionDtoShape_d8a7158c20de997e, ActionDtoShape_d9acfd898ba86221, ActionDtoShape_e32d98a8e6309a09, ActionDtoShape_e6b4cec3463f326b, ActionDtoShape_e88d395c5900086c, ActionDtoShape_e8b52690bfe39755, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_ecd34c1012846a7c, ActionDtoShape_ed6b9f85aa80e3ad, ActionDtoShape_fde7701004131297 } from './pluginActionDtoShapes.generated.js';
+import type { ProbedCatalogOptionValue } from './pluginActionDtoSupport.generated.js';
 
 export type InventoryActionInputById = {
     readonly "agents.models.list": {
@@ -187,7 +188,94 @@ export type InventoryActionInputById = {
     };
 };
 export type InventoryActionResultById = {
-    readonly "agents.models.list": ActionDtoShape_018437f8f05070dd;
+    readonly "agents.models.list": {
+        [x: string]: unknown;
+        items: (ActionDtoShape_02268f682a31e4f7)[];
+        agentId?: string | undefined;
+        machineId?: string | undefined;
+        source?: string | undefined;
+        supportsFreeform?: boolean | undefined;
+        probeObservation?: undefined | {
+            availableModels: readonly {
+                id: string;
+                name: string;
+                description?: string | undefined;
+                searchRank?: number | undefined;
+                contextWindowTokens?: number | undefined;
+                extendedContextModelId?: string | undefined;
+                modelOptions?: readonly Readonly<{
+                    id: string;
+                    name: string;
+                    description?: string | undefined;
+                    category?: string | undefined;
+                    type: string;
+                    currentValue: ProbedCatalogOptionValue;
+                    options?: readonly Readonly<ActionDtoShape_360f9899861bcc74>[] | undefined;
+                    groups?: readonly Readonly<{
+                        id: string;
+                        name: string;
+                        options: readonly Readonly<ActionDtoShape_360f9899861bcc74>[];
+                    }>[] | undefined;
+                    overridesWhenOn?: ActionDtoShape_700f6f37f9656dbe;
+                }>[] | undefined;
+                capabilities?: ActionDtoShape_c1cbb98febae6eac;
+                costTier?: 'low' | 'premium' | 'standard' | undefined;
+                upstreamRef?: ActionDtoShape_81f35dc2fddd004e;
+            }[];
+            supportsFreeform: boolean;
+            configuredDefaultModel?: undefined | {
+                cwd: string;
+                modelId: string;
+            };
+            observedAt?: number | undefined;
+            refreshError?: boolean | undefined;
+            refreshErrorMessage?: string | undefined;
+            failureCause?: ActionDtoShape_5ab6d11f243a3d52;
+            spawnFailure?: ActionDtoShape_d4eae54b9b1320d0;
+            cacheable?: boolean | undefined;
+            runtimeDescriptorV1Accepted?: boolean | undefined;
+            agentId?: string | undefined;
+            source?: 'dynamic' | 'static' | 'unavailable' | undefined;
+        };
+        llmTaskRunner?: undefined;
+        scmDiffSummaryCatalog?: undefined;
+    } | {
+        [x: string]: unknown;
+        items: (ActionDtoShape_02268f682a31e4f7)[];
+        llmTaskRunner: {
+            ok: false;
+            errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE';
+            reason: 'no_matching_model' | 'no_ready_agent';
+            unavailableAgents: {
+                agentTargetKey: string;
+                reason: 'account_metadata_unavailable' | 'auth_unavailable' | 'connected_default_unavailable' | 'not_enabled' | 'not_installed' | 'sign_in_required';
+            }[];
+        } | {
+            ok: true;
+            source: 'auto' | 'explicit';
+            runner: ActionDtoShape_3881e73adaa86e9c;
+            title?: string | undefined;
+        };
+        scmDiffSummaryCatalog?: undefined;
+    } | {
+        [x: string]: unknown;
+        items: (ActionDtoShape_02268f682a31e4f7)[];
+        scmDiffSummaryCatalog: {
+            profiles: ActionDtoShape_e6b4cec3463f326b[];
+            automaticProfiles: ActionDtoShape_e6b4cec3463f326b[];
+            discoveryTargetKeys: string[];
+            unavailableReason?: 'account_metadata_unavailable' | undefined;
+            unavailableTargets?: undefined | {
+                backendTargetKey: string;
+                reason: 'account_metadata_unavailable' | 'connected_default_unavailable' | 'native_auth_unavailable' | 'native_sign_in_required';
+            }[];
+            probeFailures?: undefined | {
+                backendTargetKey: string;
+                spawnFailure: ActionDtoShape_e8b52690bfe39755;
+            }[];
+        };
+        llmTaskRunner?: undefined;
+    };
     readonly "agents.config_options.list": ActionDtoShape_018437f8f05070dd;
     readonly "agents.session_modes.list": ActionDtoShape_018437f8f05070dd;
     readonly "sessions.spawn.profiles.list": ActionDtoShape_018437f8f05070dd;

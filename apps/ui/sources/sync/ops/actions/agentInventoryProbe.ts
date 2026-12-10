@@ -91,7 +91,7 @@ export async function probeAgentInventory(
 /** Admitted native model transport, below the Action executor and shared cache. */
 export async function probeAgentModelsForActions(args: Readonly<{ machineId: string; serverId?: string; signal?: AbortSignal; probe: AgentInventoryProbeInput }>, target: AgentInventoryProbeTarget): Promise<Readonly<{
     agentId: string;
-    items: readonly Readonly<{ modelId: string; label: string; description?: string }>[];
+    items: readonly Readonly<{ modelId: string; label: string; description?: string; searchRank?: number }>[];
     supportsFreeform?: boolean;
     source: 'dynamic' | 'static' | 'unavailable' | 'preflight';
     probeObservation?: AgentModelsProbeObservation;
@@ -101,7 +101,12 @@ export async function probeAgentModelsForActions(args: Readonly<{ machineId: str
     const parsed = AgentModelsProbeObservationSchema.parse(probe.result);
     return {
         agentId: target.agentId,
-        items: parsed.availableModels.map(model => ({ modelId: model.id, label: model.name, ...(model.description ? { description: model.description } : {}) })),
+        items: parsed.availableModels.map(model => ({
+            modelId: model.id,
+            label: model.name,
+            ...(model.description ? { description: model.description } : {}),
+            ...(model.searchRank !== undefined ? { searchRank: model.searchRank } : {}),
+        })),
         supportsFreeform: parsed.supportsFreeform,
         source: parsed.source ?? 'preflight',
         probeObservation: parsed,

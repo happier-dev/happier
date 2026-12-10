@@ -15,6 +15,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { connectedServiceProfileKey, legacyCustomAcpCompat } from '@happier-dev/agents';
 import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
+import { AgentModelSearchRankSchema } from '@happier-dev/protocol/models/descriptor';
 
 import type { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import { readSettings, type StoredCredentials } from '@/persistence';
@@ -57,6 +58,7 @@ type ModelInventoryItem = Readonly<{
   id: string;
   label: string;
   description?: string;
+  searchRank?: number;
 }>;
 
 type ModeInventoryItem = Readonly<{
@@ -78,15 +80,18 @@ function modelInventoryItemFromModel(entry: Readonly<{
   id?: unknown;
   name?: unknown;
   description?: unknown;
+  searchRank?: unknown;
 }>): ModelInventoryItem | null {
   const modelId = normalizeStringValue(entry.id);
   if (!modelId) return null;
   const label = normalizeStringValue(entry.name) || modelId;
   const description = normalizeStringValue(entry.description);
+  const searchRank = entry.searchRank === undefined ? undefined : AgentModelSearchRankSchema.safeParse(entry.searchRank).data;
   return {
     id: modelId,
     label,
     ...(description ? { description } : {}),
+    ...(searchRank !== undefined ? { searchRank } : {}),
   };
 }
 
@@ -96,11 +101,7 @@ function modelInventoryItemsFromProbeResult(result: ProbedAgentModelsResult): re
     .filter((entry): entry is ModelInventoryItem => entry !== null);
 }
 
-function modelInventoryItemsFromSessionModels(models: readonly Readonly<{
-  id?: unknown;
-  name?: unknown;
-  description?: unknown;
-}>[]): readonly ModelInventoryItem[] {
+function modelInventoryItemsFromSessionModels(models: readonly Parameters<typeof modelInventoryItemFromModel>[0][]): readonly ModelInventoryItem[] {
   return [
     { id: 'default', label: 'Default' },
     ...models
