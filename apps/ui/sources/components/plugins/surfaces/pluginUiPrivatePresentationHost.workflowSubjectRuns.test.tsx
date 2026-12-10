@@ -7,7 +7,8 @@ import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnv
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -19,6 +20,9 @@ import { HappierUiEnvironmentProvider } from '../../../../../../packages/plugin-
 import { projectHappierUiEnvironment } from '../../../../../../packages/plugin-ui/src/environment/projectEnvironment';
 import { PluginUiPresentationHostProviderInternal } from '../../../../../../packages/plugin-ui/src/presentationHost/context';
 import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
+
+vi.mock('socket.io-client', async original =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
 await initializeRealAppRuntimeForTests();
 afterEach(standardCleanup);
@@ -52,6 +56,7 @@ it('mounts the selected entry’s Runs through the host and retires a settled Wa
     let response = { ...page, invocationProgressByRunId: { [run.id]: [{ index, contentEnvelope }] } };
     const features = createRootLayoutFeaturesResponse();
     const reads: ServedHomeRequest[] = [];
+    const firstRead = createDeferred<void>();
     const home = await serveActionHomes({
         homes: [
             { key: 'addressed', serverUrl: 'https://plugin-subject-runs.test', accountId, serverIdentityId },
@@ -59,8 +64,13 @@ it('mounts the selected entry’s Runs through the host and retires a settled Wa
         ],
         route: request => {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
-            if (request.path !== '/v3/automations/runs/workflow-storage') return undefined;
+            if (request.path !== '/v3/automations/runs/workflow-storage') {
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, {
+                    method: request.method, headers: request.headers,
+                }) ?? undefined;
+            }
             reads.push(request);
+            firstRead.resolve();
             return request.home === 'addressed' && request.accountId === accountId
                 ? Response.json(response)
                 : new Response(null, { status: 403 });
@@ -79,7 +89,9 @@ it('mounts the selected entry’s Runs through the host and retires a settled Wa
             </HappierUiEnvironmentProvider>,
         );
         try {
-            await vi.waitFor(() => expect(screen.findByTestId('workflow-subject-runs')).not.toBeNull());
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(screen.findByTestId('workflow-subject-runs')).not.toBeNull();
+            await act(async () => { await firstRead.promise; });
             await vi.waitFor(() => expect(screen.findByTestId(`workflow-subject-runs:${run.id}`)).not.toBeNull());
             const findWait = () => screen.findAllByProps({ accessibilityLabel: `${t('workflows.destination.history.review')}. ${prompt}` })
                 .find(node => typeof node.props.onPress === 'function');

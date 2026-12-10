@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useRouter, type Href } from 'expo-router';
 import type { WorkflowRunsForSubjectProps } from '@happier-dev/plugin-ui/components';
 
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { workflowRunSubjectWindowId } from '@/sync/domains/workflows/workflowRunListActions';
@@ -10,7 +11,15 @@ import { t } from '@/text';
 import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { WorkflowSubjectRuns } from './WorkflowSubjectRuns';
-import { WorkflowSubjectStart } from './WorkflowSubjectStart';
+import type { WorkflowSubjectStart } from './WorkflowSubjectStart';
+
+const LazyWorkflowSubjectStart = retryableLazy(async () => ({
+    default: (await import('./WorkflowSubjectStart')).WorkflowSubjectStart,
+}));
+
+function WorkflowSubjectStartModal(props: React.ComponentProps<typeof WorkflowSubjectStart>) {
+    return <React.Suspense fallback={null}><LazyWorkflowSubjectStart {...props} /></React.Suspense>;
+}
 
 type WorkflowSubjectRunsHostProps = WorkflowRunsForSubjectProps & Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
@@ -62,7 +71,7 @@ export function WorkflowSubjectRunsHost({ subject, start, accountLifetime }: Wor
     const startProps = React.useMemo(() => activeStart
         ? { accountLifetime, subject: activeStart, onClose: closeStart, onStarted } : null,
     [accountLifetime, activeStart, closeStart, onStarted]);
-    useWorkflowCardModal({ open: activeStart !== null, component: WorkflowSubjectStart, props: startProps,
+    useWorkflowCardModal({ open: activeStart !== null, component: WorkflowSubjectStartModal, props: startProps,
         title: t('workflows.destination.thenRunWorkflow'), testID: 'workflow-subject-start', onRequestClose: closeStart,
         identity: windowId });
     if (!presented) return null;
