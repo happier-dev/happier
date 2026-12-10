@@ -1,9 +1,8 @@
 import {
-  SavedDatabaseQueryReadResultV1Schema,
   type SavedDatabaseQueryReadResultV1,
   type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
-import { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -109,7 +108,8 @@ export async function readSavedQuery(
     projectNativeJsonValueForTransport(ref),
     { signal },
   );
-  return SavedDatabaseQueryReadResultV1Schema.parse(result);
+  // The SDK admitted the result against SavedDatabaseQueryReadResultV1Schema.
+  return result as unknown as SavedQuery;
 }
 
 export type SavedQueryTeam = Readonly<{ id: string; name: string }>;
@@ -119,12 +119,14 @@ export async function listSavedQueryTeams(
   hostApi: Pick<PluginUiHostApi, 'executeAction'>,
   signal: AbortSignal,
 ): Promise<readonly SavedQueryTeam[]> {
-  const page = TeamsPageV1Schema.parse(
-    await hostApi.executeAction(
-      TEAM_LIST_ACTION_ID_V1,
-      { v: 1, scope: 'member', archived: 'active' },
-      { signal },
-    ),
+  const raw = await hostApi.executeAction(
+    TEAM_LIST_ACTION_ID_V1,
+    { v: 1, scope: 'member', archived: 'active' },
+    { signal },
   );
-  return page.items.map((team) => ({ id: team.id, name: team.name }));
+  // The SDK admitted the result against TeamsPageV1Schema.
+  const items = Array.isArray((raw as { items?: unknown } | null)?.items)
+    ? ((raw as { items: readonly SavedQueryTeam[] }).items)
+    : [];
+  return items.map((team) => ({ id: team.id, name: team.name }));
 }

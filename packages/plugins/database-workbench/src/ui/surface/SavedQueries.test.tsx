@@ -734,7 +734,8 @@ describe('saved queries in the Databases catalogue', () => {
     const shared = await page.getByRole('button', { name: 'Team revenueTeam billingVerified' });
     await act(async () => page.press(shared));
     await settle();
-    expect(connectionLookups).toEqual([{ kind: 'connection', ...connectionRef }, { kind: 'connection', ...teamConnection }]);
+    // Team billing is already loaded on the current Connections page: opening its saved query performs 0 extra target lookups.
+    expect(connectionLookups).toEqual([{ kind: 'connection', ...connectionRef }]);
     const sharedTarget = decodeWorkbenchSubPath(opened.at(-1)?.subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, ''));
     expect(sharedTarget).toMatchObject({ target: { kind: 'connection', ...teamConnection },
       savedQuery: { ownerAccountId: teamConnection.ownerAccountId, revision: 1 } });
@@ -795,5 +796,22 @@ describe('saved queries in the Databases catalogue', () => {
     expect(result.queries).toHaveLength(2);
     expect(result.queries[0]).toBe(rawPage.queries[0]);
     expect(result.queries[1]).toBe(rawPage.queries[1]);
+  });
+
+  it('preserves admitted saved query and team projections without redundant schema re-parsing', async () => {
+    const remote = await daemon();
+    const saved = await remote.invoke('queries/save', { label: 'Q1', connectionRef, sql: 'SELECT 1', parameters: [] }) as Record<string, unknown>;
+    const { listSavedQueryTeams, readSavedQuery } = await import('../savedQueries.js');
+    const read = await readSavedQuery(
+      { executeAction: async () => saved as unknown as JsonValue },
+      { ownerAccountId: owner, queryId: String(saved.queryId), revision: 1 },
+      new AbortController().signal,
+    );
+    expect(read).toBe(saved);
+    const teams = await listSavedQueryTeams(
+      { executeAction: async () => ({ items: [{ id: 'team-1', name: 'Finance' }], nextCursor: null }) as unknown as JsonValue },
+      new AbortController().signal,
+    );
+    expect(teams).toEqual([{ id: 'team-1', name: 'Finance' }]);
   });
 });

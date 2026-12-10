@@ -4,7 +4,7 @@ import {
   DATABASE_TARGETS_FORGET_ACTION_ID_V1, DatabaseTargetsForgetResultV1Schema, DatabaseTeamLoginRetirementV1Schema,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, PersonalSavedSecretListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
-import { DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { Action, Button, ErrorState, Form, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -152,8 +152,9 @@ function OneTimeConnectionForm({ scope, onOpened, onCancel }: Readonly<{ scope: 
     handoff.current = { release };
     setExecution({ status: 'pending' });
     try {
-      const result = DatabaseOperationResultV1Schema.parse(await host.executeAction(describeAction,
-        projectNativeJsonValueForTransport({ operation: 'describe', target, oneTimeConnection })));
+      // The SDK admitted the result against DatabaseOperationResultV1ProtocolSchema.
+      const result = (await host.executeAction(describeAction,
+        projectNativeJsonValueForTransport({ operation: 'describe', target, oneTimeConnection }))) as unknown as DatabaseOperationResultV1;
       if (!result.ok) return setExecution(projectPluginActionRejectionV1(new WorkbenchOperationError(result), t));
       if (result.operation !== 'describe' || released) return setExecution({ status: 'idle' });
       await openWorkbenchPage(host, result.descriptor);

@@ -234,7 +234,8 @@ function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<
   const open = async (query: SavedQuery) => {
     setFailedOpen(undefined);
     try {
-      const { targets: [descriptor] } = await client.targets({ scope: { kind: 'connection', ...query.connectionRef } });
+      const descriptor = connectionFor(query)
+        ?? (await client.targets({ scope: { kind: 'connection', ...query.connectionRef } })).targets[0];
       if (!descriptor) throw new PluginError({ code: 'database_target_unavailable' });
       await openWorkbenchPage(hostApi, descriptor, { mode: 'console' }, undefined, savedQueryRef(query));
     } catch (error) {
