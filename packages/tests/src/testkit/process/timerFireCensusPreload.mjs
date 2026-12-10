@@ -3,7 +3,9 @@
 // that inherits it counts timer fires per creation site (first frame outside Node internals, node_modules
 // and this file) and writes <dir>/<pid>.json when its counts changed, checked every second by an
 // unref'd timer of its own that is not counted. Counts only; no arguments, values or stacks are kept.
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { subscribe } from 'node:diagnostics_channel';
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
@@ -48,4 +50,155 @@ if (dir) {
   flush();
   originalTimeout(function tick() { try { flush(); } catch { /* census dir removed at teardown */ } originalTimeout(tick, 1_000).unref(); }, 1_000).unref();
   process.on('exit', () => { try { flush(); } catch { /* teardown */ } });
+}
+
+// Request witnesses are enabled by the flow-shape fixture alone.
+const witnessDir = process.env.HAPPIER_E2E_REQUEST_WITNESS_DIR;
+const axiosUrl = process.env.HAPPIER_E2E_REQUEST_WITNESS_AXIOS;
+if (witnessDir && axiosUrl) {
+  mkdirSync(witnessDir, { recursive: true });
+  const file = join(witnessDir, `${process.pid}.jsonl`);
+  const order = () => process.hrtime.bigint().toString();
+  const record = (event) => {
+    try { appendFileSync(file, JSON.stringify(event) + '\n'); } catch { /* fixture teardown */ }
+  };
+  const callers = new AsyncLocalStorage();
+  const pendingPush = new AsyncLocalStorage();
+  const socketUrl = process.env.HAPPIER_E2E_REQUEST_WITNESS_SOCKET;
+  if (socketUrl) {
+    const { Socket } = await import(socketUrl);
+    const emitEvent = Socket.prototype.emitEvent;
+    Socket.prototype.emitEvent = function (args) {
+      const body = args[0] === 'update' ? args[1]?.body : undefined;
+      if (body?.t !== 'pending-changed' || typeof body.sid !== 'string' || !Number.isSafeInteger(body.pendingVersion)) {
+        return emitEvent.call(this, args);
+      }
+      return pendingPush.run({ sessionId: body.sid, version: body.pendingVersion }, () => emitEvent.call(this, args));
+    };
+    const emitWithAck = Socket.prototype.emitWithAck;
+    Socket.prototype.emitWithAck = function (event, ...args) {
+      const result = emitWithAck.call(this, event, ...args);
+      const payload = args[0];
+      if (event === 'pending-materialize-next' && typeof payload?.sid === 'string') {
+        void result.then(ack => {
+          const localId = ack?.localId ?? ack?.message?.localId;
+          if (ack?.ok === true && ack.didMaterialize === true && typeof localId === 'string'
+            && Number.isSafeInteger(ack.pendingVersion) && !payload.retainedContext && !payload.custodyLocalIds?.length) {
+            record({ kind: 'first-claim-ack', at: order(), sessionId: payload.sid, version: ack.pendingVersion, localId });
+          }
+        }, () => {});
+      }
+      return result;
+    };
+  }
+  const { Axios } = await import(axiosUrl);
+  const original = Axios.prototype._request;
+  Axios.prototype._request = function (config, ...args) {
+    const url = typeof config === 'string' ? config : config?.url;
+    if (typeof url !== 'string' || !/\/v[12]\/sessions\/[^/?]+(?:\/(?:pending(?:\?|$)|messages\?)|\?|$)/u.test(url)) {
+      return original.call(this, config, ...args);
+    }
+    const previousStackLimit = Error.stackTraceLimit;
+    let stack;
+    try {
+      Error.stackTraceLimit = 25;
+      stack = new Error().stack ?? '';
+    } finally {
+      Error.stackTraceLimit = previousStackLimit;
+    }
+    const push = pendingPush.getStore();
+    const custody = stack.includes('reconcilePendingProviderInputCustodyBeforeMaterialization');
+    const owner = stack.includes('readPendingQueueV2ActivationEligibilityFromServer') ? 'activation'
+      : stack.includes('listPendingQueueV2ResetStartDemands') ? 'reset'
+      : custody && push ? 'custody-push'
+      : custody && stack.includes('sessionProviderInputConsumer.ts') ? 'custody-preclaim'
+      : stack.includes('snapshotSync.ts') && stack.includes('runHostSessionRuntime.ts') && stack.includes('workflowOriginInput.ts') ? 'workflow-origin'
+      : stack.includes('memoryIndexer.ts') ? 'memory' : 'unknown';
+    return callers.run({ owner, push }, () => original.call(this, config, ...args));
+  };
+  subscribe('http.client.request.created', ({ request }) => {
+    const context = callers.getStore();
+    if (!context || request.method !== 'GET') return;
+    const at = order();
+    const start = () => {
+      const port = request.socket?.localPort;
+      if (port) record({ kind: 'get', owner: context.owner, at, port, path: request.path,
+        ...(context.owner === 'custody-push' ? { pendingPush: context.push } : {}) });
+    };
+    if (request.socket?.localPort) start();
+    else request.once('socket', (socket) => {
+      if (socket.localPort) start();
+      else socket.once('connect', start);
+    });
+  });
+  const batches = new WeakMap();
+  subscribe('undici:request:create', ({ request }) => {
+    if (request.method === 'POST' && request.path === '/memory/session-committed-rows' && /^http:\/\/127\.0\.0\.1:/u.test(request.origin)) {
+      batches.set(request, { at: order(), chunks: [], bytes: 0 });
+    }
+  });
+  subscribe('undici:request:bodyChunkSent', ({ request, chunk }) => {
+    const batch = batches.get(request);
+    if (!batch) return;
+    batch.bytes += chunk.byteLength;
+    if (batch.bytes > 256 * 1024) batches.delete(request);
+    else batch.chunks.push(Buffer.from(chunk));
+  });
+  subscribe('undici:request:bodySent', ({ request }) => {
+    const batch = batches.get(request);
+    if (!batch) return;
+    batches.delete(request);
+    try {
+      const { sessionId, rows } = JSON.parse(Buffer.concat(batch.chunks).toString('utf8'));
+      if (typeof sessionId !== 'string' || !Array.isArray(rows)) return;
+      const seqs = rows.map(row => row?.seq).filter(seq => Number.isSafeInteger(seq) && seq > 0);
+      if (seqs.length) record({ kind: 'memory-local-post', at: batch.at, sessionId, seqs });
+    } catch { /* incomplete or unsupported body cannot prove an exception */ }
+  });
+  if (process.argv.includes('background-service-worker')) {
+    const { createBackgroundServiceProcessFrameDecoder } = await import(
+      '../../../../../apps/cli/src/plugins/runtime/lifecycle/contributions/backgroundServiceProcessProtocol.ts'
+    );
+    const incoming = createBackgroundServiceProcessFrameDecoder();
+    const outgoing = createBackgroundServiceProcessFrameDecoder();
+    const field = (value, name) => value?.t === 'object' && Array.isArray(value.entries)
+      ? value.entries.find(([key]) => key === name)?.[1] : undefined;
+    let inventoryMethod;
+    const completeFrames = (decoder, chunk) => {
+      if (!Buffer.isBuffer(chunk)) return [];
+      try { return decoder.push(chunk); } catch { return []; }
+    };
+    const write = process.stdout.write;
+    process.stdout.write = function (chunk, ...args) {
+      if (Buffer.isBuffer(chunk)) {
+        for (const frame of completeFrames(outgoing, chunk)) {
+          const message = frame?.kind === 'services' ? frame.message : undefined;
+          const exported = message?.kind === 'call' && message.args?.t === 'array'
+            ? field(message.args.items[0], 'inventory') : undefined;
+          if (exported?.t === 'function') inventoryMethod = exported.id;
+        }
+      }
+      return write.call(this, chunk, ...args);
+    };
+    const emit = process.stdin.emit;
+    process.stdin.emit = function (event, ...args) {
+      if (event === 'data' && Buffer.isBuffer(args[0])) {
+        for (const frame of completeFrames(incoming, args[0])) {
+          const message = frame?.kind === 'services' ? frame.message : undefined;
+          const observations = inventoryMethod && message?.kind === 'call' && message.method === inventoryMethod
+            && message.args?.t === 'array' ? message.args.items[1] : undefined;
+          if (observations?.t !== 'array') continue;
+          for (const observation of observations.items) {
+            const sessionId = field(observation, 'sessionId');
+            const seq = field(field(observation, 'eligibility'), 'observedSeq');
+            const rows = field(observation, 'committedRows');
+            if (typeof sessionId !== 'string' || !Number.isSafeInteger(seq) || seq <= 0) continue;
+            const hasLocalRow = rows?.t === 'array' && rows.items.some(row => field(row, 'seq') === seq);
+            record({ kind: 'memory-wake', at: order(), sessionId, seq, hasLocalRow });
+          }
+        }
+      }
+      return emit.call(this, event, ...args);
+    };
+  }
 }
