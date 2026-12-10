@@ -387,6 +387,7 @@ import { AgentSessionCloudProviderSelectionV1Schema, readAgentSessionCloudProvid
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { resolveAgentCloudUi, type AgentCloudControllerProps } from '@/agents/registry/agentCloudUi';
 import type { CloudWhereChoice } from '../placement/remoteWorkspacePlacementPresentation';
+import { AgentCloudReadiness } from '@/agents/registry/AgentCloudReadiness';
 import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
 
 // New Session reads its Machine's projection for the composer host, the Agent
@@ -3501,7 +3502,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         controllerName: cloudControllerName,
         onSelect: () => selectCloudMode(true),
         onSelectMachine: () => selectCloudMode(false),
-        content: <cloudUi.Readiness {...cloudControllerProps} />,
+        content: <AgentCloudReadiness contribution={cloudUi} controllerProps={cloudControllerProps} />,
     } : undefined, [cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, selectCloudMode]);
     const cloudEnvironment = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() => cloudSelected && cloudUi ? {
         header: { title: t('newSession.cloudWhere.environment'), placement: 'label' },

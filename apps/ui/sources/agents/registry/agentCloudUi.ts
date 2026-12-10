@@ -1,6 +1,8 @@
 import type { ComponentType } from 'react';
 import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
+import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 
 import type { CanonicalAgentId } from './registryCore';
 import { isBundledAgentId } from './registryCore';
@@ -28,6 +30,10 @@ export type AgentCloudHeaderPresentation = Readonly<{
     paused: (accepted: boolean) => string;
 }>;
 
+export type AgentCloudCredentialReadiness =
+    | Readonly<{ status: 'checking' | 'unavailable' }>
+    | Readonly<{ status: 'observed'; fact: SessionCredentialReadinessV1 }>;
+
 export type AgentCloudUi = Readonly<{
     label: () => string;
     title: () => string;
@@ -35,7 +41,8 @@ export type AgentCloudUi = Readonly<{
     textOnlyReason?: () => string;
     consequence: (controllerName: string | null) => string;
     Environment: ComponentType<AgentCloudEnvironmentProps>;
-    Readiness: ComponentType<AgentCloudControllerProps>;
+    credentialPurpose?: QualifiedConnectedAccountPurposeV1;
+    Readiness: ComponentType<AgentCloudControllerProps & Readonly<{ credentialReadiness?: AgentCloudCredentialReadiness }>>;
     readHeader: (descriptor: RuntimeDescriptorV1, providerSessionId?: string | null) => AgentCloudHeaderPresentation | null;
 }>;
 

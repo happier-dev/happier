@@ -5,16 +5,12 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
-import { composeSessionReadinessV1, isSessionReadinessNativeSelectionV1, readSessionOperationCredentialReadinessV1,
+import { composeSessionReadinessV1, isSessionReadinessNativeSelectionV1,
   type SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
-import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveAmbientProviderConnectionForModelIntent, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
@@ -22,9 +18,7 @@ import { isDataKeyAuthCredentials, isLegacyAuthCredentials } from '@/auth/storag
 import { readMachineAgentsForScope, refreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
-import { CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
-import { readAdmittedConnectedAccountCatalogInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
-import { discoverEntitledTeamCredentialResources, listEntitledTeamCredentialResources } from '@/sync/ops/teams/teamCredentialOperations';
+import { discoverEntitledTeamCredentialResources } from '@/sync/ops/teams/teamCredentialOperations';
 import { buildSessionReadinessViewModel } from '@/components/sessions/model/sessionReadinessViewModel';
 import { findCurrentTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
@@ -47,6 +41,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import type { LazyActionAccountContext } from './actionAccountContext';
+import { readControllerConnectedAccountReadiness } from '@/sync/ops/connectedAccounts/readControllerConnectedAccountReadiness';
 import { readAgentSessionCompactionAvailability } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
 import { readPendingRequestFactsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
@@ -336,50 +331,11 @@ export async function readUiSessionStatus(
       && (invocation?.level === 'owner' || credentialTeamSelection && invocation?.capabilities.submitAgentInput === true)
       && model.readiness.machine?.status === 'ready') {
       try {
-        const projection = (await loadDaemonMergedProjectionInputs({ machineId: selectedMachineId, serverId: account.serverId,
-          accountLifetime: account.accountLifetime, signal, sections: CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS }))?.pluginProjectionV2;
-        account.assertCurrent();
-        const catalog = credentialTeamSelection ? null : await readAdmittedConnectedAccountCatalogInContext(account, 'purposes', signal);
-        account.assertCurrent();
-        if (!projection || !credentialTeamSelection && (!catalog || catalog.status !== 'ready' || catalog.record.key !== 'purposes')) return { ...result, readiness: model.readiness };
-        let profile: ReturnType<typeof AccountProfileSchema.parse> | null = null;
-        if (!credentialTeamSelection) {
-          const response = await account.request('/v1/account/profile', { method: 'GET', signal }, { retry: 'none' });
-          account.assertCurrent();
-          if (!response.ok) return { ...result, readiness: model.readiness };
-          profile = AccountProfileSchema.parse(await response.json());
-          account.assertCurrent();
-          if (profile.id !== account.accountId) return { ...result, readiness: model.readiness };
-        }
-        const team = credentialTeamSelection;
-        let resource: TeamCredentialResourceCatalogEntryV1 | null = null;
-        if (team) {
-          let cursor: string | null = null;
-          do {
-            const outcome = await listEntitledTeamCredentialResources({ scope: account.accountLifetime.scope,
-              address: { serverId: account.serverId, teamId: team.teamId }, resourceId: team.selection.resourceId, cursor, signal });
-            account.assertCurrent();
-            if (outcome.kind !== 'succeeded') break;
-            resource = outcome.value.resources.find(candidate => candidate.id === team.selection.resourceId) ?? null;
-            cursor = outcome.value.nextCursor;
-          } while (!resource && cursor);
-        }
-        const descriptors = Object.values(projection.familiesById.connectedAccounts?.entriesById ?? {}).flatMap(entry => {
-          const parsed = ConnectedAccountUiProjectionEntryV1Schema.safeParse(entry);
-          return parsed.success && parsed.data.availability.state === 'available' ? [parsed.data] : [];
+        const credential = await readControllerConnectedAccountReadiness({
+          account, machineId: selectedMachineId, machineAccess: machine?.access ?? null,
+          purpose: credentialPurpose, credentialTeamSelection, signal,
         });
-        const credential = readSessionOperationCredentialReadinessV1({ purpose: credentialPurpose, machineId: selectedMachineId,
-          executionAccountId: account.accountId, machineAccess: machine?.access ?? null,
-          repairAccess: resolveMachineRpcRoutePolicy(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD).sharedMachineAccess,
-          bindings: catalog?.status === 'ready' && catalog.record.key === 'purposes' ? catalog.record.value : { v: 1, bindings: [] },
-          ...(credentialTeamSelection ? { teamSelection: credentialTeamSelection } : {}),
-          projection, machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {},
-          accounts: profile?.connectedAccountsV4 ?? [], groups: profile?.connectedAccountGroupsV4 ?? [],
-          now: Date.now(), teamResource: resource, readAuthentication: service => {
-            const matching = descriptors.filter(descriptor => descriptor.pluginId === service.pluginId && descriptor.serviceId === service.localId);
-            return matching.length === 1 ? matching[0]!.authentication : null;
-          } });
-        return { ...result, readiness: composeSessionReadinessV1({ ...model.readiness, credential }) };
+        if (credential) return { ...result, readiness: composeSessionReadinessV1({ ...model.readiness, credential }) };
       } catch { signal?.throwIfAborted(); account.assertCurrent(); }
     }
     return { ...result, readiness: model.readiness };
