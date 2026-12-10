@@ -4,6 +4,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { hasDeferredSessionStateHydration, type DeferredSessionStateHydrationState } from './domains/session/realtime/deferredSessionStateHydration';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -43,23 +44,9 @@ vi.mock('react-native', async () => {
     });
 });
 
-vi.mock('@/sync/api/session/apiSocket', () => ({
-    apiSocket: {
-        onMessage: vi.fn(),
-        onError: vi.fn(),
-        onReconnected: vi.fn(),
-        onStatusChange: vi.fn(() => () => {}),
-        onConnectionStateChange: vi.fn(() => () => {}),
-        connect: vi.fn(),
-        disconnect: vi.fn(),
-        invalidateRequests: vi.fn(),
-        initialize: vi.fn(),
-        request: vi.fn(async () => new Response(
-            JSON.stringify({ messages: [], hasMore: false, nextAfterSeq: null }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } },
-        )),
-    },
-}));
+vi.mock('socket.io-client', async (importOriginal) => (
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal)
+));
 
 vi.mock('@/log', () => ({
     log: { log: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -470,7 +457,7 @@ describe('sync session viewport', () => {
             sessionByIdHydrationInFlight: Map<string, unknown>;
         };
         const harness = sync as unknown as DeferredStateHarness;
-        const requestMock = vi.mocked(apiSocket.request);
+        const requestMock = vi.spyOn(apiSocket, 'request');
         const firstResponse = createDeferred<Response>();
         const response = createDeferred<Response>();
         const sessionPath = `/v2/sessions/${sessionId}`;
@@ -487,8 +474,9 @@ describe('sync session viewport', () => {
 
         storage.getState().applySessions([staleSession]);
         sync.encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        harness.credentials = { token: `e30.${btoa(JSON.stringify({ sub: accountId }))}.signature` };
-        requestMock.mockReset();
+        harness.credentials = { token: createAccountTokenForTests(accountId, {
+            expiresAtSeconds: Math.floor(Date.now() / 1000) + 3600,
+        }) };
         requestMock.mockImplementation(async (path) => {
             if (String(path).split('?')[0] === sessionPath) {
                 if (sessionReads().length === 1) {
@@ -542,10 +530,17 @@ describe('sync session viewport', () => {
             sync.onSessionVisible(sessionId);
             const expectedReads = scenario === 'fresh_recovery' ? 3 : 2;
             await expect.poll(() => sessionReads().length).toBe(expectedReads);
+            const joined = sync.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true });
             response.resolve(Response.json(createPlainSessionByIdResponseFixture({
                 ...staleSession, updatedAt: staleSession.updatedAt + 1,
                 agentState: currentAgentState, agentStateVersion: staleSession.agentStateVersion + 1,
             })));
+            const route = await joined;
+            const { log } = await import('@/log');
+            const failures = vi.mocked(log.log).mock.calls
+                .map(([message]) => String(message))
+                .filter(message => message.includes('ensureSessionVisibleForMessageRoute failed for'));
+            expect(route, JSON.stringify({ route, failures })).toMatchObject({ kind: 'available' });
             await expect.poll(() => storage.getState().sessions[sessionId]?.agentState).toEqual(currentAgentState);
             await expect.poll(() => harness.sessionByIdHydrationInFlight.size).toBe(0);
             if (scenario === 'fresh_recovery') {
@@ -564,6 +559,7 @@ describe('sync session viewport', () => {
             firstResponse.resolve(Response.json(createPlainSessionByIdResponseFixture(staleSession)));
             response.resolve(Response.json(createPlainSessionByIdResponseFixture(staleSession)));
             await initialRead;
+            requestMock.mockRestore();
         }
     });
 

@@ -187,19 +187,22 @@ describe('sessionOrganizationMutationOwner', () => {
     });
 
     it('writes canonical Project keys on an explicit reorder while retaining unseen saved groups', async () => {
-        const { storage } = await import('@/sync/domains/state/storage');
         const { writeSessionOrganizationWorkspaceOrder } = await import('./sessionOrganizationMutationOwner');
-        const { buildSessionWorkspaceOrderScopeKey } = await import('@/sync/domains/session/listing/sessionWorkspaceOrderStateV1');
+        const { buildSessionWorkspaceOrderScopeKey, normalizeSessionWorkspaceOrderV1ForSource } =
+            await import('@/sync/domains/session/listing/sessionWorkspaceOrderStateV1');
         const scope = { serverId: 'project-order-home', accountId: 'account-a' };
-        storage.setState({ profileScope: scope });
-        storage.getState().activateProjectAccountRowsScope(scope);
-        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
-            workspaceRefs: [{ id: 'checkout', serverId: scope.serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 }],
-            organizations: [], relationships: [], revisionsByPhysicalKey: {} });
         mocks.reorderSessionOrganization.mockResolvedValue({ orderEntries: [] });
         const unseen = JSON.stringify(['project', scope.serverId, 'unseen']);
+        const next = normalizeSessionWorkspaceOrderV1ForSource({
+            source: [],
+            workspaceRefs: [{ id: 'checkout', serverId: scope.serverId, machineId: 'machine', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 }],
+            workspaceRefsServerId: scope.serverId,
+            sessionWorkspaceOrderV1: {
+                [buildSessionWorkspaceOrderScopeKey(scope.serverId)]: [JSON.stringify([scope.serverId, 'machine', '/repo']), unseen],
+            },
+        });
         await writeSessionOrganizationWorkspaceOrder({ scope: { credentials, serverId: scope.serverId, serverIdAliases: [], serverUrl: 'https://home.example' },
-            next: { [buildSessionWorkspaceOrderScopeKey(scope.serverId)]: [JSON.stringify([scope.serverId, 'machine', '/repo']), unseen] } });
+            next });
         expect(mocks.reorderSessionOrganization).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
             entries: [expect.objectContaining({ itemKey: JSON.stringify(['project', scope.serverId, 'anchor']) }), expect.objectContaining({ itemKey: unseen })],
         }) }));

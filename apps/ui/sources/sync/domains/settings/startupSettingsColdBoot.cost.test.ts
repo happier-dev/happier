@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as protocolAccountSettings from '@happier-dev/protocol/account/settings/accountSettings';
 import * as collectionsV1 from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { PluginPortableReleaseManifestV1Schema, PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { PluginPortableReleaseManifestV1Schema, PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
 import { createPluginAccountCollectionContractBootstrap } from '@/sync/api/plugins/availability/ensureActivePluginAccountCollectionContract';
+import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
 import { decodeBundledDeclarationJson, encodeBundledDeclarationJson } from '@/sync/domains/plugins/availability/bundledDeclarationJsonCodec.mjs';
 import { settingsDefaults, settingsParse } from './settings';
 import { loadStartupAccountPrivacyChoices } from '@/sync/domains/state/startupAccountSettings';
@@ -68,7 +69,8 @@ describe('W19-A cold-boot settings, collection claim, and bundled declaration co
             pluginId: manifest.id,
             contributions: manifest.contributes.accountCollections,
         });
-        const ref = contracts[0]!;
+        const { pluginId, collectionId, schemaVersion, contractDigest } = contracts[0]!;
+        const ref = { pluginId, collectionId, schemaVersion, contractDigest };
         const scope = { serverId: 'srv-claim-cost', accountId: 'acc-claim-cost' };
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
         const store = createPluginAccountAvailabilityReaderStore({
@@ -83,48 +85,79 @@ describe('W19-A cold-boot settings, collection claim, and bundled declaration co
                 collectionContracts: [ref],
             }],
         });
-        store.replace({ scope, snapshot: { availabilityCursor: 0, intentReads: [], materializations: [], snapshots: [] } });
+        const publishUnclaimed = () => store.replace({
+            scope,
+            snapshot: { availabilityCursor: 0, intentReads: [], materializations: [], snapshots: [] },
+        });
+        publishUnclaimed();
 
-        const normalizeSpy = vi.spyOn(collectionsV1, 'normalizePluginAccountCollectionContractsV1');
+        const normalizeSpy = vi.spyOn(collectionsV1, 'normalizePluginAccountCollectionContractV1');
         const stringifySpy = vi.spyOn(JSON, 'stringify');
-        const request = vi.fn(async (path: string) => {
-            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim']) {
-                return new Response(JSON.stringify({
-                    intent: {
-                        pluginId: manifest.id,
-                        desiredVersion: null,
-                        enabled: true,
-                        offlineUiHosting: 'disabled',
-                        writableCollections: [ref],
-                        revision: '1',
-                    },
-                }), { headers: { 'Content-Type': 'application/json' } });
+        const claimBodies: string[] = [];
+        const intent = {
+            pluginId: manifest.id,
+            desiredVersion: null,
+            enabled: true,
+            offlineUiHosting: 'disabled',
+            writableCollections: [ref],
+            revision: '1',
+        };
+        const request = async (path: string, init?: RequestInit) => {
+            const route = path.split('?', 1)[0];
+            if (route === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim']) {
+                claimBodies.push(String(init?.body));
+                return Response.json({ intent });
             }
-            return new Response('{}', { status: 404 });
+            if (route === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                return Response.json({ availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] });
+            }
+            if (route === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                return Response.json({
+                    availabilityCursor: 1,
+                    pluginIds: [pluginId],
+                    failedPluginIds: [],
+                    intentReads: [{ pluginId, response: {
+                        availabilityCursor: 1, hostingCapability: { enabled: false }, intent,
+                        release: null, uiArtifacts: [], packageAssets: [],
+                    } }],
+                });
+            }
+            throw new Error(`Unexpected Availability request: ${path}`);
+        };
+        const captureRequestAuthority = async () => ({ request });
+        const hydrator = createActivePluginAccountAvailabilityProjectionHydrator({
+            captureLifetime: () => accountLifetime,
+            getServerSnapshot: () => ({ serverId: scope.serverId, generation: 1 }),
+            captureRequestAuthority,
         });
         const ensure = createPluginAccountCollectionContractBootstrap({
-            captureRequestAuthority: async () => ({ request }),
-            refreshAvailability: async () => {},
+            captureRequestAuthority,
+            async refreshAvailability(pluginId) {
+                hydrator.requestPlugins([pluginId]);
+                const refreshed = await hydrator.refresh({ canMergePlugins: () => store.getSnapshot()?.intentCensusIncomplete !== true });
+                if (refreshed) store.replace(refreshed);
+            },
         });
 
         try {
-            // Two sequential claims against the same immutable bundled manifest (e.g. before refresh settles)
-            // must normalize contracts once and serialize the manifest payload once.
-            await ensure({ pluginId: manifest.id, ref, accountLifetime, readAvailability: () => store.bind(scope) });
-            const normalizeAfterFirst = normalizeSpy.mock.calls.length;
-            const manifestStringifyAfterFirst = stringifySpy.mock.calls.filter(
-                ([value]) => typeof value === 'object' && value !== null && 'manifest' in value,
+            const countClaimSerializations = () => stringifySpy.mock.calls.filter(
+                ([value]) => typeof value === 'object' && value !== null && 'manifestDigestSha256' in value,
             ).length;
+            // A fresh Availability observation can require the same bundled declaration again.
+            const claim = () => ensure({ pluginId: manifest.id, ref, accountLifetime, readAvailability: () => store.bind(scope) });
+            expect(await claim()).toBe(true);
+            expect(normalizeSpy).toHaveBeenCalledTimes(1);
+            expect(countClaimSerializations()).toBe(1);
 
-            await ensure({ pluginId: manifest.id, ref, accountLifetime, readAvailability: () => store.bind(scope) });
-            const manifestStringifyAfterSecond = stringifySpy.mock.calls.filter(
-                ([value]) => typeof value === 'object' && value !== null && 'manifest' in value,
-            ).length;
-
-            expect(normalizeAfterFirst).toBe(1);
-            expect(normalizeSpy.mock.calls.length).toBe(1);
-            expect(manifestStringifyAfterFirst).toBe(1);
-            expect(manifestStringifyAfterSecond).toBe(1);
+            store.clear();
+            publishUnclaimed();
+            expect(await claim()).toBe(true);
+            expect(normalizeSpy).toHaveBeenCalledTimes(1);
+            expect(countClaimSerializations()).toBe(1);
+            expect(claimBodies).toHaveLength(2);
+            expect(claimBodies[1]).toBe(claimBodies[0]);
+            expect(PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(claimBodies[0]!)))
+                .toEqual({ pluginId: manifest.id, manifestDigestSha256: expect.any(String) });
         } finally {
             normalizeSpy.mockRestore();
             stringifySpy.mockRestore();
