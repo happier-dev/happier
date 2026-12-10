@@ -1172,7 +1172,6 @@ describe('useInSessionAgentPickerControls', () => {
         });
         await openPicker(hook);
 
-        expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
         expect(optionsOf(hook.getCurrent()).map(option => option.id))
             .toEqual(['engine:claude', 'backend:codex', 'backend:gemini']);
