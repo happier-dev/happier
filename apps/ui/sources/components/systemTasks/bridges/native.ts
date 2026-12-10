@@ -1,11 +1,14 @@
-import {
-    getNativeSshAvailability,
-    getOptionalHappierSshNativeModule,
-    type NativeSshAvailability,
-    type NativeSshAuthRequest,
-    type NativeSshHostKeyVerification,
-    type NativeSshModule,
+import type {
+    NativeSshAvailability,
+    NativeSshAuthRequest,
+    NativeSshHostKeyVerification,
+    NativeSshModule,
 } from '@happier-dev/ssh-native';
+
+import {
+    getOptionalHappierSshNativeModuleSafe,
+    getOptionalNativeSshAvailability,
+} from '@/platform/optionalSshNative';
 
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 
@@ -63,14 +66,14 @@ export function resolveNativeSshSystemTaskCapability(
 }
 
 export function loadOptionalNativeSshModule(): NativeSshModule | null {
-    return getOptionalHappierSshNativeModule();
+    return getOptionalHappierSshNativeModuleSafe();
 }
 
 export function resolveDefaultNativeSshSystemTaskCapability(): NativeSshSystemTaskCapability {
     if (getFeatureBuildPolicyDecision('setup.machine.allowRemoteSshMachineSetup') === 'deny') {
         return unavailableNativeSshCapability('feature-disabled');
     }
-    return resolveNativeSshSystemTaskCapability(getNativeSshAvailability({
+    return resolveNativeSshSystemTaskCapability(getOptionalNativeSshAvailability({
         buildIncluded: getFeatureBuildPolicyDecision('setup.ssh.nativeTransport') !== 'deny',
     }));
 }

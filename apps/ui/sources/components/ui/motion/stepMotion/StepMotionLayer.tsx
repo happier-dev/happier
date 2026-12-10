@@ -4,7 +4,7 @@ import { Animated, Easing, Platform, View, type GestureResponderEvent, type Layo
 import { restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 
 import { motionTokens } from '../motionTokens';
-import { findNativeStepAnchor } from './capturePressedElement.native';
+import { findNativeStepAnchor } from './capturePressedElementHost';
 import { findWebStepAnchor } from './capturePressedElement.web';
 import { StepEntranceBodyContext } from './StepEntranceBody';
 import { runStepMove, useStepMotionStage } from './StepMotionStage';

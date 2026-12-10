@@ -1,8 +1,6 @@
 import { Platform } from 'react-native';
-import {
-    createVoiceFileRecording,
-    type VoiceFileRecording,
-} from '@happier-dev/audio-stream-native';
+import type { VoiceFileRecording } from '@happier-dev/audio-stream-native';
+import { createOptionalVoiceFileRecording } from '@/voice/runtime/optionalAudioStreamNative';
 
 import {
     isPermissionDeniedMicrophoneError,
@@ -199,7 +197,7 @@ export function createExpoAudioRecordingMicSession(
         ?? (() => acquireVoiceForegroundRecordingAudioMode(
             Platform.OS === 'ios' ? 'native-file-recorder' : 'expo-audio-recorder',
         ));
-    const createNativeRecording = options.createNativeFileRecording ?? createVoiceFileRecording;
+    const createNativeRecording = options.createNativeFileRecording ?? createOptionalVoiceFileRecording;
     const deleteRecordedAudio = options.deleteRecordedAudio ?? deleteRecordedAudioArtifact;
 
     const discardTerminalArtifact = async (uri: string | null): Promise<void> => {

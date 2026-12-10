@@ -9,7 +9,7 @@ import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { readHostActivelyFocused, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import { captureElementFlightRect } from '../rectFlight';
-import { readNativeStepAnchor } from './capturePressedElement.native';
+import { readNativeStepAnchor } from './capturePressedElementHost';
 import { findInteractiveWebStepTarget, findPressedWebControl, readWebStepAnchor } from './capturePressedElement.web';
 import type { StepGrammar } from './stepMotionChoreography';
 import type { StepAnimation, StepFocalInk } from './stepMotionScene';

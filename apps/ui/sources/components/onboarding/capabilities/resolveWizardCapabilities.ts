@@ -1,4 +1,4 @@
-import { getNativeSshAvailability } from '@happier-dev/ssh-native';
+import { getOptionalNativeSshAvailability } from '@/platform/optionalSshNative';
 
 import type { WizardPlatform } from '../state/wizardTypes';
 import { resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
@@ -16,7 +16,7 @@ export function resolveWizardCapabilities(params: Readonly<{
     const platform = params.platform;
     const setupPolicy = resolveSetupSurfacePolicy();
     const nativeSshAvailability = platform === 'native'
-        ? getNativeSshAvailability()
+        ? getOptionalNativeSshAvailability()
         : null;
     return {
         allowRemoteSshRelayChoice:

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { getNativeSshAvailability } from '@happier-dev/ssh-native';
+import { getOptionalNativeSshAvailability } from '@/platform/optionalSshNative';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useMachineListForServerSelection } from '@/sync/domains/state/storage';
@@ -41,7 +41,7 @@ export function useMachineAddPaths(serverId?: string, taskRunner?: SystemTaskRun
     const activeServer = useActiveServerSnapshot();
     const thisMachineId = useThisComputerMachineId(taskRunner);
     const device = readMachineAddDevice();
-    const nativeSshAvailable = device === 'phone' && getNativeSshAvailability().available === true;
+    const nativeSshAvailable = device === 'phone' && getOptionalNativeSshAvailability().available === true;
     const policy = React.useMemo(() => resolveSetupSurfacePolicy().machine, []);
     const selectJoined = React.useCallback((machines: readonly Machine[]) => isThisComputerMachineOfHome(thisMachineId, machines), [thisMachineId]);
     const joined = useMachineListForServerSelection(serverId ?? activeServer.serverId, selectJoined);

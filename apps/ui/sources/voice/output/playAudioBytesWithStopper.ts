@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createVoiceEncodedAudioPlayback } from '@happier-dev/audio-stream-native';
+import { createOptionalVoiceEncodedAudioPlayback } from '@/voice/runtime/optionalAudioStreamNative';
 
 import type {
   VoicePlaybackStopperRegistrar,
@@ -373,7 +373,7 @@ export async function playAudioBytesWithStopper(opts: {
     const { File, Paths } = await import('expo-file-system');
     const file = new File(Paths.cache, `happier-voice-${Date.now()}${ext}`);
     if (Platform.OS === 'ios') {
-      const playback = createVoiceEncodedAudioPlayback();
+      const playback = createOptionalVoiceEncodedAudioPlayback();
       if (!playback) throw new Error('voice_native_encoded_playback_unavailable');
       let cleanupPromise: Promise<void> | null = null;
       let unsubscribe = () => {};

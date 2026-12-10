@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { getSharedVoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
+import { getOptionalSharedVoiceAudioSessionCoordinator } from '@/voice/runtime/optionalAudioStreamNative';
 
 import { storage } from '@/sync/domains/state/storage';
 import { resolveLocalUploadSourceSizeBytes } from '@/sync/runtime/files/localUploadSourceReader';
@@ -69,7 +69,7 @@ export const voiceDictationController = createVoiceDictationController({
     },
     captureOwner: dictationCaptureOwner,
     getSettings: () => storage.getState().settings,
-    nativeAudioSessionCoordinator: getSharedVoiceAudioSessionCoordinator(),
+    nativeAudioSessionCoordinator: getOptionalSharedVoiceAudioSessionCoordinator(),
     resolveExecutionMachineId: () => resolveVoiceExecutionMachineId(),
     measureRecordedAudioBytes,
     deleteRecordedAudio,

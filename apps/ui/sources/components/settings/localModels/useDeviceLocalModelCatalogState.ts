@@ -14,12 +14,8 @@ import {
 
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import {
-    ensureModelPackInstalled,
-    findRunningModelPackInstall,
-    getModelPackInstallSummary,
-    removeModelPack,
-} from '@/voice/modelPacks/installer.native';
+import type * as NativeModelPackInstaller from '@/voice/modelPacks/installer.native';
+import { getOptionalNativeModelPackInstaller } from '@/voice/modelPacks/installerHost';
 import { isModelPackCancellation } from '@/voice/modelPacks/installer/network';
 import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
 import type { DaemonVoiceModelCatalogState } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
@@ -39,7 +35,7 @@ function isDeviceCatalogEntry(entry: ModelPackCatalogEntry): boolean {
 
 function toDeviceModelStatus(
     entry: ModelPackCatalogEntry,
-    summary: Awaited<ReturnType<typeof getModelPackInstallSummary>>,
+    summary: Awaited<ReturnType<typeof NativeModelPackInstaller.getModelPackInstallSummary>>,
     downloading?: Readonly<{ bytesDownloaded: number; bytesTotal: number | null }> | null,
 ): DaemonVoiceInferenceModelStatus {
     return DaemonVoiceInferenceModelStatusSchema.parse({
@@ -94,11 +90,13 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
         if (!supported || !mountedRef.current) return;
         setLoading(true);
         try {
+            const installer = getOptionalNativeModelPackInstaller();
+            if (!installer) return;
             const entries = listModelPackCatalogEntries().filter(isDeviceCatalogEntry);
             const nextStatuses = await Promise.all(entries.map(async (entry) => {
                 const [summary, running] = await Promise.all([
-                    getModelPackInstallSummary({ packId: entry.packId }),
-                    findRunningModelPackInstall({ packId: entry.packId, kind: entry.kind }).catch(() => null),
+                    installer.getModelPackInstallSummary({ packId: entry.packId }),
+                    installer.findRunningModelPackInstall({ packId: entry.packId, kind: entry.kind }).catch(() => null),
                 ]);
                 return toDeviceModelStatus(
                     entry,
@@ -143,7 +141,9 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
         setActionPackId(packId);
         setActionError(null);
         try {
-            await ensureModelPackInstalled({
+            const installer = getOptionalNativeModelPackInstaller();
+            if (!installer) return;
+            await installer.ensureModelPackInstalled({
                 packId,
                 manifestUrl,
                 mode: 'download_if_missing',
@@ -195,7 +195,9 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
         setActionPackId(packId);
         setActionError(null);
         try {
-            await removeModelPack({ packId, signal: controller.signal });
+            const installer = getOptionalNativeModelPackInstaller();
+            if (!installer) return;
+            await installer.removeModelPack({ packId, signal: controller.signal });
             if (mountedRef.current) await refresh();
         } catch (error) {
             if (!mountedRef.current) return;

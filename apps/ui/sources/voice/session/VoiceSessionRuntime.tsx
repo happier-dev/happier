@@ -1,6 +1,6 @@
 import { listVoiceCredentialSavedSecretReferences } from '@/voice/credentials/accountVoiceCredential';
 import * as React from 'react';
-import { getSharedVoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
+import { getOptionalSharedVoiceAudioSessionCoordinator } from '@/voice/runtime/optionalAudioStreamNative';
 
 import { storage, useActiveServerAccountScope, useProfile, useSetting } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -349,7 +349,7 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
         }
       },
     });
-    const audioSessionCoordinator = getSharedVoiceAudioSessionCoordinator();
+    const audioSessionCoordinator = getOptionalSharedVoiceAudioSessionCoordinator();
     const nativeAudioLifecycleBridge = audioSessionCoordinator
       ? createNativeAudioSessionLifecycleBridge({ coordinator: audioSessionCoordinator, controller })
       : null;

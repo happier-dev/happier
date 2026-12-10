@@ -14,11 +14,11 @@ import {
 import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import { Platform } from 'react-native';
-import {
-  getSharedVoiceAudioSessionCoordinator,
-  type VoiceAudioSessionCoordinator,
-  type VoiceAudioSessionLease,
+import type {
+  VoiceAudioSessionCoordinator,
+  VoiceAudioSessionLease,
 } from '@happier-dev/audio-stream-native';
+import { getOptionalSharedVoiceAudioSessionCoordinator } from '@/voice/runtime/optionalAudioStreamNative';
 
 import type { SttController, SttStartParams, SttStopResult } from './sttController';
 import { readDeviceSpeechRecognitionAvailability } from './deviceSpeechRecognitionAvailability';
@@ -405,7 +405,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
     const usesProviderManagedNativeCapture = platformOs !== 'web' && !dom;
     let audioSessionLease: VoiceAudioSessionLease | null = null;
     if (usesProviderManagedNativeCapture) {
-      const coordinator = (deps.getAudioSessionCoordinator ?? getSharedVoiceAudioSessionCoordinator)();
+      const coordinator = (deps.getAudioSessionCoordinator ?? getOptionalSharedVoiceAudioSessionCoordinator)();
       if (!coordinator) {
         const audioSessionUnavailableError = createVoiceMachineError({
           kind: 'provider_error',

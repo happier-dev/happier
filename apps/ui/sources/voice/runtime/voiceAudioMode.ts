@@ -1,9 +1,7 @@
 import { AudioModule, type AudioMode } from 'expo-audio';
 import { Platform } from 'react-native';
-import {
-  getSharedVoiceAudioSessionCoordinator,
-  type VoiceAudioSessionLease,
-} from '@happier-dev/audio-stream-native';
+import type { VoiceAudioSessionLease } from '@happier-dev/audio-stream-native';
+import { getOptionalSharedVoiceAudioSessionCoordinator } from './optionalAudioStreamNative';
 
 async function safeSetAudioMode(mode: Partial<AudioMode>): Promise<void> {
   try {
@@ -30,7 +28,7 @@ export async function ensureVoiceForegroundAudioMode(): Promise<void> {
 export type VoiceAudioModeLease = Readonly<{ release: () => Promise<void> }>;
 
 export function hasActiveNativeVoiceAudioMode(): boolean {
-  return (getSharedVoiceAudioSessionCoordinator()?.getSnapshot().leaseCount ?? 0) > 0;
+  return (getOptionalSharedVoiceAudioSessionCoordinator()?.getSnapshot().leaseCount ?? 0) > 0;
 }
 
 const NOOP_AUDIO_MODE_LEASE: VoiceAudioModeLease = Object.freeze({ release: async () => {} });
@@ -72,7 +70,7 @@ async function acquireExclusiveVoiceAudioMode(input: Readonly<{
     });
   }
 
-  const coordinator = getSharedVoiceAudioSessionCoordinator();
+  const coordinator = getOptionalSharedVoiceAudioSessionCoordinator();
   if (!coordinator) throw audioSessionUnavailable();
 
   const nativeLease: VoiceAudioSessionLease = await coordinator.acquire({
@@ -125,7 +123,7 @@ export async function acquireVoicePlaybackAudioMode(ownerId: string): Promise<Vo
   if (!normalizedOwnerId) throw new Error('voice_audio_mode_owner_required');
   if (Platform.OS === 'web') return NOOP_AUDIO_MODE_LEASE;
 
-  const coordinator = getSharedVoiceAudioSessionCoordinator();
+  const coordinator = getOptionalSharedVoiceAudioSessionCoordinator();
   if (!coordinator) throw audioSessionUnavailable();
   return await coordinator.acquire({
     ownerId: `playback:${normalizedOwnerId}`,

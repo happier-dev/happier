@@ -1,16 +1,18 @@
 import { parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
-import {
-    getOptionalHappierSshNativeModule,
-    startNativeSshLoopbackTunnel,
-    stopNativeSshLoopbackTunnel,
-    type NativeSshAuthPromptEvent,
-    type NativeSshAuthPromptResponse,
-    type NativeSshAuthRequest,
-    type NativeSshHostKeyPromptEvent,
-    type NativeSshHostKeyVerification,
-    type NativeSshModule,
-    type NativeSshSubscription,
+import type {
+    NativeSshAuthPromptEvent,
+    NativeSshAuthPromptResponse,
+    NativeSshAuthRequest,
+    NativeSshHostKeyPromptEvent,
+    NativeSshHostKeyVerification,
+    NativeSshModule,
+    NativeSshSubscription,
 } from '@happier-dev/ssh-native';
+
+import {
+    getOptionalHappierSshNativeModuleSafe,
+    getOptionalSshNativePackage,
+} from '@/platform/optionalSshNative';
 
 import type {
     NativeSshCredentialsRef,
@@ -58,7 +60,7 @@ function isNativeSshAuthPromptEvent(value: unknown): value is NativeSshAuthPromp
  * needing trust or credentials timed out (§7.1).
  */
 function resolveNativeModule(nativeModule?: NativeSshModule | null): NativeSshModule | null {
-    return nativeModule === undefined ? getOptionalHappierSshNativeModule() : nativeModule;
+    return nativeModule === undefined ? getOptionalHappierSshNativeModuleSafe() : nativeModule;
 }
 
 export function createNativeSshTunnelAdapter(params: Readonly<{
@@ -121,7 +123,11 @@ export function createNativeSshTunnelAdapter(params: Readonly<{
                 })
                 : null;
             try {
-                return await startNativeSshLoopbackTunnel({
+                const sshNative = getOptionalSshNativePackage();
+                if (!sshNative) {
+                    throw new Error('native_ssh_tunnel_unavailable');
+                }
+                return await sshNative.startNativeSshLoopbackTunnel({
                     nativeModule,
                     request: {
                         requestId,
@@ -145,7 +151,11 @@ export function createNativeSshTunnelAdapter(params: Readonly<{
             }
         },
         async stopLoopbackTunnel(nativeTunnelId) {
-            await stopNativeSshLoopbackTunnel({
+            const sshNative = getOptionalSshNativePackage();
+            if (!sshNative) {
+                return;
+            }
+            await sshNative.stopNativeSshLoopbackTunnel({
                 nativeModule: resolveNativeModule(params.nativeModule),
                 nativeTunnelId,
             });

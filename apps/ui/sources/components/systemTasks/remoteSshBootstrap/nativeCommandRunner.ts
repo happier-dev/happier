@@ -1,10 +1,11 @@
-import {
-    type NativeSshExecRequest,
-    type NativeSshExecResult,
-    type NativeSshHostKeyVerification,
-    type NativeSshModule,
-    normalizeNativeSshStdoutEvent,
+import type {
+    NativeSshExecRequest,
+    NativeSshExecResult,
+    NativeSshHostKeyVerification,
+    NativeSshModule,
 } from '@happier-dev/ssh-native';
+
+import { normalizeOptionalNativeSshStdoutEvent } from '@/platform/optionalSshNative';
 
 import type { NativeSshTaskCredentials } from '../bridges/native';
 
@@ -98,7 +99,7 @@ export function createNativeRemoteSshCommandRunner(): NativeRemoteSshCommandRunn
         }
         const stdoutSubscription = params.onStdoutChunk
             ? params.nativeModule.addListener?.('stdout', (event) => {
-                const stdoutEvent = normalizeNativeSshStdoutEvent(event);
+                const stdoutEvent = normalizeOptionalNativeSshStdoutEvent(event);
                 if (stdoutEvent?.requestId === requestId) {
                     params.onStdoutChunk?.(stdoutEvent.chunk);
                 }
