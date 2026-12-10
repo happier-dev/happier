@@ -203,7 +203,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             let mutation: Awaited<ReturnType<typeof cancelPolarAccountPlanSubscription>>;
             try {
                 mutation = await cancelPolarAccountPlanSubscription(polar, accountId,
-                    config.config, request.body.timing ?? 'now');
+                    config.config, request.body.timing ?? 'now', env);
             } catch (error) {
                 if (error instanceof PolarRequestError) {
                     const refusal = polarMutationError(error);
@@ -211,7 +211,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 }
                 throw error;
             }
-            if (mutation.status === 'none' || mutation.status === 'ambiguous') {
+            if (mutation.status === 'none' || mutation.status === 'ambiguous' || mutation.status === 'unrecognized') {
                 return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
             }
             const refund = request.body.refundLastOrder
@@ -275,7 +275,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             const polar = createPolarClient(polarConfig);
             let mutation: Awaited<ReturnType<typeof changePolarAccountPlanSubscription>>;
             try {
-                mutation = await changePolarAccountPlanSubscription(polar, request.body.accountId, config.config, productId,
+                mutation = await changePolarAccountPlanSubscription(polar, request.body.accountId, config.config, productId, env,
                     request.body.effectiveAt ?? 'now');
             } catch (error) {
                 if (error instanceof PolarRequestError) {
@@ -284,7 +284,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 }
                 throw error;
             }
-            if (mutation.status === 'none' || mutation.status === 'ambiguous') {
+            if (mutation.status === 'none' || mutation.status === 'ambiguous' || mutation.status === 'unrecognized') {
                 return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
             }
             let providerRecoveryNeeded = false;

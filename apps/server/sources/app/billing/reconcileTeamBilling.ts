@@ -185,7 +185,7 @@ export async function reconcileTeamBilling(
         const plans = readPlansConfig(input.env);
         if (plans.ok && plans.config) {
             const polarReferrers = new Map(referrers.filter(({ source }) => source === 'polar').map(({ id }) => [id, null]));
-            await schedulePolarReferralCreditsForRenewal(input.polar, plans.config, polarReferrers);
+            await schedulePolarReferralCreditsForRenewal(input.polar, plans.config, polarReferrers, input.env);
             if (input.revenueCat) {
                 const playReferrers = new Map(referrers.filter(({ source }) => source === 'play').map(({ id }) => [id, null]));
                 await schedulePlayReferralCredits(input.revenueCat, plans.config, playReferrers, new Date());

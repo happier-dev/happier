@@ -87,17 +87,18 @@ export async function fetchBackupVaultCheckoutEmail(checkoutId: string, signal: 
 
 /**
  * A checkout this server makes for the account (`POST /v1/billing/checkout`): `product` is
- * `plan:<planId>:<interval>` or `supporter:monthly` / `supporter:once`. A store subscription
- * refusal is authoritative. Other unavailable checkouts return null.
+ * `plan:<planId>:<interval>` or `supporter:monthly` / `supporter:once`. Preserve provider
+ * subscription refusals so callers can show the appropriate billing guidance.
  */
 export async function postBillingCheckout(request: Readonly<{ product: string; amountCents?: number; returnUrl: string }>): Promise<
-    Readonly<{ url: string }> | Readonly<{ error: 'store_subscription_active' }> | null
+    Readonly<{ url: string }> | Readonly<{ error: 'store_subscription_active' | 'polar_subscription_active' }> | null
 > {
     const response = await serverFetch('/v1/billing/checkout', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
     });
-    if (response.status === 409 && await readErrorCode(response) === 'store_subscription_active') {
-        return { error: 'store_subscription_active' };
+    if (response.status === 409) {
+        const error = await readErrorCode(response);
+        if (error === 'store_subscription_active' || error === 'polar_subscription_active') return { error };
     }
     if (!response.ok) return null;
     const body = z.object({ url: z.url({ protocol: /^https$/ }) }).safeParse(await response.json());

@@ -388,8 +388,9 @@ async function preparePolarReferralCreditForRenewal(
     accountId: string,
     config: PlansConfigV1,
     subscriptions: readonly PolarSubscription[],
+    env: NodeJS.ProcessEnv,
 ): Promise<void> {
-    const match = selectPolarAccountPlanSubscription(subscriptions, config);
+    const match = selectPolarAccountPlanSubscription(subscriptions, config, env);
     if (match.status !== 'single') return;
     const subscription = match.subscription;
     const productId = subscription.product_id;
@@ -403,6 +404,7 @@ export async function schedulePolarReferralCreditsForRenewal(
     polar: Partial<Pick<PolarClient, 'listSubscriptionsForRef' | keyof PolarReferralDiscountClient>>,
     config: PlansConfigV1,
     referrers: ReadonlyMap<string, readonly PolarSubscription[] | null>,
+    env: NodeJS.ProcessEnv,
 ): Promise<void> {
     if (!polar.listSubscriptionsForRef || !polar.createReferralDiscount || !polar.setReferralDiscount) return;
     const discountClient = {
@@ -412,7 +414,7 @@ export async function schedulePolarReferralCreditsForRenewal(
     for (const [accountId, knownSubscriptions] of referrers) {
         try {
             const subscriptions = knownSubscriptions ?? await polar.listSubscriptionsForRef(accountId);
-            await preparePolarReferralCreditForRenewal(discountClient, accountId, config, subscriptions);
+            await preparePolarReferralCreditForRenewal(discountClient, accountId, config, subscriptions, env);
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
             log({ module: 'billing', level: 'warn' }, 'Polar referral credit remains available for a later invoice');

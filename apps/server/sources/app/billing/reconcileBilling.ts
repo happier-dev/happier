@@ -535,7 +535,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         }, { isolationLevel: "Serializable" });
         const polar = deps.polar;
         const config = table.config;
-        if (config && polar) await schedulePolarReferralCreditsForRenewal(polar, config, referralCreditReferrers);
+        if (config && polar) await schedulePolarReferralCreditsForRenewal(polar, config, referralCreditReferrers, deps.env);
         if (config && deps.revenueCat) await schedulePlayReferralCredits(deps.revenueCat, config, playCreditReferrers, now);
         if (polar) {
             for (const snapshot of lapsedAddOnChanges) {

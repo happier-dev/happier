@@ -1,4 +1,4 @@
-import type { PlanDefinitionV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import type { PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BACKUP_VAULT_TIER_IDS, resolveBackupVaultTierByProductId, type BackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
 import type { PolarOrder, PolarSubscription } from './polarClient';
@@ -10,7 +10,7 @@ export function productKind(item: PolarSubscription | PolarOrder): string | null
 
 export function resolvePolarBillingProductKind(
     item: PolarSubscription | PolarOrder,
-    plans: readonly Pick<PlanDefinitionV1, 'id' | 'prices'>[],
+    plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[],
 ): string | null {
     const productId = item.product_id;
     if (productId) {

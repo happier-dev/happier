@@ -256,7 +256,7 @@ describe("authenticated billing sessions", () => {
         });
     });
 
-    it("does not create another checkout when an in-place plan switch fails", async () => {
+    it("directs an unknown active Polar product to portal management without a provider mutation", async () => {
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
@@ -264,18 +264,42 @@ describe("authenticated billing sessions", () => {
                     recurring_interval: "month", product: { metadata: { happier_kind: "plus" } },
                     metadata: { reference_id: accountId } }], pagination: { total_count: 1, max_page: 1 } });
             }
-            if (path === "/v1/subscriptions/sub-live-plus" && init?.method === "PATCH") {
-                return new Response("{}", { status: 503 });
-            }
-            throw new Error(`unexpected Polar call: ${path}`);
+            throw new Error(`unexpected Polar mutation: ${init?.method} ${path}`);
         });
         await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
             const response = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
                 payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
-            expect(response.statusCode).toBe(503);
-            expect(response.json()).toEqual({ error: "provider_unavailable" });
+            expect(response.statusCode).toBe(409);
+            expect(response.json()).toEqual({ error: "polar_subscription_active" });
+            const preview = await app.inject({ method: "GET",
+                url: "/v1/billing/plan-switch/estimate?product=plan%3Aplus%3Amonth", headers });
+            expect(preview.statusCode).toBe(409);
+            expect(preview.json()).toEqual({ error: "polar_subscription_active" });
+            expect(fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(["/v1/subscriptions/", "/v1/subscriptions/"]);
+        });
+    });
+
+    it("opens Plus checkout for an Account with only a known monthly Supporter product", async () => {
+        const supporterProductId = "381b65ca-882d-4c94-8a15-4f4aa74a6ec2";
+        const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+        config.supporter.polarProductIds.monthly = supporterProductId;
+        const supporterEnv = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify(config) };
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({ items: [{ id: "sub-live-supporter", status: "active",
+                    product_id: supporterProductId, recurring_interval: "month" }], pagination: { total_count: 1, max_page: 1 } });
+            }
+            if (path === "/v1/checkouts/" && init?.method === "POST") return Response.json({ url: checkoutUrl });
+            throw new Error(`unexpected Polar call: ${init?.method} ${path}`);
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env: supporterEnv, fetchImpl }), async (app) => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ url: checkoutUrl });
             expect(fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname))
-                .toEqual(["/v1/subscriptions/", "/v1/subscriptions/sub-live-plus"]);
+                .toEqual(["/v1/subscriptions/", "/v1/checkouts/"]);
         });
     });
 

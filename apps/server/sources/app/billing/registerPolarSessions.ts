@@ -148,20 +148,25 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         preHandler: app.authenticate,
         schema: {
             querystring: z.object({ product: checkoutRequest.shape.product }),
-            response: { 200: AccountPlanSwitchEstimateV1Schema, 503: billingSessionResponse[503] },
+            response: {
+                200: AccountPlanSwitchEstimateV1Schema,
+                409: z.object({ error: z.literal("polar_subscription_active") }),
+                503: billingSessionResponse[503],
+            },
         },
     }, async (request, reply) => {
         reply.header("cache-control", "no-store");
         if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
-        const config = readPlansConfig(env ?? await readRequestHomeEnv(request));
+        const requestEnv = env ?? await readRequestHomeEnv(request);
+        const config = readPlansConfig(requestEnv);
         if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });
         if (!config.config) return reply.send({ estimate: null });
         const { price } = resolveMonthlyPlanPrice(config.config, request.query.product);
         const now = new Date();
         if (!price?.polarProductId || await readActiveStorePlan(request.userId, now)) return reply.send({ estimate: null });
         try {
-            const estimate = await estimatePolarAccountPlanSwitch(polar, request.userId, config.config, price, now);
-            return reply.send({ estimate });
+            const result = await estimatePolarAccountPlanSwitch(polar, request.userId, config.config, price, now, requestEnv);
+            return "error" in result ? reply.code(409).send(result) : reply.send(result);
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
             log({ module: "billing", level: "warn" }, "Polar plan switch estimate unavailable");
@@ -180,10 +185,10 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 statusCode: z.optional(z.number()),
             }),
             404: z.object({ error: z.literal("checkout_unavailable") }),
-            409: z.object({
-                error: z.literal("store_subscription_active"),
-                store: z.enum(["app_store", "play_store"]),
-            }),
+            409: z.union([
+                z.object({ error: z.literal("store_subscription_active"), store: z.enum(["app_store", "play_store"]) }),
+                z.object({ error: z.literal("polar_subscription_active") }),
+            ]),
         } },
     }, async (request, reply) => {
         const requestEnv = env ?? await readRequestHomeEnv(request);
@@ -249,7 +254,8 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             let affonsoReferral: string | null = null;
             let discountId: string | undefined;
             if (isPlan && plansConfig) {
-                const existing = await changePolarAccountPlanSubscription(polar, request.userId, plansConfig, productId);
+                const existing = await changePolarAccountPlanSubscription(polar, request.userId, plansConfig, productId, requestEnv);
+                if (existing.status === "unrecognized") return reply.code(409).send({ error: "polar_subscription_active" });
                 if (existing.status === 'ambiguous') return reply.code(503).send({ error: 'provider_unavailable' });
                 if (existing.status === 'changed' || existing.status === 'unchanged') {
                     return reply.header("cache-control", "no-store").send({ url: successUrl });

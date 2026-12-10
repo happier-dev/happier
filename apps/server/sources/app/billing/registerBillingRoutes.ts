@@ -68,8 +68,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     registerSupporterRoutes(app, { billingConfigured: config.billingReference === "account" });
     registerSupporterDiscordLinks(app, env);
     if (config.billingReference !== "account") return;
-    const referralPlans = async (request: Parameters<typeof readRequestHomeEnv>[0]) => {
-        const homeEnv = deps.env ?? await readRequestHomeEnv(request);
+    const referralPlans = (homeEnv: NodeJS.ProcessEnv) => {
         if (!isServerFeatureEnabledForRequest('plans', homeEnv)) return null;
         const table = resolveLimitTable(homeEnv);
         return table.ok ? table.config : null;
@@ -88,11 +87,12 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         },
     }, async (request, reply) => {
         reply.header('cache-control', 'no-store');
-        const plans = await referralPlans(request);
+        const homeEnv = deps.env ?? await readRequestHomeEnv(request);
+        const plans = referralPlans(homeEnv);
         if (!plans || !revenueCat) return reply.send({ kind: 'none' });
         try {
             if (!('purpose' in request.body) && polar) {
-                const payer = await readPolarAccountPlanSubscription(polar, request.userId, plans);
+                const payer = await readPolarAccountPlanSubscription(polar, request.userId, plans, homeEnv);
                 if (payer.status !== 'none') return reply.code(409).send({ error: 'polar_subscription_active' });
             }
             if (!nativeReferralOffers) return reply.send({ kind: 'none' });
@@ -109,7 +109,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
         preHandler: [app.authenticate, requirePresentUser],
         schema: { response: { 200: CustomerReferralLinkV1Schema, 403: PresentUserRequiredResponseSchema, 404: CustomerReferralUnavailableV1Schema } },
     }, async (request, reply) => {
-        if (!polar || !hasCustomerReferralPrice(await referralPlans(request))) return reply.code(404).send({ error: 'referral_unavailable' });
+        if (!polar || !hasCustomerReferralPrice(referralPlans(deps.env ?? await readRequestHomeEnv(request)))) return reply.code(404).send({ error: 'referral_unavailable' });
         const code = await issueCustomerReferralCode(request.userId);
         if (!code) return reply.code(404).send({ error: 'referral_unavailable' });
         const url = new URL(DEFAULT_PLAN_RETURN_URL);
@@ -129,7 +129,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
             },
         },
     }, async (request, reply) => {
-        const plans = await referralPlans(request);
+        const plans = referralPlans(deps.env ?? await readRequestHomeEnv(request));
         if (!polar || !plans) return reply.code(404).send({ error: 'referral_unavailable' });
         try {
             if (await readNewPayingCustomerStatus(polar, request.userId, plans) !== 'new') {
