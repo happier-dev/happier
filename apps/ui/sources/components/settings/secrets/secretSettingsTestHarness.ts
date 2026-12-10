@@ -32,6 +32,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
@@ -119,7 +120,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     await loadSyncSingletonForTests();
     const mode = options.mode ?? 'plain';
     const accountId = options.accountId ?? 'account-a';
-    const token = options.token ?? `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const token = options.token ?? createAccountTokenForTests(accountId);
     const credentials = mode === 'e2ee'
         ? { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }
         : { token };

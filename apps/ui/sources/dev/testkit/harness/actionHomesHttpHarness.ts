@@ -6,6 +6,7 @@ import type { AuthCredentials, HomeCredentialWriteRollback } from '@/auth/storag
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
 import {
     AccountSettingsV2GetResponseSchema,
     AccountSettingsV2UpdateRequestAdmissionSchema,
@@ -46,10 +47,11 @@ type HomeSpec = Readonly<{
     currentAccount?: boolean;
 }>;
 
+/** Carries the issued-sign-in expiry, as served Account bearers do. */
 export function createServedHomeAccountToken(accountId: string, currentAccount = false): string {
     return `header.${Buffer.from(JSON.stringify({ sub: accountId, ...(currentAccount ? {
         provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }), tokenEpoch: 0,
-    } : {}) })).toString('base64url')}.signature`;
+    } : {}), exp: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS })).toString('base64url')}.signature`;
 }
 
 function accountOf(init: RequestInit | undefined): string | null {

@@ -21,13 +21,13 @@ import {
     ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
     AccountErasurePreviewResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountErasureReview';
-import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '../fixtures/projectAccountRows';
 import { createArtifactStoreBoundary, type ArtifactStoreBoundary } from './artifactStoreBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '../fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '../fixtures/accountToken';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -377,22 +377,7 @@ testResetsForTests.set('homeGovernanceHttpBoundary', () => {
     if (installed.current) bindHomeGovernanceHttpBoundary(installed.current);
 });
 
-function base64Url(value: string): string {
-    return globalThis.btoa(value).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
-}
-
-/**
- * A structurally real token for one Account.
- *
- * Persisted through the real credential store: the production decoder runs on
- * this, so a token this device cannot read fails here the same way a malformed
- * one fails in the app.
- */
-export function createAccountTokenForTests(accountId: string, options?: Readonly<{ currentAccount?: boolean; expiresAtSeconds?: number }>): string {
-    return `e30.${base64Url(JSON.stringify({ sub: accountId, ...(options?.currentAccount ? {
-        provenance: AuthTokenProvenanceSchema.parse({ v: 1, kind: 'account', authority: 'present_user' }), tokenEpoch: 0,
-    } : {}), ...(options?.expiresAtSeconds === undefined ? {} : { exp: options.expiresAtSeconds }) }))}.signature`;
-}
+export { createAccountTokenForTests } from '../fixtures/accountToken';
 
 export function createHomeGovernanceHarness(): HomeGovernanceHarness {
     const homesByServerId = new Map<string, HomeRecord>();
