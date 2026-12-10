@@ -1,3 +1,4 @@
+import { SOURCE_CONDITION } from '../../cli-common/sourceRuntimeEntries.mjs';
 import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers';
 import { createVitestExpoRouterAliases } from '../../../scripts/testing/vitestExpoRouterAliases';
 import { createVitestGestureHandlerAliases } from '../../../scripts/testing/vitestGestureHandlerAliases';
@@ -21,6 +22,10 @@ export default defineConfig({
   test: {
     ...resolveVitestWorkers(),
     environment: 'node',
+    poolOptions: {
+      // The SDK Worker is loaded by Node outside Vitest's source aliases.
+      forks: { execArgv: [`--conditions=${SOURCE_CONDITION}`] },
+    },
     hookTimeout: 60_000,
     setupFiles: [uiDev('vitestSetup.ts')],
     exclude: ['**/*.rnw.test.tsx', ...configDefaults.exclude, '**/mcpToolPolicy.contract.test.ts'],
