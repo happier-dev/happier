@@ -3132,6 +3132,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     tx,
                     sessionId,
                     hint: { lastMessageSeq: committed.message.seq, lastMessageId: committed.message.id },
+                    memoryLocalityChanged: false,
                 })
                 : [];
             return {
@@ -4311,6 +4312,7 @@ async function commitResolvedPendingDelivery(
             tx,
             sessionId: params.sessionId,
             hint: { lastMessageSeq: committed.message.seq, lastMessageId: committed.message.id },
+            memoryLocalityChanged: false,
         })
         : [];
 

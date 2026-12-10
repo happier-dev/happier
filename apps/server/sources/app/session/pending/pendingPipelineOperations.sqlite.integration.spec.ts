@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -143,6 +144,38 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(5);
         // The resolved row and one custody carry. RED: 3.
         expect(count(accepted.operations, pendingRowRead)).toBe(2);
+    });
+
+    it('keeps the Memory locality proof through Pending admission and terminal delivery', async () => {
+        const { owner, machine, session } = await placedSession();
+        const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'prompt' } } } as const;
+        const localId = randomUUID();
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        expect(await enqueuePendingMessage({ ...context, authentication, localId,
+            requestedAction: { v: 1, kind: 'send_now' }, content })).toMatchObject({ ok: true });
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        expect(await materializeNextPendingMessage({ ...context, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority })).toMatchObject({ ok: true, didMaterialize: true });
+        const readChange = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id },
+        } });
+        const beforeSettlement = await readChange();
+        expect(await settlePendingInputAdmission({ ...context, localId, publisherAuthority,
+            decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+        const settlement = await readChange();
+        expect(await resolveAcceptedPendingDelivery({ ...context, localId, publisherAuthority })).toMatchObject({ ok: true, didResolve: true });
+        const delivered = await readChange();
+        expect([
+            readSessionMemoryPushedFactsV1(settlement, beforeSettlement.cursor),
+            readSessionMemoryPushedFactsV1(delivered, settlement.cursor),
+        ]).toMatchObject([
+            { transcriptSeq: 1, localityUnchanged: true },
+            { transcriptSeq: 1, localityUnchanged: true },
+        ]);
     });
 
     it('reads the Session runner snapshot without viewer or launch facts', async () => {
