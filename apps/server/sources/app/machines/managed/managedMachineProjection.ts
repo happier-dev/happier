@@ -30,14 +30,14 @@ function requireStoredPresetMode(contentEncryptionMode: 'plain' | 'e2ee', conten
     }
 }
 
-/** A carrier without a preset association is malformed and needs the checked projection. */
+/** Presence selects the current carrier even when malformed; never downgrade it to legacy raw. */
 export function hasStoredOpaquePresetEnvelope(value: unknown): boolean {
     return value !== null && typeof value === 'object'
         && ('contentEncryptionMode' in value || 'content' in value || 'recipients' in value);
 }
 
-export function isStoredOpaquePresetMachine<Row extends Pick<StoredManagedMachine, 'presetId'>>(row: Row): row is Row & { presetId: string } {
-    return row.presetId !== null;
+export function isStoredOpaquePresetMachine<Row extends Pick<StoredManagedMachine, 'presetId' | 'launch'>>(row: Row): row is Row & { presetId: string } {
+    return row.presetId !== null && hasStoredOpaquePresetEnvelope(row.launch);
 }
 
 export function readStoredOpaquePresetLaunch(value: unknown): StoredOpaquePresetLaunch {
@@ -204,6 +204,7 @@ export function projectManagedMachineFull(row: ManagedMachineProjectionRow, admi
         controllerMachineId: controller.machineId, enrolledMachineId: row.enrolledMachineId ?? undefined, resource }) : undefined;
     const projection = {
         ...structural,
+        ...(structural.preset ? { preset: { ...structural.preset, contentEncryptionMode: 'plain' } } : {}),
         ...(enrollmentIdentity ? { enrollmentIdentity } : {}),
         ...(workspaceAttachment ? { workspaceAttachment } : {}),
         ...(resource ? { resource } : {}),

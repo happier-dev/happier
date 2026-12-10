@@ -122,3 +122,26 @@ it('keeps stored projection bytes and historical wrappers while rejecting invali
     } } satisfies StoredManagedMachine;
     expect(serializeManagedInputRuntime({ id: row.enrolledMachineId!, managedResource: invalid })).toBeNull();
 });
+
+it('projects legacy raw preset rows as plain full machines while failing closed on malformed opaque envelopes', () => {
+    const legacyPresetRow = {
+        ...managedRow(0),
+        presetId: 'legacy-preset-id',
+        presetRevision: 3,
+    } satisfies StoredManagedMachine;
+    const projected = projectManagedMachine(legacyPresetRow);
+    expect(projected).toMatchObject({
+        id: legacyPresetRow.id,
+        preset: { id: 'legacy-preset-id', revision: 3, contentEncryptionMode: 'plain' },
+        launch: legacyPresetRow.launch,
+    });
+    expect(ManagedMachineFullV1Schema.parse(projected)).toEqual(projected);
+
+    const malformedOpaqueRow = {
+        ...managedRow(1),
+        presetId: 'opaque-preset-id',
+        presetRevision: 1,
+        launch: { content: { t: 'plain', v: { v: 1, name: 'Malformed', launch: managedRow(1).launch } }, recipients: [] },
+    } satisfies StoredManagedMachine;
+    expect(() => projectManagedMachine(malformedOpaqueRow)).toThrow('Expected persisted opaque preset content mode');
+});

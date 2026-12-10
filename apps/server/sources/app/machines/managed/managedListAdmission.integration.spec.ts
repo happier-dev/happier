@@ -221,4 +221,55 @@ describe('managed list admission cost', () => {
         } finally { constructions.mockRestore(); }
     }, 120_000);
 
+    it('lists retained pre-opaque preset allocations over HTTP without 500 for both custodian and non-custodian creator', async () => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        const launch = {
+            provider: { pluginId: 'happier.machine.lima', localId: 'lima' },
+            schemaVersion: 1,
+            name: 'Legacy preset guest',
+            choices: { cpus: 2 },
+        };
+        const legacyRow = await db.managedMachine.create({ data: {
+            homeId,
+            custodianAccountId: custodian.id,
+            admittedActionRequestId: randomUUID(),
+            admittedInput: { enrollmentAccountId: creator.id },
+            presetId,
+            presetRevision: 2,
+            launch,
+            allocation: 'confirmed-absent',
+            creationState: 'active',
+            retention: { kind: 'until-delete' },
+            wakeOnAcceptedMessage: false,
+        } });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerManagedMachineRoutes(app);
+        try {
+            for (const actor of [creator, custodian]) {
+                const token = await auth.createToken(actor.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                const response = await app.inject({
+                    method: 'POST',
+                    url: managedMachineActionEndpointPathV1('machines.managed.list'),
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { homeId },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const listed = response.json() as { machines: unknown[] };
+                expect(listed.machines).toEqual([
+                    expect.objectContaining({
+                        id: legacyRow.id,
+                        preset: { id: presetId, revision: 2, contentEncryptionMode: 'plain' },
+                        launch,
+                    }),
+                ]);
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
 });
