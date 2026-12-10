@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { AgentsBackendsListOutputSchema, type AgentBackendInventoryItem } from '@happier-dev/protocol/actions/agentBackendInventory';
-import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudUi';
+import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudDeclarationPresentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
@@ -33,12 +33,13 @@ function inventoryStatus(outcome: ProbeOutcome | null) {
 
 /** Mounted only while the Cloud Where choice is visible. The Action owns the selected executable's readiness. */
 export function NativeCloudControllerReadiness(props: AgentCloudControllerProps & Readonly<{
-    testID: string;
+    testID?: string;
     readyLabel: string;
     installLabel: string;
     updateLabel: string;
     signInLabel: string;
-    payerLabel?: (scope: AgentBackendInventoryItem['cloudPayerScope']) => string;
+    payerLabel?: string;
+    payerScopeLabel?: (scope: AgentBackendInventoryItem['cloudPayerScope']) => string;
 }>) {
     const { machineId, scope, targetKey, controller, awaitingWake, awaitingPreparation } = props;
     const { serverId, accountId } = scope ?? {};
@@ -87,8 +88,9 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
     return (
         <View testID={props.testID} style={styles.section}>
             <Text variant="meta" accessibilityLiveRegion="polite">{statusLabel}</Text>
-            {outcome && props.payerLabel
-                ? <Text variant="meta" accessibilityLiveRegion="polite">{props.payerLabel(outcome.item?.cloudPayerScope)}</Text>
+            {props.payerLabel ? <Text variant="meta">{props.payerLabel}</Text> : null}
+            {outcome && props.payerScopeLabel
+                ? <Text variant="meta" accessibilityLiveRegion="polite">{props.payerScopeLabel(outcome.item?.cloudPayerScope)}</Text>
                 : null}
             {fixable ? <RoundButton size="small" display="inverted" title={t('newSession.codexCloud.openAgentSetup')}
                 onPress={props.openAgentSetup} /> : null}

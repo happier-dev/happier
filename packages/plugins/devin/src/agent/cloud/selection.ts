@@ -9,7 +9,8 @@ export const DEVIN_CLOUD_CREDENTIAL_PURPOSE = {
     purpose: DEVIN_REST_PURPOSE,
 } as const;
 
-const REPOSITORY = /^[^/\s]+\/[^/\s]+$/u;
+export const DEVIN_CLOUD_ORGANIZATION_ID_PATTERN = /^[^/\s]+$(?![\s\S])/u;
+export const DEVIN_CLOUD_REPOSITORY_PATTERN = /^[^/\s]+\/[^/\s]+$/u;
 
 export type DevinCloudEnvironment = Readonly<{ organizationId: string; repo: string }>;
 
@@ -30,7 +31,7 @@ export function formatDevinCloudEnvironment(environment: DevinCloudEnvironment):
 }
 
 export function isDevinCloudEnvironmentValid(environment: DevinCloudEnvironment): boolean {
-    return environment.organizationId.length > 0 && !/[\s/]/u.test(environment.organizationId) && REPOSITORY.test(environment.repo);
+    return DEVIN_CLOUD_ORGANIZATION_ID_PATTERN.test(environment.organizationId) && DEVIN_CLOUD_REPOSITORY_PATTERN.test(environment.repo);
 }
 
 export function readDevinCloudDescriptor(descriptor: RuntimeDescriptorV1 | undefined): DevinCloudEnvironment | null {

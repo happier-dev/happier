@@ -54,6 +54,8 @@ export function mergeAgentUiBehavior(a: AgentUiBehavior, b: AgentUiBehavior): Ag
     return {
         ...(a.accountingSourcePresentation || b.accountingSourcePresentation
             ? { accountingSourcePresentation: b.accountingSourcePresentation ?? a.accountingSourcePresentation } : {}),
+        ...(b.cloud ? { cloud: b.cloud, cloudTranslation: b.cloudTranslation }
+            : a.cloud ? { cloud: a.cloud, cloudTranslation: a.cloudTranslation } : {}),
         ...(a.connectedServices || b.connectedServices ? { connectedServices: b.connectedServices ?? a.connectedServices } : {}),
         ...(b.agentId ? { agentId: b.agentId } : a.agentId ? { agentId: a.agentId } : {}),
         ...(a.pendingDelivery || b.pendingDelivery

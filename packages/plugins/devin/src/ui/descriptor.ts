@@ -1,3 +1,5 @@
+import { DEVIN_CLOUD_UI } from './cloud.js';
+
 export const DEVIN_UI_DESCRIPTOR = Object.freeze({
   kind: 'plugin.ui.v1',
   pluginId: 'devin',
@@ -32,7 +34,7 @@ export const DEVIN_UI_DESCRIPTOR = Object.freeze({
     modelSelection: 'experimental',
     resume: 'supported',
   },
-  behavior: {},
+  behavior: { cloud: DEVIN_CLOUD_UI },
   components: { slots: [] },
   assets: {
     svgIcon: { path: 'assets/agent-mark.svg' },

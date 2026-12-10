@@ -819,7 +819,8 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     },
 }));
 
-vi.mock('@/components/sessions/new/modules/automationFeatureGate', () => ({
+vi.mock('@/components/sessions/new/modules/automationFeatureGate', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/new/modules/automationFeatureGate')>(),
     resolveEffectiveAutomationDraft: ({ draft }: any) => draft,
     shouldShowAutomationActionChips: () => automationActionChipsState.enabled,
 }));

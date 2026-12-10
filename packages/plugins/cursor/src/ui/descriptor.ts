@@ -1,3 +1,5 @@
+import { CURSOR_CLOUD_UI } from './cloud.js';
+
 export const CURSOR_UI_DESCRIPTOR = Object.freeze({
   kind: 'plugin.ui.v1',
   pluginId: 'cursor',
@@ -39,6 +41,7 @@ export const CURSOR_UI_DESCRIPTOR = Object.freeze({
     resume: 'experimental',
   },
   behavior: {
+    cloud: CURSOR_CLOUD_UI,
     externalSessions: {
       browse: {
         sourceOptions: [

@@ -26,6 +26,7 @@ export type RemoteWorkspaceOutcomeProps = Readonly<{
 export type CloudWhereChoice = Readonly<{
     selected: boolean;
     label: string;
+    mark?: import('react').ReactNode;
     controllerName: string | null;
     onSelect: () => void;
     onSelectMachine?: () => void;

@@ -180,6 +180,7 @@ export function RemoteWorkspaceWherePopoverContent(
                         accessibilityChecked={cloudWhere.selected}
                         selected={cloudWhere.selected}
                         title={cloudWhere.label}
+                        left={cloudWhere.mark}
                         subtitle={cloudWhere.controllerName
                             ? t('newSession.cloudWhere.controller', { machine: cloudWhere.controllerName })
                             : t('newSession.cloudWhere.controllerRequired')}

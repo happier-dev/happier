@@ -25,8 +25,9 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getSessionAvatarId, getSessionName, getSessionStatus, getSessionSubtitle, resolveLockedSessionTitle } from '@/utils/sessions/sessionUtils';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
-import { resolveAgentCloudUi } from '@/agents/registry/agentCloudUi';
-import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { readAgentCloudHeader, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
+import { resolveAgentUiBehaviorFromSessionMetadata } from '@/agents/registry/registryUiBehavior';
+import { isCloudRuntimeDescriptor, readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { getAgentSessionId } from '@/agents/runtime/resumeCapabilities';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -259,10 +260,14 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     // where it runs (its machine). Neither shows its private folder.
     const voiceConversation = isVoiceConversationCustodySessionMetadata(ownerMetadata);
     const runtimeDescriptor = readRuntimeDescriptorV1FromMetadata(ownerMetadata);
-    const cloudUi = resolveAgentCloudUi(runtimeDescriptor?.agentId);
-    const cloud = runtimeDescriptor ? cloudUi?.readHeader(runtimeDescriptor, getAgentSessionId(ownerMetadata)) : null;
-    const locationSubtitle = cloud
-        ? cloudUi?.title()
+    const cloudBehavior = runtimeDescriptor && isCloudRuntimeDescriptor(runtimeDescriptor)
+        ? resolveAgentUiBehaviorFromSessionMetadata(ownerMetadata, input.actionAccountLifetime?.scope) : null;
+    const cloudUi = cloudBehavior?.cloud;
+    const translateCloud = translateAgentCloudLabel(cloudBehavior);
+    const cloud = runtimeDescriptor && cloudUi
+        ? readAgentCloudHeader(cloudUi.vendorLink, runtimeDescriptor, getAgentSessionId(ownerMetadata), translateCloud) : null;
+    const locationSubtitle = cloudUi
+        ? translateCloud(cloudUi.destination.titleKey)
         : voiceConversation
         ? input.voiceConversationSubtitle
         : readSessionDirectoryKind(ownerMetadata) === 'managed'
@@ -276,9 +281,9 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     // part so a narrow header cuts the folder or machine name, never the state.
     const machinePower = voiceConversation ? null : input.machinePower ?? null;
     const machineName = machinePower?.machineName;
-    const controllerName = cloud ? machineName ?? ownerMetadata?.host : undefined;
+    const controllerName = cloudUi ? machineName ?? ownerMetadata?.host : undefined;
     const subtitleParts = [
-        cloud ? locationSubtitle : placeSubtitle,
+        cloudUi ? locationSubtitle : placeSubtitle,
         controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
     ].filter((part): part is string => typeof part === 'string' && part.length > 0);
     const subtitle = subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined;

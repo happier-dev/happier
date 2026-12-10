@@ -118,10 +118,12 @@ export function readExactCodexProviderSessionId(value: unknown): string | null {
   return value;
 }
 
+export const CODEX_CLOUD_THREAD_ID_PATTERN = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
 export function readCodexCloudThreadId(value: unknown): string | null {
   const id = readExactCodexProviderSessionId(value);
   // Codex would otherwise interpret an invalid resume UUID as prompt text.
-  return id && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ? id : null;
+  return id && CODEX_CLOUD_THREAD_ID_PATTERN.test(id) ? id : null;
 }
 
 export const CODEX_CLOUD_URL = 'https://chatgpt.com/codex/cloud';

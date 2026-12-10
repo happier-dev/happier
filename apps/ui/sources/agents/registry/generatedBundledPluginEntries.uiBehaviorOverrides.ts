@@ -373,6 +373,62 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       }
     }
   ],
+  "cloud": {
+    "destination": {
+      "labelKey": "newSession.codexCloud.inCloud",
+      "mark": "agent",
+      "titleKey": "newSession.codexCloud.provider"
+    },
+    "environment": {
+      "fields": [
+        {
+          "key": "id",
+          "kind": "text",
+          "labelKey": "newSession.codexCloud.environmentId",
+          "testId": "new-session-codex-cloud-environment-id"
+        }
+      ],
+      "helpKey": "newSession.codexCloud.localFolderUnsupported",
+      "helpLink": {
+        "labelKey": "newSession.codexCloud.getEnvironmentId",
+        "url": "https://chatgpt.com/codex/cloud"
+      },
+      "requiredKey": "newSession.codexCloud.provideEnvironmentId",
+      "selection": {
+        "kind": "savedId"
+      },
+      "supportsDefault": true
+    },
+    "payer": {
+      "controllerLabelKey": "newSession.codexCloud.controllerConsequence",
+      "labelKey": "newSession.codexCloud.consequence"
+    },
+    "readiness": {
+      "installKey": "newSession.codexCloud.installRequired",
+      "kind": "native",
+      "readyKey": "newSession.codexCloud.ready",
+      "signInKey": "newSession.codexCloud.signInRequired",
+      "testId": "new-session-codex-cloud-readiness",
+      "updateKey": "newSession.codexCloud.updateRequired"
+    },
+    "textOnlyKey": "newSession.codexCloud.textOnly",
+    "vendorLink": {
+      "activePausedKey": "newSession.codexCloud.activePaused",
+      "copyIdKey": "newSession.codexCloud.copyThreadId",
+      "idPattern": {
+        "ignoreCase": true,
+        "source": "^[\\da-f]{8}(?:-[\\da-f]{4}){3}-[\\da-f]{12}$"
+      },
+      "labelKey": "newSession.codexCloud.open",
+      "pausedKey": "newSession.codexCloud.statusPaused",
+      "resume": {
+        "command": "codex resume --cloud",
+        "labelKey": "newSession.codexCloud.copyResumeCommand"
+      },
+      "url": "https://chatgpt.com/codex/cloud",
+      "waitingKey": "newSession.codexCloud.inputRequired"
+    }
+  },
   "components": {
     "slots": []
   },
@@ -576,6 +632,57 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     cursor: Object.freeze({
         agentId: 'cursor' as CanonicalAgentId,
         descriptor: Object.freeze({
+  "cloud": {
+    "destination": {
+      "labelKey": "newSession.cursorCloud.placement",
+      "mark": "agent",
+      "titleKey": "newSession.cursorCloud.title"
+    },
+    "environment": {
+      "fields": [
+        {
+          "key": "id",
+          "kind": "text",
+          "labelKey": "newSession.cursorCloud.environment",
+          "testId": "new-session-cursor-cloud-environment-id"
+        }
+      ],
+      "requiredKey": "newSession.cursorCloud.environmentRequired",
+      "selection": {
+        "kind": "savedId"
+      }
+    },
+    "payer": {
+      "labelKey": "newSession.cursorCloud.consequence"
+    },
+    "readiness": {
+      "checkingKey": "newSession.cursorCloud.checking",
+      "kind": "credential",
+      "missingKey": "newSession.cursorCloud.needsKey",
+      "purpose": {
+        "consumer": {
+          "localId": "cursor",
+          "pluginId": "happier.agent.cursor"
+        },
+        "purpose": "cloud-session"
+      },
+      "testId": "new-session-cursor-cloud-readiness",
+      "unavailableKey": "newSession.cursorCloud.unknown"
+    },
+    "textOnlyKey": "newSession.cursorCloud.textOnly",
+    "vendorLink": {
+      "appendSessionId": true,
+      "copyIdKey": "newSession.cursorCloud.copyAgentId",
+      "idPattern": {
+        "ignoreCase": true,
+        "source": "^bc-[a-f\\d]{8}-(?:[a-f\\d]{4}-){3}[a-f\\d]{12}$"
+      },
+      "labelKey": "newSession.cursorCloud.open",
+      "pausedKey": "newSession.cursorCloud.paused",
+      "url": "https://cursor.com/agents",
+      "waitingKey": "newSession.cursorCloud.waiting"
+    }
+  },
   "components": {
     "slots": []
   },
@@ -604,6 +711,65 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     devin: Object.freeze({
         agentId: 'devin' as CanonicalAgentId,
         descriptor: Object.freeze({
+  "cloud": {
+    "destination": {
+      "labelKey": "newSession.devinCloud.inCloud",
+      "mark": "agent",
+      "titleKey": "newSession.devinCloud.title"
+    },
+    "environment": {
+      "fields": [
+        {
+          "key": "organizationId",
+          "kind": "text",
+          "labelKey": "newSession.devinCloud.organization",
+          "pattern": "^[^/\\s]+$(?![\\s\\S])",
+          "testId": "new-session-devin-cloud-organization"
+        },
+        {
+          "key": "repo",
+          "kind": "text",
+          "labelKey": "newSession.devinCloud.repository",
+          "pattern": "^[^/\\s]+\\/[^/\\s]+$",
+          "placeholder": "owner/repository",
+          "testId": "new-session-devin-cloud-repository"
+        }
+      ],
+      "requiredKey": "newSession.devinCloud.environmentRequired",
+      "selection": {
+        "kind": "savedId",
+        "separator": "/"
+      }
+    },
+    "payer": {
+      "environmentFieldKey": "organizationId",
+      "environmentLabelKey": "newSession.devinCloud.organizationConsequence",
+      "labelKey": "newSession.devinCloud.consequence"
+    },
+    "readiness": {
+      "checkingKey": "newSession.devinCloud.checking",
+      "kind": "credential",
+      "missingKey": "newSession.devinCloud.connectKey",
+      "purpose": {
+        "consumer": {
+          "localId": "devin",
+          "pluginId": "happier.agent.devin"
+        },
+        "purpose": "devin-rest"
+      },
+      "readyKey": "newSession.devinCloud.ready",
+      "testId": "new-session-devin-cloud-readiness",
+      "unavailableKey": "newSession.devinCloud.readinessUnknown"
+    },
+    "textOnlyKey": "newSession.devinCloud.textOnly",
+    "vendorLink": {
+      "appendSessionId": true,
+      "labelKey": "newSession.devinCloud.open",
+      "pausedKey": "newSession.devinCloud.paused",
+      "url": "https://app.devin.ai/sessions",
+      "waitingKey": "newSession.devinCloud.waiting"
+    }
+  },
   "components": {
     "slots": []
   }
@@ -612,6 +778,64 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     droid: Object.freeze({
         agentId: 'droid' as CanonicalAgentId,
         descriptor: Object.freeze({
+  "cloud": {
+    "destination": {
+      "labelKey": "newSession.factoryCloud.title",
+      "mark": "agent",
+      "titleKey": "newSession.factoryCloud.title"
+    },
+    "environment": {
+      "fields": [
+        {
+          "key": "id",
+          "kind": "text",
+          "labelKey": "newSession.factoryCloud.environmentId",
+          "testId": "new-session-factory-cloud-workspace-id"
+        }
+      ],
+      "requiredKey": "newSession.factoryCloud.workspaceRequired",
+      "selection": {
+        "choices": [
+          {
+            "fieldLabelKey": "newSession.factoryCloud.environmentId",
+            "id": "environment",
+            "labelKey": "newSession.cloudWhere.environment"
+          },
+          {
+            "fieldLabelKey": "newSession.factoryCloud.computerId",
+            "id": "computer",
+            "labelKey": "newSession.factoryCloud.computer"
+          }
+        ],
+        "choiceTestIdPrefix": "new-session-factory-cloud-target",
+        "kind": "savedId"
+      }
+    },
+    "payer": {
+      "labelKey": "newSession.factoryCloud.consequence"
+    },
+    "readiness": {
+      "checkingKey": "common.loading",
+      "kind": "credential",
+      "missingKey": "newSession.factoryCloud.connect",
+      "purpose": {
+        "consumer": {
+          "localId": "droid",
+          "pluginId": "happier.agent.droid"
+        },
+        "purpose": "factory-cloud"
+      },
+      "recovery": "connectedAccounts",
+      "unavailableKey": "common.unavailable"
+    },
+    "vendorLink": {
+      "copyIdKey": "sessionInfo.copyProviderSessionId",
+      "labelKey": "newSession.factoryCloud.open",
+      "pausedKey": "newSession.factoryCloud.paused",
+      "url": "https://app.factory.ai",
+      "waitingKey": "newSession.factoryCloud.waiting"
+    }
+  },
   "components": {
     "slots": []
   }
@@ -644,6 +868,52 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
     kilo: Object.freeze({
         agentId: 'kilo' as CanonicalAgentId,
         descriptor: Object.freeze({
+  "cloud": {
+    "destination": {
+      "labelKey": "newSession.kiloCloud.inCloud",
+      "mark": "agent",
+      "titleKey": "newSession.kiloCloud.title"
+    },
+    "environment": {
+      "fields": [
+        {
+          "key": "repo",
+          "kind": "text",
+          "labelKey": "newSession.kiloCloud.repository",
+          "placeholder": "owner/repository",
+          "testId": "new-session-kilo-cloud-repository"
+        },
+        {
+          "key": "branch",
+          "kind": "text",
+          "labelKey": "newSession.kiloCloud.branch",
+          "testId": "new-session-kilo-cloud-branch"
+        }
+      ],
+      "requiredKey": "newSession.kiloCloud.repositoryRequired",
+      "selection": {
+        "key": "repository",
+        "kind": "object"
+      }
+    },
+    "payer": {
+      "controllerLabelKey": "newSession.kiloCloud.controllerConsequence",
+      "labelKey": "newSession.kiloCloud.consequence",
+      "scopes": {
+        "organization": "newSession.kiloCloud.organization",
+        "personal": "newSession.kiloCloud.personal",
+        "unavailable": "newSession.kiloCloud.payerUnavailable"
+      }
+    },
+    "readiness": {
+      "installKey": "newSession.kiloCloud.installRequired",
+      "kind": "native",
+      "readyKey": "newSession.kiloCloud.ready",
+      "signInKey": "newSession.kiloCloud.signInRequired",
+      "testId": "new-session-kilo-cloud-readiness",
+      "updateKey": "newSession.kiloCloud.updateRequired"
+    }
+  },
   "components": {
     "slots": []
   }

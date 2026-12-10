@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { afterAll, expect, it, vi } from 'vitest';
-import { View } from 'react-native';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
@@ -11,7 +10,7 @@ import { createHydratedPlainMachineFixture, createPlainMachineRowFixture, create
 import { renderScreen } from '@/dev/testkit';
 
 import { AgentCloudReadiness } from './AgentCloudReadiness';
-import type { AgentCloudUi } from './agentCloudUi';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 
 const network = await installSessionOpsNetworkBoundary();
 afterAll(() => network.dispose());
@@ -57,29 +56,29 @@ it('shows only the admitted API credential for the chosen controller and never u
             revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
             configurationReady: false, configurationRevision: null, scopes: [] }] },
     });
-    const contribution: AgentCloudUi = {
-        label: () => 'Cloud', title: () => 'Cloud', consequence: () => '', environmentRequired: () => '',
-        Environment: () => null, readHeader: () => null, credentialPurpose: purpose,
-        Readiness: ({ credentialReadiness }) => <View testID={
-            credentialReadiness?.status === 'observed' && credentialReadiness.fact.kind === 'personal' && credentialReadiness.fact.usable
-                ? 'api-ready' : credentialReadiness?.status ?? 'no-api-readiness'
-        } accessibilityLabel={JSON.stringify(credentialReadiness)} />,
+    const declaration: AgentUiCloudDeclarationV1 = {
+        destination: { labelKey: 'Cloud', titleKey: 'Cloud', mark: 'cloud' },
+        environment: { requiredKey: 'Environment required', fields: [{ key: 'id', labelKey: 'Environment', kind: 'text' }], selection: { kind: 'savedId' } },
+        readiness: { kind: 'credential', purpose, checkingKey: 'Checking credential', unavailableKey: 'Credential unavailable',
+            missingKey: 'Connect an API credential', readyKey: 'API credential ready' },
+        payer: { labelKey: 'Your connected account' },
     };
+    const translate = (key: string) => key;
     const controllerProps = { scope: { serverId, accountId }, targetKey: 'fixture-api-cloud', machineId,
         awaitingPreparation: false, awaitingWake: false, controller: 'ready' as const, openAgentSetup: () => {} };
-    const mounted = await renderScreen(<AgentCloudReadiness contribution={contribution} controllerProps={controllerProps} />);
+    const mounted = await renderScreen(<AgentCloudReadiness declaration={declaration} translate={translate} controllerProps={controllerProps} />);
     try {
-        await vi.waitFor(() => expect(mounted.findByTestId('api-ready'), JSON.stringify({
+        await vi.waitFor(() => expect(mounted.getTextContent(), JSON.stringify({
             ui: mounted.tree.toJSON(), home: home.requests.map(request => request.path),
             rpc: network.requests.map(request => request.method),
-        })).not.toBeNull());
+        })).toContain('API credential ready'));
         expect(network.requests.some(request => request.method === 'capabilities.detect')).toBe(false);
         const reads = home.requests.length;
-        await mounted.update(<AgentCloudReadiness contribution={contribution} controllerProps={{
+        await mounted.update(<AgentCloudReadiness declaration={declaration} translate={translate} controllerProps={{
             ...controllerProps, scope: { serverId, accountId: 'foreign-account' },
         }} />);
-        await vi.waitFor(() => expect(mounted.findByTestId('unavailable')).not.toBeNull());
-        expect(mounted.findByTestId('api-ready')).toBeNull();
+        await vi.waitFor(() => expect(mounted.getTextContent()).toContain('Credential unavailable'));
+        expect(mounted.getTextContent()).not.toContain('API credential ready');
         expect(home.requests.slice(reads).some(request => request.path.includes('/connected-accounts/purposes'))).toBe(false);
     } finally {
         await mounted.unmount();

@@ -1,3 +1,5 @@
+import { DROID_CLOUD_UI } from './cloud.js';
+
 /**
  * Factory Droid agent mark.
  *
@@ -30,6 +32,6 @@ export const DROID_UI_DESCRIPTOR = Object.freeze({
     avatarOverlay: { circleScale: 0.35, iconScaleRatio: 0.22 }, icon: { assetId: 'droid' },
   },
   capabilityStates: { mcpDelivery: 'supported', modelSelection: 'experimental', resume: 'supported' },
-  behavior: {}, components: { slots: [] },
+  behavior: { cloud: DROID_CLOUD_UI }, components: { slots: [] },
   assets: { svgIcon: { assetId: 'droid', viewBox: '0 0 67 65', paths: DROID_ICON_PATHS } },
 });

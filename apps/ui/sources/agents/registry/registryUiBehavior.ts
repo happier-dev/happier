@@ -7,7 +7,7 @@ import { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { type ExternalSessionsAgentId, ExternalSessionLinkEnsureRequest, ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { PendingDeliveryDetailV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import type { AgentUiAccountingSourcePresentationV1, AgentUiConnectedServicePoolSettingV1, AgentUiSettingReferenceV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+import type { AgentUiAccountingSourcePresentationV1, AgentUiCloudDeclarationV1, AgentUiConnectedServicePoolSettingV1, AgentUiSettingReferenceV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
@@ -194,6 +194,8 @@ export type AgentUiPoolSetting = Readonly<AgentUiConnectedServicePoolSettingV1 &
 
 export type AgentUiBehavior = Readonly<{
     accountingSourcePresentation?: readonly Readonly<AgentUiAccountingSourcePresentationV1[number] & { translatedTitle?: string }>[];
+    cloud?: AgentUiCloudDeclarationV1;
+    cloudTranslation?: (key: string) => string | null;
     connectedServices?: Readonly<{ poolSettings: readonly AgentUiPoolSetting[] }>;
     /**
      * The bundled Agent that owns this behavior. It is deliberately absent

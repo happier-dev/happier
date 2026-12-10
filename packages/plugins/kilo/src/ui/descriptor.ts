@@ -1,3 +1,5 @@
+import { KILO_CLOUD_UI } from './cloud.js';
+
 export const KILO_UI_DESCRIPTOR = Object.freeze({
   kind: 'plugin.ui.v1',
   pluginId: 'kilo',
@@ -37,7 +39,7 @@ export const KILO_UI_DESCRIPTOR = Object.freeze({
     modelSelection: 'experimental',
     resume: 'experimental',
   },
-  behavior: {},
+  behavior: { cloud: KILO_CLOUD_UI },
   components: { slots: [] },
   assets: {
     svgIcon: { path: 'assets/agent-mark.svg' },

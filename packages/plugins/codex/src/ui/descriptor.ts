@@ -1,3 +1,5 @@
+import { CODEX_CLOUD_UI } from './cloud.js';
+
 export const CODEX_UI_DESCRIPTOR = Object.freeze({
   kind: 'plugin.ui.v1',
   pluginId: 'codex',
@@ -33,6 +35,7 @@ export const CODEX_UI_DESCRIPTOR = Object.freeze({
     icon: { assetId: 'codex' },
   },
   behavior: {
+    cloud: CODEX_CLOUD_UI,
     accountingSourcePresentation: [
       {
         sourceId: 'codex-app-server-token-usage',

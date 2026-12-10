@@ -2790,6 +2790,7 @@
 | `./managed-services/native` | `selectManagedDependencyReleaseAsset` | value | daemon |
 | `./managed-services/native` | `validateManagedDependencyCommand` | value | daemon |
 | `./manifest` | `AgentUiBehaviorDeclarationV1` | type | any |
+| `./manifest` | `AgentUiCloudDeclarationV1` | type | any |
 | `./manifest` | `AgentUiComponentsDeclarationV1` | type | any |
 | `./manifest` | `AgentUiConditionV1` | type | any |
 | `./manifest` | `AgentUiExternalSessionsSourceV1` | type | any |

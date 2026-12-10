@@ -5,9 +5,10 @@ export const CURSOR_CLOUD_SESSION_PURPOSE = Object.freeze({
   purpose: 'cloud-session',
 });
 export const CURSOR_CLOUD_AGENTS_URL = 'https://cursor.com/agents';
+export const CURSOR_CLOUD_AGENT_ID_PATTERN = /^bc-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
 
 export function readCursorCloudAgentId(value: unknown): string | null {
-  return typeof value === 'string' && /^bc-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu.test(value) ? value : null;
+  return typeof value === 'string' && CURSOR_CLOUD_AGENT_ID_PATTERN.test(value) ? value : null;
 }
 
 export function readCursorCloudNavigation(

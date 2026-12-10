@@ -1,0 +1,107 @@
+import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
+import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+
+import { t, tLoose } from '@/text';
+import type { AgentUiBehavior } from './registryUiBehavior';
+
+export type AgentCloudControllerProps = Readonly<{
+    machineId: string | null;
+    scope: Readonly<{ serverId: string; accountId: string }> | null;
+    targetKey: string;
+    controller: MachineSpawnReadinessV1['status'];
+    awaitingWake: boolean;
+    awaitingPreparation: boolean;
+    openAgentSetup: () => void;
+}>;
+
+export type AgentCloudHeaderPresentation = Readonly<{
+    navigation?: Readonly<{ label: string; url: string }>;
+    copy: readonly Readonly<{ id: 'id' | 'resume'; label: string; value: string }>[];
+    waiting: string;
+    paused: (accepted: boolean) => string;
+}>;
+
+export type AgentCloudCredentialReadiness =
+    | Readonly<{ status: 'checking' | 'unavailable' }>
+    | Readonly<{ status: 'observed'; fact: SessionCredentialReadinessV1 }>;
+
+type CloudLabelParams = Readonly<Record<string, string>>;
+export type TranslateCloudLabel = (key: string, params?: CloudLabelParams) => string;
+
+export function translateAgentCloudLabel(behavior: Pick<AgentUiBehavior, 'cloudTranslation'> | null): TranslateCloudLabel {
+    return (key, params) => {
+        const translated = behavior?.cloudTranslation?.(key);
+        if (translated) return params ? translated.replace(/\{(\w+)\}/g, (match, name: string) => params[name] ?? match) : translated;
+        return params ? (t as TranslateCloudLabel)(key, params) : tLoose(key);
+    };
+}
+
+export function matchesCloudFieldPattern(value: string, pattern: string, ignoreCase = false): boolean {
+    try {
+        return new RegExp(pattern, ignoreCase ? 'iu' : 'u').test(value);
+    } catch {
+        return false;
+    }
+}
+
+export function readAgentCloudHeader(
+    link: AgentUiCloudDeclarationV1['vendorLink'],
+    descriptor: RuntimeDescriptorV1,
+    publishedProviderSessionId: string | null | undefined,
+    translate: TranslateCloudLabel,
+): AgentCloudHeaderPresentation | null {
+    if (!link) return null;
+    const candidate = publishedProviderSessionId ?? descriptor.agent.providerSessionId;
+    const id = typeof candidate === 'string' && candidate.trim().length > 0
+        && (!link.idPattern || matchesCloudFieldPattern(candidate, link.idPattern.source, link.idPattern.ignoreCase))
+        ? candidate : null;
+    const url = link.appendSessionId
+        ? id && id !== '.' && id !== '..' ? link.url.replace(/\/$/u, '') + '/' + encodeURIComponent(id) : null
+        : link.url;
+    if (!url && !id && link.appendSessionId && !link.idPattern) return null;
+    const copy: AgentCloudHeaderPresentation['copy'][number][] = [];
+    if (id && link.copyIdKey) copy.push({ id: 'id', label: translate(link.copyIdKey), value: id });
+    if (id && link.idPattern && link.resume) copy.push({ id: 'resume', label: translate(link.resume.labelKey), value: link.resume.command + ' ' + id });
+    return {
+        navigation: url ? { url, label: translate(link.labelKey) } : undefined,
+        copy,
+        waiting: translate(link.waitingKey),
+        paused: accepted => translate(accepted && link.activePausedKey ? link.activePausedKey : link.pausedKey),
+    };
+}
+
+export function readCloudPayerLabel(
+    payer: AgentUiCloudDeclarationV1['payer'],
+    machine: string | null,
+    environment: Readonly<Record<string, string>>,
+    translate: TranslateCloudLabel,
+): string {
+    const environmentName = payer.environmentFieldKey ? environment[payer.environmentFieldKey] : undefined;
+    if (environmentName && payer.environmentLabelKey) return translate(payer.environmentLabelKey, { environment: environmentName });
+    if (machine && payer.controllerLabelKey) return translate(payer.controllerLabelKey, { machine });
+    return translate(payer.labelKey);
+}
+
+export function readCloudEnvironmentFields(
+    environment: AgentUiCloudDeclarationV1['environment'],
+    savedEnvironmentId: string,
+    object: Readonly<Record<string, string>> | undefined,
+): Readonly<Record<string, string>> {
+    if (environment.selection.kind === 'object') return object ?? {};
+    if (environment.selection.choices) {
+        const index = savedEnvironmentId.indexOf(':');
+        const field = environment.fields[0];
+        return index >= 0 && field ? { [field.key]: savedEnvironmentId.slice(index + 1) } : {};
+    }
+    const separator = environment.selection.separator;
+    return Object.fromEntries(environment.fields.map((field, index) => {
+        if (!separator) return [field.key, index === 0 ? savedEnvironmentId : ''];
+        // The last field may itself contain the separator (for example owner/repository).
+        const end = index === environment.fields.length - 1 ? -1 : savedEnvironmentId.indexOf(separator);
+        const value = end < 0 ? savedEnvironmentId : savedEnvironmentId.slice(0, end);
+        savedEnvironmentId = end < 0 ? '' : savedEnvironmentId.slice(end + separator.length);
+        return [field.key, value];
+    }));
+}

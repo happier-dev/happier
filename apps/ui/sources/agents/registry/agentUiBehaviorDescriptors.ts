@@ -13,7 +13,7 @@ import {
     SESSION_CONFIG_OPTION_OVERRIDES_KEY,
 } from '@happier-dev/agents';
 import { mergeSpawnConfigOptionAliases, type SpawnConfigOptionValue } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
-import { AgentUiAccountingSourcePresentationV1Schema, AgentUiConnectedServicesV1Schema, type AgentUiSettingReferenceV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+import { AgentUiAccountingSourcePresentationV1Schema, AgentUiCloudDeclarationV1Schema, AgentUiConnectedServicesV1Schema, type AgentUiSettingReferenceV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 
 import type {
     AgentSessionComposerNonSteerablePayloadContext,
@@ -168,6 +168,7 @@ type NormalizedContextWindowModelRule = Readonly<{
 
 export type PluginUiBehaviorDescriptor = Readonly<{
     accountingSourcePresentation?: readonly unknown[];
+    cloud?: unknown;
     connectedServices?: Readonly<{ poolSettings?: readonly unknown[] }>;
     /**
      * Opt-in to the host's attached-terminal viewer. Serviceability is a host
@@ -1105,6 +1106,7 @@ function hasNoExecuteBehaviorFields(value: Readonly<Record<string, unknown>>): b
     const components = isRecord(value.components) ? value.components : null;
     const hasComponentSlots = Array.isArray(components?.slots) && components.slots.length > 0;
     return value.accountingSourcePresentation != null
+        || value.cloud != null
         || value.connectedServices != null
         || value.guidance != null
         || value.attachedSessionTerminal != null
@@ -1125,6 +1127,8 @@ function mergeDescriptorBehavior(a: AgentUiBehavior, b: AgentUiBehavior): AgentU
     return {
         ...(a.accountingSourcePresentation || b.accountingSourcePresentation
             ? { accountingSourcePresentation: b.accountingSourcePresentation ?? a.accountingSourcePresentation } : {}),
+        ...(b.cloud ? { cloud: b.cloud, cloudTranslation: b.cloudTranslation }
+            : a.cloud ? { cloud: a.cloud, cloudTranslation: a.cloudTranslation } : {}),
         ...(a.connectedServices || b.connectedServices ? { connectedServices: b.connectedServices ?? a.connectedServices } : {}),
         ...(a.guidance || b.guidance ? { guidance: { ...(a.guidance ?? {}), ...(b.guidance ?? {}) } } : {}),
         ...(a.attachedSessionTerminal || b.attachedSessionTerminal
@@ -1572,6 +1576,13 @@ function createAgentUiBehaviorFromBehaviorDescriptor(
     resolvePluginTranslation?: (pluginId: string, key: string) => string | null,
 ): AgentUiBehavior {
     const relevantInstallableDepKeys = readStringArray(descriptor.newSession?.relevantInstallableDepKeys);
+    const cloud = descriptor.cloud === undefined ? null : AgentUiCloudDeclarationV1Schema.safeParse(descriptor.cloud);
+    if (cloud && !cloud.success) {
+        diagnostics.push(createUiProjectionDiagnostic(
+            'A16X1_MALFORMED_DESCRIPTOR', 'cloud',
+            'Cloud destinations require host-rendered environment, readiness and payer declarations.',
+        ));
+    }
     const accountingSources = descriptor.accountingSourcePresentation === undefined
         ? null : AgentUiAccountingSourcePresentationV1Schema.safeParse(descriptor.accountingSourcePresentation);
     if (accountingSources && !accountingSources.success) {
@@ -1682,6 +1693,10 @@ function createAgentUiBehaviorFromBehaviorDescriptor(
 
     const baseBehavior: AgentUiBehavior = {
         ...(accountingSourcePresentation.length > 0 ? { accountingSourcePresentation } : {}),
+        ...(cloud?.success ? {
+            cloud: cloud.data,
+            ...(resolvePluginTranslation ? { cloudTranslation: (key: string) => resolvePluginTranslation(pluginId, key) } : {}),
+        } : {}),
         ...(poolSettings.length > 0 ? { connectedServices: { poolSettings } } : {}),
         ...(descriptor.attachedSessionTerminal?.supported === true
             ? { attachedSessionTerminal: { supported: true } }

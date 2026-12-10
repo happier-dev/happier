@@ -1104,6 +1104,7 @@ export {
   type AgentUiSessionDeclarationV1,
   type AgentUiSettingReferenceV1,
 } from './plugins/contributions/agentUiGrammar.js';
+export type { AgentUiCloudDeclarationV1 } from './plugins/contributions/agentUiGrammar.js';
 export {
   PluginActionAvailabilityV2Schema,
   PluginActionConnectedAccountPurposeBindingV2Schema,

@@ -1,4 +1,6 @@
 import type { PluginDatabaseEngineContributionV1 } from './databaseEngines.js';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
+export type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol';
 import type { PluginMediaSourceContributionV1 } from './mediaSource.js';
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
 import type { PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugins/contributions/system-tools';
@@ -194,6 +196,8 @@ export type AgentUiExternalSessionsSourceV1 = { [key: string]: unknown; kind: st
 
 export type AgentUiBehaviorDeclarationV1 = {
   descriptorId?: string;
+  /** Shared Where authoring and Session presentation for an Agent Cloud destination. */
+  cloud?: AgentUiCloudDeclarationV1;
   accountingSourcePresentation?: { sourceId: string; title: PluginLocalizedStringV2 }[];
   connectedServices?: {
     poolSettings: {

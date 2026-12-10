@@ -19,6 +19,25 @@ function makeAgentAccountSettings(account: Readonly<Record<string, unknown>>) {
 }
 
 describe('createAgentUiBehaviorFromDescriptor', () => {
+    it('projects Cloud authoring from an installed Agent declaration', () => {
+        const cloud = {
+            destination: { labelKey: 'acme.cloud.where', titleKey: 'acme.cloud.title', mark: 'agent' },
+            environment: {
+                requiredKey: 'acme.cloud.environment.required',
+                fields: [{ key: 'id', labelKey: 'acme.cloud.environment.id', kind: 'text' }],
+                selection: { kind: 'savedId' },
+            },
+            readiness: { kind: 'native', readyKey: 'acme.cloud.ready', installKey: 'acme.cloud.install', updateKey: 'acme.cloud.update', signInKey: 'acme.cloud.signIn' },
+            payer: { labelKey: 'acme.cloud.payer', controllerLabelKey: 'acme.cloud.payerOnMachine' },
+        };
+        const result = createAgentUiBehaviorFromDescriptor({
+            kind: 'plugin.ui.v1', pluginId: 'acme.agent', agentId: 'acme', version: 1,
+            behavior: { cloud },
+        });
+        expect(result.diagnostics).toEqual([]);
+        expect(result.behavior.cloud).toEqual(cloud);
+    });
+
     it('declares availability Account reads from nested dependency and resume conditions', () => {
         const { behavior, diagnostics } = createAgentUiBehaviorFromDescriptor({
             resume: { experimentSwitches: [{ id: 'resume', when: { any: [

@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { SpawnConfigOptionValueSchema } from '../../actions/sessionSpawnConfigOptions.js';
+import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { ConnectedServiceAuthGroupPolicyV2Schema } from '../../connect/connectedServiceSchemas.js';
 import { PluginLocalizedStringV2Schema } from './publicTypes.js';
 
@@ -270,10 +271,94 @@ export const AgentUiAccountingSourcePresentationV1Schema = lazyZodSchema(() => z
 })));
 export type AgentUiAccountingSourcePresentationV1 = z.infer<typeof AgentUiAccountingSourcePresentationV1Schema>;
 
+const AgentUiCloudFieldV1Schema = lazyZodSchema(() => z.strictObject({
+  key: AgentUiIdSchema,
+  labelKey: AgentUiTranslationKeySchema,
+  kind: z.literal('text'),
+  testId: z.optional(AgentUiIdSchema),
+  placeholder: z.optional(z.string()),
+  pattern: z.optional(z.string()),
+}));
+
+const AgentUiCloudHttpsV1Schema = lazyZodSchema(() => z.url({ protocol: /^https$/ }));
+
+export const AgentUiCloudDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
+  destination: z.strictObject({
+    labelKey: AgentUiTranslationKeySchema,
+    titleKey: AgentUiTranslationKeySchema,
+    mark: z.enum(['agent', 'cloud']),
+  }),
+  environment: z.strictObject({
+    requiredKey: AgentUiTranslationKeySchema,
+    fields: z.array(AgentUiCloudFieldV1Schema).check(z.minLength(1)),
+    selection: z.union([
+      z.strictObject({
+        kind: z.literal('savedId'),
+        separator: z.optional(AgentUiIdSchema),
+        choices: z.optional(z.array(z.strictObject({
+          id: AgentUiIdSchema,
+          labelKey: AgentUiTranslationKeySchema,
+          fieldLabelKey: AgentUiTranslationKeySchema,
+        })).check(z.minLength(1))),
+        choiceTestIdPrefix: z.optional(AgentUiIdSchema),
+      }),
+      z.strictObject({ kind: z.literal('object'), key: AgentUiIdSchema }),
+    ]),
+    supportsDefault: z.optional(z.literal(true)),
+    helpKey: z.optional(AgentUiTranslationKeySchema),
+    helpLink: z.optional(z.strictObject({ labelKey: AgentUiTranslationKeySchema, url: AgentUiCloudHttpsV1Schema })),
+  }),
+  readiness: z.union([
+    z.strictObject({
+      kind: z.literal('native'),
+      testId: z.optional(AgentUiIdSchema),
+      readyKey: AgentUiTranslationKeySchema,
+      installKey: AgentUiTranslationKeySchema,
+      updateKey: AgentUiTranslationKeySchema,
+      signInKey: AgentUiTranslationKeySchema,
+    }),
+    z.strictObject({
+      kind: z.literal('credential'),
+      testId: z.optional(AgentUiIdSchema),
+      purpose: QualifiedConnectedAccountPurposeV1Schema,
+      checkingKey: AgentUiTranslationKeySchema,
+      unavailableKey: AgentUiTranslationKeySchema,
+      missingKey: AgentUiTranslationKeySchema,
+      readyKey: z.optional(AgentUiTranslationKeySchema),
+      recovery: z.optional(z.literal('connectedAccounts')),
+    }),
+  ]),
+  payer: z.strictObject({
+    labelKey: AgentUiTranslationKeySchema,
+    controllerLabelKey: z.optional(AgentUiTranslationKeySchema),
+    environmentFieldKey: z.optional(AgentUiIdSchema),
+    environmentLabelKey: z.optional(AgentUiTranslationKeySchema),
+    scopes: z.optional(z.strictObject({
+      personal: AgentUiTranslationKeySchema,
+      organization: AgentUiTranslationKeySchema,
+      unavailable: AgentUiTranslationKeySchema,
+    })),
+  }),
+  textOnlyKey: z.optional(AgentUiTranslationKeySchema),
+  vendorLink: z.optional(z.strictObject({
+    labelKey: AgentUiTranslationKeySchema,
+    url: AgentUiCloudHttpsV1Schema,
+    appendSessionId: z.optional(z.literal(true)),
+    idPattern: z.optional(z.strictObject({ source: AgentUiIdSchema, ignoreCase: z.optional(z.literal(true)) })),
+    copyIdKey: z.optional(AgentUiTranslationKeySchema),
+    resume: z.optional(z.strictObject({ labelKey: AgentUiTranslationKeySchema, command: AgentUiIdSchema })),
+    waitingKey: AgentUiTranslationKeySchema,
+    pausedKey: AgentUiTranslationKeySchema,
+    activePausedKey: z.optional(AgentUiTranslationKeySchema),
+  })),
+}));
+export type AgentUiCloudDeclarationV1 = z.infer<typeof AgentUiCloudDeclarationV1Schema>;
+
 export const AgentUiBehaviorDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   /** Author-owned identity for this declaration, surfaced in diagnostics. */
   descriptorId: z.optional(AgentUiIdSchema),
   accountingSourcePresentation: z.optional(AgentUiAccountingSourcePresentationV1Schema),
+  cloud: z.optional(AgentUiCloudDeclarationV1Schema),
   connectedServices: z.optional(AgentUiConnectedServicesV1Schema),
   attachedSessionTerminal: z.optional(z.strictObject({ supported: z.optional(z.boolean()) })),
   pendingDelivery: z.optional(z.strictObject({

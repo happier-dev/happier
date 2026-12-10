@@ -1893,6 +1893,13 @@ feeds Usage's source labels and source-to-Agent filter identity, including an
 installed Agent's qualified identity. Historical accounting IDs stay unchanged;
 different sources from one Agent can keep distinct titles.
 
+In 0.3 development source, `contributes.agents[].ui.behavior.cloud` declares
+the Cloud destination label and mark, environment fields, controller or
+Connected Account readiness copy, payer disclosure, and optional vendor link.
+Bundled Agents author the same data in their plugin UI descriptor. Happier
+renders the shared Where chooser and Session actions. The Agent's runtime
+owns validation and interpretation of its environment selection.
+
 Analytics reads these already-published declarations without discovering native
 sources. The opened native-source inventory supplies its exact accounting IDs
 through `UsageSourceV1.accountingSources`; it does not own the presentation map.

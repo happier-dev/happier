@@ -1,4 +1,3 @@
-import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -17,7 +16,9 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
         createFrontDoorActionExecute: () => original.createFrontDoorActionExecute({ execute: controllerAction }),
     };
 });
-const { resolveCloudPlacementUi } = await import('../agentCloudUi');
+const { resolveAgentUiBehavior } = await import('../registryUiBehavior');
+const { AgentCloudReadiness } = await import('../AgentCloudReadiness');
+const { AgentCloudEnvironmentFields } = await import('@/components/sessions/new/placement/AgentCloudEnvironmentFields');
 
 describe('Kilo Cloud Where', () => {
     it('shows the selected Controller’s payer and collects the repository and branch', async () => {
@@ -25,19 +26,21 @@ describe('Kilo Cloud Where', () => {
             targetKey: 'backend:kilo', enabled: true, label: 'Kilo', readiness: 'ready',
             cloudSupport: 'supported', cloudPayerScope: 'organization',
         }] } });
-        const contribution = resolveCloudPlacementUi({ cloudSession: true, identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.kilo });
-        expect(contribution?.Repository).toBeDefined();
-        if (!contribution?.Repository) throw new Error('Expected the mounted Kilo repository placement');
+        const declaration = resolveAgentUiBehavior('kilo').cloud;
+        if (!declaration) throw new Error('Expected the mounted Kilo repository placement');
+        const translate = (key: string) => key;
         const draftChange = vi.fn();
         const screen = await renderScreen(<>
-            <contribution.Readiness machineId="controller" scope={{ serverId: 'home', accountId: 'account' }}
-                targetKey="backend:kilo" controller="ready" awaitingWake={false} awaitingPreparation={false} openAgentSetup={() => {}} />
-            <contribution.Repository value={undefined} onChange={draftChange} />
+            <AgentCloudReadiness declaration={declaration} translate={translate} controllerProps={{
+                machineId: 'controller', scope: { serverId: 'home', accountId: 'account' }, targetKey: 'backend:kilo',
+                controller: 'ready', awaitingWake: false, awaitingPreparation: false, openAgentSetup() {},
+            }} />
+            <AgentCloudEnvironmentFields environment={declaration.environment} savedId="" onSelection={draftChange} translate={translate} />
         </>);
         expect(screen.getTextContent()).toContain('newSession.kiloCloud.organization');
         await React.act(async () => screen.changeTextByTestId('new-session-kilo-cloud-repository', 'example-org/repo'));
         await React.act(async () => screen.changeTextByTestId('new-session-kilo-cloud-branch', 'feature/ref'));
-        expect(draftChange).toHaveBeenLastCalledWith({ repo: 'example-org/repo', branch: 'feature/ref' });
+        expect(draftChange).toHaveBeenLastCalledWith({ repository: { repo: 'example-org/repo', branch: 'feature/ref' } });
         expect(controllerAction).toHaveBeenCalledTimes(1);
         expect(controllerAction).toHaveBeenCalledWith('agents.backends.list', {
             machineId: 'controller', cloudTargetKey: 'backend:kilo',

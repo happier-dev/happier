@@ -194,7 +194,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         if (!cloudWhere) return standardMachinePopover;
         const tabs = [
             { id: 'machine', label: t('newSession.cloudWhere.onMachine') },
-            { id: 'cloud', label: cloudWhere.label },
+            { id: 'cloud', label: cloudWhere.label, icon: cloudWhere.mark },
         ] as const;
         return {
             ...standardMachinePopover,
@@ -203,7 +203,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
                 <>
                     <View>
                         <SegmentedTabBar tabs={tabs} activeTabId={cloudSelected ? 'cloud' : 'machine'}
-                            role="radiogroup" compact testIDPrefix="new-session-where-mode"
+                            role="radiogroup" compact iconPlacement="leading" testIDPrefix="new-session-where-mode"
                             onSelectTab={id => id === 'cloud' ? cloudWhere.onSelect() : cloudWhere.onSelectMachine?.()} />
                     </View>
                     {cloudSelected ? cloudWhere.content : null}
@@ -281,7 +281,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         // A Cloud-capable Agent resumes a thread where it ran: the same Where choice, so one state decides both.
         const resumeSourceTabs = cloudWhere ? [
             { id: 'machine', label: t('newSession.cloudWhere.onMachine') },
-            { id: 'cloud', label: cloudWhere.label },
+            { id: 'cloud', label: cloudWhere.label, icon: cloudWhere.mark },
         ] as const : null;
         return {
             renderContent: ({ requestClose }) => (
@@ -289,7 +289,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
                 {cloudWhere && resumeSourceTabs ? (
                     <View>
                         <SegmentedTabBar tabs={resumeSourceTabs} activeTabId={cloudSelected ? 'cloud' : 'machine'}
-                            role="radiogroup" compact testIDPrefix="new-session-resume-source"
+                            role="radiogroup" compact iconPlacement="leading" testIDPrefix="new-session-resume-source"
                             onSelectTab={id => id === 'cloud' ? cloudWhere.onSelect() : cloudWhere.onSelectMachine?.()} />
                     </View>
                 ) : null}

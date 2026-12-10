@@ -16,6 +16,19 @@ const supported: AgentContributions = [{
     id: 'acme.agent',
     ui: {
         behavior: {
+            cloud: {
+                destination: { labelKey: 'acme.cloud.where', titleKey: 'acme.cloud.title', mark: 'agent' },
+                environment: {
+                    requiredKey: 'acme.cloud.environment.required',
+                    fields: [{ key: 'id', labelKey: 'acme.cloud.environment.id', kind: 'text' }],
+                    selection: { kind: 'savedId' },
+                },
+                readiness: {
+                    kind: 'native', readyKey: 'acme.cloud.ready', installKey: 'acme.cloud.install',
+                    updateKey: 'acme.cloud.update', signInKey: 'acme.cloud.signIn',
+                },
+                payer: { labelKey: 'acme.cloud.payer', controllerLabelKey: 'acme.cloud.payerOnMachine' },
+            },
             newSession: {
                 transcriptStorageModes: ['persisted', 'direct'],
                 agentOptions: [{ key: 'allowIndexing', kind: 'boolean', spawnConfigOption: true }],

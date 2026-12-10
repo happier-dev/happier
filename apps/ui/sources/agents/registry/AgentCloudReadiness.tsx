@@ -1,17 +1,31 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { StyleSheet } from 'react-native-unistyles';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+import { NativeCloudControllerReadiness } from '@/components/sessions/new/placement/NativeCloudControllerReadiness';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Text } from '@/components/ui/text/Text';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readControllerConnectedAccountReadiness } from '@/sync/ops/connectedAccounts/readControllerConnectedAccountReadiness';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storage';
-import type { AgentCloudControllerProps, AgentCloudCredentialReadiness, AgentCloudUi } from './agentCloudUi';
+import { t } from '@/text';
+import type { AgentCloudControllerProps, AgentCloudCredentialReadiness } from './agentCloudDeclarationPresentation';
+import type { TranslateCloudLabel } from './agentCloudDeclarationPresentation';
 
 /** The Where body resolves Account readiness only while its selected Cloud option is mounted. */
-export function AgentCloudReadiness({ contribution, controllerProps }: Readonly<{
-    contribution: AgentCloudUi;
+export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, translate }: Readonly<{
+    declaration: AgentUiCloudDeclarationV1 | undefined;
     controllerProps: AgentCloudControllerProps;
+    payerLabel?: string;
+    translate: TranslateCloudLabel;
 }>) {
     const { scope, machineId, targetKey, controller, awaitingWake, awaitingPreparation } = controllerProps;
-    const purpose = contribution.credentialPurpose;
+    const readiness = declaration?.readiness;
+    const purpose = readiness?.kind === 'credential' ? readiness.purpose : undefined;
+    const router = useRouter();
     const [settled, setSettled] = React.useState<{ key: string; readiness: AgentCloudCredentialReadiness }>();
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
@@ -43,8 +57,42 @@ export function AgentCloudReadiness({ contribution, controllerProps }: Readonly<
         return () => lifetime.abort();
     }, [accountId, machineId, purpose, serverId, target]);
 
-    const credentialReadiness = !purpose ? undefined
-        : target === null ? { status: 'unavailable' as const }
-            : settled?.key === target ? settled.readiness : { status: 'checking' as const };
-    return <contribution.Readiness {...controllerProps} credentialReadiness={credentialReadiness} />;
+    if (!readiness) return <View style={styles.section}>
+        <Text variant="meta">{t('newSession.cloudWhere.unavailable')}</Text>
+    </View>;
+    if (readiness.kind === 'native') {
+        const scopes = declaration?.payer.scopes;
+        return <NativeCloudControllerReadiness {...controllerProps}
+            testID={readiness.testId}
+            readyLabel={translate(readiness.readyKey)}
+            installLabel={translate(readiness.installKey)}
+            updateLabel={translate(readiness.updateKey)}
+            signInLabel={translate(readiness.signInKey)}
+            payerLabel={payerLabel}
+            payerScopeLabel={scopes ? scope => translate(scope === 'personal' ? scopes.personal
+                : scope === 'organization' ? scopes.organization : scopes.unavailable) : undefined}
+        />;
+    }
+
+    if (awaitingPreparation || awaitingWake) return null;
+    if (controller === 'missing') return <View style={styles.section}>
+        <Text variant="meta">{t('newSession.cloudWhere.controllerRequired')}</Text>
+    </View>;
+    const outcome = target !== null && settled?.key === target ? settled.readiness : null;
+    const personal = outcome?.status === 'observed' && outcome.fact.kind === 'personal' ? outcome.fact : null;
+    const key = personal ? personal.usable ? readiness.readyKey : readiness.missingKey
+        : target !== null && (outcome === null || outcome.status === 'checking') ? readiness.checkingKey
+            : readiness.unavailableKey;
+    return key || payerLabel ? <View style={styles.section} testID={readiness.testId}>
+        {key ? <Text variant="meta" accessibilityLiveRegion="polite">{translate(key)}</Text> : null}
+        {payerLabel ? <Text variant="meta">{payerLabel}</Text> : null}
+        {personal?.usable === false && readiness.recovery === 'connectedAccounts' ? (
+            <RoundButton size="small" display="inverted" title={t('settings.connectedServices')}
+                onPress={() => router.push(SETTINGS_ROUTES.connectedServices as never)} />
+        ) : null}
+    </View> : null;
 }
+
+const styles = StyleSheet.create(theme => ({
+    section: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8, gap: theme.space.s8 },
+}));

@@ -3,6 +3,7 @@ export { readBotTemplateReleaseV1 } from './botTemplateRelease.js';
 export type { BotTemplateReleaseSourceV1, ResolvedBotTemplateReleaseV1 } from './botTemplateRelease.js';
 
 export type { AgentUiBehaviorDeclarationV1 } from '../manifest.js';
+export type { AgentUiCloudDeclarationV1 } from '../manifest.js';
 export type { AgentUiConditionV1 } from '../manifest.js';
 export type { AgentUiSettingReferenceV1 } from '../manifest.js';
 export type { AgentUiMutablePluginSettingReferenceV1 } from '../manifest.js';
