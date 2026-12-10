@@ -191,9 +191,16 @@ describe('Oh My Pi public External Sessions contribution', () => {
       });
       expect(linked.ok).toBe(true);
       if (!linked.ok) return null;
-      const page = await contribution.pageTranscript({
+      const refreshed = await contribution.resolveSource({
         ...invocation(),
         source: linked.value.source,
+        includeAccountingSource: false,
+      });
+      expect(refreshed).toEqual({ ok: true, value: { source: linked.value.source } });
+      if (!refreshed.ok) return null;
+      const page = await contribution.pageTranscript({
+        ...invocation(),
+        source: refreshed.value.source,
         remoteSessionId,
         direction: 'older',
         maxItems: 10,

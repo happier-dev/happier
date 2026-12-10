@@ -59,7 +59,10 @@ describe('Droid public native-session reader', () => {
     expect(search.value.searchIncomplete ?? false).toBe(false);
     const linked = await contribution.resolveLinkIdentity?.({ ...request, remoteSessionId });
     if (!linked?.ok) throw new Error('Droid did not link the current vendor fixture');
-    const transcript = { ...request, remoteSessionId, source: linked.value.source, linkData: linked.value.linkData };
+    const refreshed = await contribution.resolveSource({ ...request, source: linked.value.source, includeAccountingSource: false });
+    expect(refreshed).toEqual({ ok: true, value: { source: linked.value.source } });
+    if (!refreshed.ok) throw new Error(refreshed.code);
+    const transcript = { ...request, remoteSessionId, source: refreshed.value.source, linkData: linked.value.linkData };
     const page = await contribution.pageTranscript({ ...transcript, direction: 'older' });
     if (!page.ok || !page.value.tailCursor) throw new Error('Droid did not page the current vendor fixture');
     expect(page.value.items).toHaveLength(2);

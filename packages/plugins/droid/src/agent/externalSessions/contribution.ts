@@ -242,7 +242,11 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
 
   return {
     resolveSource(request) { return guard(request, async () => {
-      const source = await sourceFor(request.source);
+      const rootSource = await sourceFor(request.source);
+      const sessionFilePath = request.source.sessionFilePath;
+      const source = typeof sessionFilePath === 'string'
+        ? { ...rootSource, sessionFilePath }
+        : rootSource;
       if (request.includeAccountingSource === false) return ok({ source });
       const inventory = await droidInventory(source, request.signal);
       return ok({ source, accountingSource: { rootPath: source.factoryDir, rootField: 'factoryDir',

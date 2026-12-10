@@ -517,10 +517,14 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
       if (stopped) return stopped;
       const validation = validateSource({ source: request.source, env: readEnv() });
       if (!validation.ok) return validation;
-      if (request.includeAccountingSource === false) return ok({ source: validation.value.publicSource });
+      const sessionFilePath = readResolvedSessionFilePath(request.source);
+      const source = sessionFilePath
+        ? { ...validation.value.publicSource, sessionFilePath }
+        : validation.value.publicSource;
+      if (request.includeAccountingSource === false) return ok({ source });
       const sessionsRoot = await resolveOhMyPiSessionsRoot({ source: validation.value.legacySource, env: readEnv() });
       const inventory = await discoverAgentAccountingJsonlSource([sessionsRoot], request.signal);
-      return ok({ source: validation.value.publicSource, accountingSource: {
+      return ok({ source, accountingSource: {
         rootPath: sessionsRoot,
         resourceKey: `ohmypi:transcripts:${createHash('sha256').update(sessionsRoot).digest('base64url')}`,
         changeObservation: 'watch_file_changes' as const,
