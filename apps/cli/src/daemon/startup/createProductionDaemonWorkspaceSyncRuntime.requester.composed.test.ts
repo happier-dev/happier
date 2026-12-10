@@ -1461,7 +1461,7 @@ it.skipIf(process.platform !== 'linux').each([true, false])(
   'retires a same-Machine worker copy through the retained requester (own retirement=%s)', async ownRetirement => {
   executionBoundary.member = false;
   const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, remoteTarget: false,
-    targetCustodianAccountId: 'requester', workerCleanCopy: true, originalActionHomeHttp: true });
+    targetCustodianAccountId: 'requester', workerCleanCopy: true, originalActionHomeHttp: true, withRetainedCopyRemoval: true });
   const rejectedSelfCalls = rejectSelfCalls(setup);
   // Only a copy this Sync created is removable: let the in-process prepare create the destination.
   await rm(setup.targetPath, { recursive: true });
@@ -1479,24 +1479,53 @@ it.skipIf(process.platform !== 'linux').each([true, false])(
   const actionInput = { workspace: { serverId: setup.installed.homeServerIdentityId, refId: expectedRelationship.alphaWorkspaceRefId },
     machineId: setup.installed.machineId, expectedRelationship,
     removeTargetCopy: { workspaceRefId: expectedRelationship.betaWorkspaceRefId,
-      rootFingerprint: await computeWorkspaceSyncRootFingerprint(setup.targetPath) } };
+      rootFingerprint: await computeWorkspaceSyncRootFingerprint(setup.targetPath), skipCleanup: true } };
   const retirement = setup.adoptHomeAuthorization({ v: 1, token: `retire-root-${ownRetirement}`, binding: { ...binding,
     accountId: ownRetirement ? binding.accountId : 'foreign-account', actionId: 'projects.worker.copy.retire',
     requestId: 'retire-receipt' } });
-  const requester = await setup.fixture.parent.workspaceSync.forRequester!({ signal: new AbortController().signal,
-    callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true, callerInputAuthorization: retirement,
-    machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
-      machineId: setup.installed.machineId, installationId: setup.installed.installation.installationId,
-      role: 'manage', encryptionMode: 'plain' } });
-  const stop = requester.relationshipOwner.stop(relationshipId, undefined, { expectedRelationship,
-    removeTargetCopy: actionInput.removeTargetCopy, approval: { actionReceiptId: 'retire-receipt', actionInput } });
-  if (ownRetirement) {
-    await expect(stop).resolves.toBeUndefined();
-    await expect(readdir(setup.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-  } else {
-    await expect(stop).rejects.toMatchObject({ code: 'forbidden' });
+  const approval = { actionReceiptId: 'retire-receipt', actionInput };
+  if (!ownRetirement) {
+    // The controller cannot admit another Account's root. Exercise the retained
+    // TARGET ingress with that root and the exact same copy review.
+    if (!retained?.execution.callTargetPhase) throw new Error('Missing retained target transport');
+    await expect(retained.execution.callTargetPhase({ machineId: setup.installed.machineId,
+      method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE,
+      request: approval, callerInputAuthorization: retirement,
+      routing: { v: 1, phase: 'remove', operationId: retained.input.operationId,
+        accountServerId: setup.installed.homeServerIdentityId, targetMachineId: setup.installed.machineId,
+        targetRootPath: setup.targetPath } })).rejects.toMatchObject({ code: 'forbidden' });
     expect(await readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+    return;
   }
+  const { prepareRequesterAccountContext } = await setup.prepareActionIngress();
+  const authorization = sealExternalActionRequesterAccountContextV1({ authorization: retirement,
+    purpose: { kind: 'external_action' }, credentials: encodeRequesterCredentials(setup.credentials),
+    invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+    installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'), randomBytes: tweetnacl.randomBytes });
+  const prepared = await prepareRequesterAccountContext({ authorization });
+  if (!prepared) throw new Error('Requester retirement ingress refused');
+  onTestFinished(() => prepared.dispose());
+  const machineAdmission = { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
+    machineId: setup.installed.machineId, installationId: setup.installed.installation.installationId,
+    role: 'manage' as const, encryptionMode: 'plain' as const };
+  const verifyMachineAdmissionCurrent = async () => setup.installed.isHomeCurrent();
+  const rpcContext = { machineAdmission, verifyMachineAdmissionCurrent };
+  const actionContext = { surface: 'ui' as const, authority: 'present_user' as const, actionRequestId: 'retire-receipt',
+    externalActionExecutionAuthorization: prepared.authorization, ...rpcContext };
+  const result = await setup.installed.machine.observeActionExecution({
+    actionId: 'projects.worker.copy.retire', input: actionInput, actionContext, rpcContext, response: 'terminal',
+    actionRequestId: actionContext.actionRequestId,
+    execute: async operation => {
+      const requester = await setup.fixture.parent.workspaceSync.forRequester!({ signal: operation.signal,
+        callerAuthority: 'present_user', callerInputAuthorization: prepared.authorization,
+        localActionContext: { ...actionContext, ...operation }, ...rpcContext });
+      await requester.relationshipOwner.stop(relationshipId, operation.signal, { expectedRelationship,
+        removeTargetCopy: actionInput.removeTargetCopy, approval });
+      return { ok: true, result: { status: 'retired' } };
+    },
+  });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'retired' } });
+  await expect(readdir(setup.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 // HANDOFF-MEMBER-CAPTURE-1114 (owner ruling 2026-11-15): a Can use requester's handoff

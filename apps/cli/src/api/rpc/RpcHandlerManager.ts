@@ -1567,7 +1567,8 @@ export class RpcHandlerManager {
         /** Installed host forwards an already-admitted requester; input never supplies authority. */
         rpcContext?: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'
             | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope'
-            | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting' | 'sessionProjectOpenRows' | 'verifiedLocalPeer'>;
+            | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting'
+            | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer'>;
     }>): Promise<unknown> {
         return await this.invokeLocalHandler(method, params, this.handlers.get(this.getPrefixedMethod(method)), options);
     }
@@ -1673,6 +1674,8 @@ export class RpcHandlerManager {
                             sessionProjectOpenRows: options.rpcContext.sessionProjectOpenRows } : {}),
                         ...(options.rpcContext.workspaceSyncSourceWriterTargetRouting ? {
                             workspaceSyncSourceWriterTargetRouting: options.rpcContext.workspaceSyncSourceWriterTargetRouting } : {}),
+                        ...(options.rpcContext.retainedCheckoutTeardown ? {
+                            retainedCheckoutTeardown: options.rpcContext.retainedCheckoutTeardown } : {}),
                     } : {}),
                     ...(callerInputConstraints ? { callerInputConstraints } : {}),
                     ...(admittedContentMode ? { contentMode: admittedContentMode } : {}),
