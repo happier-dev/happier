@@ -85,9 +85,10 @@ export function deriveActivitySummaryFromAgentState(
     }
 
     const requestRecord = request as Record<string, unknown>;
-    const existedBefore = Boolean(
-      previousRequests?.[requestId] || previousCompletedRequests?.[requestId],
-    );
+    const existedBefore = kind === 'user_action' && createdAt !== null
+      ? readRequestCreatedAt(previousRequests?.[requestId]) === createdAt
+        || readRequestCreatedAt(previousCompletedRequests?.[requestId]) === createdAt
+      : Boolean(previousRequests?.[requestId] || previousCompletedRequests?.[requestId]);
     if (
       !existedBefore
       && typeof requestRecord.subagentRef === 'undefined'

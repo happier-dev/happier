@@ -98,6 +98,17 @@ describe('deriveActivitySummaryFromAgentState', () => {
     });
   });
 
+  it('publishes a replacement question once when the provider reuses its id in the same turn', () => {
+    const first = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'turn-1', createdAt: 100, arguments: {} };
+    const replacement = { ...first, createdAt: 200 };
+    const settled = { completedRequests: { question: { ...first, completedAt: 150, status: 'approved' as const } } };
+    const next = { ...settled, requests: { question: replacement } };
+    expect(deriveActivitySummaryFromAgentState(next, settled).newUserActionRequiredOccurrences).toMatchObject([
+      { requestId: 'question', sourceTurnId: 'turn-1', occurredAt: 200 },
+    ]);
+    expect(deriveActivitySummaryFromAgentState(next, next).newUserActionRequiredOccurrences).toEqual([]);
+  });
+
   it('projects only newly added main-turn request identities without private request content', () => {
     const previous = {
       requests: {

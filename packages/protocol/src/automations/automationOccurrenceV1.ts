@@ -390,6 +390,8 @@ function occurrenceKeyParts(input:
         input.evidence.sourceSessionId,
         input.evidence.sourceTurnId,
         input.evidence.event === 'userActionRequired' ? input.evidence.requestId ?? '' : '',
+        ...(input.evidence.event === 'userActionRequired' && input.evidence.requestKind === 'user_action'
+          ? [String(input.evidence.occurredAt)] : []),
       ];
     }
     if (input.evidence.kind === 'runLifecycle') {

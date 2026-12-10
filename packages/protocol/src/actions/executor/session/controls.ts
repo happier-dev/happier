@@ -1,4 +1,5 @@
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../../sessionStateFieldActions.js';
+import { readTriggeredQuestionCreatedAt } from '../../actionApprovalPolicy.js';
 import { resolveSessionControlTarget, resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult, isDeferredApprovalResult, normalizeActionExecutorThrownError } from '../resultProjection.js';
 import { normalizeId, readNullableString } from '../inputReading.js';
@@ -327,12 +328,15 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.user_action.answer' };
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
+          const requestCreatedAt = data.disposition === 'pass_up' ? undefined
+            : readTriggeredQuestionCreatedAt(parsed.data, ctx)
+              ?? (typeof data.requestCreatedAt === 'number' ? data.requestCreatedAt : undefined);
           const res = await deps.sessionUserActionAnswer({
             sessionId,
             context: ctx,
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
             ...(typeof data.turnId === 'string' ? { turnId: data.turnId } : {}),
-            ...(typeof data.requestCreatedAt === 'number' ? { requestCreatedAt: data.requestCreatedAt } : {}),
+            ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
             answers: Array.isArray(data.answers) ? data.answers.map((entry) => {
               const answer = readRecord(entry);
               return {

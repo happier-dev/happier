@@ -398,16 +398,15 @@ function isSessionAttentionResponseActionId(actionId: ActionId): actionId is Ses
   return actionId === 'session.permission.respond' || actionId === 'session.user_action.answer';
 }
 
-type SessionAttentionTriggerEvidenceV1 = Readonly<{
+type SessionAttentionTriggerTarget = Readonly<{
   sourceSessionId: string;
   sourceTurnId?: string;
   requestId?: string;
-  attentionKind: 'decision' | 'approval' | 'blocked';
 }>;
 
-function readSessionAttentionEvidenceFromContext(
+function readSessionAttentionTriggerCause(
   ctx: ResolveActionApprovalRoutingArgs['context'],
-): SessionAttentionTriggerEvidenceV1 | undefined {
+) {
   const cause = ctx?.actionCaller?.kind === 'automationRun'
     ? ctx.actionCaller.cause
     : ctx?.actionCaller?.kind === 'workflowRun'
@@ -417,20 +416,14 @@ function readSessionAttentionEvidenceFromContext(
     cause?.kind === 'trigger'
     && cause.triggerKind === 'sessionLifecycle'
     && cause.evidence.event === 'userActionRequired'
-    && cause.evidence.attentionKind !== undefined
   ) {
-    return {
-      sourceSessionId: cause.evidence.sourceSessionId,
-      ...(cause.evidence.sourceTurnId !== undefined ? { sourceTurnId: cause.evidence.sourceTurnId } : {}),
-      ...(cause.evidence.requestId !== undefined ? { requestId: cause.evidence.requestId } : {}),
-      attentionKind: cause.evidence.attentionKind,
-    };
+    return { evidence: cause.evidence, occurredAt: cause.occurredAt };
   }
   return undefined;
 }
 
 function matchesSessionAttentionTriggerTarget(
-  evidence: SessionAttentionTriggerEvidenceV1,
+  evidence: SessionAttentionTriggerTarget,
   actionInput: unknown,
   context: Pick<ActionExecutorContext, 'defaultSessionId'>,
 ): boolean {
@@ -446,6 +439,17 @@ function matchesSessionAttentionTriggerTarget(
     return false;
   }
   return true;
+}
+
+/** Reuse the admitted question identity when a Workflow answers its triggering request. */
+export function readTriggeredQuestionCreatedAt(
+  actionInput: unknown,
+  context: ActionExecutorContext,
+): number | undefined {
+  const cause = readSessionAttentionTriggerCause(context);
+  if (cause?.evidence.requestKind !== 'user_action' ||
+      !matchesSessionAttentionTriggerTarget(cause.evidence, actionInput, context)) return undefined;
+  return cause.occurredAt;
 }
 
 /**
@@ -581,9 +585,10 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const sessionAttentionBounds = sessionAttentionActionId
     ? boundProfile?.actions?.[sessionAttentionActionId]?.sessionAttention
     : undefined;
-  const sessionAttentionEvidence = sessionAttentionActionId
-    ? readSessionAttentionEvidenceFromContext(args.context)
+  const attentionTriggerEvidence = sessionAttentionActionId
+    ? readSessionAttentionTriggerCause(args.context)?.evidence
     : undefined;
+  const attentionKind = attentionTriggerEvidence?.attentionKind;
   const isUnattendedSessionAttentionInvocation = Boolean(
     sessionAttentionActionId
     && !args.approvalReplay
@@ -591,7 +596,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && !args.reviewAdmitted
     && (
       sessionAttentionBounds !== undefined
-      || sessionAttentionEvidence !== undefined
+      || attentionKind !== undefined
     ),
   );
   let effectiveRequiredByPolicy = requiredByPolicy;
@@ -600,8 +605,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     // generic surface waivers never bypass missing or mismatched bounds.
     if (
       !sessionAttentionBounds ||
-      !sessionAttentionEvidence ||
-      !matchesSessionAttentionTriggerTarget(sessionAttentionEvidence, args.input, args.context ?? {})
+      !attentionTriggerEvidence ||
+      attentionKind === undefined ||
+      !matchesSessionAttentionTriggerTarget(attentionTriggerEvidence, args.input, args.context ?? {})
     ) {
       effectiveRequiredByPolicy = true;
     } else {
@@ -609,7 +615,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       const decision = evaluateApprovalProfileSessionAttentionAutoDecisionV1({
         profile: boundProfile,
         actionId: sessionAttentionActionId,
-        attentionKind: sessionAttentionEvidence.attentionKind,
+        attentionKind,
         safety: effectiveSafety,
         ...(args.context?.sessionAttentionProjectId !== undefined
           ? { projectId: args.context.sessionAttentionProjectId }

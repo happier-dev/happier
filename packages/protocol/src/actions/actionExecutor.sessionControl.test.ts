@@ -3806,6 +3806,29 @@ describe('createActionExecutor (session control)', () => {
     expect(requests[4]).toMatchObject(passUp);
   });
 
+  it('carries the triggering occurrence to the question owner even if the workflow answers by reused id', async () => {
+    const activeOccurrence = 200;
+    const executor = createExecutor({
+      sessionUserActionAnswer: async request => request.requestCreatedAt === undefined || request.requestCreatedAt === activeOccurrence
+        ? { ok: true }
+        : { ok: false, errorCode: 'permission_request_not_found' },
+    });
+    const reply = { sessionId: 's1', requestId: 'q1', turnId: 'turn-1', answers: [{ question: 'Continue?', values: ['Yes'] }] };
+    const run = (occurredAt: number, input: typeof reply & { requestCreatedAt?: number } = reply) => executor.execute('session.user_action.answer', input, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      workflowAutomationCause: {
+        kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId: 'trigger-1', triggerRevision: 1,
+        occurrenceKey: 'occurrence-1', occurredAt,
+        evidence: { event: 'userActionRequired', sourceSessionId: 's1', sourceTurnId: 'turn-1',
+          requestId: 'q1', requestKind: 'user_action', attentionKind: 'decision', policy: { kind: 'everyMatch' } },
+      },
+    });
+    expect(await run(activeOccurrence)).toMatchObject({ ok: true, result: { ok: true } });
+    expect(await run(100)).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    expect(await run(100, { ...reply, requestCreatedAt: activeOccurrence }))
+      .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+  });
+
   it('does not delegate answers from descriptive, missing or bypassed Session proof', async () => {
     const sessionUserActionAnswer = vi.fn(async () => ({ ok: true }));
     const executor = createExecutor({
