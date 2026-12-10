@@ -14,6 +14,8 @@ import { ProviderModelConfirmationSourceKeyV1Schema } from '../../providers/comp
 import { CustomProviderTemplateV1Schema } from '../../providers/connections/customTemplateV1.js';
 import { ProviderRoleModelsV1Schema, ProviderConnectionModelSettingsUpdateV1Schema, ProviderConnectionPurposeBindingDefaultsV1Schema,
   ProviderGatewayPlacementV1Schema } from '../../providers/connections/v1.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { z } from '../../zodRuntimePolicy.js';
 
 /** Outputs never disclose credentials, templates, endpoints or model inventories. */
 function projectProviderObservation(input: unknown): unknown {
@@ -143,6 +145,14 @@ const deploymentKindField = { path: 'deployment.kind', title: 'Deployment', widg
   { value: 'managedLocal', label: 'Gateway managed by Happier', labelKey: 'actionPresentation.options.managedLocal' },
 ] } satisfies ActionInputFieldHint;
 
+const batchSubmitReviewSchema = lazyZodSchema(() => {
+  const { machineId, connectionId, batch } = inputs[batchAction.submit].shape;
+  const { operation, model, endpoint } = batch.shape;
+  return z.strictObject({ machineId, connectionId, batch: z.strictObject({
+    operation, model, endpoint, requestCount: z.int().check(z.positive()),
+  }) });
+});
+
 function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[] {
   if (isProviderBatchActionIdV1(id)) return [
     { path: 'machineId', title: 'Computer', widget: 'text', required: true },
@@ -234,7 +244,14 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
     inputSchema: inputs[id], outputSchema: outputs[id],
     projectObservationInput: projectProviderInputObservation, projectObservationOutput: projectProviderObservation,
     approvalPresentation: { referenceForField: providerApprovalReference, summary: () => summary,
-      projectInput: input => projectProviderApprovalInput(id, input), retainInputOnSettlement: true },
+      projectInput: input => projectProviderApprovalInput(id, input), retainInputOnSettlement: true,
+      ...(id === batchAction.submit ? {
+        inputSchema: batchSubmitReviewSchema,
+        inputHints: { ...inputHints, fields: inputHints.fields.map((field): ActionInputFieldHint => field.path === 'batch.requests'
+          ? { path: 'batch.requestCount', title: 'Request count', widget: 'integer', required: true }
+          : field) },
+      } : {}),
+    },
     inputHints, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   } satisfies ProviderActionSpec<Id>;
 }

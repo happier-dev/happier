@@ -1122,6 +1122,8 @@ and placement are visible, including explicit resets. SavedSecret references
 and public-header values are excluded. Where inputs contain only an identity
 and proposed values, this is a proposed-change summary, not an old/new catalog
 diff or an inferred display name.
+Provider Batch submit approval shows the model, inference endpoint and request
+count. Request bodies are held for approved execution and removed from settled review.
 In development source, a model confirmation's connection reference retains its
 Agent target. Team approval readers use that target to demand the application-qualified
 entitled catalog and match the existing opaque confirmation source, displaying

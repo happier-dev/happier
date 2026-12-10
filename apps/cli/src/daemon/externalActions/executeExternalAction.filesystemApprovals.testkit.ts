@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { expect, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -524,6 +525,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     networkPaths.push('POST ' + path);
     const admitted = homeRequest('POST', path, body, options?.headers);
     if (admitted) return await admitted;
+    if (path === '/v1/artifacts/read') return artifactReadResponse(body,
+      (id) => artifact?.id === id && !(foreignReviewerToken && options?.headers?.Authorization === `Bearer ${foreignReviewerToken}`)
+        ? { ...artifact, id } : null);
     if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
     const additionalActionId = cliPolicy?.additionalActionIds?.find(id => path === `/v1/actions/${id}`
       || path === `/v1/actions/${id}/execution-authorization`);
@@ -1440,7 +1444,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (parsed.success) ownOperations.add(parsed.data.operation.operationId);
   };
   const deliverExternalAction = (request: Pick<Parameters<typeof executeExternalAction>[0],
-    'actionId' | 'principal' | 'executionAuthorization' | 'surface' | 'signal'> & Readonly<{ envelope: ExternalActionRequestEnvelope }>) => {
+    'actionId' | 'principal' | 'executionAuthorization' | 'surface' | 'signal' | 'transportRequestId'> & Readonly<{ envelope: ExternalActionRequestEnvelope }>) => {
     const source = worker && ref.machineId !== target.machineId && request.envelope.target?.kind === 'machine'
       && request.envelope.target.machineId === ref.machineId;
     return rpcInstallation.run(source ? sourceInstallation : installation, () => executeExternalAction({
@@ -2118,7 +2122,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     },
     async run(input: unknown, surface: 'ui' | 'cli', proposalAtIssuer: boolean | 'unsigned-ui' = false,
       authority: 'present_user' | 'account_automation' = 'account_automation', requestedActionId: ActionId = actionId,
-      requestId = 'original-request', signal?: AbortSignal, reviewDigest?: string): Promise<ActionExecuteResult> {
+      requestId = 'original-request', signal?: AbortSignal, reviewDigest?: string, transportRequestId?: string): Promise<ActionExecuteResult> {
       const authentication = { kind: surface === 'cli' ? 'terminal' as const : 'account' as const, tokenEpoch: 1 };
       const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(requestedActionId, input);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input,
@@ -2158,7 +2162,8 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
             authority: 'account_automation' as const, grant: binding.grant }
         : { accountId: 'account', authority, authentication: binding.authentication };
       const result = await deliverExternalAction({ actionId: requestedActionId, envelope, principal,
-        surface, executionAuthorization: authorization, ...(signal ? { signal } : {}) });
+        surface, executionAuthorization: authorization, ...(signal ? { signal } : {}),
+        ...(transportRequestId === undefined ? {} : { transportRequestId }) });
       expect(result.kind, JSON.stringify({ result, networkPaths, refusals: ingressRefusals.mock.calls
         .filter(([message]) => message === '[external-action-phase]').map(([, details]) => details) })).toBe('response');
       if (result.kind !== 'response') throw new Error('External Action ingress refused');

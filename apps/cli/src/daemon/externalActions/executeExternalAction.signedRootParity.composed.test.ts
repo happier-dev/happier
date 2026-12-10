@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -32,6 +33,37 @@ const cases = [
     runId: randomUUID(), source: { kind: 'repo', workflow: 'repo:.happier/workflows/missing.yaml' },
   })],
 ] as const satisfies readonly (readonly [ActionId, () => unknown])[];
+
+it('replays the original Provider Batch submit through explicit public CLI approval under default Ask', async () => {
+  const actionId = 'providers.batch.submit';
+  const h = await createHarness(actionId, 'default', false, 'srv_n2', undefined, false, false, {
+    authentication: 'account', machineRole: 'use',
+  });
+  const input = {
+    machineId: 'machine', connectionId: 'missing-batch-connection',
+    batch: { operation: 'submit', endpoint: '/v1/responses', model: 'openai/gpt-oss-20b',
+      requests: [{ customId: 'one', body: { input: 'Synthetic approval fixture' } }] },
+  };
+  try {
+    const beforeApproval = vi.fn();
+    const result = await h.runPublicCli(input, actionId, {
+      yes: true, beforeApproval, machineId: input.machineId, requestId: randomUUID(),
+    });
+    const diagnostic = JSON.stringify({ result, paths: h.networkPaths, outcomes: h.rpcOutcomes });
+    expect(beforeApproval, diagnostic).toHaveBeenCalledOnce();
+    const approval = await h.approval();
+    // This Home/daemon fixture leaves the downstream Provider RPC uninstalled.
+    expect(result, diagnostic).toMatchObject({ ok: false, error: { code: 'RPC_METHOD_NOT_FOUND' } });
+    expect(approval, diagnostic).toMatchObject({ status: 'failed', executionOriginV1: {
+      actionId, surface: 'cli', accountId: 'account', machineId: input.machineId,
+    }, execution: { ok: false, errorCode: 'RPC_METHOD_NOT_FOUND' } });
+    expect(approval.actionArgs).toEqual({ machineId: input.machineId, connectionId: input.connectionId,
+      batch: { operation: 'submit', endpoint: input.batch.endpoint, model: input.batch.model, requestCount: 1 } });
+    const settledReview = describeApprovalActionFields(approval);
+    expect(settledReview.unrepresentable).toBeNull();
+    expect(settledReview.rows).toContainEqual(expect.objectContaining({ kind: 'value', path: 'batch.requestCount', value: '1' }));
+  } finally { await h.close(); }
+}, 120_000);
 
 it.each(['plugins.enable', 'plugins.disable', 'plugins.settings.get'] as const)(
   'preserves invalid_parameters for malformed %s across CLI and standalone MCP',
