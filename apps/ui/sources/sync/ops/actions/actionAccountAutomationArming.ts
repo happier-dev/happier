@@ -13,15 +13,22 @@ import {
     AutomationArmingResourceV1Schema,
     RestrictedArmingDelegationScopeV1Schema,
     signRestrictedArmingDelegationV1,
+    TEAM_CONTROLLER_ARMING_INSTALLATION_READ_METHOD_V1,
+    TEAM_CONTROLLER_ARMING_KEY_METHOD_V1,
     verifyControllerArmingKeyProofV1,
     type RestrictedArmingDelegationScopeV1,
     type RestrictedArmingDelegationV1,
+    type TeamControllerArmingInstallationReadRequestV1,
     type TeamControllerArmingKeyProof,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
+import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { ResourceCurrentAccountRecipientV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
+import type { withAccountInstallationCapability } from '@/sync/api/machines/managedInstallationTransport';
 import type { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -29,8 +36,12 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 
 type AccountCustodyFacts = 'randomBytes' | 'signDelegation' | 'requesterBinding' | 'requesterXWingPublicKey';
 
+type DeviceArm = Extract<PrepareAutomationArmingGrantV1Input, { kind: 'personal-device' | 'team-device' }>;
+type DeviceController = Pick<DeviceArm['installation'], 'machineId' | 'installationId'>;
+
 export type ScopedAutomationArmingGrantInput =
-    | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'personal-device' | 'team-device' }>, AccountCustodyFacts>
+    | (Omit<DeviceArm, AccountCustodyFacts | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
+        & Readonly<{ controller: DeviceController }>)
     | Omit<Extract<PrepareAutomationArmingGrantV1Input, { kind: 'hosted-workflow' }>, AccountCustodyFacts>;
 
 type AccountArmingAuthority = Readonly<{
@@ -50,8 +61,6 @@ function readArmingAuthority(authority: AccountArmingAuthority) {
 type ExpectedArmingScope = Readonly<{
     scope: ArmedWorkflowRunMaterialScopeV1;
     resources: RestrictedArmingDelegationScopeV1['resources'];
-    expiresAtMs: number;
-    nowMs: number;
     requesterBinding: AccountPqCurrentBindingProof;
     installation?: TeamControllerArmingKeyProof['installation'];
 }>;
@@ -70,9 +79,9 @@ export async function signScopedAutomationArmingDelegation(
     const parsed = RestrictedArmingDelegationScopeV1Schema.safeParse(requested);
     if (!parsed.success) return null;
     const { delegate, sealedContentDigest, ...scope } = parsed.data;
-    const exactScope = { v: 1, ...expected.scope, resources: expected.resources, expiresAtMs: expected.expiresAtMs,
+    const exactScope = { v: 1, ...expected.scope, resources: expected.resources,
         capability: 'restrictedEnrollmentAndFirstRun' };
-    if (scope.homeId !== homeId || scope.accountId !== accountId || scope.expiresAtMs <= expected.nowMs
+    if (scope.homeId !== homeId || scope.accountId !== accountId
         || createCanonicalJsonSigningInput(scope) !== createCanonicalJsonSigningInput(exactScope)) return null;
 
     if (expected.installation) {
@@ -108,7 +117,10 @@ export async function signScopedAutomationArmingDelegation(
 export async function prepareScopedAutomationArmingGrant(
     authority: AccountArmingAuthority,
     input: ScopedAutomationArmingGrantInput,
-    readOwnRecipient: () => ReturnType<typeof readAccountResourceSealRecipient>,
+    custody: Readonly<{
+        readOwnRecipient: () => ReturnType<typeof readAccountResourceSealRecipient>;
+        transport: Omit<Parameters<typeof withAccountInstallationCapability>[0], 'credentials' | 'homeId' | 'machineId'>;
+    }>,
 ): Promise<AutomationArmingGrantV1 | null> {
     const admitted = readArmingAuthority(authority);
     const material = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
@@ -120,21 +132,55 @@ export async function prepareScopedAutomationArmingGrant(
         if (!parsed.success) return null;
         resources.push(parsed.data);
     }
-    const own = await readOwnRecipient().catch(error => {
+    const own = await custody.readOwnRecipient().catch(error => {
         if (error instanceof AccountRecipientKeyUnavailableError) return null;
         throw error;
     });
     if (!own || !authority.isCurrent()) return null;
 
     const requesterBinding = own.signedXWingRecipient;
-    const installation = input.kind === 'hosted-workflow' ? undefined : { ...input.installation };
-    const expected = { scope: material.data.scope, resources, installation, expiresAtMs: input.expiresAtMs,
-        nowMs: input.nowMs, requesterBinding };
-    const signDelegation = (scope: RestrictedArmingDelegationScopeV1, proof?: TeamControllerArmingKeyProof) =>
-        signScopedAutomationArmingDelegation(authority, expected, scope, proof);
-    const prepared = await prepareAutomationArmingGrantV1({
-        ...input, material: material.data, resources, requesterBinding, requesterXWingPublicKey: own.recipient.publicKey,
-        randomBytes: getRandomBytes, signDelegation,
+    const common = { material: material.data, resources, requesterBinding,
+        requesterXWingPublicKey: own.recipient.publicKey, randomBytes: getRandomBytes };
+    const prepare = async (placement: Pick<DeviceArm, 'kind' | 'installation' | 'controllerAccountMlDsa65Pk' | 'requestAttestation'>
+        | { kind: 'hosted-workflow' }) => {
+        const expected = { scope: material.data.scope, resources, requesterBinding,
+            installation: placement.kind === 'hosted-workflow' ? undefined : placement.installation };
+        const prepared = await prepareAutomationArmingGrantV1({ ...common, ...placement,
+            signDelegation: (scope, proof) => signScopedAutomationArmingDelegation(authority, expected, scope, proof) });
+        return authority.isCurrent() ? prepared : null;
+    };
+    if (input.kind === 'hosted-workflow') return await prepare({ kind: input.kind });
+
+    const { kind, controller } = input;
+    const { credentials, homeId, accountId } = admitted;
+    const { withAccountInstallationCapability } = await import('@/sync/api/machines/managedInstallationTransport');
+    return await withAccountInstallationCapability({ ...custody.transport, credentials, homeId, machineId: controller.machineId }, async invoke => {
+        const request = { id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_INSTALLATION_READ_METHOD_V1,
+            params: { ...controller, homeId, accountId, resources } } satisfies TeamControllerArmingInstallationReadRequestV1;
+        const response = await invoke(request);
+        const facts = response?.ok ? ResourceCurrentAccountRecipientV1Schema.safeParse(response.result) : null;
+        if (!facts?.success || !facts.data.installation) return null;
+        const { accountSignature: _signature, ...installation } = facts.data.installation;
+        const controllerAccountId = installation.accountId;
+        if (installation.homeId !== homeId || installation.machineId !== controller.machineId
+            || installation.installationId !== controller.installationId) return null;
+
+        const controllerProof = controllerAccountId === accountId ? requesterBinding
+            : await verifyAccountPqCurrentBinding(facts.data.signedXWingRecipient, {
+                homeId, accountId: controllerAccountId, ed25519Pk: facts.data.recipientEd25519Pk,
+            });
+        if (!controllerProof || !authority.isCurrent()) return null;
+        const controllerAccountMlDsa65Pk = controllerProof.binding.mlDsa65Pk;
+        if (!await verifyMachineInstallationBindingV1({ binding: facts.data.installation,
+            expected: installation, accountMlDsa65Pk: controllerAccountMlDsa65Pk })) return null;
+
+        return await prepare({ kind, installation, controllerAccountMlDsa65Pk, requestAttestation: async scope => {
+            const attestation = await invoke({ id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, params: scope });
+            return attestation?.ok ? attestation.result : null;
+        } });
+    }).catch(error => {
+        const code = readRpcErrorCode(error);
+        if (code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return null;
+        throw error;
     });
-    return authority.isCurrent() ? prepared : null;
 }

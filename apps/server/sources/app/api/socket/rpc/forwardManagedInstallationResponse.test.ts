@@ -13,7 +13,7 @@ describe('forwardManagedInstallationResponse', () => {
         const params = { id: 'tool.systemTasks', method: 'attestAutomationArmingKey', params: {
             v: 1, homeId: 'srv_arming_home', accountId: 'automation-account', automationId: 'automation',
             templateVersion: 1, armingGrantId: '62f4b790-e312-4b1c-88a5-f04bcb3cce54', presetId: 'preset',
-            resources: [], expiresAtMs: Date.now() + 60_000, capability: 'restrictedEnrollmentAndFirstRun',
+            resources: [], capability: 'restrictedEnrollmentAndFirstRun',
             delegate: { kind: 'teamController', accountId: 'custodian', machineId: 'machine', installationId: 'installation' },
         } };
         await expect(forwardManagedInstallationResponse({ io, socket, actorAccountId: 'automation-account',

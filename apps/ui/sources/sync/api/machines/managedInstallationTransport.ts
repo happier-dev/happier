@@ -8,8 +8,9 @@ import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { parseCapabilitiesInvokeResponse, type CapabilitiesInvokeResponse } from '@/sync/api/capabilities/capabilitiesProtocol';
+import { parseCapabilitiesInvokeResponse, type CapabilitiesInvokeRequest, type CapabilitiesInvokeResponse } from '@/sync/api/capabilities/capabilitiesProtocol';
 
 /** Transient exact installer purpose over the captured Account socket. No controller key or Machine grant is acquired. */
 export async function invokeManagedInstallationResponse(params: Readonly<{
@@ -27,28 +28,45 @@ export async function invokeManagedInstallationResponse(params: Readonly<{
     if (!controller || account.credentialAuthorityKind !== 'account' || !account.credentials || account.serverIdentityId !== input.homeId) {
         return { ok: false, error: { code: 'permission_denied', message: 'Managed installation purpose is unavailable' } };
     }
-    return withActionAccountRequestSignal(account, params.signal, async signal => {
-        const home = await account.resolveHomeTarget();
-        account.assertCurrent();
-        const transport = await resolveServerScopedTransport({ credentials: account.credentials,
-            profile: { serverUrl: home.canonicalAuthUrl, ...(home.descriptor ? { homeConnectionDescriptor: home.descriptor } : {}) } });
-        let transferred = false;
+    const { credentials, assertCurrent, resolveHomeTarget } = account;
+    return withActionAccountRequestSignal(account, params.signal, signal => withAccountInstallationCapability({
+        credentials, assertCurrent, resolveHomeTarget, homeId: input.homeId, machineId: controller.machineId, signal,
+    }, async invoke => await invoke({ id: 'tool.systemTasks', method: 'respond', params: input }) ?? { ok: false,
+        error: { code: 'managed_response_invalid', message: 'Managed installation response is unavailable' } }));
+}
+
+/** The captured Account socket carries an exact-purpose capability without a Machine content key. */
+export async function withAccountInstallationCapability<T>(input: Readonly<{
+    credentials: AuthCredentials;
+    assertCurrent: () => void;
+    resolveHomeTarget: LazyActionAccountContext['resolveHomeTarget'];
+    homeId: string;
+    machineId: string;
+    signal?: AbortSignal;
+}>, use: (invoke: (request: CapabilitiesInvokeRequest) => Promise<CapabilitiesInvokeResponse | null>) => Promise<T>): Promise<T> {
+    const { credentials, assertCurrent, signal } = input;
+    assertCurrent();
+    signal?.throwIfAborted();
+    const home = await input.resolveHomeTarget();
+    assertCurrent();
+    const transport = await resolveServerScopedTransport({ credentials,
+        profile: { serverUrl: home.canonicalAuthUrl, ...(home.descriptor ? { homeConnectionDescriptor: home.descriptor } : {}) } });
+    let transferred = false;
+    try {
+        const socket = await createEphemeralServerSocketClient({ ...createScopedSocketConnectParams({
+            targetServerId: input.homeId, targetServerUrl: transport.canonicalServerUrl,
+            runtimeOrigin: transport.runtimeOrigin, carrier: transport.carrier, homeCarrier: transport.homeCarrier,
+            token: credentials.token, timeoutMs: DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS,
+        }, () => { transferred = true; return transport.release; }), signal });
         try {
-            const socket = await createEphemeralServerSocketClient({ ...createScopedSocketConnectParams({
-                targetServerId: input.homeId, targetServerUrl: transport.canonicalServerUrl,
-                runtimeOrigin: transport.runtimeOrigin, carrier: transport.carrier, homeCarrier: transport.homeCarrier,
-                token: account.credentials.token, timeoutMs: DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS,
-            }, () => { transferred = true; return transport.release; }), signal });
-            try {
-                account.assertCurrent();
+            return await use(async request => {
+                assertCurrent();
                 const raw = await callSocketRpc<unknown>({ origin: uiRequestOrigin(), randomBytes: getRandomBytes, socket,
-                    target: { kind: 'machine', id: controller.machineId }, method: RPC_METHODS.CAPABILITIES_INVOKE,
-                    params: { id: 'tool.systemTasks', method: 'respond', params: input }, content: { mode: 'plain' },
-                    timeoutMs: null, signal, onIssued: () => account.assertCurrent() });
-                account.assertCurrent();
-                return parseCapabilitiesInvokeResponse(raw) ?? { ok: false,
-                    error: { code: 'managed_response_invalid', message: 'Managed installation response is unavailable' } };
-            } finally { socket.disconnect(); }
-        } finally { if (!transferred) await transport.release(); }
-    });
+                    target: { kind: 'machine', id: input.machineId }, method: RPC_METHODS.CAPABILITIES_INVOKE,
+                    params: request, content: { mode: 'plain' }, timeoutMs: null, signal, onIssued: assertCurrent });
+                assertCurrent();
+                return parseCapabilitiesInvokeResponse(raw);
+            });
+        } finally { socket.disconnect(); }
+    } finally { if (!transferred) await transport.release(); }
 }

@@ -152,7 +152,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                     },
                 },
                 authoring: {
-                    nowMs: 1000, expiresAtMs: 2000, resources: [],
+                    resources: [],
                 },
             };
             await expect(custody.prepareHostedWorkflowAutomationArmV1({ ...input,

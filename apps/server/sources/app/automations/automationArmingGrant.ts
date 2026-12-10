@@ -27,7 +27,7 @@ import {
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import type { TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import type { TeamControllerArmingInstallationReadRequestV1, TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { allowHostedArmedWorkflowResourcesInTx, allowSavedSecretAutomationUsesInTx, readOwnedHostedCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -121,11 +121,10 @@ export async function assertPlainHostedDataViewAlertInTx(tx: Tx, input: Readonly
 
 async function isCurrentHostedEscrowScope(
     grant: HostedEscrowRequest | HostedEscrowArm,
-    input: Readonly<{ accountId: string; mlDsa65Pk: string; nowMs: number }>,
+    input: Readonly<{ accountId: string; mlDsa65Pk: string }>,
 ): Promise<boolean> {
     const { armingDelegation: delegation } = grant;
     return delegation?.delegate.kind === 'home' && delegation.delegate.keyId === grant.armingGrantId
-        && delegation.expiresAtMs > input.nowMs
         && delegation.homeId === grant.homeId && delegation.accountId === input.accountId
         && delegation.automationId === grant.automationId && delegation.templateVersion === grant.templateVersion
         && delegation.armingGrantId === grant.armingGrantId
@@ -362,23 +361,39 @@ export async function hasFullControllerInTx(
     }) !== null;
 }
 
-export async function readTeamControllerArmingInstallationInTx(tx: Tx, scope: TeamControllerArmingScopeV1) {
+type ControllerArmingAdmission = Pick<TeamControllerArmingInstallationReadRequestV1['params'],
+    'accountId' | 'homeId' | 'resources'>;
+type ControllerArmingSelector = Pick<TeamControllerArmingScopeV1['delegate'], 'machineId' | 'installationId'>
+    & Partial<Pick<TeamControllerArmingScopeV1['delegate'], 'accountId'>>;
+
+export async function readTeamControllerArmingRecipientInTx(
+    tx: Tx, scope: ControllerArmingAdmission, target: ControllerArmingSelector,
+) {
     if (await selectedResourceRefusalInTx(tx, scope.accountId, scope.resources) !== null) return null;
-    return await readVerifiedTeamControllerArmingInstallationInTx(tx, scope);
+    return await readVerifiedTeamControllerArmingRecipientInTx(tx, scope, target);
 }
 
 /** The caller already checked the exact selected resources with the Account arm owner. */
 async function readVerifiedTeamControllerArmingInstallationInTx(
-    tx: Tx, scope: Pick<TeamControllerArmingScopeV1, 'accountId' | 'homeId' | 'delegate' | 'expiresAtMs'>,
+    tx: Tx, scope: Pick<TeamControllerArmingScopeV1, 'accountId' | 'homeId' | 'delegate'>,
 ) {
-    const { accountId, homeId, delegate } = scope;
-    if (scope.expiresAtMs <= Date.now()
-        || !await hasFullControllerInTx(tx, delegate.accountId, delegate.machineId, delegate.installationId)) return null;
-    const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId: delegate.machineId, purpose: 'workflow' });
-    if (admission.kind !== 'admitted' || admission.availability !== 'available'
-        || admission.custodianAccountId !== delegate.accountId || admission.installationId !== delegate.installationId) return null;
-    const recipient = (await readCurrentAccountResourceRecipientsInTx(tx, [delegate.accountId], delegate)).get(delegate.accountId);
-    return recipient?.installation?.homeId === homeId ? recipient.installation : null;
+    const recipient = await readVerifiedTeamControllerArmingRecipientInTx(tx, scope, scope.delegate);
+    return recipient?.installation ?? null;
+}
+
+async function readVerifiedTeamControllerArmingRecipientInTx(
+    tx: Tx, scope: Omit<ControllerArmingAdmission, 'resources'>, target: ControllerArmingSelector,
+) {
+    const { homeId, accountId } = scope;
+    const { machineId, installationId } = target;
+    const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId, purpose: 'workflow' });
+    if (admission.kind !== 'admitted' || admission.availability !== 'available' || admission.installationId !== installationId
+        || (target.accountId !== undefined && admission.custodianAccountId !== target.accountId)) return null;
+    const custodian = admission.custodianAccountId;
+    if (!await hasFullControllerInTx(tx, custodian, machineId, installationId)) return null;
+    const recipient = (await readCurrentAccountResourceRecipientsInTx(tx, [custodian],
+        { accountId: custodian, machineId, installationId })).get(custodian);
+    return recipient?.installation?.homeId === homeId ? recipient : null;
 }
 
 /** Provides an Account author the current installation and private definition for one trigger revision. */
@@ -412,7 +427,7 @@ export async function readAutomationTriggerRecipientContextInTx(tx: Tx, input: R
     if (!requester || requester.tokenEpoch !== grant.tokenEpoch) return null;
     const delegation = await readTeamControllerArmingDelegationV1({
         grant, presetId: preset.presetId, machineId: preset.controllerMachineId,
-        accountMlDsa65Pk: requester.mlDsa65Pk, nowMs: Date.now(),
+        accountMlDsa65Pk: requester.mlDsa65Pk,
     });
     if (!delegation) return null;
     const installationBinding = await readTeamControllerArmingInstallationInTx(tx, delegation);
@@ -482,7 +497,7 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     if (teamController) {
         const delegation = pqcWriterActivationEnabled && preset?.controllerMachineId
             ? await readTeamControllerArmingDelegationV1({ grant: { ...grant, accountId }, presetId: preset.presetId,
-                machineId: preset.controllerMachineId, accountMlDsa65Pk: account.mlDsa65Pk, nowMs: Date.now() }) : null;
+                machineId: preset.controllerMachineId, accountMlDsa65Pk: account.mlDsa65Pk }) : null;
         if (!delegation) throw new AutomationValidationError('automation_rearm_required');
         if (!await readVerifiedTeamControllerArmingInstallationInTx(tx, delegation)) {
             throw new AutomationValidationError('automation_controller_online_required');
@@ -505,7 +520,7 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
             }
         } else {
             const delegation = grant.armingDelegation;
-            if (!delegation || !await isCurrentHostedEscrowScope(grant, { accountId, mlDsa65Pk: account.mlDsa65Pk, nowMs: Date.now() }) || !preset
+            if (!delegation || !await isCurrentHostedEscrowScope(grant, { accountId, mlDsa65Pk: account.mlDsa65Pk }) || !preset
                 || delegation.presetId !== preset.presetId || preset.controllerMachineId
                 || !await isHostedMachinePresetTargetInTx(tx, { accountId, ...preset })) {
                 throw new AutomationValidationError('automation_rearm_required');
@@ -667,7 +682,6 @@ export async function readArmedWorkflowStartForRunInTx(
     const preset = recipe.recipe.presetTarget;
     if (!preset || preset.homeId !== grant.homeId) return rearmRequired;
 
-    const expiresNow = replay?.now ?? new Date();
     const isTeamArm = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
     if (isTeamArm) {
         if (row.scopeSessionId !== null || !pqcWriterActivationEnabled) return rearmRequired;
@@ -697,7 +711,7 @@ export async function readArmedWorkflowStartForRunInTx(
         if (!preset.controllerMachineId) return rearmRequired;
         const delegation = await readTeamControllerArmingDelegationV1({
             grant, presetId: preset.presetId, machineId: preset.controllerMachineId,
-            accountMlDsa65Pk: binding.mlDsa65Pk, nowMs: expiresNow.getTime(),
+            accountMlDsa65Pk: binding.mlDsa65Pk,
         });
         if (!delegation) return rearmRequired;
         let installationId = placement?.controllerInstallationId;
@@ -721,7 +735,7 @@ export async function readArmedWorkflowStartForRunInTx(
             || preset.controllerMachineId || placement.controllerInstallationId
             || !await isHostedMachinePresetTargetInTx(tx, { accountId, ...preset })
             || !await isCurrentHostedEscrowScope(grant, { accountId,
-                mlDsa65Pk: binding.mlDsa65Pk, nowMs: replay?.now.getTime() ?? Date.now() })
+                mlDsa65Pk: binding.mlDsa65Pk })
             || !await allowHostedArmedWorkflowResourcesInTx(tx, grant.resources)) return rearmRequired;
     } else if (!preset.controllerMachineId || (placement && !placement.controllerInstallationId)
         || !await hasFullControllerInTx(tx, accountId, preset.controllerMachineId, placement?.controllerInstallationId)) {
@@ -821,7 +835,7 @@ export async function issueHostedRestrictedInstallationBindingInTx(tx: Tx, input
         if (!binding) return null;
         const delegated = {
             currentArm: grant, scope: scope.data, presetId: job.presetId,
-            delegate: { kind: 'home', keyId: grant.armingGrantId }, nowMs: Date.now(),
+            delegate: { kind: 'home', keyId: grant.armingGrantId },
         } satisfies RestrictedArmingDelegationContextV1;
         return { binding, delegated };
     });

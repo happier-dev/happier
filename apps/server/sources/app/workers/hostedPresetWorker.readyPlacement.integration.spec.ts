@@ -638,7 +638,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const copyDataKey = encodeBase64(randomBytes(32));
             try {
                 const armingDelegation = await signRestrictedArmingDelegationV1({
-                    scope: { v: 1, ...target, presetId, resources: selected, expiresAtMs: Date.now() + 60 * 60 * 1000,
+                    scope: { v: 1, ...target, presetId, resources: selected,
                         capability: 'restrictedEnrollmentAndFirstRun',
                         delegate: { kind: 'home', keyId: target.armingGrantId,
                             mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSigningSeed), 'base64url') } },
@@ -886,7 +886,6 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 scope: { ...scope, managedId: allocated.id, runId: queued.run.id, automationRunId: queued.run.id, ...verifiedInstallation },
                 presetId,
                 delegate: { kind: 'home' as const, keyId: scope.armingGrantId },
-                nowMs: Date.now(),
             };
             const expected = { v: 1 as const, homeId, accountId: account.accountId, ...verifiedInstallation };
             const verifyBinding = (expectedInstallation: typeof expected) => verifyMachineInstallationBindingV1({

@@ -9,11 +9,16 @@ import {
     type TeamControllerArmingScopeV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { signScopedAutomationArmingDelegation } from './actionAccountAutomationArming';
 
 const entropy = vi.hoisted(() => vi.fn((length: number) => new Uint8Array(length).fill(91)));
@@ -21,6 +26,8 @@ vi.mock('@/platform/cryptoRandom', () => ({ getRandomBytes: entropy }));
 
 const harness = createHomeGovernanceHarness();
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installHomeGovernanceBoundaries(harness);
 
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
@@ -64,9 +71,9 @@ async function fixture() {
     const controller = deriveEd25519KeyPair(new Uint8Array(32).fill(24));
     const installation = { homeId, accountId: selector.accountId, machineId: selector.machineId, installationId: selector.installationId,
         installationEd25519Pk: encodeBase64(controller.publicKey, 'base64url') };
-    const unsignedScope = { ...expectedScope, v: 1, resources: [], expiresAtMs: 2000, capability: 'restrictedEnrollmentAndFirstRun',
+    const unsignedScope = { ...expectedScope, v: 1, resources: [], capability: 'restrictedEnrollmentAndFirstRun',
         sealedContentDigest: 'a'.repeat(64), delegate: selector } satisfies TeamControllerArmingScopeV1;
-    const expected = { scope: expectedScope, resources: unsignedScope.resources, expiresAtMs: 2000, nowMs: 1000, requesterBinding, installation };
+    const expected = { scope: expectedScope, resources: unsignedScope.resources, requesterBinding, installation };
     return { authority, expected, unsignedScope, controller };
 }
 
@@ -100,11 +107,11 @@ describe('scoped Account Automation arming signer', () => {
     });
 });
 
-async function capturedArm() {
+async function capturedArm(scenario = 'hosted') {
     const { authority, expected } = await fixture();
     const { requesterBinding } = expected;
     const verified = projectVerifiedOtherResourceRecipientV1(requesterBinding.binding);
-    const serverUrl = 'https://scoped-arm.example';
+    const serverUrl = `https://${scenario}.scoped-arm.example`;
     const credentials = authority.credentials;
     const serverId = await harness.addHome({ name: 'Arming Home', serverUrl, accountId, serverIdentityId: homeId,
         currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
@@ -115,7 +122,7 @@ async function capturedArm() {
         signedXWingRecipient: proof, recipientEd25519Pk: proof?.binding.ed25519Pk } }) });
     const account = await captureLazyActionAccountContext(serverId);
     const authoring = {
-        nowMs: expected.nowMs, expiresAtMs: expected.expiresAtMs, resources: [],
+        resources: [],
         material: {
             v: 1 as const, scope: expected.scope,
             definition: { workspace: { directory: '/test' }, executionTarget: { kind: 'session' as const },
@@ -149,5 +156,56 @@ describe('scoped Account Automation arm preparation', () => {
             publishProof(await enrolledBinding(accountId, new Uint8Array(32).fill(54)));
             await expect(account.prepareAutomationArmingGrant(input)).resolves.toBeNull();
         } finally { account.dispose(); }
+    });
+
+    it.each(['personal-device', 'team-device'] as const)('arms an exact %s through its installed daemon', async kind => {
+        const { account, authoring, credentials, requesterBinding, serverUrl } = await capturedArm(kind);
+        const ownerAccountId = kind === 'personal-device' ? accountId : 'controller';
+        const ownerSecret = kind === 'personal-device' ? recoverySecret : new Uint8Array(32).fill(54);
+        const ownerProof = kind === 'personal-device' ? requesterBinding : await enrolledBinding(ownerAccountId, ownerSecret);
+        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const opener = await createXWingDraft11Recipient(new Uint8Array(32).fill(50));
+        opener.secretKey.fill(0);
+        const controller = { machineId: 'machine', installationId: 'installation' };
+        const installation = await signMachineInstallationBindingV1({
+            payload: { v: 1, homeId, accountId: ownerAccountId, ...controller,
+                installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
+                installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
+            recoverySecret: ownerSecret, accountMlDsa65Pk: ownerProof.binding.mlDsa65Pk, randomBytes,
+        });
+        expect(installation).toBeTruthy();
+        const attestedScopes: TeamControllerArmingScopeV1[] = [];
+        let installationSecret = signer.secretKey;
+        const socket = installDisconnectedServerSocketBoundary(peer => {
+            configureConnectedServerSocketBoundary(peer);
+            peer.emitWithAck = vi.fn<typeof peer.emitWithAck>(async (event, packet) => {
+                if (event !== SOCKET_RPC_EVENTS.CALL) return {};
+                expect(packet).toMatchObject({ method: `${controller.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`,
+                    params: { id: 'tool.systemTasks' } });
+                const request = (packet as { params: { method: string; params: TeamControllerArmingScopeV1 } }).params;
+                expect(JSON.stringify(request)).not.toContain(credentials.secret);
+                if (request.method === 'readAutomationArmingInstallation') {
+                    expect(request.params).toMatchObject({ homeId, accountId, ...controller });
+                    return { ok: true, result: { ok: true, result: {
+                        installation, signedXWingRecipient: ownerProof, recipientEd25519Pk: ownerProof.binding.ed25519Pk,
+                    } } };
+                }
+                expect(request.method).toBe('attestAutomationArmingKey');
+                attestedScopes.push(request.params);
+                return { ok: true, result: { ok: true, result: { installation,
+                    ...await attestTeamControllerArmingKeyV1({ scope: request.params, installationSecretKey: installationSecret }) } } };
+            });
+        }, { serverUrl, token: credentials.token });
+        try {
+            const input = { ...authoring, kind, controller };
+            const grant = await account.prepareAutomationArmingGrant(input);
+            expect(grant?.armingDelegation?.delegate).toMatchObject({ kind: 'teamController', accountId: ownerAccountId, ...controller });
+            expect(attestedScopes).toEqual([expect.objectContaining({ ...authoring.material.scope,
+                sealedContentDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })]);
+            await expect(verifyRestrictedArmingDelegationV1({ delegation: grant?.armingDelegation,
+                accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
+            installationSecret = deriveEd25519KeyPair(new Uint8Array(32).fill(51)).secretKey;
+            await expect(account.prepareAutomationArmingGrant(input)).resolves.toBeNull();
+        } finally { socket.dispose(); account.dispose(); }
     });
 });

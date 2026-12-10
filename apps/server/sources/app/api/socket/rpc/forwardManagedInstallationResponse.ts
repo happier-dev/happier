@@ -1,5 +1,6 @@
 import type { Server, Socket } from 'socket.io';
-import { TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, TeamControllerArmingKeyAttestationV1Schema,
+import { TEAM_CONTROLLER_ARMING_INSTALLATION_READ_METHOD_V1, TEAM_CONTROLLER_ARMING_KEY_METHOD_V1,
+    TeamControllerArmingInstallationReadRequestV1Schema, TeamControllerArmingKeyAttestationV1Schema,
     TeamControllerArmingKeyCapabilityRequestV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ManagedInstallationCapabilityRequestV1Schema, readManagedInstallationPurposeV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
@@ -18,15 +19,31 @@ type InstallationCapabilityForward = Readonly<{
 }>;
 const refused = { ok: false as const, error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN };
 
+function isAccountArmingRequest(input: InstallationCapabilityForward, scope: { accountId: string; machineId: string }): boolean {
+    const credential = input.socket.data;
+    return scope.accountId === input.actorAccountId && credential?.userId === input.actorAccountId
+        && credential.authAuthority === 'present_user' && credential.authTokenKind === 'account' && credential.clientType === 'user-scoped'
+        && input.inboundAuthorization === undefined && input.method === `${scope.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
+}
+
+async function readTeamControllerArmingInstallation(input: InstallationCapabilityForward): Promise<RpcForwardResult> {
+    const request = TeamControllerArmingInstallationReadRequestV1Schema.safeParse(input.params);
+    if (!request.success || !isAccountArmingRequest(input, request.data.params)) return refused;
+    const scope = request.data.params;
+    const { machineId, installationId } = scope;
+    const { readTeamControllerArmingRecipientInTx } = await import('@/app/automations/automationArmingGrant');
+    const recipient = await inReadSnapshot(tx => readTeamControllerArmingRecipientInTx(tx, scope, { machineId, installationId }));
+    if (!recipient?.installation) return refused;
+    const { installation, signedXWingRecipient, recipientEd25519Pk } = recipient;
+    return { ok: true, result: { ok: true, result: { installation, signedXWingRecipient, recipientEd25519Pk } } };
+}
+
 async function forwardTeamControllerArmingKey(input: InstallationCapabilityForward): Promise<RpcForwardResult> {
     const parsed = TeamControllerArmingKeyCapabilityRequestV1Schema.safeParse(input.params);
-    const credential = input.socket.data;
-    if (!parsed.success || credential?.userId !== input.actorAccountId || credential.authAuthority !== 'present_user'
-        || credential.authTokenKind !== 'account' || credential.clientType !== 'user-scoped'
-        || input.inboundAuthorization !== undefined) return refused;
+    if (!parsed.success) return refused;
     const scope = parsed.data.params;
     const { accountId: custodianAccountId, machineId, installationId } = scope.delegate;
-    if (scope.accountId !== input.actorAccountId || input.method !== `${machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`) return refused;
+    if (!isAccountArmingRequest(input, { accountId: scope.accountId, machineId })) return refused;
 
     const { readTeamControllerArmingInstallationInTx } = await import('@/app/automations/automationArmingGrant');
     const readInstallation = () => inReadSnapshot(tx => readTeamControllerArmingInstallationInTx(tx, scope));
@@ -65,8 +82,10 @@ async function forwardTeamControllerArmingKey(input: InstallationCapabilityForwa
 /** Closed installation purposes on the incumbent capability transport. */
 export async function forwardManagedInstallationResponse(input: InstallationCapabilityForward): Promise<RpcForwardResult | null> {
     const params = input.params;
-    if (params !== null && typeof params === 'object' && 'method' in params
-        && params.method === TEAM_CONTROLLER_ARMING_KEY_METHOD_V1) return forwardTeamControllerArmingKey(input);
+    if (params !== null && typeof params === 'object' && 'method' in params) {
+        if (params.method === TEAM_CONTROLLER_ARMING_KEY_METHOD_V1) return forwardTeamControllerArmingKey(input);
+        if (params.method === TEAM_CONTROLLER_ARMING_INSTALLATION_READ_METHOD_V1) return readTeamControllerArmingInstallation(input);
+    }
     const candidate = params !== null && typeof params === 'object' && 'params' in params
         && params.params !== null && typeof params.params === 'object' && 'managedId' in params.params;
     if (!candidate) return null;

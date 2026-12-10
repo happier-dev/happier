@@ -4556,10 +4556,17 @@ in this alpha handoff. For a selected resource shared by another Account, arming
 requires automation consent on the applicable Saved Secret share or the pinned
 brokered Team Credential share. Home rechecks that consent before the next start.
 
-The planned personal controller path uses the per-arm delegation and the paired
-installation's encryption key. The arming device signs once. A paired computer
-can run the armed Workflow without holding the Account recovery key. The Home
-stores the device arm as ciphertext.
+For the personal and Team device arming alpha, the captured Account client
+reads its current recipient proof and verifies the X-Wing key against local
+custody. The Home returns the selected controller's signed installation and
+current public Account proof only after Workflow-purpose admission. The Account
+client verifies that binding, seals the arm to the exact installation, and asks
+the installed daemon to attest the ciphertext digest. The Account client signs
+the per-arm delegation only after verifying that attestation. The Home stores
+the device arm as ciphertext. The paired computer runs the armed Workflow with
+its installation keys. The signed Workflow arm stays current until disarm or
+a change to the Automation revision, requester binding, or a scoped
+credential revision. The Home checks those bindings when admitting a Run.
 
 The planned **Held by Happier** option sends scoped arm material to the Home,
 protected by TLS in transit. The server can read this material and seals it with

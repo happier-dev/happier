@@ -80,7 +80,7 @@ export function createAutomationTriggerInstallationEvidenceWriter(credentials: S
           ...input,
           installationRecipient: {
             ...authority, occurrence, grant, installation, installationBinding,
-            nowMs: Date.now(), accountSigningSeed, triggerApproval, accountEnvelope: input.accountEnvelope,
+            accountSigningSeed, triggerApproval, accountEnvelope: input.accountEnvelope,
           },
         });
       } finally {

@@ -102,7 +102,6 @@ type TriggerInstallationArm = Readonly<{
   grant: AccountArmedWorkflowGrantV1;
   requesterBinding: AccountPqCurrentBindingProof;
   presetId: string;
-  nowMs: number;
 }>;
 
 type InstallationRecipient = TriggerInstallationArm & Readonly<{
@@ -125,7 +124,7 @@ async function readTriggerInstallationArm(input: TriggerInstallationArm) {
   const accountMlDsa65Pk = requesterBinding.binding.mlDsa65Pk;
   const accountKey = decodeCanonicalBase64UrlFixedLength(accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
   if (!accountKey) return null;
-  const delegation = await readTeamControllerArmingDelegationV1({ grant, presetId: input.presetId, nowMs: input.nowMs,
+  const delegation = await readTeamControllerArmingDelegationV1({ grant, presetId: input.presetId,
     machineId: installation.data.machineId, installationId: installation.data.installationId, accountMlDsa65Pk });
   if (!delegation || delegation.delegate.accountId !== installation.data.accountId) return null;
   return { installation: installation.data, delegation, accountKey };

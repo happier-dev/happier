@@ -161,8 +161,6 @@ const teamControllerArmingReply = lazyZodSchema(() => z.extend(TeamControllerArm
 type ArmAuthoring = Readonly<{
   material: ArmedWorkflowRunMaterialV1;
   resources: TeamControllerArmingScopeV1['resources'];
-  expiresAtMs: number;
-  nowMs: number;
   requesterBinding: AccountPqCurrentBindingProof;
   requesterXWingPublicKey: Uint8Array;
   signDelegation: (scope: RestrictedArmingDelegationScopeV1, installationProof?: TeamControllerArmingKeyProof)
@@ -233,8 +231,7 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
       hostedMaterial: input.material, hostedDelivery: input.delivery });
   }
   const parsed = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
-  if (!parsed.success || !Number.isSafeInteger(input.nowMs) || !Number.isSafeInteger(input.expiresAtMs)
-    || input.nowMs < 0 || input.expiresAtMs <= input.nowMs) return null;
+  if (!parsed.success) return null;
   const material = parsed.data;
   const { homeId, accountId, automationId, templateVersion, armingGrantId } = material.scope;
   const { requesterBinding, resources } = input;
@@ -243,7 +240,7 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
     own: { accountId, xWingPublicKey: input.requesterXWingPublicKey } });
   if (!matchesArmedWorkflowRunMaterial(material, material.scope, recipient)) return null;
   const fields = { v: 1 as const, homeId, automationId, templateVersion, armingGrantId, resources };
-  const commonScope = { v: 1 as const, ...material.scope, resources, expiresAtMs: input.expiresAtMs,
+  const commonScope = { v: 1 as const, ...material.scope, resources,
     capability: 'restrictedEnrollmentAndFirstRun' as const };
   if (input.kind === 'hosted-workflow') {
     if (!material.scopedPreset?.copyDataKey) return null;
@@ -294,7 +291,6 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
 export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<{
   grant: AccountArmedWorkflowGrantV1;
   presetId: string;
-  nowMs: number;
   installation: MachineInstallationBindingPayloadV1;
   installationEd25519SecretKey: Uint8Array;
   installationXWingSeed: Uint8Array;
@@ -317,10 +313,10 @@ export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<
   if (encodeBase64(localSigner.publicKey, 'base64url') !== installation.installationEd25519Pk) return null;
   const delegation = await readTeamControllerArmingDelegationV1({ grant, presetId: input.presetId,
     machineId: installation.machineId, installationId: installation.installationId,
-    accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk, nowMs: input.nowMs });
+    accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk });
   if (!delegation || delegation.delegate.accountId !== installation.accountId) return null;
   const trigger = input.trigger ? await openAutomationRunTriggerEvidenceForInstallationV1({ ...input.trigger,
-    grant, installation, requesterBinding, presetId: input.presetId, nowMs: input.nowMs,
+    grant, installation, requesterBinding, presetId: input.presetId,
     installationXWingSeed: input.installationXWingSeed }) : null;
   if (input.trigger && !trigger) return null;
   const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: grant.sealedContent,

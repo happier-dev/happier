@@ -60,7 +60,7 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: AutomationTeamArm
     try { envelope = JSON.parse(triggerEvidenceEnvelope); } catch { return null; }
   }
   signal?.throwIfAborted();
-  return await openTeamControllerArmedWorkflowGrantV1({ ...teamController, grant, nowMs: Date.now(),
+  return await openTeamControllerArmedWorkflowGrantV1({ ...teamController, grant,
     installationEd25519SecretKey: input.installationEd25519SecretKey, installationXWingSeed: input.installationXWingSeed,
     ...(triggerOccurrence ? { trigger: { envelope, occurrence: triggerOccurrence } } : {}),
     use: async arm => {

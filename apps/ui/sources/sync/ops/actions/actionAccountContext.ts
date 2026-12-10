@@ -1061,10 +1061,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     prepareScopedAutomationArmingGrant({
                         homeId: serverIdentityId, accountId, credentials,
                         isCurrent: () => accountLifetime.isCurrent() && ownedSignal?.aborted !== true,
-                    }, input, () => readAccountResourceSealRecipient({
-                        request, homeId: serverIdentityId, accountId, signal: ownedSignal, assertCurrent,
-                        readLocalXWingPublicKey: async () => (await resolveAccountEncryption(ownedSignal)).encryption?.readOwnAccountXWingPublicKey(),
-                    }))),
+                    }, input, {
+                        readOwnRecipient: () => readAccountResourceSealRecipient({
+                            request, homeId: serverIdentityId, accountId, signal: ownedSignal, assertCurrent,
+                            readLocalXWingPublicKey: async () => (await resolveAccountEncryption(ownedSignal)).encryption?.readOwnAccountXWingPublicKey(),
+                        }),
+                        transport: { resolveHomeTarget, assertCurrent, signal: ownedSignal },
+                    })),
             readLaunchProfileSnapshot,
             readLaunchProfiles: async (rawProfiles: unknown) => {
                 return (await readLaunchProfileSnapshot(rawProfiles)).entries

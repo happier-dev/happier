@@ -95,7 +95,7 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
     accountMlDsa65Pk: controllerAccountMlDsa65Pk, randomBytes });
   if (!installationBinding) throw new Error('Expected the signed Team installation binding');
   const requesterBinding = { binding, possessionSignature };
-  const seal = { kind: 'team-device', material, resources: [], expiresAtMs: 2000, nowMs: 1000, installation,
+  const seal = { kind: 'team-device', material, resources: [], installation,
     requesterBinding, requesterXWingPublicKey: recipient.publicKey, controllerAccountMlDsa65Pk, randomBytes,
     signDelegation: (delegationScope, teamControllerProof) => signRestrictedArmingDelegationV1({
       scope: delegationScope, accountMlDsa65Pk: binding.mlDsa65Pk, recoverySecret, randomBytes,
@@ -108,7 +108,7 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
   } satisfies PrepareAutomationArmingGrantV1Input;
   const grant = await prepareAutomationArmingGrantV1(seal);
   if (!grant || grant.issuerMode === 'hosted_escrow') throw new Error('Expected the Team grant');
-  const read = { grant: { ...grant, accountId: scope.accountId, tokenEpoch: 0 }, presetId: scope.presetId, nowMs: 1000,
+  const read = { grant: { ...grant, accountId: scope.accountId, tokenEpoch: 0 }, presetId: scope.presetId,
     installation, installationXWingSeed: installationSeed, installationEd25519SecretKey: installationSigner.secretKey,
     requesterBinding,
   };
@@ -126,7 +126,7 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
   const accountMaterial = { type: 'contentRoot' as const, contentRoot };
   const sealEvidence = { evidence, writeRule: 'current' as const, material: accountMaterial, randomBytes };
   const installationArm = { installation, grant: read.grant, presetId: scope.presetId,
-    nowMs: read.nowMs, requesterBinding: read.requesterBinding };
+    requesterBinding: read.requesterBinding };
   const triggerApproval = { defaultApprovalProfileId: 'approved-profile' };
   const installationRecipient = { ...installationArm, installationBinding, controllerAccountMlDsa65Pk,
     occurrence, accountSigningSeed: signingSeed, triggerApproval };
@@ -203,14 +203,16 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
     installationRecipient: { ...installationRecipient, installation: { ...installation,
       installationXWingPk: binding.xWingDraft11Pk } },
   })).rejects.toThrow('Invalid Automation trigger installation recipient');
-  const replacement = await prepareAutomationArmingGrantV1({ ...seal, expiresAtMs: 2100 });
+  const replacement = await prepareAutomationArmingGrantV1({ ...seal,
+    material: { ...material, scope: { ...scope, armingGrantId: '16a37f14-7c66-4b1f-b2de-164f78bb15ae' } },
+  });
   if (!replacement || replacement.issuerMode === 'hosted_escrow') throw new Error('Expected the replacement Team grant');
   await expect(openAutomationRunTriggerEvidenceForInstallationV1({ ...openEvidence,
     grant: { ...read.grant, ...replacement } })).resolves.toBeNull();
   await expect(openAutomationRunTriggerEvidenceForInstallationV1({ ...openEvidence,
     occurrence: { ...occurrence, triggerRevision: 8 } })).resolves.toBeNull();
   await expect(openAutomationRunTriggerEvidenceForInstallationV1({ ...openEvidence,
-    nowMs: seal.expiresAtMs })).resolves.toBeNull();
+    grant: { ...read.grant, templateVersion: scope.templateVersion + 1 } })).resolves.toBeNull();
   await expect(openAutomationRunTriggerEvidenceForInstallationV1({ ...openEvidence,
     envelope: { ...envelope, c: sealAutomationRunTriggerEvidenceEnvelopeV1(sealEvidence).c } })).resolves.toBeNull();
   const previousEnvelope = sealAutomationRunTriggerEvidenceEnvelopeV1(sealEvidence);

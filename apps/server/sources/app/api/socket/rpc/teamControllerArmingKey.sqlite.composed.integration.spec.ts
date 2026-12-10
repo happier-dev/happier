@@ -99,7 +99,7 @@ describe('Team Workflow controller arming key request', () => {
         const resources = [{ kind: 'savedSecret' as const, ownerAccountId: owner.accountId,
             resourceId: saved.id, resourceRevision: saved.revision }];
         const scope = { v: 1 as const, homeId, accountId: actor.accountId, automationId: randomUUID(), templateVersion: 1,
-            armingGrantId: randomUUID(), presetId: randomUUID(), resources, expiresAtMs: Date.now() + 60_000,
+            armingGrantId: randomUUID(), presetId: randomUUID(), resources,
             capability: 'restrictedEnrollmentAndFirstRun' as const, delegate: { kind: 'teamController' as const, ...installation } };
         const issued = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: signer.secretKey });
         const method = `${machine.id}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
@@ -116,11 +116,27 @@ describe('Team Workflow controller arming key request', () => {
             method, params: { id: 'tool.systemTasks', method: 'attestAutomationArmingKey', params },
             inboundAuthorization: undefined, timeoutMs: 1_000 });
 
+        const readInstallation = (overrides: { installationId?: string } = {}) => forwardManagedInstallationResponse({
+            io, socket, actorAccountId: actor.accountId, method,
+            params: { id: 'tool.systemTasks', method: 'readAutomationArmingInstallation',
+                params: { homeId, accountId: actor.accountId, machineId: machine.id, installationId: installation.installationId,
+                    resources, ...overrides } },
+            inboundAuthorization: undefined, timeoutMs: 1_000,
+        });
+
+        await expect(readInstallation()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team', teamId: team.id,
             accessLevel: 'view', createdByAccountId: owner.accountId } });
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         expect(receiver).not.toHaveBeenCalled();
         await expect(setConsent(true)).resolves.toMatchObject({ ok: true });
+        await expect(readInstallation()).resolves.toMatchObject({ ok: true, result: { ok: true, result: {
+            installation: binding, signedXWingRecipient: ownerRecipient.signedXWingRecipient,
+            recipientEd25519Pk: ownerRecipient.recipientEd25519Pk,
+        } } });
+        await expect(readInstallation({ installationId: randomUUID() }))
+            .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(receiver).not.toHaveBeenCalled();
         const response = await call();
         expect(response).toMatchObject({ ok: true, result: { ok: true, result: { installation: binding, ...issued } } });
         expect(receiver).toHaveBeenCalledOnce();
@@ -162,7 +178,7 @@ describe('Team Workflow controller arming key request', () => {
                 ownerAccountCurrentness: accountCurrentness,
                 ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(actorRecipient.recipient.publicKey),
                     bindingFingerprint: actorRecipient.recipient.bindingFingerprint } } },
-            resources, expiresAtMs: scope.expiresAtMs, nowMs: Date.now(), installation: installationPayload,
+            resources, installation: installationPayload,
             requesterBinding: actorRecipient.signedXWingRecipient, controllerAccountMlDsa65Pk: ownerRecipient.signedXWingRecipient.binding.mlDsa65Pk,
             requesterXWingPublicKey: actorRecipient.recipient.publicKey, randomBytes,
             signDelegation: (delegationScope, teamControllerProof) => signRestrictedArmingDelegationV1({ scope: delegationScope,
@@ -196,9 +212,9 @@ describe('Team Workflow controller arming key request', () => {
         const currentController = { kind: 'teamController' as const, ...installation };
         const verify = (binding: unknown) => verifyMachineInstallationBindingV1({ binding, expected: { v: 1, ...guest },
             accountMlDsa65Pk: actorRecipient.signedXWingRecipient.binding.mlDsa65Pk,
-            delegated: { currentArm: retained, presetId: scope.presetId, scope: runScope, delegate: currentController, nowMs: Date.now() } });
+            delegated: { currentArm: retained, presetId: scope.presetId, scope: runScope, delegate: currentController } });
         const prepared = await openTeamControllerArmedWorkflowGrantV1({ grant: retained, presetId: scope.presetId,
-            nowMs: Date.now(), installation: installationPayload, installationEd25519SecretKey: signer.secretKey,
+            installation: installationPayload, installationEd25519SecretKey: signer.secretKey,
             installationXWingSeed, requesterBinding: actorRecipient.signedXWingRecipient,
             use: async ({ material, delegation, delegateSigningSeed }) => ({ definition: material.definition,
                 binding: await signMachineInstallationBindingV2({ scope: runScope, delegation, delegateSigningSeed, randomBytes }) }),
@@ -253,7 +269,7 @@ describe('Team Workflow controller arming key request', () => {
             const occurrence = { triggerId, triggerRevision, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: event }) };
             const triggerEvidence = await sealAutomationRunTriggerEvidenceEnvelopeV1({
                 material, evidence, writeRule: 'current', randomBytes,
-                installationRecipient: { grant: retained, presetId: scope.presetId, nowMs: Date.now(),
+                installationRecipient: { grant: retained, presetId: scope.presetId,
                     requesterBinding: actorRecipient.signedXWingRecipient, installation: installationPayload,
                     installationBinding: binding, controllerAccountMlDsa65Pk: ownerRecipient.signedXWingRecipient.binding.mlDsa65Pk,
                     accountSigningSeed: deriveAccountSigningSeedV2(new Uint8Array(32).fill(81)), occurrence, triggerApproval },
@@ -287,7 +303,7 @@ describe('Team Workflow controller arming key request', () => {
         expect(start).toMatchObject({ teamController: { presetId: scope.presetId, installation: installationPayload },
             frozenInputs: { triggerOccurrence: occurrence, triggerEvidenceEnvelope: JSON.stringify(triggerEvidence) } });
         await expect(openAutomationRunTriggerEvidenceForInstallationV1({
-            installation: installationPayload, grant: retained, presetId: scope.presetId, nowMs: Date.now(),
+            installation: installationPayload, grant: retained, presetId: scope.presetId,
             requesterBinding: actorRecipient.signedXWingRecipient, installationXWingSeed, occurrence, envelope: triggerEvidence,
         })).resolves.toEqual({ evidence, triggerApproval });
         await expect(readStart({ ...placedTarget, controllerInstallationId: randomUUID() }))

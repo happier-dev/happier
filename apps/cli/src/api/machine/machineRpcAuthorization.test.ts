@@ -279,7 +279,7 @@ describe('authorizeMachineRpcRequest', () => {
     const scope = {
       v: 1 as const, homeId: 'srv_arming_home', accountId: 'requester', automationId: 'automation',
       templateVersion: 1, armingGrantId: '62f4b790-e312-4b1c-88a5-f04bcb3cce54', presetId: 'preset',
-      resources: [], expiresAtMs: Date.now() + 60_000, capability: 'restrictedEnrollmentAndFirstRun' as const,
+      resources: [], capability: 'restrictedEnrollmentAndFirstRun' as const,
       delegate: { kind: 'teamController' as const, accountId: 'owner', machineId: 'controller', installationId: 'installation' },
     };
     const request = { method: `controller:${RPC_METHODS.CAPABILITIES_INVOKE}`,

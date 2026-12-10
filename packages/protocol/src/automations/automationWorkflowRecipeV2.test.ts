@@ -166,7 +166,11 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       teamControllerProof?: Parameters<typeof signRestrictedArmingDelegationV1>[0]['teamControllerProof']) =>
       signRestrictedArmingDelegationV1({ scope: delegationScope, accountMlDsa65Pk: binding.mlDsa65Pk,
         recoverySecret, randomBytes, ...(teamControllerProof ? { teamControllerProof } : {}) });
-    const seal = { kind: 'team-device' as const, material: teamMaterial, resources: [], expiresAtMs: 2000, nowMs: 1000, installation,
+    const hosted = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material, resources: [],
+      requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey, randomBytes, signDelegation });
+    expect(hosted?.armingDelegation).toMatchObject({ templateVersion: scope.templateVersion, delegate: { kind: 'home' } });
+    expect(hosted?.armingDelegation).not.toHaveProperty('expiresAtMs');
+    const seal = { kind: 'team-device' as const, material: teamMaterial, resources: [], installation,
       requesterBinding: { binding, possessionSignature }, requesterXWingPublicKey: recipient.publicKey,
       controllerAccountMlDsa65Pk, signDelegation, randomBytes,
       requestAttestation: async (requested: Parameters<typeof attestTeamControllerArmingKeyV1>[0]['scope']) => ({
@@ -186,7 +190,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
       expectedRecipientXWingPk: binding.xWingDraft11Pk,
     })).resolves.toBeNull();
     let usedSeed: Uint8Array | undefined;
-    const read = { grant: { ...grant, accountId: scope.accountId, tokenEpoch: 0 }, presetId: scope.presetId, nowMs: 1000,
+    const read = { grant: { ...grant, accountId: scope.accountId, tokenEpoch: 0 }, presetId: scope.presetId,
       installation, installationXWingSeed: installationSeed, installationEd25519SecretKey: installationSigner.secretKey,
       requesterBinding: seal.requesterBinding,
       use: async ({ material, delegation, delegateSigningSeed }) => {
@@ -201,7 +205,7 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     const ownInstallationBinding = await signMachineInstallationBindingV1({ payload: ownInstallation, recoverySecret,
       accountMlDsa65Pk: binding.mlDsa65Pk, randomBytes });
     const personal = await prepareAutomationArmingGrantV1({ kind: 'personal-device', material: teamMaterial,
-      resources: [], expiresAtMs: 2000, nowMs: 1000, installation: ownInstallation,
+      resources: [], installation: ownInstallation,
       controllerAccountMlDsa65Pk: binding.mlDsa65Pk, requesterBinding: seal.requesterBinding,
       requesterXWingPublicKey: recipient.publicKey, randomBytes, signDelegation,
       requestAttestation: async requested => ({
@@ -218,7 +222,10 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
         runKeyCensus: { ...material.runKeyCensus, ownerAccountCurrentness: { ...material.runKeyCensus.ownerAccountCurrentness, version: 3 } } }),
     });
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, grant: { ...read.grant, sealedContent: substitute } })).resolves.toBeNull();
-    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, nowMs: seal.expiresAtMs })).resolves.toBeNull();
+    expect(grant.armingDelegation).not.toHaveProperty('expiresAtMs');
+    await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
+      grant: { ...read.grant, templateVersion: scope.templateVersion + 1 },
+    })).resolves.toBeNull();
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, presetId: 'other-preset' })).resolves.toBeNull();
     await expect(openTeamControllerArmedWorkflowGrantV1({ ...read,
       installation: { ...installation, installationEd25519Pk: encodeBase64(locator.publicKey, 'base64url') },

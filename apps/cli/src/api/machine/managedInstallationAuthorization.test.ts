@@ -47,7 +47,7 @@ describe('managed installation RPC authorization', () => {
     const scope = TeamControllerArmingScopeV1Schema.parse({
       v: 1, homeId: 'srv_arming_home', accountId: 'requester', automationId: 'automation', templateVersion: 1,
       armingGrantId: '62f4b790-e312-4b1c-88a5-f04bcb3cce54', presetId: 'preset', resources: [],
-      expiresAtMs: Date.now() + 60_000, capability: 'restrictedEnrollmentAndFirstRun',
+      capability: 'restrictedEnrollmentAndFirstRun',
       delegate: { kind: 'teamController', accountId: 'owner', machineId: 'controller', installationId: 'installation' },
     });
     let installedId = scope.delegate.installationId;

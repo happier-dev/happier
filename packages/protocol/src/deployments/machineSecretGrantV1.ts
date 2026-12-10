@@ -234,7 +234,6 @@ const armingDelegationFields = () => ({
     templateVersion: AutomationEventPositiveSafeIntegerV1Schema,
     armingGrantId: z.uuid(),
     resources: z.array(AutomationArmingResourceV1Schema),
-    expiresAtMs: z.number().check(z.int(), z.positive()),
 });
 const homeArmingDelegate = () => z.strictObject({
     kind: z.literal('home'), keyId: id, mlDsa65Pk: restrictedDelegatePublicKey,
@@ -279,7 +278,6 @@ export type RestrictedArmingDelegationContextV1 = Readonly<{
     scope: HostedRestrictedRunGrantOriginScopeV1;
     presetId: string;
     delegate: DelegateSelector;
-    nowMs: number;
 }>;
 
 function restrictedArmingDelegationSigningInput(scope: RestrictedArmingDelegationScopeV1): Uint8Array {
@@ -298,6 +296,17 @@ export const TeamControllerArmingKeyCapabilityRequestV1Schema = lazyZodSchema(()
     method: z.literal(TEAM_CONTROLLER_ARMING_KEY_METHOD_V1),
     params: TeamControllerArmingScopeV1Schema,
 }));
+export const TEAM_CONTROLLER_ARMING_INSTALLATION_READ_METHOD_V1 = 'readAutomationArmingInstallation';
+export const TeamControllerArmingInstallationReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    id: z.literal('tool.systemTasks'),
+    method: z.literal(TEAM_CONTROLLER_ARMING_INSTALLATION_READ_METHOD_V1),
+    params: z.extend(z.pick(TeamControllerArmingScopeV1Schema, { homeId: true, accountId: true, resources: true }), {
+        machineId: TeamControllerArmingScopeV1Schema.shape.delegate.shape.machineId,
+        installationId: TeamControllerArmingScopeV1Schema.shape.delegate.shape.installationId,
+    }),
+}));
+export type TeamControllerArmingInstallationReadRequestV1 = z.infer<typeof TeamControllerArmingInstallationReadRequestV1Schema>;
+
 export const TeamControllerArmingKeyServerOriginV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('automation.controllerArmingKey.serverOrigin'),
     scope: TeamControllerArmingScopeV1Schema,
@@ -427,14 +436,12 @@ export async function readTeamControllerArmingDelegationV1(input: Readonly<{
     machineId: string;
     installationId?: string;
     accountMlDsa65Pk: string;
-    nowMs: number;
 }>) {
-    const { grant, nowMs } = input;
+    const { grant } = input;
     if (grant.issuerMode === 'hosted_escrow') return null;
     const delegation = grant.armingDelegation;
     if (delegation?.capability !== 'restrictedEnrollmentAndFirstRun' || delegation.delegate.kind !== 'teamController'
-        || !Number.isSafeInteger(nowMs) || nowMs < 0
-        || delegation.expiresAtMs <= nowMs || delegation.homeId !== grant.homeId || delegation.accountId !== grant.accountId
+        || delegation.homeId !== grant.homeId || delegation.accountId !== grant.accountId
         || delegation.automationId !== grant.automationId || delegation.templateVersion !== grant.templateVersion
         || delegation.armingGrantId !== grant.armingGrantId || delegation.presetId !== input.presetId
         || delegation.delegate.machineId !== input.machineId
@@ -490,12 +497,12 @@ export async function verifyRestrictedArmingDelegateProofV2(input: Readonly<{
     message: Uint8Array;
 }>): Promise<boolean> {
     const { proof, context, message } = input;
-    const { currentArm, nowMs, presetId } = context;
+    const { currentArm, presetId } = context;
     const scope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse(context.scope);
     const retained = RestrictedArmingDelegationV1Schema.safeParse(currentArm.armingDelegation);
-    if (!scope.success || !retained.success || !Number.isSafeInteger(nowMs) || nowMs < 0) return false;
+    if (!scope.success || !retained.success) return false;
     const delegation = retained.data;
-    if (delegation.expiresAtMs <= nowMs || delegation.presetId !== presetId
+    if (delegation.presetId !== presetId
         || !matchesDelegationScope(delegation, scope.data)
         || currentArm.homeId !== delegation.homeId || currentArm.accountId !== delegation.accountId
         || currentArm.automationId !== delegation.automationId || currentArm.templateVersion !== delegation.templateVersion
