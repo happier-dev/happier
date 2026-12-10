@@ -30,6 +30,7 @@ import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalAc
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { registerHomeEconomicsRoutes } from "@/app/economics/homeEconomicsRoutes";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
+import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamBillingRoutes } from "@/app/billing/registerTeamBillingRoutes";
 import { createPolarClient } from "@/app/billing/polarClient";
 import { registerCommunityIndexRoutes } from "@/app/api/routes/communityIndex/registerCommunityIndexRoutes";
@@ -263,6 +264,70 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     payload: { fromDay: "2026-02-01", toDay: "2026-03-01" } });
                 expect(raw.statusCode).toBe(403);
             }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("serves admitted Team reads to a scoped PAT while preserving membership and native route authorization", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: {
+            name: "Team read parity",
+            memberships: { create: { accountId: owner.id, role: "owner" } },
+        } });
+        const cases = [
+            { actionId: "teams.list", input: { v: 1, scope: "member", archived: "active" } },
+            { actionId: "teams.get", input: { v: 1, teamId: team.id } },
+            { actionId: "teams.members.list", input: { v: 1, teamId: team.id, filter: "all" } },
+        ] as const;
+        const issuePat = async (accountId: string, ids: ActionId[]) => (await auth.createApiToken({
+            accountId, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(accountId, "Team read parity"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } }),
+        })).token;
+        const ids = cases.map(row => row.actionId);
+        const [ownerPat, outsiderPat, listOnlyPat, signedOwner] = await Promise.all([
+            issuePat(owner.id, ids),
+            issuePat(outsider.id, ids),
+            issuePat(owner.id, ["teams.list"]),
+            auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }),
+        ]);
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        const app = createComposedParityApp();
+        registerTeamRoutes(app);
+        registerTeamMemberRoutes(app);
+        const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+        const invoke = (token: string, { actionId, input }: typeof cases[number]) => app.inject({
+            method: "POST", url: `/v1/actions/${actionId}`, headers: bearer(token),
+            payload: { v: 1, requestId: crypto.randomUUID(), input },
+        });
+        await app.ready();
+        try {
+            for (const row of cases) {
+                const path = getActionSpec(row.actionId).serverTransport!.path;
+                const signed = await app.inject({ method: "POST", url: path, headers: bearer(signedOwner), payload: row.input });
+                expect(signed.statusCode, row.actionId).toBe(200);
+                const admitted = await invoke(ownerPat, row);
+                expect(admitted.statusCode, row.actionId).toBe(200);
+                expect(admitted.json(), row.actionId).toMatchObject({ execution: { ok: true, result: signed.json() } });
+                const nativePat = await app.inject({ method: "POST", url: path, headers: bearer(ownerPat), payload: row.input });
+                expect(nativePat.statusCode, row.actionId).toBe(403);
+                expect(nativePat.json(), row.actionId).toEqual({ error: "team_forbidden" });
+
+                const outsiderRead = await invoke(outsiderPat, row);
+                expect(outsiderRead.statusCode, row.actionId).toBe(200);
+                expect(outsiderRead.json(), row.actionId).toMatchObject(row.actionId === "teams.list"
+                    ? { execution: { ok: true, result: { items: [] } } }
+                    : { execution: { ok: false, errorCode: "team_not_found" } });
+                expect(outsiderRead.body, row.actionId).not.toContain(team.name);
+            }
+            const denied = await invoke(listOnlyPat, cases[1]);
+            expect(denied.statusCode).toBe(403);
+            expect(denied.json()).toMatchObject({
+                error: "credential_scope_denied",
+                authorizationRefusal: "credential_action_admission",
+            });
         } finally {
             await app.close();
         }

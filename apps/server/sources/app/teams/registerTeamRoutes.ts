@@ -143,6 +143,7 @@ export function registerTeamRoutes(
     teamsApp.post(homeDomainActionPathForMethod("teams.list", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: true },
         schema: {
             body: TeamsListInputV1Schema,
             response: { 200: TeamsPageV1Schema, ...TEAM_ERROR_RESPONSES },
@@ -162,6 +163,7 @@ export function registerTeamRoutes(
     teamsApp.post(homeDomainActionPathForMethod("teams.get", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
+        config: { allowAdmittedRemoteMcpAction: true },
         schema: { body: TeamRefInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
