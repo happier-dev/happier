@@ -227,6 +227,8 @@ export function BrowserDetailsSurface(props: Readonly<{
         readBrowserPlatform(props.resource.platform) ?? props.platform,
     );
     const launchpad = props.resource.mode === 'launchpad';
+    const localServicePreview = target?.kind === 'localServicePreview';
+    const followsLocalServicePreview = localServicePreview && props.localServicePreviewState === undefined;
     const liveFeed = useBrowserSurfaceHostFeed({
         accountLifetime: props.pluginAccountLifetime,
         machineId: props.machineId,
@@ -235,8 +237,9 @@ export function BrowserDetailsSurface(props: Readonly<{
         workspaceRefId: props.workspaceRefId,
         workspaceRoot: props.workspaceRoot,
         platform,
-        enabled: props.launchpadRows === undefined && (launchpad || target?.kind === 'localServicePreview'),
-        launcherEnabled: launchpad && props.visible !== false && props.active !== false,
+        enabled: (props.launchpadRows === undefined && (launchpad || localServicePreview)) || followsLocalServicePreview,
+        // A visible preview needs the same Machine watch to learn when its Service ends.
+        launcherEnabled: (launchpad || followsLocalServicePreview) && props.visible !== false && props.active !== false,
         launcherState: props.localServiceLauncherState,
         localServicePreviewState: props.localServicePreviewState,
         // This leaf is already cold-gated by the workspace. A visited Browser keeps its

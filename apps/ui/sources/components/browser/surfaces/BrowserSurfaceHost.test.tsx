@@ -1042,7 +1042,7 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('moves the open Service to Ended from the existing Machine watch without Reload', async () => {
+    it.each(['standalone', 'from supplied launchpad rows', 'with launchpad'] as const)('moves the open Service to Ended from the existing Machine watch without Reload (%s)', async mode => {
         const { BrowserDetailsSurface } = await import('./browserDetailsSurfaceRenderer');
         const { BrowserShell } = await import('../BrowserShell');
         const { DaemonLocalServicePreviewSnapshotResponseV1Schema } = await import('@happier-dev/protocol/local/services/preview/v1');
@@ -1094,29 +1094,48 @@ describe('BrowserSurfaceHost', () => {
         };
         const fetchProbe = vi.fn(async () => Response.json({ state: 'collector_available' }));
         vi.stubGlobal('fetch', fetchProbe);
-        const renderSurface = (visible: boolean) => <BrowserDetailsSurface
+        const sharedScope = { platform: 'web', machineId: target.machineId,
+            serverId: BROWSER_CLIENT_ACTION_ORIGIN.serverIdentityId, sessionId: target.sessionId,
+            browserFeatureDecision: enabledBrowserDecision, keepAliveAboveRouter: false } as const;
+        const renderSurface = (visible: boolean) => <BrowserDetailsSurface {...sharedScope}
+            launchpadRows={mode === 'from supplied launchpad rows' ? [] : undefined}
             resource={{ kind: 'browserSurface', target, browserSessionId: 'stop-browser', viewId: 'stop-view', currentUrl: preview.accessUrl }}
-            presentationSlotId="stop-preview" keepAliveAboveRouter={false} active={visible} visible={visible} platform="web"
-            machineId={target.machineId} serverId={BROWSER_CLIENT_ACTION_ORIGIN.serverIdentityId} sessionId={target.sessionId}
-            browserFeatureDecision={enabledBrowserDecision} testID="pushed-ended" />;
-        const screen = await renderScreen(renderSurface(true));
+            presentationSlotId="stop-preview" active={visible} visible={visible} testID="pushed-ended" />;
+        const renderSurfaces = (launchpad: boolean, details: boolean | null) => <>
+            {launchpad && <BrowserDetailsSurface {...sharedScope}
+                resource={{ kind: 'browserSurface', mode: 'launchpad', browserSessionId: 'open-launchpad' }}
+                presentationSlotId="stop-launchpad" active visible testID="open-launchpad" />}
+            {details !== null && renderSurface(details)}
+        </>;
+        const hasLaunchpad = mode === 'with launchpad';
+        const screen = await renderScreen(renderSurfaces(hasLaunchpad, hasLaunchpad ? null : true));
         try {
+            if (hasLaunchpad) {
+                await vi.waitFor(() => expect(watches).toBe(1));
+                await screen.update(renderSurfaces(true, true));
+            }
             await vi.waitFor(() => expect(screen.findAllByType('iframe')).toHaveLength(1));
             await act(async () => screen.findByType('iframe').props.onLoad());
             await vi.waitFor(() => expect(watches).toBe(1));
             await flushHookEffects();
+            expect(watches).toBe(1);
             const reads = previewReads;
             const probes = fetchProbe.mock.calls.length;
             ended = true;
             await act(async () => firstWatch.resolve({ protocolVersion: 1, changed: true, snapshot: launcher() }));
             await vi.waitFor(() => expect(screen.findHostByTestId('pushed-ended-view-unavailable-diagnostic-preview_ended')).not.toBeNull());
             expect(screen.findAllByType('iframe')).toHaveLength(0);
-            expect(screen.findByType(BrowserShell).props.state.viewsById['stop-view'])
+            const details = screen.findAllByType(BrowserShell).find(shell => shell.props.testID === 'pushed-ended');
+            expect(details?.props.state.viewsById['stop-view'])
                 .toMatchObject({ loadingState: 'failed', lastError: 'preview_ended', currentUrl: preview.accessUrl });
             expect(previewReads - reads).toBe(1);
             expect(fetchProbe.mock.calls).toHaveLength(probes);
             await vi.waitFor(() => expect(watches).toBe(2));
-            await screen.update(renderSurface(false));
+            await screen.update(renderSurfaces(hasLaunchpad, false));
+            if (hasLaunchpad) {
+                expect(watchSignals[watchSignals.length - 1]!.aborted).toBe(false);
+                await screen.update(renderSurfaces(false, false));
+            }
             expect(watchSignals[watchSignals.length - 1]!.aborted).toBe(true);
             const hiddenReads = previewReads;
             await flushHookEffects();
