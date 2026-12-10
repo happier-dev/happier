@@ -107,6 +107,54 @@ describe('ApiSessionClient Pending custody before a claim', () => {
         expect(pendingListReads()).toBe(2);
         await client.close();
     });
+    it('shares an in-flight custody read with a pre-claim observation at the same live Pending version', async () => {
+        vi.resetModules();
+        sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        const axios = (await import('axios')).default;
+        let reads = 0;
+        let signalStarted!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>(resolve => { signalStarted = resolve; });
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (!url.endsWith('/v2/sessions/session-1/pending?includeDiscarded=true')) return { status: 404, data: {} };
+            reads += 1;
+            signalStarted();
+            await gate;
+            return { status: 200, data: { pending: [{ localId: 'held-local', status: 'queued' }], pendingVersion: 7 } };
+        });
+        const { ApiSessionClient } = await import('./sessionClient');
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createPlainSessionFixture({ id: 'session-1' }));
+        const fixture = client as unknown as {
+            materializationRuntime: {
+                applyPendingQueueState(state: { known: true; pendingCount: number; pendingBlockedCount: number; pendingVersion: number }): void;
+                markPendingQueueMaterializedLocalId(localId: string): void;
+            };
+            snapshotReadConnectionEpoch: number | null;
+            sessionConnectionEpoch: number;
+        };
+        try {
+            fixture.snapshotReadConnectionEpoch = fixture.sessionConnectionEpoch;
+            fixture.materializationRuntime.applyPendingQueueState({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 7 });
+            fixture.materializationRuntime.markPendingQueueMaterializedLocalId('held-local');
+            const pushed = client.reconcilePendingProviderInputCustodyBeforeMaterialization({ pushedPendingVersion: 7 });
+            await started;
+            const claim = client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(reads).toBe(1);
+
+            const newer = client.reconcilePendingProviderInputCustodyBeforeMaterialization({ pushedPendingVersion: 8 });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            release();
+            await expect(Promise.all([pushed, claim, newer])).resolves.toEqual([false, false, false]);
+            expect(reads).toBe(2);
+        } finally {
+            release();
+            await client.close();
+        }
+    });
+
     it('does not re-read still-unsettled custody already observed at the live Pending version', async () => {
         vi.resetModules();
         sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });

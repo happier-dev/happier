@@ -888,18 +888,20 @@ function awaitPendingReadWithSignal(entry: InFlightPendingReadEntry, signal?: Ab
 }
 
 /** Joins strictly concurrent identical GET /v2/sessions/:id/pending reads without caching across sequential calls. */
-function fetchStandardPendingQueueSnapshotCoalesced(params: Readonly<{
+function fetchPendingQueueSnapshotCoalesced(params: Readonly<{
     serverUrl: string;
     token: string;
     sessionId: string;
     signal?: AbortSignal;
+    /** Join discarded-inclusive custody reads only when both ask about the same observation. */
+    custodyPendingVersion?: number;
 }>): Promise<unknown> {
     params.signal?.throwIfAborted();
-    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}`;
+    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}\0${params.custodyPendingVersion ?? ''}`;
     let entry = inFlightPendingQueueReads.get(key);
     if (!entry) {
         const controller = new AbortController();
-        const url = `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending`;
+        const url = `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending${params.custodyPendingVersion === undefined ? '' : '?includeDiscarded=true'}`;
         const promise = axios.get<unknown>(url, {
             headers: {
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -924,7 +926,7 @@ export async function listPendingQueueV2LocalIdsFromServer(params: {
 }): Promise<string[]> {
     try {
         const serverUrl = resolveServerHttpBaseUrl();
-        const data = await fetchStandardPendingQueueSnapshotCoalesced({
+        const data = await fetchPendingQueueSnapshotCoalesced({
             serverUrl,
             token: params.token,
             sessionId: params.sessionId,
@@ -956,7 +958,7 @@ export async function listPendingQueueV2LocalIdsFromServer(params: {
 export async function listPendingQueueV2ResetStartDemands(params: Readonly<{
     token: string; sessionId: string; signal?: AbortSignal;
 }>): Promise<readonly Readonly<{ localId: string; reset: PendingResetStartBindingV1 }>[]> {
-    const data = await fetchStandardPendingQueueSnapshotCoalesced({
+    const data = await fetchPendingQueueSnapshotCoalesced({
         serverUrl: resolveServerHttpBaseUrl(),
         token: params.token,
         sessionId: params.sessionId,
@@ -987,7 +989,7 @@ export async function readPendingQueueV2ActivationEligibilityFromServer(params: 
     requestId: string;
 }): Promise<PendingQueueV2ActivationEligibility> {
     const serverUrl = resolveServerHttpBaseUrl();
-    const data = await fetchStandardPendingQueueSnapshotCoalesced({
+    const data = await fetchPendingQueueSnapshotCoalesced({
         serverUrl,
         token: params.token,
         sessionId: params.sessionId,
@@ -1081,6 +1083,8 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
     recipient?: Readonly<{ kind: 'execution_run'; runId: string }>;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
+    /** Known Pending observation that permits a discarded-inclusive main-route read to share the same request. */
+    custodyPendingVersion?: number;
     /** Receives the Pending version the listed main-route statuses are current through (when Home reports it). */
     observePendingVersion?: (pendingVersion: number) => void;
 }): Promise<PendingQueueV2DeliveryStatusEntry[]> {
@@ -1095,13 +1099,16 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
         ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-    const canCoalesce = !recipient && params.includeDiscarded !== true && !params.resolveAuthorizationHeaders;
+    const custodyPendingVersion = params.includeDiscarded === true ? params.custodyPendingVersion : undefined;
+    const canCoalesce = !recipient && !params.resolveAuthorizationHeaders
+        && (params.includeDiscarded !== true || custodyPendingVersion !== undefined);
     const data = (canCoalesce
-        ? await fetchStandardPendingQueueSnapshotCoalesced({
+        ? await fetchPendingQueueSnapshotCoalesced({
             serverUrl,
             token: params.token,
             sessionId: params.sessionId,
             signal: params.signal,
+            custodyPendingVersion,
         })
         : (await axios.get(`${serverUrl}${path}`, {
             headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorizationHeaders },
@@ -1141,7 +1148,7 @@ export async function listPendingQueueV2ProviderDeliveryLocalIdsFromServer(param
 }): Promise<string[]> {
     try {
         const serverUrl = resolveServerHttpBaseUrl();
-        const data = await fetchStandardPendingQueueSnapshotCoalesced({
+        const data = await fetchPendingQueueSnapshotCoalesced({
             serverUrl,
             token: params.token,
             sessionId: params.sessionId,

@@ -5774,6 +5774,7 @@ export class ApiSessionClient extends EventEmitter {
                 token: this.token,
                 sessionId: this.sessionId,
                 includeDiscarded: true,
+                custodyPendingVersion: observedPendingVersion,
                 observePendingVersion: (version) => { this.observePendingCustodyStatusesCurrentAt(version, localIds); },
             }));
             await this.applyPendingProviderInputCustodyStatuses(localIds,
