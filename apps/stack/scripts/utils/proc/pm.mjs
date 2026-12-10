@@ -696,6 +696,9 @@ async function ensureComponentDependenciesInstalled(
   const nodeModules = join(installDir, 'node_modules');
   await waitForDependencyRefreshWriter({ installDir, env: envIn, signal });
   const dependencyReadiness = await inspectDependencyRefresh({ installDir, componentDir, env: envIn });
+  // The routed provisioner holds the mounted install through the payload and
+  // owns its dependency outputs. A consumer has no install or repair to run.
+  if (dependencyReadiness.routedBorrowedView && onDependenciesReady === null) return;
   const stdio = quiet ? 'ignore' : 'inherit';
   // Stack explicitly prepares component-owned lifecycle outputs. UI postinstall
   // is run explicitly below: pnpm may skip lifecycle scripts after a scriptless

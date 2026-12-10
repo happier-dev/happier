@@ -8,11 +8,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { adoptDependencyInstallation, assertDependenciesReady, inspectDependencyRefresh, markDependencyMutation, readDependencyPublicationState,
-  resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath, resolveLockedInstallEnv, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
+import { adoptDependencyInstallation, assertDependenciesReady, inspectDependencyInputs, inspectDependencyRefresh, markDependencyMutation,
+  publishDependencyRefreshMarker, readDependencyPublicationState, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath,
+  resolveLockedInstallEnv, temporaryDependencyViewMarker, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
 import { ensureDepsInstalled } from './pm.mjs';
 import { withPnpmInstallGuard } from '../worktrees/pnpm_install_guard.mjs';
 import { bootstrapRemoteDependencies } from '../dev_targets/remote_dependency_bootstrap.mjs';
+import { expoExec } from '../expo/command.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { moveInPlaceInstallationIntoGeneration } from './dependency_generations.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
@@ -345,6 +347,42 @@ test('a workspace capture consumes its lender publication despite moving manifes
   await rm(resolveDependencyRefreshMarkerPath(owner));
   await assert.rejects(assertDependenciesReady({ installDir: borrower, env: captureEnv }),
     { code: 'HAPPIER_DEPENDENCIES_BORROWED' });
+});
+
+test('Expo consumes a routed revision install under its view custody', { skip: process.platform !== 'linux' }, async t => {
+  const { owner, borrower, env, snapshot } = await borrowedTree(t, { scopeLinked: true });
+  const scratch = await createTempFixture(t, { parentDir: '/var/tmp', prefix: 'hstack-' });
+  const modules = join(borrower, 'node_modules');
+  const scope = join(modules, '@fixture');
+  const launched = scratch.path('launched');
+  await rm(scope);
+  // Frozen revision installs have a revision publication. The readiness
+  // marker for a routed payload is written into its mounted view instead.
+  await rm(resolveDependencyRefreshMarkerPath(owner));
+  await mkdir(join(modules, '.bin'));
+  await writeFile(join(modules, '.bin', 'expo'), '#!/bin/sh\nprintf "%s" "$1" > "$EXPO_FIXTURE_LAUNCHED"\n', { mode: 0o755 });
+  const { installIdentity } = await inspectDependencyInputs({ installDir: borrower });
+  await publishDependencyRefreshMarker({ installDir: borrower, identity: installIdentity });
+  const commandEnv = { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', EXPO_FIXTURE_LAUNCHED: launched };
+  const launch = env => expoExec({ dir: borrower, args: ['--version'], env, quiet: true });
+  await launch(commandEnv);
+  assert.equal(await readFile(launched, 'utf8'), '--version');
+  await rm(launched);
+
+  await withDependencyRefreshLock({ installDir: borrower, env }, async custody => {
+    await symlink(join(owner, 'node_modules', '@fixture'), scope, 'dir');
+    await symlink(scratch.root, temporaryDependencyViewMarker(modules), 'dir');
+    const routedEnv = resolveLockedInstallEnv({ ...commandEnv,
+      HAPPIER_ROUTED_VALIDATION_BORROWED: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch.root,
+      HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: owner }, custody);
+    const before = await snapshot();
+    await assert.rejects(inspectDependencyRefresh({ installDir: borrower, env: {
+      ...routedEnv, HAPPIER_BUILD_DEPENDENCY_CUSTODY: undefined,
+    } }), { code: 'HAPPIER_DEPENDENCIES_BORROWED' });
+    await launch(routedEnv);
+    assert.equal(await readFile(launched, 'utf8'), '--version');
+    assert.deepEqual(await snapshot(), before);
+  });
 });
 
 test('every borrowed dependency writer refuses before lock, generation, adoption or postinstall writes', async t => {

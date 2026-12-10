@@ -511,20 +511,28 @@ export async function inspectDependencyInputs({ installDir, componentDir = insta
 
 export async function inspectDependencyRefresh({ installDir, componentDir = installDir, runtimeIdentity, env = process.env }) {
   const borrowedNodeModulesTarget = await inspectBorrowedNodeModulesLink(installDir);
+  const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+  const routedBorrowedView = isRoutedCommandScratch(commandScratch)
+    && await readTemporaryDependencyViewOwner(join(installDir, 'node_modules')) === commandScratch
+    && inheritedDependencyWriter(resolveDependencyRefreshLockPath(installDir, env), env) !== null;
   // Workspace builds mount an already admitted installation and carry its
   // source owner. Their moving manifests describe compilation, not a request
   // to install into that generation. Only the lender owns its readiness.
-  const captureSource = borrowedNodeModulesTarget !== null
+  const captureSource = borrowedNodeModulesTarget !== null || routedBorrowedView
     ? String(env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? '').trim() : '';
   const { inputPaths, inputSnapshot, dependencyIdentity, installIdentity } = await inspectDependencyInputs({
     installDir, componentDir, runtimeIdentity,
   });
-  const markerPath = resolveDependencyRefreshMarkerPath(captureSource || installDir);
-  const marker = await readJsonIfExists(markerPath);
+  // Frozen basis installs publish readiness on the temporary mount. A view
+  // of the worker's own installation still reads the worker publication.
+  const mountedMarkerPath = resolveDependencyRefreshMarkerPath(installDir);
+  const mountedPublication = routedBorrowedView ? await readJsonIfExists(mountedMarkerPath) : null;
+  const markerPath = mountedPublication ? mountedMarkerPath : resolveDependencyRefreshMarkerPath(captureSource || installDir);
+  const marker = mountedPublication ?? await readJsonIfExists(markerPath);
   // A borrower must observe the publisher's unfinished mutation, rather than
   // treating the absence of its own generation as proof of completion.
   const lockPath = resolveDependencyRefreshLockPath(captureSource || (borrowedNodeModulesTarget ? dirname(borrowedNodeModulesTarget) : installDir), env);
-  const generation = await readJsonIfExists(`${lockPath}.generation`);
+  const generation = mountedPublication ? null : await readJsonIfExists(`${lockPath}.generation`);
   const writer = dependencyWriters.getStore()?.get(lockPath);
   // Previous failed or interrupted attempts remain unproven even when the
   // install inputs did not change. Nested checks may consume this writer's
@@ -538,10 +546,12 @@ export async function inspectDependencyRefresh({ installDir, componentDir = inst
     && installedIdentity !== null
     && selfReferentialNodeModulesLinkPath === null && !unfinishedMutation;
   const required = !admitted || (!captureSource && marker.identity !== installIdentity);
-  if (borrowedNodeModulesTarget !== null && required) throw dependenciesBorrowed(installDir, borrowedNodeModulesTarget);
+  if (required && (borrowedNodeModulesTarget !== null || routedBorrowedView)) {
+    throw dependenciesBorrowed(installDir, borrowedNodeModulesTarget ?? captureSource);
+  }
   // A failed generation install never switched generations: the live tree is
   // complete, yet the same inputs must not be retried by every consumer.
-  return { admitted, required, installedIdentity,
+  return { admitted, required, installedIdentity, routedBorrowedView,
     failedInstallIdentity: unfinishedMutation || generation?.installationFailure?.liveTreeIntact
       ? generation?.installationFailure?.inputIdentity ?? null : null,
     inputPaths, inputSnapshot, dependencyIdentity, installIdentity, markerPath, selfReferentialNodeModulesLinkPath };
