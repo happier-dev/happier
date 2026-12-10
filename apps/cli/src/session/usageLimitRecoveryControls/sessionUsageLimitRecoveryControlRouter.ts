@@ -1,7 +1,5 @@
-import {
-  resolveAgentIdFromFlavor,
-  resolveAgentIdFromSessionMetadata,
-} from '@happier-dev/agents';
+import { resolveAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { writeSessionStateFieldToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema, readSessionUsageLimitRecoveryForIssue } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';

@@ -279,13 +279,14 @@ async function readWorkspacePackageGraph(monorepoRoot) {
   const packageDirsByName = new Map();
   const packageJsonByDir = new Map();
 
-  for (const packageJsonPath of paths) {
-    let packageJson = null;
+  const loaded = await Promise.all(paths.map(async (packageJsonPath) => {
     try {
-      packageJson = await readJson(packageJsonPath);
+      return { packageJsonPath, packageJson: await readJson(packageJsonPath) };
     } catch {
-      continue;
+      return { packageJsonPath, packageJson: null };
     }
+  }));
+  for (const { packageJsonPath, packageJson } of loaded) {
     const packageName = typeof packageJson?.name === 'string' ? packageJson.name.trim() : '';
     if (packageName) {
       const packageDir = dirname(packageJsonPath);

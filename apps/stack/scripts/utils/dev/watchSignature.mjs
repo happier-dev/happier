@@ -196,8 +196,15 @@ export async function appendWatchSignatureEntriesAsync(path, entries, { ignorePa
 
   if (stats.isDirectory()) {
     entries.push(`${path}\0dir`);
-    for (const name of observation.names) {
-      await appendWatchSignatureEntriesAsync(join(path, name), entries, { ignorePath, portableSymlinks });
+    if (observation.names.length > 0) {
+      const childEntryLists = await Promise.all(observation.names.map(async (name) => {
+        const childEntries = [];
+        await appendWatchSignatureEntriesAsync(join(path, name), childEntries, { ignorePath, portableSymlinks });
+        return childEntries;
+      }));
+      for (const childEntries of childEntryLists) {
+        for (const entry of childEntries) entries.push(entry);
+      }
     }
     return true;
   }
@@ -223,7 +230,7 @@ export async function readDevReloadWatchChangeSignatureAsync(paths, {
 } = {}) {
   const entries = [];
   let observed = false;
-  for (const path of paths) {
+  const samples = paths.map((path) => {
     // Reload and runtime-publication descriptors share both this projection and
     // the coordinator's event-indexed filesystem observations.
     let sample = pathSamples.get(path);
@@ -235,7 +242,10 @@ export async function readDevReloadWatchChangeSignatureAsync(paths, {
       })();
       pathSamples.set(path, sample);
     }
-    const result = await sample;
+    return sample;
+  });
+  const results = await Promise.all(samples);
+  for (const result of results) {
     for (const entry of result.entries) entries.push(entry);
     observed = result.observed || observed;
   }

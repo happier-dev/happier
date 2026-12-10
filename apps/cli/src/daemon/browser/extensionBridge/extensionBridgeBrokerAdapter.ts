@@ -9,7 +9,7 @@ import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import {
   isActionEnabledByActionsSettings,
   type ActionsSettingsV1,
-} from '@happier-dev/protocol/actions';
+} from '@happier-dev/protocol/actions/actionSettings';
 import {
   BrowserUserBrowserExtensionPolicyV1Schema,
   DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,

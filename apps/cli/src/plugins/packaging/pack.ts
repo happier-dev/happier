@@ -4,8 +4,6 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 
-import * as tar from 'tar';
-
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createMarketplaceNpmDiscoveryProjectionV1, deriveMarketplaceNpmDiscoveryKeywordsV1 } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
@@ -1027,6 +1025,7 @@ export async function packLocalPlugin(params: Readonly<{
       }
       const archiveEntries = await collectStagedArchiveEntries(stagingDir);
       params.signal?.throwIfAborted();
+      const tar = await import('tar');
       await tar.c({
         gzip: true,
         file: resolvedArchivePath,

@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 
 import { ArchiveExpandedByteLimitError, consumeTarInput } from '@happier-dev/release-runtime/archiveExtraction';
-import { list as listTar, type ReadEntry } from 'tar';
+import type { ReadEntry } from 'tar';
 
 import { createStreamingIntegrityVerifier } from '../integrity';
 import { createPortablePathRegistry, readPortableArchiveEntryPath } from './path';
@@ -194,6 +194,7 @@ export async function extractPortableTarGzipArchive(
 
   try {
     const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+    const { list: listTar } = await import('tar');
     const sourceHandle = await open(params.archivePath, constants.O_RDONLY | noFollow);
     try {
       await pipeline(

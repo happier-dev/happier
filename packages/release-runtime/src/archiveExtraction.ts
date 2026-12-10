@@ -6,8 +6,8 @@ import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInflateRaw } from 'node:zlib';
 
-import * as tar from 'tar';
-import * as yauzl from 'yauzl';
+import type * as tar from 'tar';
+import type * as yauzl from 'yauzl';
 
 import { assertArchiveSymlinkTargetsAreContained } from './archiveSymlinkContainment.js';
 import { createTarDecompressionStreams, resolveReleaseArchiveFormat, type TarArchiveCompression, type TarDecompressionStreams } from './archiveFormats.js';
@@ -147,15 +147,18 @@ function createArchiveBudget(params: Readonly<{
   };
 }
 
-const tarCompressionCodecs = [...tar.zlibCodecs(), tar.gzip];
-const rejectNestedTarCompression: tar.Codec = {
-  name: 'decompressed tar',
-  headLength: Math.max(...tarCompressionCodecs.map((codec) => codec.headLength)),
-  detect: (head) => tarCompressionCodecs.some((codec) => codec.detect(head)),
-  decompress() {
-    throw new Error('[release-runtime] tar input contains nested compression');
-  },
-};
+async function loadRejectNestedTarCompression(): Promise<tar.Codec> {
+  const tarMod = await import('tar');
+  const tarCompressionCodecs = [...tarMod.zlibCodecs(), tarMod.gzip];
+  return {
+    name: 'decompressed tar',
+    headLength: Math.max(...tarCompressionCodecs.map((codec) => codec.headLength)),
+    detect: (head) => tarCompressionCodecs.some((codec) => codec.detect(head)),
+    decompress() {
+      throw new Error('[release-runtime] tar input contains nested compression');
+    },
+  };
+}
 
 export async function consumeTarInput(
   source: AsyncIterable<Uint8Array>,
@@ -182,6 +185,7 @@ export async function consumeTarInput(
   };
   // The parser can stop at the end marker. The pipeline retains ownership
   // so it can also verify the compression trailer and whole input.
+  const rejectNestedTarCompression = await loadRejectNestedTarCompression();
   await consume({
     input: { [Symbol.asyncIterator]: () => ({ next }) },
     codecs: [rejectNestedTarCompression],
@@ -545,9 +549,10 @@ export async function inspectTarArchiveEntries(params: Readonly<{
     const inputStreams: TarDecompressionStreams = bytesRead === 2 && signature[0] === 0x1f && signature[1] === 0x8b
       ? await createTarDecompressionStreams(source, 'gzip')
       : [source];
+    const tarMod = await import('tar');
     await pipelineTarInput(
       inputStreams,
-      (chunks) => consumeTarInput(chunks, limits, (tarOptions) => tar.list({
+      (chunks) => consumeTarInput(chunks, limits, (tarOptions) => tarMod.list({
         ...tarOptions,
         filter: (_path, entry) => {
           abortContext.throwIfAborted();
@@ -609,17 +614,20 @@ export type ClosedZipArchiveLayout = Readonly<{
   entries: readonly ClosedZipArchiveEntry[];
 }>;
 
-class OpenFileZipReader extends yauzl.RandomAccessReader {
-  readonly #archiveFile: FileHandle;
+function createOpenFileZipReader(yauzlMod: typeof yauzl, archiveFile: FileHandle): yauzl.RandomAccessReader {
+  class OpenFileZipReader extends yauzlMod.RandomAccessReader {
+    readonly #archiveFile: FileHandle;
 
-  constructor(archiveFile: FileHandle) {
-    super();
-    this.#archiveFile = archiveFile;
-  }
+    constructor(file: FileHandle) {
+      super();
+      this.#archiveFile = file;
+    }
 
-  _readStreamForRange(start: number, end: number) {
-    return createOpenArchiveRangeStream(this.#archiveFile, start, end);
+    _readStreamForRange(start: number, end: number) {
+      return createOpenArchiveRangeStream(this.#archiveFile, start, end);
+    }
   }
+  return new OpenFileZipReader(archiveFile);
 }
 
 const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
@@ -896,9 +904,10 @@ async function extractTarArchiveToDirectory(params: Readonly<{
   const source = createOpenArchiveRangeStream(params.archiveFile, 0, params.archiveBytes);
   try {
     const decompressionStreams = await createTarDecompressionStreams(source, params.compression);
+    const tarMod = await import('tar');
     await pipelineTarInput(
       decompressionStreams,
-      (chunks) => consumeTarInput(chunks, params.limits, (tarOptions) => tar.extract({
+      (chunks) => consumeTarInput(chunks, params.limits, (tarOptions) => tarMod.extract({
         ...tarOptions,
         cwd: params.extractDir,
         filter: (_path, entry) => {
@@ -941,6 +950,7 @@ async function readValidatedZipEntries(params: Readonly<{
   validateEntry: (entry: ZipArchiveEntry) => ValidatedZipArchiveEntry;
   maxEntries?: number;
 }>): Promise<readonly ValidatedZipArchiveEntry[]> {
+  const yauzlMod = await import('yauzl');
   const entries: ValidatedZipArchiveEntry[] = [];
   await new Promise<void>((resolvePromise, rejectPromise) => {
     let zipFile: yauzl.ZipFile | null = null;
@@ -975,8 +985,8 @@ async function readValidatedZipEntries(params: Readonly<{
     const onAbort = () => settle(params.abortContext.signal.reason);
     params.abortContext.signal.addEventListener('abort', onAbort, { once: true });
 
-    yauzl.fromRandomAccessReader(
-      new OpenFileZipReader(params.archiveFile),
+    yauzlMod.fromRandomAccessReader(
+      createOpenFileZipReader(yauzlMod, params.archiveFile),
       params.archiveBytes,
       {
         autoClose: false,

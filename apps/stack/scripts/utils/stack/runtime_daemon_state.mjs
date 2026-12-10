@@ -82,15 +82,19 @@ async function isDaemonPidEligible(pid, { isPidAliveImpl, isDaemonPidEligibleImp
 }
 
 async function pruneEligibleDaemonPids(pids, { isPidAliveImpl, isDaemonPidEligibleImpl } = {}) {
-  const out = [];
+  const uniquePids = [];
+  const seen = new Set();
   for (const pid of pids) {
     const normalized = normalizeDaemonPid(pid);
-    if (!normalized) continue;
-    // eslint-disable-next-line no-await-in-loop
-    if (!(await isDaemonPidEligible(normalized, { isPidAliveImpl, isDaemonPidEligibleImpl }))) continue;
-    if (!out.includes(normalized)) out.push(normalized);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    uniquePids.push(normalized);
   }
-  return out;
+  if (uniquePids.length === 0) return [];
+  const eligibility = await Promise.all(
+    uniquePids.map((normalized) => isDaemonPidEligible(normalized, { isPidAliveImpl, isDaemonPidEligibleImpl })),
+  );
+  return uniquePids.filter((_pid, index) => eligibility[index]);
 }
 
 function resolveStackIdentityForDaemonPidOwnership({ runtimeStatePath, runtimeState, cliHomeDir, env } = {}) {

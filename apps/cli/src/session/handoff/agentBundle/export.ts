@@ -1,11 +1,9 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionHandoffAgentBundle } from '../types';
-import {
-  readDeclaredVendorHandoffRefusal,
-  projectSessionMetadataForAgentHandoff,
-  readProviderSessionIdSessionState,
-  resolveAgentIdFromSessionMetadata,
-} from '@happier-dev/agents';
+import { readDeclaredVendorHandoffRefusal } from '@happier-dev/agents/session/controls/vendorHandoffPolicy';
+import { projectSessionMetadataForAgentHandoff } from '@happier-dev/agents/runtime/surfaces';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, lstat, writeFile, rm, open, stat, statfs, typ
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { getHeapStatistics } from 'node:v8';
-import * as tar from 'tar';
+import type * as tar from 'tar';
 import {
   assertAllowedPersonalHomeBackupDirectoryPath,
   assertAllowedPersonalHomeBackupPath,
@@ -63,7 +63,8 @@ export async function createPersonalHomeArchive(params: Readonly<{ stagingDir: s
     await protect(temporary, 'file');
     // All file names are explicit, so directory recursion is disabled: naming a directory together
     // with its descendants makes node-tar emit duplicate Directory entries.
-    await tar.create({ cwd: staging, file: temporary, mode: 0o600, portable: true, noMtime: true, follow: false, noDirRecurse: true }, names);
+    const tarMod = await import('tar');
+    await tarMod.create({ cwd: staging, file: temporary, mode: 0o600, portable: true, noMtime: true, follow: false, noDirRecurse: true }, names);
     const sha256 = await sha256File(temporary);
     await verifyPersonalHomeArchive(temporary);
     await publishPersonalHomeFileNoClobberDurably(temporary, output);
@@ -149,6 +150,7 @@ export async function readPersonalHomeArchiveManifestMetadata(path: string): Pro
     let position = 0;
     let headersRead = 0;
     let metadataBytesRead = 0;
+    const tarMod = await import('tar');
     let extended: tar.HeaderData | undefined;
     let globalExtended: tar.HeaderData | undefined;
     while (position + 512 <= archiveInfo.size) {
@@ -158,7 +160,7 @@ export async function readPersonalHomeArchiveManifestMetadata(path: string): Pro
       if (headersRead > PERSONAL_HOME_BACKUP_QUICK_INSPECTION_MAX_HEADERS) {
         throw new PersonalHomeArchiveError('resource_limit', 'Personal Home backup manifest is beyond the quick-inspection header budget');
       }
-      const header = new tar.Header(headerBytes, 0, extended, globalExtended);
+      const header = new tarMod.Header(headerBytes, 0, extended, globalExtended);
       if (header.nullBlock) break;
       if (!header.cksumValid || !header.path || !Number.isSafeInteger(header.size) || (header.size ?? -1) < 0) {
         throw new PersonalHomeArchiveError('invalid_archive', 'Personal Home backup archive header is invalid');
@@ -179,8 +181,8 @@ export async function readPersonalHomeArchiveManifestMetadata(path: string): Pro
         const metadata = Buffer.allocUnsafe(bodySize);
         await readArchiveBytesExactly(source, metadata, bodyPosition);
         const value = metadata.toString('utf8').replace(/\0.*$/s, '');
-        if (header.type === 'ExtendedHeader' || header.type === 'OldExtendedHeader') extended = tar.Pax.parse(value, extended, false);
-        else if (header.type === 'GlobalExtendedHeader') globalExtended = tar.Pax.parse(value, globalExtended, true);
+        if (header.type === 'ExtendedHeader' || header.type === 'OldExtendedHeader') extended = tarMod.Pax.parse(value, extended, false);
+        else if (header.type === 'GlobalExtendedHeader') globalExtended = tarMod.Pax.parse(value, globalExtended, true);
         else {
           extended ??= Object.create(null) as tar.HeaderData;
           if (header.type === 'NextFileHasLongLinkpath') extended.linkpath = value;
@@ -244,7 +246,8 @@ export async function inspectPersonalHomeArchiveSnapshot(path: string, suppliedC
   const entries: ArchiveEntry[] = [];
   const filesystemEntries = new Set<string>();
   let extractedBytes = 0;
-  await tar.list({
+  const tarMod = await import('tar');
+  await tarMod.list({
     file: path,
     strict: true,
     async onEntry(entry) {
@@ -352,9 +355,10 @@ export async function extractVerifiedPersonalHomeArchiveSnapshot(archivePath: st
   const inspection = await inspectPersonalHomeArchiveSnapshot(archivePath, capacity);
   const protect = createPersonalHomePathProtection();
   const destination = resolve(destinationDir); await mkdir(destination, { recursive: true, mode: 0o700 }); await protect(destination, 'directory');
-  await tar.extract({ file: archivePath, cwd: destination, strict: true, preservePaths: false });
+  const tarMod = await import('tar');
+  await tarMod.extract({ file: archivePath, cwd: destination, strict: true, preservePaths: false });
   const entries: ArchiveEntry[] = [];
-  await tar.list({ file: archivePath, strict: true, onEntry: (entry) => { entries.push({ path: entry.type === 'Directory' ? normalizePersonalHomeBackupDirectoryPath(entry.path) : entry.path, type: entry.type as ArchiveEntry['type'], declaredSize: entry.size, actualSize: entry.size }); } });
+  await tarMod.list({ file: archivePath, strict: true, onEntry: (entry) => { entries.push({ path: entry.type === 'Directory' ? normalizePersonalHomeBackupDirectoryPath(entry.path) : entry.path, type: entry.type as ArchiveEntry['type'], declaredSize: entry.size, actualSize: entry.size }); } });
   for (const entry of entries) {
     const file = resolve(destination, entry.path); const info = await lstat(file);
     if (entry.type === 'Directory') {

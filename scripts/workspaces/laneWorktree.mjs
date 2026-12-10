@@ -112,12 +112,16 @@ async function publishRegistry(path, records) {
 }
 
 async function reportPressure({ existing, root, observe, measure, write, now }) {
-  const inventory = [];
-  for (const record of existing) {
-    let bytes = null;
+  const measured = await Promise.all(existing.map(async (record) => {
     try {
-      bytes = await measure(record.path);
+      return { record, bytes: await measure(record.path), error: null };
     } catch (error) {
+      return { record, bytes: null, error };
+    }
+  }));
+  const inventory = [];
+  for (const { record, bytes, error } of measured) {
+    if (error) {
       write(`Lane worktree allocation unavailable for ${record.path} (${error.code ?? error.name})`);
     }
     inventory.push({ ...record, bytes, ageHours: Math.max(0, Math.floor((now() - Date.parse(record.createdAt)) / 3_600_000)) });
@@ -162,22 +166,21 @@ async function findUnregisteredHolders(paths) {
 async function observeUnregisteredWorktrees({ paths, known, now, measure }) {
   const hourMs = 3_600_000;
   const observedAt = now().getTime();
+  const unknownPaths = [...paths].filter(path => !known.has(path));
+  const observedDirs = await Promise.all(unknownPaths.map(async path => ({ path, info: await observeDirectory(path) })));
   const candidates = [];
-  for (const path of paths) {
-    if (known.has(path)) continue;
-    const info = await observeDirectory(path);
+  for (const { path, info } of observedDirs) {
     if (!info?.isDirectory()) continue;
     const ageMs = observedAt - (info.birthtimeMs || info.ctimeMs);
     if (ageMs > 3 * hourMs) candidates.push({ path, ageHours: Math.floor(ageMs / hourMs) });
   }
   if (!candidates.length) return [];
   const held = await findUnregisteredHolders(candidates.map(({ path }) => path));
-  const idle = [];
-  for (const candidate of candidates) {
-    if (held.has(candidate.path)) continue;
-    const bytes = await measure(candidate.path).catch(() => null);
-    idle.push({ ...candidate, bytes });
-  }
+  const unheld = candidates.filter(candidate => !held.has(candidate.path));
+  const idle = await Promise.all(unheld.map(async candidate => ({
+    ...candidate,
+    bytes: await measure(candidate.path).catch(() => null),
+  })));
   return idle;
 }
 

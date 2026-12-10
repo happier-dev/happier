@@ -10,7 +10,7 @@ import type {
     PluginWebSocketMessage,
     PluginWebSocketOpenInput,
 } from '@happier-dev/plugin-sdk/http';
-import WebSocket from 'ws';
+import type WebSocket from 'ws';
 import { createPluginAcquisitionLifetime } from '../../distribution/acquisitionLifetime';
 import { isNativeTlsErrorCode } from './tlsError';
 
@@ -424,9 +424,10 @@ export async function createPluginWebSocketConnection(
         rejectUnauthorized: true,
         skipUTF8Validation: false,
     });
+    const { default: WebSocketImpl } = await import('ws');
     let socket: WebSocket;
     try {
-        socket = new WebSocket(normalized.url, [...normalized.protocols], driverOptions);
+        socket = new WebSocketImpl(normalized.url, [...normalized.protocols], driverOptions);
     } catch (error) {
         throw pluginWebSocketError(
             isTlsDriverError(error, normalized.url) ? 'plugin_websocket_tls_error' : 'plugin_websocket_connect_failed',
