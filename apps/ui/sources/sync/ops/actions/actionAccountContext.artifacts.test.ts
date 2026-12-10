@@ -59,7 +59,10 @@ import { createUsageSessionEvidenceHttpBoundary } from '@/dev/testkit/harness/se
 import { USAGE_SESSION_EVIDENCE_PATH } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import {
+    createLegacyAccountEncryptionCurrentnessFixture,
+    createPlainAccountEncryptionCurrentnessFixture,
+} from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 // HTTP, device credential storage and the native theme runtime are substituted boundaries.
 const runtimeFetch = vi.hoisted(() => vi.fn());
@@ -111,8 +114,9 @@ describe('scoped Account workflow Artifact operations', () => {
     it.each(['plain', 'e2ee'] as const)('opens Review associated content from admitted %s headers without reading its body', async mode => {
         const home = await upsertAndActivateServer({ serverUrl: `https://review-associated-${mode}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        const secret = new Uint8Array(32).fill(24);
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
-            : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+            : { token, secret: encodeBase64(secret, 'base64url') });
         storage.setState({ settingsScope: { serverId: home.id, accountId: 'artifact-account' }, artifacts: {} });
         let stored: Artifact | undefined;
         let answeringMode = mode;
@@ -121,6 +125,9 @@ describe('scoped Account workflow Artifact operations', () => {
             const path = new URL(String(input)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption/currentness') return json(answeringMode === 'plain'
+                ? createPlainAccountEncryptionCurrentnessFixture()
+                : createLegacyAccountEncryptionCurrentnessFixture({ secret }));
             if (path === '/v1/account/encryption') return json({ mode: answeringMode, updatedAt: 0 });
             if (path === '/v1/artifacts' && init?.method === 'POST') {
                 const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
@@ -183,8 +190,9 @@ describe('scoped Account workflow Artifact operations', () => {
     it.each(['plain', 'e2ee'] as const)('resolves Review comment list context from admitted %s headers without a full body read', async mode => {
         const home = await upsertAndActivateServer({ serverUrl: `https://review-comment-header-${mode}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        const secret = new Uint8Array(32).fill(25);
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
-            : { token, secret: encodeBase64(new Uint8Array(32).fill(25), 'base64url') });
+            : { token, secret: encodeBase64(secret, 'base64url') });
         storage.setState({ settingsScope: { serverId: home.id, accountId: 'artifact-account' }, artifacts: {} });
         let stored: Artifact | undefined;
         const batches: unknown[] = [];
@@ -192,6 +200,9 @@ describe('scoped Account workflow Artifact operations', () => {
             const path = new URL(String(input)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption/currentness') return json(mode === 'plain'
+                ? createPlainAccountEncryptionCurrentnessFixture()
+                : createLegacyAccountEncryptionCurrentnessFixture({ secret }));
             if (path === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
             if (path === '/v1/artifacts' && init?.method === 'POST') {
                 const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
@@ -1192,6 +1203,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
+            if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
             if (path === `/v1/artifacts/${artifactId}` && init?.method !== 'POST') return json(before);
             if (init?.method === 'POST' && (path === '/v1/artifacts' || path === `/v1/artifacts/${artifactId}`)) {
@@ -1384,13 +1396,15 @@ describe('scoped Account workflow Artifact operations', () => {
         try {
             for (let index = 0; index < 2; index++) {
                 const page = await account.workflowArtifacts.list({ coarseKind: 'work_board' });
-                expect(page.items.map(item => item.artifactId).sort()).toEqual(unclassified
-                    ? ['board-classified'] : ['board-classified', 'board-legacy']);
-                expect(page.coverage).toBe(unclassified ? 'partial' : 'complete');
+                expect(page.items.map(item => item.artifactId).sort()).toEqual(['board-classified', 'board-legacy']);
+                expect(page.coverage).toBe('complete');
+                expect(page.kindCoverage).toEqual(unclassified
+                    ? { status: 'partial', unclassifiedCount: 1, reason: 'unclassified_legacy_rows' }
+                    : undefined);
             }
             expect(labeled).toEqual([]);
             expect(urls.map(url => url.searchParams.get('unclassified') ?? url.searchParams.get('kind')))
-                .toEqual(['work_board', 'work_board']);
+                .toEqual(unclassified ? ['work_board', 'coarse', 'work_board', 'coarse'] : ['work_board', 'work_board']);
         } finally { account.dispose(); }
     });
     it.each([false, true])('keeps safe locked Team resources in the public list Action without opening content (lockedOnly=%s)', async lockedOnly => {
