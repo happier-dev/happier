@@ -1,7 +1,7 @@
 import { spawn as spawnChild } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -56,6 +56,7 @@ import {
   GENERATED_PLUGIN_MANIFEST_RELATIVE_PATH,
   PluginAuthorBundlerUnavailableError,
 } from './bundleDaemonRuntime';
+import { evaluatePluginAuthorRuntimeStagingSource } from './runtimeStagingSource';
 import {
   cleanupPluginAuthorActionContracts,
   generatePluginActionContracts,
@@ -261,41 +262,99 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
     // pnpm includes the file override's pathname in its virtual-store identity.
     // Hash the complete physical closure (including package identity/version),
     // never the random staging path, so unchanged preparations reuse that entry.
-    const hash = createHash('sha256');
-    const hashDirectory = async (path: string, relativePath: string): Promise<void> => {
+    type CollectedClosureEntry =
+      | Readonly<{ kind: 'file'; path: string; relativePath: string }>
+      | Readonly<{ kind: 'link'; path: string; relativePath: string }>;
+    const collectOrderedEntries = async (path: string, relativePath: string): Promise<CollectedClosureEntry[]> => {
       const entries = await readdir(path, { withFileTypes: true });
       entries.sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-      for (const entry of entries) {
+      // Traverse sibling subdirectories in parallel while reassembling in exact sorted DFS order.
+      const nestedByIndex = new Map<number, Promise<CollectedClosureEntry[]>>();
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        if (entry.isDirectory()) {
+          nestedByIndex.set(i, collectOrderedEntries(join(path, entry.name), `${relativePath}/${entry.name}`));
+        }
+      }
+      const collected: CollectedClosureEntry[] = [];
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
         const entryPath = join(path, entry.name);
         const entryRelativePath = `${relativePath}/${entry.name}`;
-        if (entry.isDirectory()) await hashDirectory(entryPath, entryRelativePath);
-        else if (entry.isFile()) {
-          const bytes = await readFile(entryPath);
-          hash.update(JSON.stringify(['file', entryRelativePath, bytes.length]));
-          hash.update(bytes);
+        if (entry.isDirectory()) {
+          collected.push(...await nestedByIndex.get(i)!);
+        } else if (entry.isFile()) {
+          collected.push({ kind: 'file', path: entryPath, relativePath: entryRelativePath });
         } else if (entry.isSymbolicLink()) {
-          hash.update(JSON.stringify(['link', entryRelativePath, await readlink(entryPath)]));
-        } else throw new Error('Plugin author package closure contains an unsupported file type');
+          collected.push({ kind: 'link', path: entryPath, relativePath: entryRelativePath });
+        } else {
+          throw new Error('Plugin author package closure contains an unsupported file type');
+        }
       }
+      return collected;
     };
-    await hashDirectory(materializationRoot, '');
-    const cacheSegments = ['node_modules', '.cache', 'happier', 'plugin-author-packages', hash.digest('hex')];
-    let cachePath = params.projectRoot;
-    for (const segment of cacheSegments) {
-      cachePath = join(cachePath, segment);
+    const orderedEntries = await collectOrderedEntries(materializationRoot, '');
+    const hash = createHash('sha256');
+    const HASH_READ_CONCURRENCY = 32;
+    for (let i = 0; i < orderedEntries.length; i += HASH_READ_CONCURRENCY) {
+      const batch = orderedEntries.slice(i, i + HASH_READ_CONCURRENCY);
+      const payloads = await Promise.all(batch.map((item) => (
+        item.kind === 'file' ? readFile(item.path) : readlink(item.path)
+      )));
+      for (let j = 0; j < batch.length; j += 1) {
+        const item = batch[j]!;
+        const payload = payloads[j]!;
+        if (item.kind === 'file') {
+          const bytes = payload as Buffer;
+          hash.update(JSON.stringify(['file', item.relativePath, bytes.length]));
+          hash.update(bytes);
+        } else {
+          hash.update(JSON.stringify(['link', item.relativePath, payload as string]));
+        }
+      }
+    }
+    const cacheParentSegments = ['node_modules', '.cache', 'happier', 'plugin-author-packages'];
+    const cacheLeaf = hash.digest('hex');
+    let cacheParentPath = params.projectRoot;
+    for (const segment of cacheParentSegments) {
+      cacheParentPath = join(cacheParentPath, segment);
       try {
-        const metadata = await lstat(cachePath);
+        const metadata = await lstat(cacheParentPath);
         if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
           throw new Error('Plugin author package cache must contain only physical directories');
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
-        await mkdir(cachePath);
+        await mkdir(cacheParentPath);
       }
     }
+    const cachePath = join(cacheParentPath, cacheLeaf);
+    let cacheLeafExists = false;
+    try {
+      const metadata = await lstat(cachePath);
+      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+        throw new Error('Plugin author package cache must contain only physical directories');
+      }
+      cacheLeafExists = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+    }
     installRoot = cachePath;
-    await cp(materializationRoot, installRoot, { recursive: true });
-    await rm(materializationRoot, { recursive: true, force: true });
+    let movedInPlace = false;
+    if (!cacheLeafExists) {
+      try {
+        await rename(materializationRoot, installRoot);
+        movedInPlace = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'EXDEV' && code !== 'EEXIST' && code !== 'ENOTEMPTY' && code !== 'EPERM') throw error;
+      }
+    }
+    if (!movedInPlace) {
+      await mkdir(installRoot, { recursive: true });
+      await cp(materializationRoot, installRoot, { recursive: true });
+      await rm(materializationRoot, { recursive: true, force: true });
+    }
     return Object.freeze({
       packageRootsByName: resolveMaterializedPrepublicationAuthorPackageRoots(
         installRoot,
@@ -1266,12 +1325,32 @@ async function runPluginAuthorToolchainImplementation(
     }
     if (params.operation === 'build') {
       const buildClassification = daemonBuildClassification ?? 'required';
-      if (buildClassification === 'required' && deps.generatePluginActionContracts) {
-        // The author build owns the one generated Action-contract projection;
-        // pack may rerun this same owner against its evaluated value.
-        await deps.generatePluginActionContracts({ projectRoot });
+      const usesDefaultActionContracts = deps.generatePluginActionContracts === undefined
+        || deps.generatePluginActionContracts === generatePluginActionContracts;
+      const usesDefaultDaemonBundler = deps.bundlePluginDaemonRuntime === undefined
+        || deps.bundlePluginDaemonRuntime === bundlePluginDaemonRuntime;
+      if (buildClassification === 'required' && usesDefaultActionContracts && usesDefaultDaemonBundler) {
+        // Evaluate the plugin author source once and reuse the canonical projection
+        // across Action-contract generation and daemon runtime staging.
+        const physicalProjectRoot = realpathSync(resolve(projectRoot));
+        const runtimeSource = await evaluatePluginAuthorRuntimeStagingSource({
+          locator: physicalProjectRoot,
+          rootPath: physicalProjectRoot,
+        });
+        await generatePluginActionContracts({
+          projectRoot: physicalProjectRoot,
+          manifest: runtimeSource.evaluated.manifest,
+          actionContracts: runtimeSource.evaluated.actionContracts,
+        });
+        await bundlePluginDaemonRuntime(physicalProjectRoot, { preEvaluatedRuntimeSource: runtimeSource });
+      } else {
+        if (buildClassification === 'required' && deps.generatePluginActionContracts) {
+          // The author build owns the one generated Action-contract projection;
+          // pack may rerun this same owner against its evaluated value.
+          await deps.generatePluginActionContracts({ projectRoot });
+        }
+        await bundlePluginDaemonRuntimeIfRequired(projectRoot, deps, buildClassification);
       }
-      await bundlePluginDaemonRuntimeIfRequired(projectRoot, deps, buildClassification);
       const uiBuildResult = await runPluginUiArtifactBuild({
         projectRoot,
         ...(params.signal ? { signal: params.signal } : {}),

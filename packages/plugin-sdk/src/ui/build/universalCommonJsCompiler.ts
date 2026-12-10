@@ -2,13 +2,14 @@ import { readFile, readdir } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { transformAsync, types as babelTypes, type PluginObject } from '@babel/core';
-import transformBlockScoping from '@babel/plugin-transform-block-scoping';
-import transformClasses from '@babel/plugin-transform-classes';
+import type { PluginObject, types as BabelTypes } from '@babel/core';
 import { build, version as esbuildVersion, type Metafile, type Plugin } from 'esbuild';
 
 import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui/hostModuleAdmission';
 import { describeNonAsciiCode } from '@happier-dev/cli-common/sourceRuntimeEntries';
+import { UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS } from './manifestArtifactDiscovery.js';
+
+export { UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS };
 
 export class PluginUiUniversalCompilerError extends Error {
     readonly code: string;
@@ -34,15 +35,11 @@ export type UniversalPluginUiCommonJsCompileResult = Readonly<{
 }>;
 
 const nodeBuiltins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
-const unsupportedAssetExtension = /\.(?:avif|bmp|gif|ico|jpe?g|mp3|mp4|otf|pdf|png|svg|ttf|wav|webm|webp|woff2?)$/iu;
+// Go RE2-compatible (no /u flag) for esbuild onResolve filters.
+const unsupportedAssetExtension = /\.(?:avif|bmp|gif|ico|jpe?g|mp3|mp4|otf|pdf|png|svg|ttf|wav|webm|webp|woff2?)$/i;
 const platformVariantSourceExtension = /\.(?:[cm]?[jt]sx?|json)$/u;
 const platformVariantSuffix = /\.(?:ios|android|native|web)(?=\.[^./\\]+$)/u;
-export const UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS = Object.freeze([
-    'react-native',
-    'module',
-    'import',
-    'default',
-] as const);
+const platformVariantTailExtension = /^(?:ios|android|native|web)\.(?:[cm]?[jt]sx?|json)$/u;
 
 function isPathWithinRoot(root: string, candidate: string): boolean {
     const relativePath = relative(root, candidate);
@@ -58,16 +55,17 @@ function isPluginOwnedInput(projectRoot: string, inputPath: string): boolean {
     return !relative(projectRoot, inputPath).split(/[/\\]/u).includes('node_modules');
 }
 
-function escapeRegularExpression(value: string): string {
-    return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-}
-
 async function assertPortablePluginOwnedInputs(
     projectRoot: string,
     artifactId: string,
     metafileInputs: Readonly<Record<string, unknown>>,
 ): Promise<void> {
-    const directoryEntries = new Map<string, readonly string[]>();
+    const sourceChecks: Array<Readonly<{
+        displayPath: string;
+        directoryPath: string;
+        stemPrefix: string;
+    }>> = [];
+    const uniqueDirs = new Set<string>();
     for (const metafileInput of Object.keys(metafileInputs)) {
         const inputPath = isAbsolute(metafileInput) ? metafileInput : resolve(projectRoot, metafileInput);
         if (!isPluginOwnedInput(projectRoot, inputPath)) continue;
@@ -82,18 +80,22 @@ async function assertPortablePluginOwnedInputs(
         }
         const extension = extname(inputName);
         if (!platformVariantSourceExtension.test(extension)) continue;
-        const stem = inputName.slice(0, -extension.length);
+        const stemPrefix = `${inputName.slice(0, -extension.length)}.`;
         const directoryPath = dirname(inputPath);
-        let siblingNames = directoryEntries.get(directoryPath);
-        if (!siblingNames) {
-            siblingNames = await readdir(directoryPath);
-            directoryEntries.set(directoryPath, siblingNames);
-        }
-        const platformSiblingPattern = new RegExp(
-            `^${escapeRegularExpression(stem)}\\.(?:ios|android|native|web)\\.(?:[cm]?[jt]sx?|json)$`,
-            'u',
-        );
-        const platformSibling = siblingNames.find((candidate) => platformSiblingPattern.test(candidate));
+        uniqueDirs.add(directoryPath);
+        sourceChecks.push({ displayPath, directoryPath, stemPrefix });
+    }
+    if (sourceChecks.length === 0) return;
+    const directoryEntries = new Map<string, readonly string[]>();
+    await Promise.all([...uniqueDirs].map(async (dir) => {
+        directoryEntries.set(dir, await readdir(dir));
+    }));
+    for (const { displayPath, directoryPath, stemPrefix } of sourceChecks) {
+        const siblingNames = directoryEntries.get(directoryPath)!;
+        const platformSibling = siblingNames.find((candidate) => (
+            candidate.startsWith(stemPrefix)
+            && platformVariantTailExtension.test(candidate.slice(stemPrefix.length))
+        ));
         if (platformSibling) {
             throw new PluginUiUniversalCompilerError(
                 'platform_variant_ambiguous',
@@ -109,7 +111,7 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
     return {
         name: 'happier-plugin-ui-universal-cjs-policy',
         setup(pluginBuild) {
-            pluginBuild.onResolve({ filter: /.*/ }, async (args) => {
+            const handlePolicyResolve = async (args: Parameters<Parameters<typeof pluginBuild.onResolve>[1]>[0]) => {
                 if (args.path === '@happier-dev/plugin-ui/presentation'
                     || args.path.startsWith('@happier-dev/plugin-ui/presentation/')) {
                     throw new PluginUiUniversalCompilerError(
@@ -164,7 +166,11 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
                     }
                 }
                 return null;
-            });
+            };
+            // Only bare specifiers and binary asset extensions need policy inspection;
+            // relative JS/TS/JSON imports stay inside esbuild's native resolver with zero IPC.
+            pluginBuild.onResolve({ filter: /^[^./#]/ }, handlePolicyResolve);
+            pluginBuild.onResolve({ filter: unsupportedAssetExtension }, handlePolicyResolve);
         },
     };
 }
@@ -179,8 +185,8 @@ function compilerPolicyPlugin(artifactId: string, resolveSourceImport?: (specifi
 // esbuild escapes non-ASCII names as `\u` sequences; Babel reprints them raw.
 // Property positions can carry the name as an escaped string instead.
 // Kept license comments are inert text, so their non-ASCII is written as escapes.
-function keepAsciiOutput(): PluginObject {
-    return { pre(file) {
+function createKeepAsciiOutput(babelTypes: typeof BabelTypes): () => PluginObject {
+    return () => ({ pre(file) {
         for (const comment of file.ast.comments ?? []) {
             comment.value = comment.value.replace(/[^\x00-\x7f]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
         }
@@ -197,16 +203,31 @@ function keepAsciiOutput(): PluginObject {
                 property: babelTypes.stringLiteral(path.node.name),
             });
         }
-    } } };
+    } } });
 }
 
 async function lowerHermesSyntax(artifactId: string, source: string): Promise<Uint8Array> {
-    const lowered = await transformAsync(source, {
-        configFile: false, babelrc: false, sourceType: 'script', minified: true,
+    const isAscii = /^[\x00-\x7f]*$/u.test(source);
+    const hasClass = /\bclass\b/u.test(source);
+    const hasBlockScoping = /\b(?:let|const)\b/u.test(source);
+    if (isAscii && !hasClass && !hasBlockScoping) {
+        return new TextEncoder().encode(source);
+    }
+    const [babelCore, transformClassesMod, transformBlockScopingMod] = await Promise.all([
+        import('@babel/core'),
+        hasClass ? import('@babel/plugin-transform-classes') : Promise.resolve(null),
+        hasBlockScoping ? import('@babel/plugin-transform-block-scoping') : Promise.resolve(null),
+    ]);
+    const plugins: Array<unknown> = [];
+    if (transformClassesMod) plugins.push(transformClassesMod.default ?? transformClassesMod);
+    if (transformBlockScopingMod) plugins.push(transformBlockScopingMod.default ?? transformBlockScopingMod);
+    if (!isAscii) plugins.push(createKeepAsciiOutput(babelCore.types));
+    const lowered = await babelCore.transformAsync(source, {
+        configFile: false, babelrc: false, browserslistConfigFile: false, sourceType: 'script', minified: true,
         // Keep esbuild's ASCII escapes when strings are reprinted.
         generatorOpts: { jsescOption: { minimal: false } },
         shouldPrintComment: comment => /@license|@preserve|^!/u.test(comment),
-        plugins: [transformClasses, transformBlockScoping, keepAsciiOutput],
+        plugins: plugins as Parameters<typeof babelCore.transformAsync>[1] extends { plugins?: infer P } ? P : never,
     }).catch((cause: unknown) => {
         throw new PluginUiUniversalCompilerError('compile_failed', artifactId,
             `Executable Plugin UI artifact "${artifactId}" failed to compile: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -369,8 +390,6 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
         );
     }
     await assertPortablePluginOwnedInputs(projectRoot, input.artifactId, result.metafile.inputs);
-    const output = result.outputFiles[0]!;
-    const bytes = await lowerHermesSyntax(input.artifactId, output.text);
     const externalSpecifiers = [...new Set(
         Object.values(result.metafile.outputs).flatMap((metafileOutput) => (
             metafileOutput.imports
@@ -386,22 +405,27 @@ export async function compileUniversalPluginUiCommonJs(input: Readonly<{
             `Executable Plugin UI artifact "${input.artifactId}" retained unexpected external import "${unexpectedExternal}"`,
         );
     }
-    await reportBundledHostModules(projectRoot, input.artifactId, result.metafile);
-    const exportAnalysis = await build({
-        absWorkingDir: projectRoot,
-        // Check the authored entry too: the wrapper must not fabricate an
-        // export that the plugin failed to provide.
-        entryPoints: [entryPath],
-        outfile: join(projectRoot, '.happier-plugin-ui-export-analysis.mjs'),
-        bundle: false,
-        platform: 'neutral',
-        format: 'esm',
-        jsx: 'automatic',
-        target: 'es2020',
-        metafile: true,
-        write: false,
-        logLevel: 'silent',
-    });
+    const output = result.outputFiles[0]!;
+    // Overlap V8 Babel lowering with Go-side exportAnalysis and bundled-module fs inspection.
+    const [bytes, , exportAnalysis] = await Promise.all([
+        lowerHermesSyntax(input.artifactId, output.text),
+        reportBundledHostModules(projectRoot, input.artifactId, result.metafile),
+        build({
+            absWorkingDir: projectRoot,
+            // Check the authored entry too: the wrapper must not fabricate an
+            // export that the plugin failed to provide.
+            entryPoints: [entryPath],
+            outfile: join(projectRoot, '.happier-plugin-ui-export-analysis.mjs'),
+            bundle: false,
+            platform: 'neutral',
+            format: 'esm',
+            jsx: 'automatic',
+            target: 'es2020',
+            metafile: true,
+            write: false,
+            logLevel: 'silent',
+        }),
+    ]);
     const emittedExports = [...(Object.values(exportAnalysis.metafile.outputs)[0]?.exports ?? [])].sort();
     const requestedExports = [...new Set(input.requestedExports)].sort();
     const missingExport = requestedExports.find((name) => !emittedExports.includes(name));

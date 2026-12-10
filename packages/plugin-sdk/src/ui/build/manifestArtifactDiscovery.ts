@@ -4,7 +4,13 @@ import { basename, dirname, isAbsolute, relative, resolve, sep, type win32 } fro
 import { PluginCollectionMigrationArtifactReferenceV1Schema } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 
 import { PluginUiBuildError } from './errors.js';
-import { UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS } from './universalCommonJsCompiler.js';
+
+export const UNIVERSAL_PLUGIN_UI_EXPORT_CONDITIONS = Object.freeze([
+  'react-native',
+  'module',
+  'import',
+  'default',
+] as const);
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
 type PathResolver = Readonly<
@@ -174,17 +180,12 @@ export function isManifestArtifactPathWithinProjectRoot(
   );
 }
 
-export async function discoverExecutablePluginUiArtifacts(
+function discoverExecutablePluginUiArtifactsFromParsed(
   projectRoot: string,
-  manifestPath = resolve(projectRoot, '.happier-plugin/plugin.json'),
+  packageJson: UnknownRecord,
+  manifest: UnknownRecord,
   exportConditions?: readonly string[],
-): Promise<readonly DiscoveredExecutablePluginUiArtifact[]> {
-  const packageJson = JSON.parse(
-    await readFile(resolve(projectRoot, 'package.json'), 'utf8'),
-  ) as UnknownRecord;
-  const manifest = JSON.parse(
-    await readFile(manifestPath, 'utf8'),
-  ) as UnknownRecord;
+): readonly DiscoveredExecutablePluginUiArtifact[] {
   const { references, migrationArtifact } = discoverReferences(manifest);
   const exportsMap = asRecord(packageJson.exports);
   for (const exportKey of Object.keys(exportsMap ?? {})) {
@@ -261,13 +262,24 @@ export async function discoverExecutablePluginUiArtifacts(
  * Hosted content stages a static directory. The exact index export lets a
  * source checkout keep authored files outside the generated manifest tree.
  */
-export async function discoverHostedStaticPluginUiArtifacts(
+export async function discoverExecutablePluginUiArtifacts(
   projectRoot: string,
   manifestPath = resolve(projectRoot, '.happier-plugin/plugin.json'),
-): Promise<readonly DiscoveredHostedStaticPluginUiArtifact[]> {
-  const manifest = JSON.parse(
-    await readFile(manifestPath, 'utf8'),
-  ) as UnknownRecord;
+  exportConditions?: readonly string[],
+): Promise<readonly DiscoveredExecutablePluginUiArtifact[]> {
+  const [packageJsonRaw, manifestRaw] = await Promise.all([
+    readFile(resolve(projectRoot, 'package.json'), 'utf8'),
+    readFile(manifestPath, 'utf8'),
+  ]);
+  return discoverExecutablePluginUiArtifactsFromParsed(
+    projectRoot,
+    JSON.parse(packageJsonRaw) as UnknownRecord,
+    JSON.parse(manifestRaw) as UnknownRecord,
+    exportConditions,
+  );
+}
+
+function collectHostedStaticArtifactIds(manifest: UnknownRecord): readonly string[] {
   const contributes = asRecord(manifest.contributes);
   const ui = asRecord(contributes?.ui);
   const artifactIds = new Set<string>();
@@ -282,10 +294,16 @@ export async function discoverHostedStaticPluginUiArtifacts(
       continue;
     artifactIds.add(source.artifact);
   }
-  if (artifactIds.size === 0) return Object.freeze([]);
-  const packageJson = JSON.parse(await readFile(resolve(projectRoot, 'package.json'), 'utf8')) as UnknownRecord;
+  return [...artifactIds].sort();
+}
+
+function resolveHostedStaticArtifactsFromParsed(
+  projectRoot: string,
+  artifactIds: readonly string[],
+  packageJson: UnknownRecord,
+): readonly DiscoveredHostedStaticPluginUiArtifact[] {
   const exportsMap = asRecord(packageJson.exports);
-  return Object.freeze([...artifactIds].sort().map((artifactId) => {
+  return Object.freeze(artifactIds.map((artifactId) => {
     const exportKey = `./happier-plugin-ui/hosted-web/${artifactId}/index.html`;
     const target = exportsMap?.[exportKey];
     if (target === undefined) {
@@ -300,4 +318,40 @@ export async function discoverHostedStaticPluginUiArtifacts(
     }
     return Object.freeze({ artifactId, sourceRoot: dirname(indexPath) });
   }));
+}
+
+export async function discoverHostedStaticPluginUiArtifacts(
+  projectRoot: string,
+  manifestPath = resolve(projectRoot, '.happier-plugin/plugin.json'),
+): Promise<readonly DiscoveredHostedStaticPluginUiArtifact[]> {
+  const manifest = JSON.parse(
+    await readFile(manifestPath, 'utf8'),
+  ) as UnknownRecord;
+  const artifactIds = collectHostedStaticArtifactIds(manifest);
+  if (artifactIds.length === 0) return Object.freeze([]);
+  const packageJson = JSON.parse(await readFile(resolve(projectRoot, 'package.json'), 'utf8')) as UnknownRecord;
+  return resolveHostedStaticArtifactsFromParsed(projectRoot, artifactIds, packageJson);
+}
+
+/** Single-pass discovery shared by `buildUniversalPluginUiArtifacts` to avoid parsing package.json & plugin.json twice. */
+export async function discoverAllPluginUiArtifacts(
+  projectRoot: string,
+  manifestPath = resolve(projectRoot, '.happier-plugin/plugin.json'),
+  exportConditions?: readonly string[],
+): Promise<Readonly<{
+  executable: readonly DiscoveredExecutablePluginUiArtifact[];
+  hostedStatic: readonly DiscoveredHostedStaticPluginUiArtifact[];
+}>> {
+  const [packageJsonRaw, manifestRaw] = await Promise.all([
+    readFile(resolve(projectRoot, 'package.json'), 'utf8'),
+    readFile(manifestPath, 'utf8'),
+  ]);
+  const packageJson = JSON.parse(packageJsonRaw) as UnknownRecord;
+  const manifest = JSON.parse(manifestRaw) as UnknownRecord;
+  const executable = discoverExecutablePluginUiArtifactsFromParsed(projectRoot, packageJson, manifest, exportConditions);
+  const hostedIds = collectHostedStaticArtifactIds(manifest);
+  const hostedStatic = hostedIds.length === 0
+    ? Object.freeze([])
+    : resolveHostedStaticArtifactsFromParsed(projectRoot, hostedIds, packageJson);
+  return Object.freeze({ executable, hostedStatic });
 }

@@ -113,14 +113,32 @@ function resolveEmitOutputRelativePath(params: Readonly<{
   return relativeOutDir.split(sep).join('/');
 }
 
+async function findContainedTsconfigPath(packageRoot: string, entryDir: string): Promise<string | null> {
+  let current = entryDir;
+  for (;;) {
+    if (!isCanonicalAbsolutePathInsideRoot(packageRoot, current)) return null;
+    const candidate = join(current, 'tsconfig.json');
+    try {
+      const metadata = await lstat(candidate);
+      if (metadata.isFile() || metadata.isSymbolicLink()) return candidate;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+    }
+    if (current === packageRoot) return null;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
 export async function resolvePluginAuthorTypeScriptConfigBoundary(params: Readonly<{
   packageRootPath: string;
   entryPath: string;
 }>): Promise<PluginAuthorTypeScriptConfigBoundary> {
   const packageRoot = await realpath(resolve(params.packageRootPath));
   const entryPath = await realpath(resolve(params.entryPath));
-  const { default: ts } = await import('typescript');
-  const configPath = ts.findConfigFile(dirname(entryPath), ts.sys.fileExists, 'tsconfig.json');
+  // Avoid loading the ~10 MB TypeScript compiler when no tsconfig.json exists inside the package root.
+  const configPath = await findContainedTsconfigPath(packageRoot, dirname(entryPath));
   if (!configPath || !isCanonicalAbsolutePathInsideRoot(packageRoot, resolve(configPath))) {
     return Object.freeze({
       tsconfigPath: null,
@@ -129,6 +147,7 @@ export async function resolvePluginAuthorTypeScriptConfigBoundary(params: Readon
       emitOutputRelativePath: null,
     });
   }
+  const { default: ts } = await import('typescript');
   const physicalConfigPath = await realpath(configPath);
   if (!isCanonicalAbsolutePathInsideRoot(packageRoot, physicalConfigPath)) {
     throw new Error('Plugin author TypeScript config file resolves outside the physical package root');
@@ -142,8 +161,11 @@ export async function resolvePluginAuthorTypeScriptConfigBoundary(params: Readon
   }
 
   const unrecoverableDiagnostics: ts.Diagnostic[] = [];
+  // We consume only compilerOptions and extends provenance, never parsed.fileNames;
+  // suppressing readDirectory avoids recursively scanning the entire package directory tree.
   const parsed = ts.getParsedCommandLineOfConfigFile(physicalConfigPath, {}, {
     ...ts.sys,
+    readDirectory: () => [],
     onUnRecoverableConfigFileDiagnostic(diagnostic) {
       unrecoverableDiagnostics.push(diagnostic);
     },

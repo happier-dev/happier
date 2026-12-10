@@ -22,8 +22,12 @@ import { resolveSameInstallNodeModulesRoot } from './packageInstallationRoot';
 import {
   assertPluginDaemonEntryOutsideTypeScriptEmit,
   resolvePluginAuthorTypeScriptConfigBoundary,
+  type PluginAuthorTypeScriptConfigBoundary,
 } from './typescriptConfigBoundary';
-import { evaluatePluginAuthorRuntimeStagingSource } from './runtimeStagingSource';
+import {
+  evaluatePluginAuthorRuntimeStagingSource,
+  type EvaluatedPluginAuthorRuntimeStagingSource,
+} from './runtimeStagingSource';
 import { projectPackedSessionRunnerModulePath } from './projectPackedSessionRunnerModulePath';
 export { projectPackedSessionRunnerModulePath } from './projectPackedSessionRunnerModulePath';
 
@@ -361,10 +365,18 @@ async function validateContainedPackSourceImports(params: Readonly<{
   virtualInputs: ReadonlyMap<string, VirtualEsbuildInput>;
 }>): Promise<void> {
   const physicalInputs = new Map<string, string>();
-  for (const inputPath of Object.keys(params.metafile.inputs)) {
-    if (inputPath.startsWith('<') || params.virtualInputs.has(inputPath)) continue;
-    const logicalInputPath = resolve(params.resolutionRoot, inputPath);
-    physicalInputs.set(inputPath, await realpath(logicalInputPath));
+  const fileInputKeys = Object.keys(params.metafile.inputs).filter(
+    (inputPath) => !inputPath.startsWith('<') && !params.virtualInputs.has(inputPath),
+  );
+  const REALPATH_CONCURRENCY = 32;
+  for (let i = 0; i < fileInputKeys.length; i += REALPATH_CONCURRENCY) {
+    const batch = fileInputKeys.slice(i, i + REALPATH_CONCURRENCY);
+    const resolvedBatch = await Promise.all(
+      batch.map((inputPath) => realpath(resolve(params.resolutionRoot, inputPath))),
+    );
+    for (let j = 0; j < batch.length; j += 1) {
+      physicalInputs.set(batch[j]!, resolvedBatch[j]!);
+    }
   }
 
   for (const [inputPath, input] of Object.entries(params.metafile.inputs)) {
@@ -673,9 +685,10 @@ export function regularFilesMayAlias(params: {
 
 export async function bundlePluginDaemonRuntime(
   projectRootInput: string,
+  options?: Readonly<{ preEvaluatedRuntimeSource?: EvaluatedPluginAuthorRuntimeStagingSource }>,
 ): Promise<void> {
   const projectRoot = await realpath(resolve(projectRootInput));
-  const runtimeSource = await evaluatePluginAuthorRuntimeStagingSource({
+  const runtimeSource = options?.preEvaluatedRuntimeSource ?? await evaluatePluginAuthorRuntimeStagingSource({
     locator: projectRoot,
     rootPath: projectRoot,
   });
@@ -749,6 +762,7 @@ export async function stagePluginDaemonRuntime(
      * remain self-contained.
      */
     firstPartyPackagedWorkspaceExternals?: readonly string[];
+    typeScriptConfig?: PluginAuthorTypeScriptConfigBoundary;
   }>,
   deps: Readonly<{
     build?: typeof EsbuildBuild;
@@ -761,7 +775,7 @@ export async function stagePluginDaemonRuntime(
   if (!isPathInsideRoot(sourceRoot, sourceRealPath) || !sourceStat.isFile()) {
     throw new Error('Plugin author entry must resolve to a contained regular file');
   }
-  const typeScriptConfig = await resolvePluginAuthorTypeScriptConfigBoundary({
+  const typeScriptConfig = params.typeScriptConfig ?? await resolvePluginAuthorTypeScriptConfigBoundary({
     packageRootPath: sourceRoot,
     entryPath: sourceRealPath,
   });
@@ -931,22 +945,56 @@ export async function stagePluginDaemonRuntime(
         : sourcePath,
     ] as const),
   ]);
-  // esbuild owns module namespaces. Observe them before any loader handles a
-  // module instead of guessing whether a colon is a namespace or a drive path.
+  const zodMiniLocalePlugin = createZodMiniEnglishLocaleCompilerPlugin();
+  const basePlugins: EsbuildPlugin[] = [
+    ...(params.effectiveManifest ? [publicationEntryPlugin] : []),
+    zodMiniLocalePlugin,
+    bundledPluginDaemonRequirePlugin,
+    ...(canonicalWorkspaceImportResolver ? [canonicalWorkspaceImportResolver.plugin] : []),
+  ];
+  const knownPluginNames = new Set([
+    'happier-plugin-daemon-input-namespaces',
+    ...basePlugins.map((plugin) => plugin.name),
+  ]);
+  // esbuild owns module namespaces. When only our own built-in plugins are
+  // active, scope observation to their exact virtual namespaces so real `file`
+  // modules never cross the Go/JS IPC bridge; if external plugins are injected,
+  // observe every namespace so custom virtual modules remain tracked.
   const virtualInputs = new Map<string, VirtualEsbuildInput>();
+  const virtualNamespaces = [
+    ...(params.effectiveManifest ? [publicationEntry] : []),
+    BUNDLED_PLUGIN_DAEMON_REQUIRE_INJECTION,
+    'happier-zod-mini-english',
+  ];
   const inputNamespacesPlugin: EsbuildPlugin = {
     name: 'happier-plugin-daemon-input-namespaces',
     setup(pluginBuild) {
-      pluginBuild.onLoad({ filter: /.*/ }, (args) => {
-        if (args.namespace && args.namespace !== 'file') {
+      const hasExternalPlugins = (pluginBuild.initialOptions.plugins ?? []).some(
+        (plugin) => !knownPluginNames.has(plugin.name),
+      );
+      if (hasExternalPlugins) {
+        pluginBuild.onLoad({ filter: /.*/ }, (args) => {
+          if (args.namespace && args.namespace !== 'file') {
+            virtualInputs.set(`${args.namespace}:${args.path}${args.suffix}`, {
+              namespace: args.namespace,
+              path: args.path,
+              suffix: args.suffix,
+            });
+          }
+          return undefined;
+        });
+        return;
+      }
+      for (const namespace of virtualNamespaces) {
+        pluginBuild.onLoad({ filter: /.*/, namespace }, (args) => {
           virtualInputs.set(`${args.namespace}:${args.path}${args.suffix}`, {
             namespace: args.namespace,
             path: args.path,
             suffix: args.suffix,
           });
-        }
-        return undefined;
-      });
+          return undefined;
+        });
+      }
     },
   };
   try {
@@ -964,10 +1012,7 @@ export async function stagePluginDaemonRuntime(
       inject: [BUNDLED_PLUGIN_DAEMON_REQUIRE_INJECTION],
       plugins: [
         inputNamespacesPlugin,
-        ...(params.effectiveManifest ? [publicationEntryPlugin] : []),
-        createZodMiniEnglishLocaleCompilerPlugin(),
-        bundledPluginDaemonRequirePlugin,
-        ...(canonicalWorkspaceImportResolver ? [canonicalWorkspaceImportResolver.plugin] : []),
+        ...basePlugins,
       ],
       splitting: sessionRunnerEntries.size > 0,
       platform: 'node',
@@ -982,6 +1027,7 @@ export async function stagePluginDaemonRuntime(
       sourcemap: false,
       logLevel: 'silent',
       metafile: true,
+      ...(deps.build ? {} : { write: false }),
       tsconfigRaw: typeScriptConfig.bundlerTsconfigRaw,
       ...(canonicalWorkspaceImportResolver
         ? {
@@ -1022,16 +1068,29 @@ export async function stagePluginDaemonRuntime(
         .filter(([inputKey, portableLabel]) => inputKey !== portableLabel),
     );
 
-    for (const { absoluteOutputPath } of emittedOutputs) {
-      const emittedPath = absoluteOutputPath;
-      const emittedSource = await readFile(emittedPath, 'utf8');
-      const rewrittenSource = rewriteEsbuildModulePathLabels(
-        emittedSource,
-        portableLabelsByInputKey,
-      );
-      if (rewrittenSource !== emittedSource) {
-        await writeFile(emittedPath, rewrittenSource, 'utf8');
-      }
+    const inMemoryOutputs = new Map<string, string>();
+    for (const outputFile of buildResult.outputFiles ?? []) {
+      inMemoryOutputs.set(resolve(outputFile.path), outputFile.text);
+    }
+    if (inMemoryOutputs.size > 0) {
+      const uniqueDirs = [...new Set(emittedOutputs.map(({ absoluteOutputPath }) => dirname(absoluteOutputPath)))];
+      await Promise.all(uniqueDirs.map((dir) => mkdir(dir, { recursive: true })));
+      await Promise.all(emittedOutputs.map(async ({ absoluteOutputPath }) => {
+        const emittedSource = inMemoryOutputs.get(absoluteOutputPath);
+        if (emittedSource === undefined) {
+          throw new Error(`Staged plugin daemon runtime output was missing from in-memory build result: '${absoluteOutputPath}'`);
+        }
+        const rewrittenSource = rewriteEsbuildModulePathLabels(emittedSource, portableLabelsByInputKey);
+        await writeFile(absoluteOutputPath, rewrittenSource, 'utf8');
+      }));
+    } else {
+      await Promise.all(emittedOutputs.map(async ({ absoluteOutputPath }) => {
+        const emittedSource = await readFile(absoluteOutputPath, 'utf8');
+        const rewrittenSource = rewriteEsbuildModulePathLabels(emittedSource, portableLabelsByInputKey);
+        if (rewrittenSource !== emittedSource) {
+          await writeFile(absoluteOutputPath, rewrittenSource, 'utf8');
+        }
+      }));
     }
 
     const outputRelativePaths = emittedOutputs.map(({ absoluteOutputPath }) => {

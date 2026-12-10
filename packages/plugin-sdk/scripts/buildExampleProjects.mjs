@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { cp, lstat, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,17 +96,21 @@ async function assertUsableIsolatedRoot(isolatedRoot) {
  * path instead of depending on a system package manager or PATH precedence.
  */
 function spawnAuthorBuild({ entry, packageRoot, projectRoot }) {
-  return spawnSync(
-    process.execPath,
-    [
-      resolve(packageRoot, '../../apps/cli/bin/happier-dev.mjs'),
-      'plugins',
-      'dev',
-      'build',
-      projectRoot,
-    ],
-    { stdio: 'inherit' },
-  );
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(
+      process.execPath,
+      [
+        resolve(packageRoot, '../../apps/cli/bin/happier-dev.mjs'),
+        'plugins',
+        'dev',
+        'build',
+        projectRoot,
+      ],
+      { stdio: 'inherit' },
+    );
+    child.once('error', rejectRun);
+    child.once('close', (status, signal) => resolveRun({ status, signal }));
+  });
 }
 
 async function syncAuthorSources(trackedRoot, projectRoot) {
@@ -173,14 +177,16 @@ async function syncVerifiedBuildToTrackedRoot(producedOutputs, projectRoot, trac
  * recognized output stops the lane instead of leaving the previous run's
  * outputs unverified in place.
  */
+const DEFAULT_EXAMPLE_BUILD_CONCURRENCY = 4;
+
 export async function buildExampleProjects({
   packageRoot = DEFAULT_PACKAGE_ROOT,
   projects,
   runBuild = spawnAuthorBuild,
+  concurrency = DEFAULT_EXAMPLE_BUILD_CONCURRENCY,
 }) {
   const isolatedRoot = join(packageRoot, ISOLATED_EXAMPLE_BUILD_ROOT);
   await assertUsableIsolatedRoot(isolatedRoot);
-  const results = [];
   for (const project of projects) {
     if (
       project.name === ''
@@ -190,29 +196,39 @@ export async function buildExampleProjects({
     ) {
       throw new Error(`Unsafe example project name: ${project.name}`);
     }
-    const trackedRoot = join(packageRoot, 'examples', project.name);
-    const projectRoot = join(isolatedRoot, project.name);
-    await syncAuthorSources(trackedRoot, projectRoot);
-    const build = await runBuild({ entry: project.entry, packageRoot, projectRoot });
-    if (build?.status !== 0) {
-      throw new Error(
-        `Example build failed for ${project.name} (${project.entry}) in ${projectRoot}`,
-      );
-    }
-    const producedOutputs = await recognizeBuildOutputs(projectRoot);
-    if (producedOutputs.length === 0) {
-      throw new Error(
-        `Example build produced no recognized output for ${project.name} (${project.entry}) in ${projectRoot}`,
-      );
-    }
-    results.push({
-      name: project.name,
-      entry: project.entry,
-      projectRoot,
-      trackedRoot,
-      syncedOutputs: await syncVerifiedBuildToTrackedRoot(producedOutputs, projectRoot, trackedRoot),
-    });
   }
+  const results = new Array(projects.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), projects.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < projects.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      const project = projects[index];
+      const trackedRoot = join(packageRoot, 'examples', project.name);
+      const projectRoot = join(isolatedRoot, project.name);
+      await syncAuthorSources(trackedRoot, projectRoot);
+      const build = await runBuild({ entry: project.entry, packageRoot, projectRoot });
+      if (build?.status !== 0) {
+        throw new Error(
+          `Example build failed for ${project.name} (${project.entry}) in ${projectRoot}`,
+        );
+      }
+      const producedOutputs = await recognizeBuildOutputs(projectRoot);
+      if (producedOutputs.length === 0) {
+        throw new Error(
+          `Example build produced no recognized output for ${project.name} (${project.entry}) in ${projectRoot}`,
+        );
+      }
+      results[index] = {
+        name: project.name,
+        entry: project.entry,
+        projectRoot,
+        trackedRoot,
+        syncedOutputs: await syncVerifiedBuildToTrackedRoot(producedOutputs, projectRoot, trackedRoot),
+      };
+    }
+  }));
   return results;
 }
 

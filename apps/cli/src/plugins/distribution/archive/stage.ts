@@ -446,6 +446,11 @@ async function validateUiArtifacts(input: Readonly<{
 
   const claimedFiles = new Set<string>();
   const artifactSlots = new Set<string>();
+  const digestChecks: Array<Readonly<{
+    artifactId: string;
+    expectedDigest: string;
+    files: readonly Readonly<{ relativePath: string; inventory: PortableArchiveFile }>[];
+  }>> = [];
   for (const entry of parsed.data.entries) {
     const expectation = expected.get(entry.artifactId);
     if (expectation?.tier !== entry.tier) {
@@ -466,13 +471,25 @@ async function validateUiArtifacts(input: Readonly<{
       reject('ui_artifact_identity_mismatch', `Generated UI artifact slot is declared more than once: ${entry.artifactId}`);
     }
     artifactSlots.add(slot);
-    await validateUiArtifactEntry({
-      rootPath: input.rootPath,
+    digestChecks.push(prepareUiArtifactEntryCheck({
       entry,
       inventoryByPath: input.inventoryByPath,
       claimedFiles,
       signal: input.signal,
-    });
+    }));
+  }
+  const actualDigests = await Promise.all(
+    digestChecks.map((check) => computeUiFileSetDigest({
+      rootPath: input.rootPath,
+      files: check.files,
+      signal: input.signal,
+    })),
+  );
+  for (let i = 0; i < digestChecks.length; i += 1) {
+    const check = digestChecks[i]!;
+    if (actualDigests[i] !== check.expectedDigest) {
+      reject('ui_artifact_digest_mismatch', `UI artifact digest mismatch for ${check.artifactId}`);
+    }
   }
   const claimed = [...claimedFiles].sort((left, right) => left.localeCompare(right));
   if (packagedFiles.length !== claimed.length || packagedFiles.some((path, index) => path !== claimed[index])) {
@@ -513,13 +530,16 @@ async function createStagedPackageAssetArchive(input: Readonly<{
   return archive;
 }
 
-async function validateUiArtifactEntry(input: Readonly<{
-  rootPath: string;
+function prepareUiArtifactEntryCheck(input: Readonly<{
   entry: PluginUiArtifactsManifestEntryV2;
   inventoryByPath: ReadonlyMap<string, PortableArchiveFile>;
   claimedFiles: Set<string>;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>): Readonly<{
+  artifactId: string;
+  expectedDigest: string;
+  files: readonly Readonly<{ relativePath: string; inventory: PortableArchiveFile }>[];
+}> {
   assertStagingNotAborted(input.signal);
   const entryPath = readUiFilePath(input.entry.entry);
   const declaredPaths = input.entry.files.map((file) => readUiFilePath(file.relativePath));
@@ -542,10 +562,11 @@ async function validateUiArtifactEntry(input: Readonly<{
       inventory,
     };
   });
-  const actualDigest = await computeUiFileSetDigest({ rootPath: input.rootPath, files, signal: input.signal });
-  if (actualDigest !== input.entry.digest) {
-    reject('ui_artifact_digest_mismatch', `UI artifact digest mismatch for ${input.entry.artifactId}`);
-  }
+  return {
+    artifactId: input.entry.artifactId,
+    expectedDigest: input.entry.digest,
+    files,
+  };
 }
 
 function rejectionFromCause(cause: unknown, signal: AbortSignal | undefined): PluginArchiveStagingRejection {

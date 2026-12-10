@@ -86,8 +86,15 @@ const EXCLUDED_DIRECTORY_NAMES = new Set(['.git', 'dist', 'node_modules']);
 
 async function readDependencyInputSignatures(
   projectRoot: string,
+  observedFileSignatures?: ReadonlyMap<string, ObservedFileSignature>,
 ): Promise<ReadonlyMap<string, string | null>> {
   const entries = await Promise.all(PLUGIN_DEVELOPMENT_DEPENDENCY_INPUT_PATHS.map(async (relativePath) => {
+    // Reuse already-hashed file digests from `readObservedFileSignatures` when present
+    // so package.json / lockfiles are not read and SHA-256 hashed twice on every dev save.
+    const observed = observedFileSignatures?.get(relativePath);
+    if (observed) {
+      return [relativePath, observed.digest] as const;
+    }
     try {
       const contents = await readFile(join(projectRoot, relativePath));
       if (relativePath === 'pnpm-workspace.yaml' && isPluginAuthorTransientWorkspaceConfig(contents.toString('utf8'))) {
@@ -154,23 +161,24 @@ async function inventoryProject(rootPath: string): Promise<Readonly<{
 }>> {
   const files: string[] = [];
   const directories: string[] = [];
-  const pending = [rootPath];
-
-  while (pending.length > 0) {
-    const directoryPath = pending.pop()!;
+  const walk = async (directoryPath: string): Promise<void> => {
     directories.push(directoryPath);
     const entries = await readdir(directoryPath, { withFileTypes: true });
-    entries.sort((left, right) => left.name.localeCompare(right.name));
+    const subdirs: string[] = [];
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const entryPath = join(directoryPath, entry.name);
       if (entry.isDirectory()) {
-        if (!EXCLUDED_DIRECTORY_NAMES.has(entry.name)) pending.push(entryPath);
+        if (!EXCLUDED_DIRECTORY_NAMES.has(entry.name)) subdirs.push(entryPath);
       } else if (entry.isFile()) {
         files.push(entryPath);
       }
     }
-  }
+    if (subdirs.length > 0) {
+      await Promise.all(subdirs.map(walk));
+    }
+  };
+  await walk(rootPath);
 
   return {
     files: files.sort(),
@@ -463,7 +471,7 @@ export async function startPluginDevelopmentSourceObserver(input: Readonly<{
         nextObservedFileSignatures = await readObservedFileSignatures(observation, attemptedFileSignatures);
         nextDependencyInputSignatures = observation.sourceKind === 'singleFile'
           ? new Map<string, string | null>()
-          : await readDependencyInputSignatures(observation.sourceRootPath);
+          : await readDependencyInputSignatures(observation.sourceRootPath, nextObservedFileSignatures);
         if (attemptedFileSignatures && attemptedDependencySignatures
           && diffObservedFileSignatures(attemptedFileSignatures, nextObservedFileSignatures).length === 0
           && [...nextDependencyInputSignatures].every(([path, signature]) => attemptedDependencySignatures?.get(path) === signature)) {

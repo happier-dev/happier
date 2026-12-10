@@ -1,8 +1,6 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-import { build } from 'esbuild';
-
 import { PLUGIN_UI_ARTIFACT_GRAMMAR_VERSION_V2, PluginUiArtifactsManifestV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/hostApiDefinition';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
@@ -12,11 +10,30 @@ import type { PluginUiArtifactsManifestV2 } from '../hostedWebRuntime.js';
 import { PluginUiBuildError } from './errors.js';
 import { isSvgAndroidTouchSoundImport } from './isSvgAndroidTouchSoundImport.js';
 import {
-    discoverExecutablePluginUiArtifacts,
-    discoverHostedStaticPluginUiArtifacts,
+    discoverAllPluginUiArtifacts,
     type DiscoveredHostedStaticPluginUiArtifact,
 } from './manifestArtifactDiscovery.js';
-import { compileUniversalPluginUiCommonJs } from './universalCommonJsCompiler.js';
+
+const UI_ARTIFACT_BUILD_CONCURRENCY = 4;
+
+async function mapBounded<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+    if (items.length === 0) return [];
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (nextIndex < items.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            results[index] = await worker(items[index]!, index);
+        }
+    }));
+    return results;
+}
 
 export const PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH = 'dist/happier-plugin-ui';
 export const PLUGIN_UI_ARTIFACTS_MANIFEST_FILE = 'ui-artifacts.json';
@@ -122,6 +139,7 @@ async function collectHostedStaticFiles(
     }
     await visit(declaration.sourceRoot, '');
     if (hasConventionalSourceEntry) {
+        const { build } = await import('esbuild');
         let compiled;
         try {
             compiled = await build({
@@ -225,30 +243,31 @@ export async function buildUniversalPluginUiArtifacts(
     }> = {},
 ): Promise<BuildUniversalPluginUiArtifactsResult> {
     const projectRoot = resolve(projectRootInput);
-    const [declarations, hostedStaticDeclarations] = await Promise.all([
-        discoverExecutablePluginUiArtifacts(projectRoot, manifestPath, options.exportConditions),
-        discoverHostedStaticPluginUiArtifacts(projectRoot, manifestPath),
-    ]);
-    const compiled = [];
-    for (const declaration of declarations) {
-        compiled.push(await compileUniversalPluginUiCommonJs({
-            projectRoot,
-            entryPath: declaration.entryPath,
-            artifactId: declaration.artifactId,
-            requestedExports: declaration.requestedExports,
-            exportConditions: options.exportConditions,
-            resolveSourceImport: options.resolveSourceImport,
-            collectionMigrationManifest: declaration.collectionMigrationManifest,
-        }));
-    }
-
-    const stagedHostedStatic = [];
-    for (const declaration of hostedStaticDeclarations) {
-        stagedHostedStatic.push(Object.freeze({
+    const { executable: declarations, hostedStatic: hostedStaticDeclarations } = await discoverAllPluginUiArtifacts(
+        projectRoot,
+        manifestPath,
+        options.exportConditions,
+    );
+    const compileUniversal = declarations.length > 0
+        ? (await import('./universalCommonJsCompiler.js')).compileUniversalPluginUiCommonJs
+        : null;
+    const [compiled, stagedHostedStatic] = await Promise.all([
+        compileUniversal
+            ? mapBounded(declarations, UI_ARTIFACT_BUILD_CONCURRENCY, (declaration) => compileUniversal({
+                projectRoot,
+                entryPath: declaration.entryPath,
+                artifactId: declaration.artifactId,
+                requestedExports: declaration.requestedExports,
+                exportConditions: options.exportConditions,
+                resolveSourceImport: options.resolveSourceImport,
+                collectionMigrationManifest: declaration.collectionMigrationManifest,
+            }))
+            : Promise.resolve([]),
+        mapBounded(hostedStaticDeclarations, UI_ARTIFACT_BUILD_CONCURRENCY, async (declaration) => Object.freeze({
             artifactId: declaration.artifactId,
             files: await collectHostedStaticFiles(declaration, options.exportConditions, options.resolveSourceImport),
-        }));
-    }
+        })),
+    ]);
     const entries: unknown[] = compiled.map((artifact) => {
         const file = Object.freeze({
             relativePath: artifact.relativePath,
@@ -295,6 +314,21 @@ export async function buildUniversalPluginUiArtifacts(
     const artifactsRoot = options.outputDir ? resolve(options.outputDir) : workspaceDistOutputDir
         ? join(resolve(workspaceDistOutputDir), 'happier-plugin-ui')
         : join(projectRoot, ...PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH.split('/'));
+    const manifestJsonText = `${JSON.stringify(manifest, null, 2)}\n`;
+    // Fast-path for 0-UI plugins whose output directory already contains the exact empty inventory with no stale files.
+    if (compiled.length === 0 && stagedHostedStatic.length === 0) {
+        try {
+            const existingEntries = await readdir(artifactsRoot);
+            if (existingEntries.length === 1 && existingEntries[0] === PLUGIN_UI_ARTIFACTS_MANIFEST_FILE) {
+                const existingManifest = await readFile(join(artifactsRoot, PLUGIN_UI_ARTIFACTS_MANIFEST_FILE), 'utf8');
+                if (existingManifest === manifestJsonText) {
+                    return Object.freeze({ artifactsRoot, manifest });
+                }
+            }
+        } catch {
+            // Missing or unreadable existing artifacts root falls through to atomic publication.
+        }
+    }
     await mkdir(dirname(artifactsRoot), { recursive: true });
     const stagingParent = resolvePluginUiArtifactsStagingParent(artifactsRoot);
     await mkdir(stagingParent, { recursive: true });
@@ -302,21 +336,16 @@ export async function buildUniversalPluginUiArtifacts(
     const previousRoot = `${stagedRoot}.previous`;
     let previousMoved = false;
     try {
-        for (const artifact of compiled) {
-            const path = join(stagedRoot, ...artifact.relativePath.split('/'));
-            await mkdir(dirname(path), { recursive: true });
-            await writeFile(path, artifact.bytes);
-        }
-        for (const artifact of stagedHostedStatic) {
-            for (const file of artifact.files) {
-                const path = join(stagedRoot, ...file.relativePath.split('/'));
-                await mkdir(dirname(path), { recursive: true });
-                await writeFile(path, file.bytes);
-            }
-        }
+        const filesToWrite: Array<Readonly<{ relativePath: string; bytes: Uint8Array }>> = [
+            ...compiled.map((artifact) => ({ relativePath: artifact.relativePath, bytes: artifact.bytes })),
+            ...stagedHostedStatic.flatMap((artifact) => artifact.files),
+        ];
+        const uniqueDirs = [...new Set(filesToWrite.map((file) => dirname(join(stagedRoot, ...file.relativePath.split('/')))))];
+        await Promise.all(uniqueDirs.map((dir) => mkdir(dir, { recursive: true })));
+        await Promise.all(filesToWrite.map((file) => writeFile(join(stagedRoot, ...file.relativePath.split('/')), file.bytes)));
         await writeFile(
             join(stagedRoot, PLUGIN_UI_ARTIFACTS_MANIFEST_FILE),
-            `${JSON.stringify(manifest, null, 2)}\n`,
+            manifestJsonText,
             'utf8',
         );
         try {

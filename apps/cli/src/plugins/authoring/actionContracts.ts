@@ -182,49 +182,45 @@ function shouldSkipGeneratedActionContractSearchDirectory(name: string): boolean
 
 async function findGeneratedActionContractBarrels(projectRoot: string): Promise<readonly string[]> {
   const resolvedProjectRoot = resolve(projectRoot);
-  await assertContainedActionOutputPath({
-    projectRoot: resolvedProjectRoot,
-    targetPath: resolvedProjectRoot,
-    label: 'Generated Action output root',
-  });
-  const pendingDirectories = [resolvedProjectRoot];
+  const physicalRoot = await realpath(resolvedProjectRoot);
   const generatedPaths: string[] = [];
-  while (pendingDirectories.length > 0) {
-    const directory = pendingDirectories.pop()!;
-    await assertContainedActionOutputPath({
-      projectRoot: resolvedProjectRoot,
-      targetPath: directory,
-      label: 'Generated Action output directory',
-    });
+  // Since `readdir(..., { withFileTypes: true })` reports `isDirectory() === false` for symlinks,
+  // walking from `physicalRoot` via real directories stays physically contained without O(dirs) realpath calls.
+  const scanDirectory = async (directory: string): Promise<void> => {
     let entries;
     try {
       entries = await readdir(directory, { withFileTypes: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') continue;
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return;
       throw error;
     }
+    const isActionsDir = directory.split(sep).at(-1) === 'actions';
+    const subdirs: string[] = [];
+    const candidateFiles: string[] = [];
     for (const entry of entries) {
-      const entryPath = resolve(directory, entry.name);
       if (entry.isDirectory()) {
-        if (shouldSkipGeneratedActionContractSearchDirectory(entry.name)) continue;
-        pendingDirectories.push(entryPath);
+        if (!shouldSkipGeneratedActionContractSearchDirectory(entry.name)) {
+          subdirs.push(resolve(directory, entry.name));
+        }
         continue;
       }
-      if (!entry.isFile() || entry.name !== 'index.js' && entry.name !== 'index.d.ts') continue;
-      if (directory.split(sep).at(-1) !== 'actions') continue;
-      await assertContainedActionOutputPath({
-        projectRoot: resolvedProjectRoot,
-        targetPath: entryPath,
-        label: 'Generated Action output file',
-      });
-      try {
-        const existing = await readFile(entryPath, 'utf8');
-        if (existing.startsWith(GENERATED_ACTION_CONTRACT_MARKER)) generatedPaths.push(entryPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+      if (isActionsDir && entry.isFile() && (entry.name === 'index.js' || entry.name === 'index.d.ts')) {
+        candidateFiles.push(resolve(directory, entry.name));
       }
     }
-  }
+    await Promise.all([
+      ...subdirs.map(scanDirectory),
+      ...candidateFiles.map(async (entryPath) => {
+        try {
+          const existing = await readFile(entryPath, 'utf8');
+          if (existing.startsWith(GENERATED_ACTION_CONTRACT_MARKER)) generatedPaths.push(entryPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+        }
+      }),
+    ]);
+  };
+  await scanDirectory(physicalRoot);
   return generatedPaths;
 }
 
