@@ -138,6 +138,10 @@ class HostedTelegramCredentialRefusal extends Error {
     }
 }
 
+type HostedDataViewAlertDeliveryResult =
+    | Awaited<ReturnType<typeof import('@happier-dev/plugins-channels').deliverHostedScheduledAutomationResult>>
+    | Extract<Awaited<ReturnType<typeof acquireHostedChannelsDelivery>>, { kind: 'refused' }>;
+
 /** Deliver an alert for the original leased View Run, through Channels outward custody. */
 export async function runHostedDataViewAlertDelivery(input: Readonly<{
     claim: CloudDataViewClaim;
@@ -147,7 +151,7 @@ export async function runHostedDataViewAlertDelivery(input: Readonly<{
     resultId: string;
     text: string;
     signal: AbortSignal;
-}>, fetchProvider: typeof fetch = globalThis.fetch) {
+}>, fetchProvider: typeof fetch = globalThis.fetch): Promise<HostedDataViewAlertDeliveryResult> {
     const { claim, signal, resultId } = input;
     const grant = await acquireHostedChannelsDelivery(input, input);
     if (grant.kind === 'refused') return grant;
