@@ -16,7 +16,6 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ Platform: { OS: 'ios' }, useWindowDimensions: () => ({ width: 390, height: 844 }) });
 });
-vi.mock('@/utils/platform/responsive', () => ({ useDeviceType: () => 'phone' }));
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
     return createStorageModuleStub({ useLocalSetting: () => null, useLocalSettingMutable: () => [null, vi.fn()] });
