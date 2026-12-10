@@ -82,10 +82,16 @@ const hostedVoicePackOfferSchema = z.object({
     amountMinor: z.int().check(z.positive()),
     currency: z.string().check(z.regex(/^[A-Z]{3}$/)),
 });
+/** Owned Voice seconds still available in the next expiring purchased lot(s). */
+export const voicePackExpirySchema = z.object({
+    at: z.iso.datetime(),
+    amount: z.int().check(z.positive()),
+});
 export const hostedVoiceBalanceSchema = z.object({
     remainingSeconds: seconds,
     monthlyIncludedSeconds: seconds,
     packRemainingSeconds: seconds,
+    packNextExpiry: z.optional(voicePackExpirySchema),
     resetsAt: z.iso.datetime(),
     planId: z.nullable(z.string()),
     canPurchaseTopUp: z.boolean(),
