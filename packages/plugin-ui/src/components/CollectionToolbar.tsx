@@ -191,8 +191,8 @@ export type CollectionToolbarProps = Readonly<{
    */
   primary?: Readonly<{ label: string; testID?: string } & (
     | { onPress: () => unknown; menu?: undefined }
-    /** The action needs one choice first (Run workflow: which workflow): the primary opens it as a menu. */
-    | { menu: Readonly<{ items: readonly MenuItem[]; onSelect: (id: string) => void }>; onPress?: undefined }
+    /** The action needs one choice first (Run workflow: which workflow; Design: which starter): the primary opens it as a menu. */
+    | { menu: Readonly<{ items: readonly MenuItem[]; groups?: readonly MenuGroup[]; onSelect: (id: string) => void }>; onPress?: undefined }
   )>;
   freshness?: CollectionToolbarFreshness | null;
   /** Put freshness and Refresh on the Collection status line when wide, and in More when folded. */
@@ -878,7 +878,8 @@ function PrimaryControl(props: Readonly<{ primary: NonNullable<CollectionToolbar
     return (
       <Menu open={open} onOpenChange={setOpen} placement="bottom" trigger={primary.label} triggerIcon="add"
         triggerAppearance={plain ? 'text' : folded ? 'well' : 'primary'} triggerAccessibilityLabel={primary.label}
-        items={primary.menu.items} onSelect={primary.menu.onSelect} {...testID} />
+        items={primary.menu.items} {...(primary.menu.groups === undefined ? {} : { groups: primary.menu.groups })}
+        onSelect={primary.menu.onSelect} {...testID} />
     );
   }
   return plain

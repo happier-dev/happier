@@ -63,7 +63,7 @@ async function mount(
         accountScope: { serverId: 'home', accountId: 'person' },
         ...surfaceContext,
       } as Partial<SurfaceContext>),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         executeAction: async ({ action, input }) => {
           const id = typeof action === 'string' ? action : action.localId;
@@ -421,15 +421,15 @@ describe('Design Home (native)', () => {
     const view = await mount(renderHome, catalog, {}, draft);
     await view.pressStarting('Pricing');
     await view.press('New design');
-    await view.pressStarting('Blank canvas');
+    await view.pressStarting('Blank', 'menuitem');
     expect(view.opened).toEqual([studio('work/pricing', draft), studio('work/untitled', draft)]);
   });
 
-  it('New design opens the starter chooser and creates an Untitled Work once Blank canvas is chosen', async () => {
+  it('New design opens the anchored starter menu and creates an Untitled Work once Blank is chosen', async () => {
     const view = await mount(renderHome, catalog);
     await view.press('New design');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toEqual([]);
-    await view.pressStarting('Blank canvas');
+    await view.pressStarting('Blank', 'menuitem');
     expect(
       view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create),
     ).toEqual([
@@ -446,7 +446,7 @@ describe('Design Home (native)', () => {
       return catalog(id, input);
     });
     await view.press('New design');
-    await view.pressStarting('Blank canvas');
+    await view.pressStarting('Blank', 'menuitem');
     expect(view.text()).toContain('Your Home is offline.');
     expect(view.opened).toEqual([]);
     await view.press('Retry');
@@ -481,10 +481,10 @@ describe('Design Home (native)', () => {
       return catalog(id, input);
     });
     expect(view.text()).toContain('Design right next to your code');
-    expect(view.text()).toContain('Or start from');
-    await view.pressStarting('From a Project’s DESIGN.md');
+    expect(view.text()).toContain('Start from');
+    await view.pressStarting('Import DESIGN.md');
     expect(view.opened).toEqual([studio('import')]);
-    await view.pressStarting('Blank canvas');
+    await view.pressStarting('Blank');
     expect(view.opened.at(-1)).toEqual(studio('work/untitled'));
     await view.pressStarting('Redesign a live page');
     await view.type('design.home.redesign.url', 'example.com/pricing');

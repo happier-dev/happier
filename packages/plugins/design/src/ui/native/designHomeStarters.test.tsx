@@ -51,7 +51,7 @@ async function mountHome(rows: readonly Record<string, unknown>[]) {
         colorScheme: 'light',
         accountScope: { serverId: 'home', accountId: 'person' },
       } as Partial<SurfaceContext>),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         executeAction: async ({ action, input }) => {
           const id = typeof action === 'string' ? action : action.localId;
@@ -93,17 +93,17 @@ async function mountHome(rows: readonly Record<string, unknown>[]) {
       await act(async () => page!.press(target));
       await settle();
     },
-    pressStarting: async (prefix: string) => {
-      const targets = await page!.getAllByRole('button');
+    pressStarting: async (prefix: string, role: 'button' | 'menuitem' = 'button') => {
+      const targets = await page!.getAllByRole(role);
       const target = targets.find((candidate) => candidate.name?.startsWith(prefix));
-      if (!target) throw new Error(`No button starting with ${prefix}: ${targets.map((c) => c.name).join(' | ')}`);
+      if (!target) throw new Error(`No ${role} starting with ${prefix}: ${targets.map((c) => c.name).join(' | ')}`);
       await act(async () => page!.press(target));
       await settle();
     },
   };
 }
 
-describe('DESIGN-C2 unified 7-starter and initial preset entry flow', () => {
+describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () => {
   it('creates a schema-valid Work with its preset frame reachable from the root', () => {
     for (const preset of DESIGN_FRAME_PRESETS) {
       const work = DesignWorkV1Schema.parse(createPresetDesignWork(preset.id));
@@ -112,21 +112,29 @@ describe('DESIGN-C2 unified 7-starter and initial preset entry flow', () => {
     }
   });
 
-  it('exposes all 7 starters on empty Home and creates an Instagram feed portrait Work only after choosing the preset', async () => {
+  it('exposes the exact 7 lab starters in Start from on empty Home without duplicate CTAs or inline preset bloat', async () => {
     const view = await mountHome([]);
     const body = view.text();
-    expect(body).toContain('Blank canvas');
+    expect(body).toContain('Start from');
+    expect(body).toContain('Blank');
     expect(body).toContain('Redesign a live page');
     expect(body).toContain('Import from Figma');
-    expect(body).toContain('From a Project’s DESIGN.md');
+    expect(body).toContain('Import DESIGN.md');
     expect(body).toContain('Extract a design system');
     expect(body).toContain('Browse design systems');
     expect(body).toContain('Import assets');
+    // Round 7: no duplicate New design / Import DESIGN.md header buttons on empty Home, no dumped presets inline.
+    expect(document.querySelector('[data-testid="design.home.new"]')).toBeNull();
+    expect(document.querySelector('[data-testid="design.home.import"]')).toBeNull();
+    expect(body).not.toContain('Instagram feed portrait');
 
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(0);
 
     await view.pressStarting('Import from Figma');
     expect(view.opened.at(-1)).toEqual(studio('import', { starter: 'figma' }));
+
+    await view.pressStarting('Import DESIGN.md');
+    expect(view.opened.at(-1)).toEqual(studio('import'));
 
     await view.pressStarting('Extract a design system');
     expect(view.opened.at(-1)).toEqual(studio('project/create'));
@@ -137,17 +145,12 @@ describe('DESIGN-C2 unified 7-starter and initial preset entry flow', () => {
     await view.pressStarting('Import assets');
     expect(view.opened.at(-1)).toEqual(studio('import', { starter: 'assets' }));
 
-    await view.pressStarting('Instagram feed portrait');
-    const createCalls = view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create);
-    expect(createCalls).toHaveLength(1);
-    const createdWork = (createCalls[0]!.input as { work?: DesignWorkV1 }).work;
-    expect(createdWork?.viewports).toEqual([
-      { id: 'social-instagram-portrait', name: 'Instagram feed portrait', width: 1080, height: 1350 },
-    ]);
+    await view.pressStarting('Blank');
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(1);
     expect(view.opened.at(-1)).toEqual(studio('work/created-work'));
   });
 
-  it('opens the same 7-starter + preset chooser from New design on a populated Home without immediate creation', async () => {
+  it('opens the anchored Menu popover with the same 7 starters from New design on a populated Home without inline header bloat', async () => {
     const view = await mountHome([
       {
         artifactId: 'existing-1',
@@ -163,15 +166,28 @@ describe('DESIGN-C2 unified 7-starter and initial preset entry flow', () => {
       },
     ]);
 
-    await view.press('New design');
-    // Must not create a Work until a starter or preset is chosen.
-    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(0);
-    expect(view.text()).toContain('Import from Figma');
-    expect(view.text()).toContain('Extract a design system');
-    expect(view.text()).toContain('Browse design systems');
-    expect(view.text()).toContain('Import assets');
+    // Round 7: no duplicate More Design options menu beside New design.
+    expect(document.querySelector('[aria-label="More Design options"]')).toBeNull();
 
-    await view.pressStarting('Blank canvas');
+    const trigger = document.querySelector('[data-testid="design.home.new"]');
+    expect(trigger?.getAttribute('aria-haspopup')).toBe('menu');
+
+    await view.press('New design');
+    // Must not create a Work until a starter is chosen, and must render as a real Menu (menuitem roles), not an inline ItemGroup.
+    expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(0);
+    expect(document.querySelector('[data-testid="design.home.starters"]')).toBeNull();
+    const menuItems = await view.page.getAllByRole('menuitem');
+    expect(menuItems.map((item) => item.name)).toEqual([
+      expect.stringContaining('Blank'),
+      expect.stringContaining('Redesign a live page'),
+      expect.stringContaining('Import from Figma'),
+      expect.stringContaining('Import DESIGN.md'),
+      expect.stringContaining('Extract a design system'),
+      expect.stringContaining('Browse design systems'),
+      expect.stringContaining('Import assets'),
+    ]);
+
+    await view.pressStarting('Blank', 'menuitem');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(1);
     expect(view.opened.at(-1)).toEqual(studio('work/created-work'));
   });
