@@ -5,7 +5,7 @@ import type { ClaudeSettingSourceV2 } from '../../protocol/remoteSettings.js';
 import type { AgentLaunchEnvironment, AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS } from '@happier-dev/protocol/agents/claude/session-retention';
+import { CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS } from '../../protocol/sessionRetention.js';
 import { readClaudeCleanupPeriodDays } from '../settings/sessionRetention.js';
 import { CLAUDE_CONFIG_DIR_ENV_KEYS, CLAUDE_NATIVE_CONFIG_DIR_ENV_KEY, resolveClaudeConfigDir, resolveClaudeConfigDirOverride } from '../environment.js';
 import {

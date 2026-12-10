@@ -1,5 +1,5 @@
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { ClaudeSessionRetentionReportV1 } from '@happier-dev/protocol/agents/claude/session-retention';
+import type { ClaudeSessionRetentionReportV1 } from '../../protocol/sessionRetention.js';
 
 import { resolveClaudeManagedConfigDir } from '../environment.js';
 import { readClaudeManagedRetention } from './managedRetention.js';

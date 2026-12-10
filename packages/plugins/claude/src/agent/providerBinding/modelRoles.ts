@@ -1,4 +1,4 @@
-import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import type { AgentProviderRequirementsV1 } from '@happier-dev/plugin-sdk/providers';
 
 /** Shared by the portable declaration and the native binding adapter. */
 export const CLAUDE_PROVIDER_MODEL_ROLES = [

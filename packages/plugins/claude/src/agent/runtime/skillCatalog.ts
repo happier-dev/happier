@@ -2,7 +2,7 @@ import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { AgentSessionCatalogControl, AgentSessionOpenRequest, AgentSessionSkillDelivery, SkillCatalogItemV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
-import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import { readSkillFrontmatterV1 } from '@happier-dev/plugin-sdk/resources';
 import { CLAUDE_NATIVE_CATALOG_COMMAND, parseClaudeNativeCatalogsOutput } from '../preflight/catalogs.js';
 import { resolveClaudeNativePluginSkillRoots } from '../preflight/pluginSkillRoots.js';
 import { resolveClaudeConfigDir } from '../environment.js';

@@ -1,4 +1,4 @@
-import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 
 export const CLAUDE_ACCOUNT_USAGE_PROVIDER_ID = 'claude';
 

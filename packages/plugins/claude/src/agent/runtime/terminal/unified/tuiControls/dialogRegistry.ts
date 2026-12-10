@@ -1,5 +1,5 @@
 import type { ClaudeNativePermissionPresentation } from './nativePermissionScreen.js';
-import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { ClaudeScreenState } from '../screenState.js';
 
 /**

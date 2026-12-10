@@ -3,7 +3,7 @@ import type {
   AgentSessionProviderBinding,
   AgentSessionRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { readClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';

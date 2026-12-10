@@ -3380,6 +3380,7 @@
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |
+| `./resources` | `readSkillFrontmatterV1` | value | any |
 | `./resources` | `writeZipEntriesV1` | value | any |
 | `./reviews` | `CreateReviewCommentFingerprintInput` | type | any |
 | `./reviews` | `REVIEW_ARTIFACT_KIND_V1` | value | daemon |

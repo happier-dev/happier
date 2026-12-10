@@ -3,7 +3,7 @@ import {
   CLAUDE_SESSION_RETENTION_SETTING_ID,
   claudeSessionRetentionSettingJsonSchema,
   type ClaudeSessionRetentionPolicyV1,
-} from '@happier-dev/protocol/agents/claude/session-retention';
+} from '../protocol/sessionRetention.js';
 
 import {
   CLAUDE_SETTING_SOURCES_V2,
@@ -178,7 +178,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
       'Use Happier attribution for new Claude sessions, including Agent SDK runs. Off keeps runtime defaults.',
     ),
     schema: { type: 'boolean', description: 'Use Happier attribution for Claude session history' },
-    default: false,
+    default: true,
     analytics: BOOLEAN_ANALYTICS,
     presentation: { control: 'switch' },
   },

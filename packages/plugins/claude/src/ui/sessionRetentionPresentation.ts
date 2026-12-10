@@ -2,7 +2,7 @@ import {
     ClaudeSessionRetentionReportV1Schema,
     type ClaudeSessionRetentionPolicyV1,
     type ClaudeSessionRetentionReportV1,
-} from '@happier-dev/protocol/agents/claude/session-retention';
+} from '../protocol/sessionRetention.js';
 
 export type RetentionPolicy = ClaudeSessionRetentionPolicyV1 | null;
 export type RetentionMachineFacts = Readonly<{

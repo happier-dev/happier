@@ -96,3 +96,5 @@ export function createDeploymentTargetOptionsResource(
         observe: () => ({ dispose() {} }),
     };
 }
+
+export { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';

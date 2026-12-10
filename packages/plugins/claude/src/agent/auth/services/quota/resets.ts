@@ -1,6 +1,6 @@
 import type { ConnectedServiceQuotaRecoveryCreditV1, ConnectedServiceQuotaRecoveryCreditsV1,
   ConnectedServiceQuotaRecoveryCreditDetailsByIdV1 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

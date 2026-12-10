@@ -1,9 +1,9 @@
 import * as React from 'react';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { Button, Item, ItemGroup, List, Select, Stack, Text, TextField, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { PluginAgentSettingsLaunchInputV1Schema, type PluginAgentSettingsLaunchInputV1 } from '@happier-dev/protocol/plugins/ui';
-import { PluginSettingsAdministrationActionOutputV1Schema } from '@happier-dev/protocol/plugins/settingsAdministration';
-import { CLAUDE_SESSION_RETENTION_SETTING_ID, ClaudeSessionRetentionPolicyV1Schema } from '@happier-dev/protocol/agents/claude/session-retention';
+import { PluginAgentSettingsLaunchInputV1Schema, type PluginAgentSettingsLaunchInputV1 } from '@happier-dev/plugin-sdk/ui';
+import { PluginSettingsAdministrationActionOutputV1Schema } from '@happier-dev/plugin-sdk/ui';
+import { CLAUDE_SESSION_RETENTION_SETTING_ID, ClaudeSessionRetentionPolicyV1Schema } from '../protocol/sessionRetention.js';
 import { readRetentionMachineReport, retentionChangeNeedsConfirmation, retentionMachineStatus, sameRetentionPolicy, type RetentionPolicy, type RetentionMachineStatus } from './sessionRetentionPresentation.js';
 
 type Machine = PluginAgentSettingsLaunchInputV1['machines'][number];
