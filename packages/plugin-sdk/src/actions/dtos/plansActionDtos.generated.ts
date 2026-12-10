@@ -259,10 +259,12 @@ export type PlansActionResultById = {
                 name: string;
                 limits: ActionDtoShape_754ef75b0bf8096f;
                 prices: ActionDtoShape_1c18d72cf6699a40[];
+                full?: boolean | undefined;
             }[];
             teams: null | {
                 freeSeats: number;
                 seatPrices: ActionDtoShape_1c18d72cf6699a40[];
+                full?: boolean | undefined;
             };
             supporter: null | {
                 presets: ActionDtoShape_1e9aaa67725b2763;
