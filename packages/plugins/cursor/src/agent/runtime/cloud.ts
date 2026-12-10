@@ -89,14 +89,19 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   const { http, logger } = context.services;
   const turn = createCloudTurnRuntime(request, context.signal, 'supported');
   const { emit, stamp } = turn;
+  const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
   let running = false;
   let latestRun: { path: string; id: string; turnId: string; agentId: string; complete: boolean; recovered: boolean } | undefined;
+  let cancellableRun: typeof latestRun;
 
-  async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
+  async function requestJson(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
     const input: HttpRequest = { url: CURSOR_CLOUD_ORIGIN + path, method, redirect: 'error', credentialBinding: requestBinding(method),
       headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: encoder.encode(JSON.stringify(body)) } : {}) };
-    const response = await http.request(input, { signal });
+    return http.request(input, { signal });
+  }
+
+  function readJson(response: Awaited<ReturnType<typeof requestJson>>) {
     if (response.status < 200 || response.status >= 300) {
       const code = response.status === 401 || response.status === 403 ? 'provider_endpoint_auth_required'
         : response.status === 409 ? 'turn_in_progress'
@@ -106,9 +111,29 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     return JSON.parse(decoder.decode(response.body)) as unknown;
   }
 
+  async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
+    return readJson(await requestJson(method, path, signal, body));
+  }
+
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
-    ...turn.runtime,
+    ...runtime,
+    async cancel({ turnId, reason }, options) {
+      if (reason !== 'user') return { status: 'unsupported' };
+      const run = cancellableRun;
+      const signal = turn.signalFor(options?.signal);
+      if (!run || run.turnId !== turnId || signal.aborted) return { status: 'notRunning' };
+      const unconfirmed = problem('cursor_cloud_cancel_unconfirmed', 'Cursor Cloud did not confirm the Stop request. Check the run in Cursor.');
+      try {
+        const response = await requestJson('POST', run.path + '/cancel', signal);
+        if (response.status === 409) return { status: 'notRunning' };
+        const receipt = readJson(response);
+        if (!isRecord(receipt) || receipt.id !== run.id) return { status: 'unavailable', diagnostic: unconfirmed };
+        return { status: 'requested', turnId };
+      } catch (error) {
+        return { status: 'unavailable', diagnostic: diagnostic(error, unconfirmed) };
+      }
+    },
     async readCloudTranscript({ after, signal }) {
       const run = latestRun;
       if (!run || run.complete) return { status: 'replay', events: [], nextCursor: after };
@@ -170,6 +195,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         const runPath = target + '/runs/' + encodeURIComponent(run.id);
         const observation = { path: runPath, id: run.id, turnId, agentId: retainedId, complete: false, recovered: false };
         latestRun = observation;
+        if (!terminalStatuses.has(run.status)) cancellableRun = observation;
         accepted = true;
         publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
         emit({ kind: 'turn-start', startedBy: 'host', ...scope });
@@ -214,6 +240,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           } catch (error) {
             if (isPluginError(error) && cursor === before) throw error;
           } finally {
+            if (terminal) cancellableRun = undefined;
             await response?.dispose().catch(() => logger?.warn('Cursor Cloud observer cleanup failed.'));
           }
           if (cursor === before) break;
@@ -247,6 +274,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         else if (!submitted || (isPluginError(error) && error.data.effectAttempted === false)) return reject(failure);
         else publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic: failure }, emit);
       } finally {
+        cancellableRun = undefined;
         running = false;
       }
       return { status: 'admitted' };

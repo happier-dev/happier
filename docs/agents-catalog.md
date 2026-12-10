@@ -3385,6 +3385,9 @@ purpose. The Agent's Cloud runtime consumes the admitted source descriptor to
 start in a saved environment or continue the exact vendor Agent. Its per-run
 SSE uses the runner PluginServices HTTP bridge. The daemon owns the credential
 and the stream, and the runner draws one chunk at a time for the active turn.
+Explicit Stop uses the run ID from the accepted turn's Cursor receipt, and the
+run stream reports the cancellation outcome. Cursor steering can queue a later
+run, so Happier keeps in-turn steering unavailable for Cursor Cloud.
 
 The host requires an auxiliary registration to offer External Sessions for an
 Agent. Its generic resume and ACP capabilities are independent.

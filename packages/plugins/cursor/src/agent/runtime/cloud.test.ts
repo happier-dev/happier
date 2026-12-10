@@ -14,12 +14,17 @@ const frame = (type: string, data: unknown, id?: string) =>
   (id ? 'id: ' + id + '\r\n' : '') + 'event: ' + type + '\r\n' + 'data: ' + JSON.stringify(data) + '\r\n\r\n';
 
 describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
-  async function openFixture(outcome: 'success' | 'stalled' | 'ambiguous') {
-    const calls: unknown[] = [];
+  async function openFixture(outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain') {
+    const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
     const cursors: (string | null)[] = [];
     let releaseFirstStream = () => {};
     const firstChunkObserved = new Promise<void>(resolve => { releaseFirstStream = resolve; });
+    let observeRun = () => {};
+    const firstRunObserved = new Promise<void>(resolve => { observeRun = resolve; });
+    let finishCancelStream = () => {};
+    const cancelStreamFinished = new Promise<void>(resolve => { finishCancelStream = resolve; });
+    const cancelPath = '/v1/agents/' + agentId + '/runs/run-one/cancel';
     const http = {
       async request(request) {
         const path = request.url.slice(origin.length);
@@ -30,13 +35,19 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           method: request.method, headerNames: ['authorization'],
         });
         expect(request.redirect).toBe('error');
+        if (request.method === 'POST' && path === cancelPath) {
+          if (outcome === 'cancel-uncertain') throw new Error('Cancel acknowledgement was lost');
+          const refused = outcome === 'cancel-raced';
+          return { status: refused ? 409 : 200, finalUrl: request.url, headers: {},
+            body: json(refused ? { code: 'run_not_cancellable' } : { id: 'run-one' }) };
+        }
         if (request.method === 'POST') {
           submissions.push(body.prompt.text);
           if (outcome === 'ambiguous') throw new Error('Connection lost after the vendor received the body');
         }
         const run = (id: string) => ({ id, agentId, status: 'CREATING' });
         const payload = path === '/v1/environments/saved-one' ? { id: 'saved-one', name: 'Named environment' }
-          : path === '/v1/agents' ? { agent: { id: agentId, url: 'https://cursor.com/agents/fixture' }, run: run('run-one') }
+          : path === '/v1/agents' ? { agent: { id: agentId, url: 'https://cursor.com/agents/fixture' }, run: run(outcome === 'invalid-run' ? '..' : 'run-one') }
           : path === '/v1/agents/' + agentId + '/runs' ? { run: run('run-two') }
           : path.endsWith('/usage?runId=run-one') ? {
             runs: [{ id: 'run-one', usage: { inputTokens: 7, outputTokens: 3, cacheWriteTokens: 0, cacheReadTokens: 0, totalTokens: 10 } }],
@@ -57,6 +68,12 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         if (path.endsWith('/run-two/stream')) return { ...response, status: 410, chunks: [] };
         async function* chunks() {
           const status = frame('status', { runId: 'run-one', status: 'RUNNING' });
+          if (outcome === 'cancel' || outcome === 'cancel-raced' || outcome === 'cancel-uncertain') {
+            yield encoder.encode(status);
+            await cancelStreamFinished;
+            yield encoder.encode(frame('result', { runId: 'run-one', status: outcome === 'cancel' ? 'CANCELLED' : 'FINISHED' }, 'end'));
+            return;
+          }
           const first = frame('assistant', { text: 'Hello 🌍' }, 'opaque~first');
           const remainder = after && outcome !== 'stalled' ? frame('assistant', { text: ' again' }, 'opaque~second')
             + frame('result', { runId: 'run-one', status: 'FINISHED', text: 'Hello 🌍 again' }, 'opaque~terminal')
@@ -78,16 +95,16 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     session.watch(event => {
       events.push(event);
       if (event.kind === 'message-delta') releaseFirstStream();
+      if (event.kind === 'turn-start') observeRun();
     });
     expect(calls).toEqual([]);
 
     const send = (turnId: string, text: string) => session.send({ inputIds: [turnId], input: { text }, delivery: { kind: 'newTurn', turnId } });
-    return { session, calls, submissions, cursors, events, send, signal };
+    return { session, calls, submissions, cursors, events, send, signal, firstRunObserved, finishCancelStream, cancelPath };
   }
 
   it('resumes a run with its opaque cursor and continues on the same Agent without submitting twice', async () => {
     const { session, calls, submissions, events, send } = await openFixture('success');
-    cloudProviderConformance.unsupportedStop(session);
     await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
     await expect(send('second', 'Continue here')).resolves.toEqual({ status: 'admitted' });
     expect(calls).toEqual([
@@ -140,6 +157,62 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       await session.readCloudTranscript!({ after: null, signal });
       cloudProviderConformance.ambiguousSubmit(events, submissions, 'first', 'Start here');
     } finally {
+      await session.dispose();
+    }
+  });
+
+  it('refuses to observe or cancel a receipt with a dot-segment run ID', async () => {
+    const { session, calls, submissions, events, send } = await openFixture('invalid-run');
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      cloudProviderConformance.ambiguousSubmit(events, submissions, 'first', 'Start here');
+      expect(calls.map(([method]) => method)).toEqual(['GET', 'POST']);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it.each([
+    ['cancel', { status: 'requested', turnId: 'first' }, 'turn-cancelled'],
+    ['cancel-raced', { status: 'notRunning' }, 'turn-complete'],
+    ['cancel-uncertain', { status: 'unavailable', diagnostic: { code: 'cursor_cloud_cancel_unconfirmed' } }, 'turn-complete'],
+  ] as const)('uses only the admitted run for explicit Stop (%s)', async (outcome, result, terminal) => {
+    const { session, calls, submissions, events, send, firstRunObserved, finishCancelStream, cancelPath } = await openFixture(outcome);
+    let sending: ReturnType<typeof send> | undefined;
+    try {
+      expect(session.explicitTurnCancellationSupported).toBeUndefined();
+      expect(session.inFlightSteerSupported).toBe(false);
+      expect(session.cancel).toBeTypeOf('function');
+      const cancel = session.cancel!.bind(session);
+      await expect(cancel({ turnId: 'first', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
+      expect(calls).toEqual([]);
+      sending = send('first', 'Start here');
+      await expect(cancel({ turnId: 'first', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
+      await firstRunObserved;
+      await expect(cancel({ turnId: 'another-turn', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
+      await expect(cancel({ turnId: 'first', reason: 'sessionDispose' })).resolves.toEqual({ status: 'unsupported' });
+      await expect(cancel({ turnId: 'first', reason: 'user' })).resolves.toMatchObject(result);
+      expect(events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-cancelled')).toEqual([]);
+      finishCancelStream();
+      await expect(sending).resolves.toEqual({ status: 'admitted' });
+      cloudProviderConformance.terminal(events, 'first', terminal);
+      if (terminal === 'turn-cancelled') {
+        expect(events.find(event => event.kind === 'turn-cancelled')).toMatchObject({ agentTurnId: 'run-one', cause: 'providerCancelled' });
+      }
+      await expect(cancel({ turnId: 'first', reason: 'user' })).resolves.toEqual({ status: 'notRunning' });
+      await expect(session.send({ inputIds: ['steer'], input: { text: 'Change direction' },
+        delivery: { kind: 'steer', turnId: 'first' } })).resolves.toMatchObject({ status: 'rejected' });
+      cloudProviderConformance.admittedPrompt(events, submissions, 'first', 'Start here');
+      expect(calls).toEqual([
+        ['GET', '/v1/environments/saved-one', undefined],
+        ['POST', '/v1/agents', { prompt: { text: 'Start here' }, env: { type: 'cloud', name: 'Named environment' } }],
+        ['stream', '/v1/agents/' + agentId + '/runs/run-one/stream', undefined],
+        ['POST', cancelPath, undefined],
+        ['GET', '/v1/agents/' + agentId + '/usage?runId=run-one', undefined],
+      ]);
+    } finally {
+      finishCancelStream();
+      await sending;
       await session.dispose();
     }
   });
