@@ -165,6 +165,10 @@ import { useWorkspaceFavicon } from './useWorkspaceFavicon';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { canForkConversation } from '@/sync/domains/sessionFork/forkUiSupport';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
+import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
+import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { resolveMachineTargetForSessionFromState } from '@/sync/ops/sessionMachineTarget';
 import { selectSessionViewShellSessionForRouteState } from './sessionViewStableSession';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -870,10 +874,33 @@ const SessionItemContent = React.memo(
                 suppressNextPressForPointerGesture();
             }
         }, [dragEnabled, isBeingDragged, suppressNextPressForPointerGesture]);
+        const forkMenuOpen = forkActionContext != null && (moreMenuOpen || contextMenuOpen);
+        const forkMenuTarget = React.useMemo(() => {
+            if (!forkMenuOpen) return null;
+            const currentSession = readHydratedSessionForRow(resolvedSession.id, serverId) ?? resolvedSession;
+            const metadata = 'ownerMetadataView' in currentSession
+                ? readSessionOwnerMetadataView(currentSession)
+                : currentSession.metadata;
+            const reachableMachine = resolveMachineTargetForSessionFromState(
+                storage.getState(),
+                serverId ? { serverId, sessionId: resolvedSession.id } : resolvedSession.id,
+            );
+            return {
+                session: currentSession,
+                serverId: serverId ?? null,
+                machineId: readExternalSessionLink(metadata)?.machineId ?? reachableMachine?.machineId ?? metadata?.machineId ?? null,
+                agentId: resolveAgentIdFromSessionMetadata(metadata),
+            };
+        }, [forkMenuOpen, resolvedSession, serverId]);
+        const [forkMenuProjection, setForkMenuProjection] = React.useState<SessionItemForkProjection | null>(null);
+        const currentAgentCapabilities = forkMenuProjection && forkMenuProjection.target === forkMenuTarget
+            ? forkMenuProjection.capabilities
+            : null;
         const showForkAction = forkActionContext != null && canForkConversation({
-            session: resolvedSession,
+            session: forkMenuTarget?.session ?? resolvedSession,
             replayEnabled: forkActionContext.replayEnabled,
             agentSwitchingEnabled,
+            currentAgentCapabilities,
         });
         const handleRowPointerEnter = React.useCallback(() => {
             if (showForkAction) {
@@ -958,28 +985,22 @@ const SessionItemContent = React.memo(
             }];
         }, [draft, onDeleteDraft, occurrenceTestId, rowActionIconColor]);
         const openForkFlow = React.useCallback(() => {
+            if (!forkMenuTarget) return;
             fireAndForget((async () => {
                 const { openSessionForkStrategyFlow } = await loadSessionForkStrategyFlowModule();
-                const currentSession = readHydratedSessionForRow(resolvedSession.id, serverId) ?? resolvedSession;
-                const currentMetadata = 'ownerMetadataView' in currentSession
-                    ? readSessionOwnerMetadataView(currentSession)
-                    : currentSession.metadata;
-                const reachableMachineTarget = resolveMachineTargetForSessionFromState(
-                    storage.getState(),
-                    serverId ? { serverId, sessionId: resolvedSession.id } : resolvedSession.id,
-                );
                 openSessionForkStrategyFlow({
                     commandBridge,
                     navigation: router,
                     sessionId: resolvedSession.id,
-                    forkSupportSource: currentSession,
+                    forkSupportSource: forkMenuTarget.session,
                     serverId: serverId ?? null,
-                    machineId: reachableMachineTarget?.machineId ?? currentMetadata?.machineId ?? null,
+                    machineId: forkMenuTarget.machineId,
                     forkPoint: { type: 'latest' },
                     settings: forkActionContext?.settings ?? null,
                     replayEnabled: forkActionContext?.replayEnabled === true,
                     executionRunsEnabled: forkActionContext?.executionRunsEnabled === true,
                     agentSwitchingEnabled,
+                    currentAgentCapabilities,
                     navigateToSession: (childSessionId, options) => {
                         void navigateToSession(childSessionId, {
                             serverId: options?.serverId ?? serverId ?? undefined,
@@ -993,10 +1014,12 @@ const SessionItemContent = React.memo(
         }, [
             agentSwitchingEnabled,
             commandBridge,
+            currentAgentCapabilities,
             forkActionContext,
+            forkMenuTarget,
             navigateToSession,
             router,
-            resolvedSession,
+            resolvedSession.id,
             serverId,
         ]);
         const forkMenuItems = React.useMemo((): DropdownMenuItem[] => {
@@ -2070,6 +2093,9 @@ const SessionItemContent = React.memo(
         ) : null;
 
         const menuNodes = <>
+            {forkMenuTarget?.agentId && forkMenuTarget.machineId ? (
+                <SessionItemForkProjectionReader target={forkMenuTarget} onRead={setForkMenuProjection} />
+            ) : null}
             {touchMenus}
             {snoozeOpen && reminderMenu?.submenu ? (
                 <ContextMenu open={snoozeOpen} onOpenChange={setSnoozeOpen}
@@ -2163,6 +2189,21 @@ const SessionItemContent = React.memo(
         );
     },
 );
+
+type SessionItemForkProjection = Readonly<{
+    target: Parameters<typeof useCurrentProjectedAgentCapabilities>[0];
+    capabilities: CurrentProjectedAgentCapabilities | null;
+}>;
+
+/** Limit daemon projection reads to the row whose action menu is open. */
+function SessionItemForkProjectionReader({ target, onRead }: Readonly<{
+    target: SessionItemForkProjection['target'];
+    onRead: (projection: SessionItemForkProjection) => void;
+}>) {
+    const capabilities = useCurrentProjectedAgentCapabilities(target);
+    React.useLayoutEffect(() => onRead({ target, capabilities }), [capabilities, onRead, target]);
+    return null;
+}
 
 /** Mounts Follow feature/router/viewport hooks only while a row menu or the Follow editor is open. */
 const SessionItemFollowEditorHost = React.memo(function SessionItemFollowEditorHost(props: Readonly<{

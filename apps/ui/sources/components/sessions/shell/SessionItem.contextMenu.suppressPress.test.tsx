@@ -7,6 +7,8 @@ import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 
 import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { SESSION_ACTION_RENAME_ID } from '@/components/sessions/actions/sessionActionIds';
 import { SESSION_ROW_ACTION_SELECT_ID } from './row/actionMenu/sessionRowActionMenuTypes';
@@ -15,6 +17,7 @@ import { SESSION_ROW_ACTION_SELECT_ID } from './row/actionMenu/sessionRowActionM
 
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 
 
@@ -90,11 +93,22 @@ vi.doUnmock('@/agents/registry/registryUiBehavior');
 // cache the common helper's default web boundary.
 const { createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderScreen: renderCanonicalScreen, standardCleanup } = await import('@/dev/testkit');
 const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 const { createModelBackedSessionItemTestComponent } = await import('./sessionItemRowViewModelTestFixture');
 const { SessionListSelectionProvider, createSessionListSelectionStore } = await import('./selection/SessionListSelectionContext');
-installDisconnectedServerSocketBoundary();
+const piProjectionDescribeMethod = `machine_pi:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`;
+const daemonRequests = installSessionActionRpcBoundary(request => request.method !== piProjectionDescribeMethod ? undefined
+    : DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+        protocolVersion: 1,
+        projection: { v: 2, generation: 1, agentsById: {
+            pi: { id: 'pi', title: 'Pi', isBuiltIn: true,
+                identity: { pluginId: 'happier.agent.pi', localId: 'pi' },
+                capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn'], cancel: true } },
+            },
+        } },
+    }));
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -109,6 +123,7 @@ let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let wireSession: ReturnType<typeof SessionCurrentProjectionRecordV1Schema.parse> | undefined;
 let restorePopoverWebGlobals: (() => void) | undefined;
 const metadataRequests: Array<{ url: string; patch: ReturnType<typeof SessionMetadataTuplePatchV1Schema.parse> }> = [];
+let piMachineRow: ReturnType<typeof createPlainMachineRowFixture> | undefined;
 
 async function renderScreen(element: Parameters<typeof renderCanonicalScreen>[0]) {
     // Test Renderer paints popovers inline. Supply the web frame and window ports without a DOM portal target.
@@ -167,6 +182,7 @@ describe('SessionItem context menu press suppression', () => {
         previousStorageState = storage.getState();
         metadataRequests.length = 0;
         wireSession = undefined;
+        piMachineRow = undefined;
         account = await restoreServerAccountForTest({ serverUrl: 'https://server_a', accountId: 'row-account', request: createSessionReadBatchFetchBoundary(async (input, init) => {
             const url = new URL(String(input));
 
@@ -176,6 +192,13 @@ describe('SessionItem context menu press suppression', () => {
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (piMachineRow && url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+                const machine = piMachineRow;
+                return createMachineReadBatchResponseFixture(init.body, id => id === machine.id ? machine : null);
+            }
+            if (piMachineRow && url.pathname === `/v1/machines/${piMachineRow.id}`) {
+                return Response.json({ machine: piMachineRow });
+            }
             if (url.pathname === '/v2/sessions/sess_rename' && wireSession) {
                 if (init?.method === 'PATCH') {
                     const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
@@ -837,6 +860,39 @@ describe('SessionItem context menu press suppression', () => {
             }), availability: expect.objectContaining({ replay: true }) }),
             chrome: expect.objectContaining({ testID: 'session-fork-strategy-modal' }),
             closeOnBackdrop: false,
+        })));
+    });
+
+    it('opens a native latest fork from a retained Pi row with Replay disabled', async () => {
+        platformState.os = 'web';
+        piMachineRow = createPlainMachineRowFixture({ id: 'machine_pi', accountId: 'row-account' });
+        const SessionItem = await importSessionItem();
+        const session = createSessionFixture({
+            id: 'sess_pi_native_fork',
+            serverId: account.serverId,
+            active: false,
+            metadata: {
+                flavor: 'pi', machineId: 'machine_pi', path: '/workspace/project', host: 'host-a',
+            },
+        });
+        storage.getState().applySessions([session]);
+
+        const requestStart = daemonRequests.length;
+        const machineProjectionReads = () => daemonRequests.slice(requestStart).filter(request => request.method === piProjectionDescribeMethod);
+        const screen = await renderScreen(
+            <SessionItem session={session} serverId={account.serverId} selected={false} compact={false}
+                forkActionContext={{ settings: {}, replayEnabled: false, executionRunsEnabled: false }} />,
+        );
+
+        expect(machineProjectionReads()).toHaveLength(0);
+        await openMoreMenu(screen);
+        await vi.waitFor(() => expect(machineProjectionReads()).toHaveLength(1));
+        await pressMenuOption(screen, 'session.fork');
+
+        await vi.waitFor(() => expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ request: expect.objectContaining({
+                parentSessionId: session.id, serverId: account.serverId, machineId: 'machine_pi', forkPoint: { type: 'latest' },
+            }), availability: expect.objectContaining({ native: true, replay: false, configure: false }) }),
         })));
     });
 });
