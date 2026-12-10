@@ -8,6 +8,7 @@ export type CliActionApprovalPresenterOptions = Readonly<{
   json: boolean;
   envelopeKind: string;
   approve?: boolean;
+  credentialToken?: string;
   getInput?: () => unknown;
 }>;
 

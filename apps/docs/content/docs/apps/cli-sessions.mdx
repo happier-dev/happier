@@ -622,6 +622,10 @@ authenticated with `--api-token` or `HAPPIER_TOKEN` carries account-automation
 authority instead and receives `present_user_required`; API Tokens cannot
 approve their own requests. Most users should review in the app.
 
+A CLI signed in with a Machine-bound credential leaves Machine sharing changes
+pending for owner approval in the app Inbox, even when you pass `--yes` to
+`happier actions invoke`.
+
 ### Answer an agent tool permission request
 
 An active agent tool approval can be answered through `session.permission.respond`.

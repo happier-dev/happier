@@ -216,6 +216,21 @@ describe('CLI Action approval presenter', () => {
     expect(outcome).toBeUndefined();
   });
 
+  it.each(['machines.access.grant.set', 'machines.access.grant.remove', 'machines.access.leave'])(
+    'leaves %s pending for the owner when a terminal credential passes --yes', async actionId => {
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const decide = vi.fn(async () => ({ ok: true as const, result: {} }));
+      const claims = { sub: 'owner', tokenEpoch: 1, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } };
+      const credentialToken = `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+      const options = { actionId, credentialToken, json: false, envelopeKind: 'actions_invoke', approve: true };
+      const present = createCliActionApprovalPresenter(options);
+
+      await expect(present('approval_machine_access', new AbortController().signal, decide)).resolves.toBeUndefined();
+      expect(decide).not.toHaveBeenCalled();
+      expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/Awaiting approval approval_machine_access.*approve in the app/));
+    },
+  );
+
   it('records an explicit approval without prompting when the caller passed --yes', async () => {
     Object.defineProperty(process.stdin, 'isTTY', {
       value: false,

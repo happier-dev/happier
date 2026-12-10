@@ -1,3 +1,7 @@
+import { canCredentialDecideV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { MachineAccessHttpActionIdSchema } from '@happier-dev/protocol/actions/specs/machine/access';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -87,6 +91,16 @@ async function describeApprovalPrompt(
   return await describeActionSummaryPrompt(actionId, getInput, prompt);
 }
 
+/** Machine access permission writes use Home's non-Machine present-user guard. */
+async function needsMachineAccessOwnerApproval({ actionId, credentialToken }: CliActionApprovalPresenterOptions): Promise<boolean> {
+  if (!credentialToken || !MachineAccessHttpActionIdSchema.safeParse(actionId).success) return false;
+  const authority = readAuthTokenProvenance(decodeJwtPayload(credentialToken), { allowLegacyHome: true })?.provenance.authority;
+  if (!authority || (authority !== 'session_runtime' && canCredentialDecideV1({ authority, grant: null }))) return false;
+  const { loadActionSpecAsync } = await import('@happier-dev/protocol/actions/actionSpecsAsync');
+  const method = (await loadActionSpecAsync(actionId))?.serverTransport?.method;
+  return method === 'PUT' || method === 'DELETE';
+}
+
 export async function presentCliActionApproval(
   options: CliActionApprovalPresenterOptions,
   ...[artifactId, signal, decide, readPreview]: Parameters<CliApprovalRequestedHandler>
@@ -103,6 +117,7 @@ export async function presentCliActionApproval(
       console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
     }
   }
+  if (await needsMachineAccessOwnerApproval(options)) return;
   let approve = options.approve === true;
   if (!approve) {
     // Only a person at this terminal decides here. Without one, or when the

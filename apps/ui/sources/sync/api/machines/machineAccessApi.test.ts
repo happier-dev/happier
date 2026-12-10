@@ -35,6 +35,20 @@ describe('Machine access through the real Action front door', () => {
             expect(home.requests.filter(request => request.path.endsWith('/access'))).toHaveLength(1);
         } finally { await home.dispose(); }
     });
+    it('preserves the Home present-user refusal when setting a grant', async () => {
+        const home = await serveAccountHomes({
+            homes: [{ key: 'machine', serverUrl: 'https://machine-refusal.test', accountId: 'alice' }],
+            route: request => request.method === 'PUT' && request.path === '/v1/machines/machine/access'
+                ? Response.json({ error: 'present_user_required' }, { status: 403 })
+                : undefined,
+        });
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            await expect(executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: {
+                serverId: scope.serverId, machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view',
+            } })).rejects.toMatchObject({ code: 'present_user_required' });
+        } finally { await home.dispose(); }
+    });
     it('does not classify an issued permission write as replayable when its captured view retires before acknowledgement', async () => {
         let current = true;
         const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-retired.test', accountId: 'alice' }],

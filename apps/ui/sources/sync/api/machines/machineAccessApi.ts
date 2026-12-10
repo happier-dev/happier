@@ -1,6 +1,6 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { bindMachineAccessActionHttpRequestV1, classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions';
+import { bindMachineAccessActionHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions';
 import { MachineTargetV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -77,6 +77,10 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
                 throw error;
             }
             if (!response.ok) {
+                if (response.status === 403) {
+                    const refusal = readHomeDomainActionErrorV1(payload);
+                    if (refusal?.code === 'present_user_required') throw new MachineAccessApiError(refusal.code, response.status);
+                }
                 const refusal = MachineAccessRefusalV1Schema.safeParse(payload);
                 throw new MachineAccessApiError(refusal.success ? refusal.data.code
                     : response.status === 403 ? 'access_denied' : response.status === 404 ? 'machine_unavailable' : 'machine_access_request_failed', response.status);

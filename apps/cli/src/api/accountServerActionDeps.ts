@@ -1334,6 +1334,10 @@ export function createAccountServerActionDeps(input: Readonly<{
         sideEffectClass: spec.sideEffectClass, ...(signal ? { signal } : {}) });
       if (!dispatch.ok) return dispatch;
       const { response } = dispatch;
+      if (response.status === 403) {
+        const refusal = readHomeDomainActionErrorV1(response.data);
+        if (refusal?.code === 'present_user_required') return { ok: false, errorCode: refusal.code, error: refusal.code };
+      }
       if (isAuthenticationStatus(response.status)) throw createAuthenticationHttpStatusError(response.status, 'Machine access Action authentication failed', response.data);
       if (response.status < 200 || response.status >= 300) {
         const refused = MachineAccessRefusalV1Schema.safeParse(response.data);

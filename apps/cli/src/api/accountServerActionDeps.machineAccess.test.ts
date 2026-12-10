@@ -270,6 +270,24 @@ describe('Machine access headless Action transport', () => {
         expect.objectContaining({ serverId: 'home', machineId: 'shared', active: false, access: expect.objectContaining({ accessState: 'key_pending' }) }),
       ]) });
   });
+  it('preserves the Home present-user refusal in the grant Action result', async () => {
+    app = fastify();
+    app.put('/v1/machines/machine/access', async (_, reply) => reply.code(403).send({ error: 'present_user_required' }));
+    await app.ready();
+    restore = installAxiosFastifyAdapter({ app, origin: 'http://access.test' });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: 'test-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test' }),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({
+        v: 1, approvalWaivedSurfaces: { 'machines.access.grant.set': ['cli'] },
+      }),
+    });
+    expect(await executor.execute('machines.access.grant.set', {
+      serverId: 'home', machineId: 'machine', principal: { kind: 'account', accountId: 'bob' }, level: 'view',
+    }, { surface: 'cli', authority: 'present_user', serverId: 'home' })).toMatchObject({
+      ok: false, errorCode: 'present_user_required',
+    });
+  });
   it('executes grant/set/remove and self leave through the declared qualified route', async () => {
     app = fastify();
     const principal = { kind: 'account', accountId: 'bob' } as const;

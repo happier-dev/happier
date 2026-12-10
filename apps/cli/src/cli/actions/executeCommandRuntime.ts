@@ -474,6 +474,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         actionId: command.actionId,
         json,
         envelopeKind: kind,
+        credentialToken: credentials.token,
         getInput: () => input,
       }),
       ...(serverIdentityId ? { serverIdentityId } : {}),

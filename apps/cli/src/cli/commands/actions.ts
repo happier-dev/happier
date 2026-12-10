@@ -486,6 +486,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     externalActionClient: true as const,
     ...(!isSecretRequest ? { onApprovalRequested: (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
       actionId: requested, json, envelopeKind: 'actions_invoke', approve: hasInvokeOption(args, INVOKE_YES_FLAG),
+      credentialToken: credentials.token,
       getInput: () => approvalInput,
     }) } : {}),
     ...(machineId ? { machineId } : {}),
