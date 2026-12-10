@@ -158,7 +158,7 @@ describe('MessageView runtime failure rows', () => {
         const { MarkdownView } = await import('@/components/markdown/MarkdownView');
         expect(screen.findAllByType(MarkdownView)).toHaveLength(0);
         expect(screen.getTextContent()).toContain('teams.credentials.sessionDeniedTitle');
-        expect(screen.getTextContent()).toContain('teams.credentials.forbidden');
+        expect(screen.getTextContent()).toContain('Teams.credentials.forbidden');
         expect(screen.getTextContent()).not.toContain('codex turn failed:');
     });
 
@@ -190,8 +190,8 @@ describe('MessageView runtime failure rows', () => {
         const { MarkdownView } = await import('@/components/markdown/MarkdownView');
         expect(screen.findAllByType(MarkdownView)).toHaveLength(0);
         expect(screen.getTextContent()).toContain(FAILURE_TEXT);
-        const { Icon } = await import('@/components/ui/icons/Icon');
-        expect(screen.findAllByType(Icon).some(icon => icon.props.name === 'warning')).toBe(true);
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        expect(screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'transcript-event-runtime-issue')?.props.kind).toBe('error');
     });
 
     it('keeps a typed failure\'s raw cause behind Details and says how many identical failures the row stands for', async () => {
