@@ -186,15 +186,18 @@ describe('OpenAI Codex Connected Account', () => {
     const runtime = activateConnectedAccountRuntime();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-05-17T12:00:00Z'));
     try {
-      const context = materializationContext(credentialStore(new Map([['accessToken', 'codex-access']])).store);
+      const context = materializationContext(credentialStore(new Map([
+        ['accessToken', 'codex-access'], ['providerAccountId', 'chatgpt-account-1'],
+      ])).store);
+      const request = vi.fn(async () => ({ status, finalUrl: 'https://chatgpt.com/backend-api/wham/usage',
+        headers, body: new TextEncoder().encode('{}') }));
       await expect(runtime.quota?.({
         ...context,
-        services: { http: { async request() {
-          return { status, finalUrl: 'https://chatgpt.com/backend-api/wham/usage', headers, body: new TextEncoder().encode('{}') };
-        } } },
+        services: { http: { request } },
       } as Parameters<NonNullable<PluginConnectedAccountRuntime['quota']>>[0])).rejects.toMatchObject({
         name: 'ConnectedServiceQuotaFetchError', status, quotaFetchErrorCode: code, retryAfterMs, resetAtMs,
       });
+      expect(request).toHaveBeenCalledOnce();
     } finally {
       clock.mockRestore();
     }
@@ -781,9 +784,15 @@ describe('OpenAI Codex Connected Account', () => {
     });
   });
 
-  it('loads account quota through the activated runtime and its declared fixed provider origin', async () => {
+  it.each([200, 503])('loads quota and reports subscription status from the activated runtime (subscription HTTP %s)', async (subscriptionStatus) => {
     const runtime = activateConnectedAccountRuntime();
-    const request = vi.fn(async () => ({
+    const subscriptionEnd = '2027-01-08T15:00:00Z';
+    const request = vi.fn(async ({ url }: Readonly<{ url: string }>) => new URL(url).pathname === '/backend-api/subscriptions' ? {
+      status: subscriptionStatus,
+      finalUrl: url,
+      headers: {},
+      body: new TextEncoder().encode(JSON.stringify({ active_until: subscriptionEnd, will_renew: false })),
+    } : ({
       status: 200,
       finalUrl: 'https://chatgpt.com/backend-api/wham/usage',
       headers: {},
@@ -832,6 +841,9 @@ describe('OpenAI Codex Connected Account', () => {
       .resolves.toMatchObject({
         observedAtMs: expect.any(Number),
         planLabel: 'ChatGPT Pro (More)',
+        subscription: subscriptionStatus === 200
+          ? { status: 'subscribed', renewal: 'off', currentPeriodEndAtMs: Date.parse(subscriptionEnd), observedAtMs: expect.any(Number) }
+          : { status: 'unavailable', renewal: 'unknown', lastRefreshError: { code: 'provider_backoff', status: subscriptionStatus } },
         limits: expect.arrayContaining([
           { id: 'session', used: 50, limit: 200, remaining: 150, utilizationPct: 25, remainingPct: 75, resetsAtMs: 1_700_000_000_000,
             label: '5-hour', windowDurationMs: 18_000_000, scope: 'session', limitScope: 'account', confidence: 'exact' },
@@ -841,8 +853,8 @@ describe('OpenAI Codex Connected Account', () => {
             scope: 'primary', limitScope: 'account', confidence: 'exact', status: 'ok', unit: 'unknown' },
         ].map((limit) => expect.objectContaining(limit))),
       });
-    // Plan and every window come from this same provider observation.
-    expect(request).toHaveBeenCalledOnce();
+    // The limit observation and subscription each have one provider read.
+    expect(request).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenCalledWith({
       url: 'https://chatgpt.com/backend-api/wham/usage',
       method: 'GET',
@@ -853,6 +865,12 @@ describe('OpenAI Codex Connected Account', () => {
       },
       redirect: 'error',
     }, { signal });
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      url: 'https://chatgpt.com/backend-api/subscriptions?account_id=chatgpt-account-1',
+      method: 'GET',
+      headers: expect.objectContaining({ Authorization: 'Bearer codex-access' }),
+      redirect: 'error',
+    }), { signal });
 
     const quotaAccess = PLUGIN_MANIFEST.hostAccess.required.find(
       ({ id }) => id === 'openai-codex-quota',

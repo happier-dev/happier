@@ -24,7 +24,8 @@ import {
   parseOpenAiCodexConnectedAccountQuotaLimits,
 } from '../agent/auth/services/quota/openaiFetcher.js';
 import { mapCodexRateLimitResetCredits } from '../agent/auth/services/quota/rateLimitResetCredits.js';
-import { readCodexRateLimitSnapshotPlanLabel } from '../agent/auth/services/quota/rateLimitSnapshot.js';
+import { CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS, readCodexRateLimitSnapshotPlanLabel } from '../agent/auth/services/quota/rateLimitSnapshot.js';
+import { fetchCodexSubscription, OPENAI_CODEX_DEFAULT_SUBSCRIPTION_URL } from '../agent/auth/services/quota/subscription.js';
 import {
   consumeCodexRateLimitResetCredit,
   fetchCodexRateLimitResetCredits,
@@ -457,9 +458,20 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
     }
     const payload = parseResponseBody(response.body);
     const planLabel = readCodexRateLimitSnapshotPlanLabel(payload);
+    const observedAtMs = Date.now();
+    const subscription = await fetchCodexSubscription({
+      accessToken,
+      accountId: providerAccountId,
+      now: observedAtMs,
+      staleAfterMs: CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS,
+      subscriptionUrl: OPENAI_CODEX_DEFAULT_SUBSCRIPTION_URL,
+      signal,
+      runtimeFetch: context.services.http,
+    });
     return {
-      observedAtMs: Date.now(),
+      observedAtMs,
       ...(planLabel ? { planLabel } : {}),
+      subscription,
       limits: parseOpenAiCodexConnectedAccountQuotaLimits(payload),
     };
   },

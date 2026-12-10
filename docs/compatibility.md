@@ -652,6 +652,11 @@ threshold while the quota observation remains unchanged. New ending notices
 carry the quota record identity, subscription end time and both subscription
 observation times in the existing Inbox Artifact and preview webhook evidence.
 
+The saved Codex Connected Account reader supplies subscription status through
+the existing quota result. Both reads use the admitted Account's credentials
+and cancellation signal. A failed subscription read marks that facet unavailable
+while preserving the successfully fetched quota limits.
+
 Current readers also accept retained ending notices with allowance-window
 evidence. Earlier strict development readers need matching Protocol and client
 builds to display the new evidence. Existing preference values and retained
