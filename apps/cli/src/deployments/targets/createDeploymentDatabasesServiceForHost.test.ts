@@ -53,11 +53,15 @@ import { PLUGIN_MANIFEST as SUPABASE_MANIFEST } from '../../../../../packages/pl
 import { supabaseDatabaseRuntime } from '../../../../../packages/plugins/deployment-supabase/src/data/database';
 import { createNativePostgresqlFixture, nativePostgresqlAvailable } from './ownServer/nativePostgresql.testkit';
 import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { createRequire } from 'node:module';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 // Exercise the real engine and dialect, substituting only the external mysql2 connection.
+// Under strict pnpm node_modules, mysql2 lives under @happier-dev/databases rather than apps/cli.
 const { createConnection } = vi.hoisted(() => ({ createConnection: vi.fn() }));
+const databasesMysql2Path = createRequire(new URL('../../../../../packages/databases/package.json', import.meta.url)).resolve('mysql2');
 vi.mock('mysql2', () => ({ createConnection }));
+vi.doMock(databasesMysql2Path, () => ({ createConnection }));
 afterEach(() => { vi.restoreAllMocks(); createConnection.mockReset(); });
 
 describe('managed database attachment at the deployment owner', () => {
