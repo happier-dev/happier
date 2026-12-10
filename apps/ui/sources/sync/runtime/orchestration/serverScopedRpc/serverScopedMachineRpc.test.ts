@@ -91,20 +91,17 @@ vi.mock('@/sync/api/session/apiSocket', () => ({
     },
 }));
 
-vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/auth/storage/tokenStorage')>(),
-    subscribeHomeCredentialMutations: (listener: (event: HomeCredentialMutationEvent) => void) => {
-        homeCredentialMutationListeners.add(listener);
-        return () => { homeCredentialMutationListeners.delete(listener); };
-    },
-    isTokenOnlyAuthCredentials: (credentials: {
-        secret?: unknown;
-        encryption?: unknown;
-    }) => !credentials.secret && !credentials.encryption,
-    TokenStorage: {
-        getCredentialsForServerUrl: (...args: unknown[]) => getCredentialsSpy(...args),
-    },
-}));
+vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
+    const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
+    return await createTokenStorageModuleMock({
+        importOriginal,
+        subscribeHomeCredentialMutations: listener => {
+            homeCredentialMutationListeners.add(listener);
+            return () => { homeCredentialMutationListeners.delete(listener); };
+        },
+        tokenStorage: { getCredentialsForServerUrl: (...args) => getCredentialsSpy(...args) },
+    });
+});
 
 vi.mock('./resolveServerScopedContext', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./resolveServerScopedContext')>();
@@ -164,7 +161,8 @@ function mockScopedMachineFetch(machine: Readonly<{
         status: 200,
         json: async () => url.includes('/v1/account/encryption') ? { mode: accountMode, updatedAt: 1 }
             : url.includes('/v1/machines/read-batch') ? await createMachineReadBatchResponseFixture(init?.body,
-                id => id === machine.id ? { metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, ...machine } : null).json()
+                id => id === machine.id ? { managedMachineRef: null, metadata: null, metadataVersion: 0,
+                daemonState: null, daemonStateVersion: 0, ...machine } : null).json()
             : { machine },
     }));
 }

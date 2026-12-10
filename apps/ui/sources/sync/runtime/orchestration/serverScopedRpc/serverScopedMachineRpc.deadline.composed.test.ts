@@ -46,7 +46,7 @@ expect(localRunner.mode).toBe('tauri');
 
 /** This in-process Home boundary serves the current exact-read wire contract. */
 function serializeMachineReadFixture(request: Pick<IncomingMessage, 'url'>, machine: Pick<MachinePublishedRowV1, 'id'> & Partial<MachinePublishedRowV1>) {
-    const row = { metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, ...machine };
+    const row = { managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, ...machine };
     return JSON.stringify(request.url === '/v1/machines/read-batch'
         ? MachineReadBatchResponseV1Schema.parse({ results: [{ machineId: row.id, status: 'found', machine: row }] })
         : { machine: row });
