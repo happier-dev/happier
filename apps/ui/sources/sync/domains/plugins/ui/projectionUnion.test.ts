@@ -67,17 +67,18 @@ it('retains proven installed declarations on a cold client without fabricating r
 
 it('preserves the current Machine supplier of a Settings page when its daemon adds Resource capability', () => {
     const pluginId = 'acme.settings-supply';
+    const displayName = 'Settings supplier';
     const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'page', tier: 'reactNative',
         digest: `sha256:${'a'.repeat(64)}`, entry: 'react-native/page/entry.cjs.bundle',
         files: [{ relativePath: 'react-native/page/entry.cjs.bundle', digest: `sha256:${'a'.repeat(64)}`, byteSize: 1 }],
         executable: { exports: ['renderSurface'] }, builtWith: { bundler: 'esbuild', version: '0.27.2' }, hostUiApiRange: '^1.0.0' });
     const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
-        displayName: 'Settings supplier', runtime: { apiVersion: 1 }, contributes: { ui: {
+        displayName, runtime: { apiVersion: 1 }, contributes: { ui: {
             renderers: [{ id: 'page', kind: 'reactNative', artifact: 'page', requiredHostMethods: [] }],
             settingsPages: [{ id: 'settings', title: 'Settings supplier', group: { kind: 'host', id: 'general' }, renderer: 'page' }],
         } } });
     const entries = projectPluginPortableUiDeclarationsV1(manifest, [graph]);
-    const declaration = normalizePluginInstalledUiDeclarations(entries, 'web', { id: pluginId, displayName: manifest.displayName,
+    const declaration = normalizePluginInstalledUiDeclarations(entries, 'web', { id: pluginId, displayName,
         enabled: true, source: { kind: 'bundled', locator: `app-bundle:${pluginId}` } });
     const machineId = 'settings-machine';
     const origin = selectedOrigin(pluginId, machineId);
