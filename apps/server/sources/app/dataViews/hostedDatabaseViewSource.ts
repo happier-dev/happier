@@ -9,7 +9,8 @@ import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema } from '@happi
 import { parseDatabaseConnectionUrl, DatabaseConnectionUrlError, type DatabaseTls } from '@happier-dev/databases/connection';
 import { openPostgresqlConnection } from '@happier-dev/databases/connection/postgresql';
 import { openMysqlConnection } from '@happier-dev/databases/connection/mysql';
-import { decryptString, encryptString } from '@/modules/encrypt';
+import { decryptString } from '@/modules/encrypt';
+import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 import { openOutboundTcp } from '@/app/net/outboundIdentityFetch';
 import { hostedDatabaseOutboundNetworkPolicy, OutboundIdentityEndpointError,
     type OutboundNetworkPolicy } from '@/app/net/outboundIdentityNetworkPolicy';
@@ -144,9 +145,9 @@ export async function runHostedDatabaseViewSource(input: HostedDatabaseViewSourc
             outcome = refuse(422, 'data_view_result_unavailable');
         } else {
             const projection = result.results[0]!;
-            const projectionCiphertext = encryptString(
-                ['storage', 'dataViews', view.accountId, view.id, 'result'], JSON.stringify(projection),
-            );
+            const projectionCiphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, {
+                sourceKind: view.sourceKind, projection,
+            });
             outcome = projectionCiphertext.byteLength > view.outputBytesLimit
                 ? refuse(413, 'data_view_output_limit_exceeded')
                 : { status: 200, body: { ok: true, projectionCiphertext, rowCount: projection.rows.length,

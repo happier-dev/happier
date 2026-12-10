@@ -4,7 +4,8 @@ import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database
 import { projectNativeAnalyticsTrendSeries, type AnalyticsViewSeriesResult } from '@happier-dev/plugins-analytics-views/view-series';
 import type { HostedViewAlertSeriesRequest } from './hostedDatabaseViewSource';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
-import { decryptString, encryptString } from '@/modules/encrypt';
+import { decryptString } from '@/modules/encrypt';
+import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 export const HostedAnalyticsViewSourceSchema = z.strictObject({
     operation: z.enum(['trend', 'breakdown', 'retention', 'funnel']),
@@ -97,9 +98,9 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
             - Math.ceil(projectionInput.range.from / projectionInput.bucketMs)
         : 0;
     if (Math.max(rowCount, completeEventPeriods) > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');
-    const projectionCiphertext = encryptString(
-        ['storage', 'dataViews', view.accountId, view.id, 'result'], JSON.stringify(response.body.result),
-    );
+    const projectionCiphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, {
+        sourceKind: view.sourceKind, projection: response.body.result,
+    });
     if (projectionCiphertext.byteLength > view.outputBytesLimit) return refuse(413, 'data_view_output_limit_exceeded');
     if (!projectionInput) return { status: 200, body: { ok: true, projectionCiphertext, rowCount } };
     const trend = TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.safeParse(response.body.result);

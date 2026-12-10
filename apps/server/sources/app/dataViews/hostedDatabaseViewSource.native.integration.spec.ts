@@ -4,10 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import type { DataView } from '@prisma/client';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { decryptString, encryptString, initEncrypt } from '@/modules/encrypt';
+import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { encryptString, initEncrypt } from '@/modules/encrypt';
 import { startDatabaseWorkbenchPostgres } from '../../../../../packages/tests/src/testkit/process/databaseWorkbenchPostgres';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { runHostedDatabaseViewSource } from './hostedDatabaseViewSource';
+import { openHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 const execute = promisify(execFile);
 const owner = 'hosted-native-owner';
@@ -49,8 +51,9 @@ describe('hosted Data View native database transports', () => {
                 tls: { trust: 'verified', ca: await readFile(cert.caCertificatePath, 'utf8') } });
             expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: 1000 } });
             if (!result.body.ok) throw new Error(result.body.code);
-            const projection = JSON.parse(decryptString(['storage', 'dataViews', owner, source.id, 'result'], new Uint8Array(result.body.projectionCiphertext)));
-            expect(projection.rows).toHaveLength(1000);
+            const stored = openHostedDataViewRunProjection({ accountId: owner, viewId: source.id }, new Uint8Array(result.body.projectionCiphertext));
+            expect(stored?.sourceKind).toBe('database_query');
+            expect(DatabaseStatementResultV1Schema.parse(stored?.projection).rows).toHaveLength(1000);
             expect(result.body.projectionCiphertext.byteLength).toBeLessThanOrEqual(65536);
             const guardView = view('postgresql', 'SHOW statement_timeout');
             const guard = await runHostedDatabaseViewSource({ view: guardView, expectedRevision: 1,
@@ -59,8 +62,8 @@ describe('hosted Data View native database transports', () => {
                 tls: { trust: 'verified', ca: await readFile(cert.caCertificatePath, 'utf8') } });
             expect(guard.body.ok).toBe(true);
             if (!guard.body.ok) throw new Error(guard.body.code);
-            const guardProjection = JSON.parse(decryptString(['storage', 'dataViews', owner, guardView.id, 'result'], new Uint8Array(guard.body.projectionCiphertext)));
-            expect(guardProjection.rows[0].cells[0].value).toBe('20s');
+            expect(openHostedDataViewRunProjection({ accountId: owner, viewId: guardView.id }, new Uint8Array(guard.body.projectionCiphertext)))
+                .toMatchObject({ sourceKind: 'database_query', projection: { rows: [{ cells: [{ value: '20s' }] }] } });
         } finally { await db.stop(); await cert.cleanup(); }
     }, 120_000);
 
@@ -87,8 +90,9 @@ describe('hosted Data View native database transports', () => {
                 tls: { trust: 'encrypted_unverified' } });
             expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: 1 } });
             if (!result.body.ok) throw new Error(result.body.code);
-            const projection = JSON.parse(decryptString(['storage', 'dataViews', owner, source.id, 'result'], new Uint8Array(result.body.projectionCiphertext)));
-            expect(projection.rows).toHaveLength(1);
+            const stored = openHostedDataViewRunProjection({ accountId: owner, viewId: source.id }, new Uint8Array(result.body.projectionCiphertext));
+            expect(stored?.sourceKind).toBe('database_query');
+            expect(DatabaseStatementResultV1Schema.parse(stored?.projection).rows).toHaveLength(1);
             expect(result.body.projectionCiphertext.byteLength).toBeLessThanOrEqual(65536);
             const guardView = view('mysql', 'SELECT @@SESSION.max_execution_time AS limit_ms');
             const guard = await runHostedDatabaseViewSource({ view: guardView, expectedRevision: 1,
@@ -97,8 +101,8 @@ describe('hosted Data View native database transports', () => {
                 tls: { trust: 'encrypted_unverified' } });
             expect(guard.body.ok).toBe(true);
             if (!guard.body.ok) throw new Error(guard.body.code);
-            const guardProjection = JSON.parse(decryptString(['storage', 'dataViews', owner, guardView.id, 'result'], new Uint8Array(guard.body.projectionCiphertext)));
-            expect(guardProjection.rows[0].cells[0].value).toBe('20000');
+            expect(openHostedDataViewRunProjection({ accountId: owner, viewId: guardView.id }, new Uint8Array(guard.body.projectionCiphertext)))
+                .toMatchObject({ sourceKind: 'database_query', projection: { rows: [{ cells: [{ value: '20000' }] }] } });
         } finally { await execute('docker', ['stop', id]).catch(() => {}); }
     }, 120_000);
 });

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 
 import { encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
@@ -44,10 +45,12 @@ describe('readHostedDataViewRunResult', () => {
                 invalidatedAt: options?.invalidatedAt ?? null,
             },
         });
-        const projection = {
-            columns: [{ name: 'total', type: 'integer' }],
-            rows: [[{ type: 'integer', value: '42' }]],
-        };
+        // The pre-renewal writer sealed the driver result directly.
+        const projection = DatabaseStatementResultV1Schema.parse({
+            columns: [{ name: 'total', nativeType: 'INT', semanticType: 'integer' }],
+            rows: [{ cells: [{ type: 'integer', value: '42' }] }],
+            completeness: { complete: true },
+        });
         const ciphertext = encryptString(['storage', 'dataViews', account.id, viewId, 'result'], JSON.stringify(projection));
         const now = new Date();
         const automation = await db.automation.create({
@@ -110,7 +113,7 @@ describe('readHostedDataViewRunResult', () => {
         } finally {
             stop();
         }
-        // Cost contract: one joined SELECT, zero interactive transactions.
+        // Cost contract: one SELECT, zero interactive transactions.
         expect(requests).toHaveLength(1);
         expect(requests[0]?.transactionId).toBeUndefined();
     });
@@ -121,18 +124,21 @@ describe('readHostedDataViewRunResult', () => {
             .toMatchObject({ ok: true, runId: seed.runId });
     });
 
-    it('refuses missing, foreign-account, and revision-mismatched runs with their typed codes', async () => {
+    it('reads a legacy projection with its original source kind after renewal changes the source', async () => {
+        const seed = await seedRunAndView({ viewRevision: 3, runRevision: 2, sourceKind: 'analytics_view' });
+        expect(await readHostedDataViewRunResult({ actorAccountId: seed.accountId, runId: seed.runId }))
+            .toMatchObject({ ok: true, viewRevision: 2, sourceKind: 'database_query', projection: seed.projection });
+    });
+
+    it('refuses missing, foreign-account, and failed runs with their typed codes', async () => {
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
         const okSeed = await seedRunAndView();
-        const mismatchedSeed = await seedRunAndView({ viewRevision: 3, runRevision: 2 });
         const failedSeed = await seedRunAndView({ state: 'failed' });
 
         expect(await readHostedDataViewRunResult({ actorAccountId: okSeed.accountId, runId: randomUUID() }))
             .toEqual({ ok: false, code: 'data_view_result_not_found' });
         expect(await readHostedDataViewRunResult({ actorAccountId: other.id, runId: okSeed.runId }))
             .toEqual({ ok: false, code: 'data_view_result_not_found' });
-        expect(await readHostedDataViewRunResult({ actorAccountId: mismatchedSeed.accountId, runId: mismatchedSeed.runId }))
-            .toEqual({ ok: false, code: 'data_view_result_unavailable' });
         expect(await readHostedDataViewRunResult({ actorAccountId: failedSeed.accountId, runId: failedSeed.runId }))
             .toEqual({ ok: false, code: 'data_view_result_unavailable' });
     });

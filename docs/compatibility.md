@@ -12294,9 +12294,12 @@ exact `hostedDataViewArtifactId` from a hosted Run's publication pin. It lets
 the person open the saved View through the existing Artifact path and renew
 Cloud publication for its exact revision. Ordinary View writes invalidate the
 publication, and the next scheduled Run reports the existing
-`data_view_revision_invalidated` cause. The Account can still read results
-retained at that publication revision until it is superseded or withdrawn.
-Load matching UI, Protocol, and Home builds for this strict development response.
+`data_view_revision_invalidated` cause. Renewal preserves the owner’s retained
+results at their original publication revisions. Withdrawing the hosted View
+erases those results. Home now seals the source kind with each Run projection.
+Its reader accepts earlier projections that match the original SQL or native
+analytics result schema. Update Home API and Growth workers together before
+writing the tagged projection. The public Run result response keeps its shape.
 
 The unreleased 0.3 Database Workbench saved-query `statement.run` read input
 accepts an optional `range` with integer `from` and `to` epoch milliseconds.

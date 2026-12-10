@@ -35,6 +35,7 @@ import { readConfiguredGrowthWorkerRecipientPublic } from '@/app/growth/growthWo
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { db } from '@/storage/db';
+import { openHostedDataViewRunProjection } from '@/app/dataViews/hostedDataViewRunProjection';
 import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -1111,9 +1112,9 @@ describe('Growth worker SQLite execution', () => {
             dataViewResultCiphertext: true, dataViewResultRowCount: true,
         } });
         expect(settled.dataViewResultRowCount).toBe(0);
-        expect(JSON.parse(decryptString(['storage', 'dataViews', owner.id, view.id, 'result'],
-            new Uint8Array(settled.dataViewResultCiphertext!))))
-            .toEqual({ totalEvents: 7, uniqueActors: null, buckets: [] });
+        expect(openHostedDataViewRunProjection({ accountId: owner.id, viewId: view.id },
+            new Uint8Array(settled.dataViewResultCiphertext!)))
+            .toEqual({ sourceKind: 'analytics_view', projection: { totalEvents: 7, uniqueActors: null, buckets: [] } });
         expect(await usage(owner.id, 'hosted_ingress_events')).toMatchObject({ settled: 1 });
         harness.resetEnv(env);
     });

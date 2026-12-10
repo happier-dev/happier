@@ -1,12 +1,30 @@
 import { randomUUID } from 'node:crypto';
+import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+    ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1,
+} from '@happier-dev/protocol';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
+    HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1,
+    HostedDataViewReadResultSuccessV1Schema,
+} from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
+import { logger } from '@/utils/logging/log';
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { decryptString, encryptString } from '@/modules/encrypt';
+import { encryptString } from '@/modules/encrypt';
 import { runHostedAnalyticsViewSource } from './hostedAnalyticsViewSource';
+import { openHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 
 const serverId = `srv_${'a'.repeat(32)}`;
@@ -22,6 +40,23 @@ const env = {
     }], teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] } }),
 };
 
+async function createSource(accountId: string) {
+    const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+        serverId, requestKey: randomUUID(), name: 'Analytics source', audience: [],
+    }));
+    if (!source.ok) throw new Error(source.error);
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: 'test' } });
+    const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'fixture', bodyVersion: 1,
+        header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'fixture' })),
+        body: decodeBase64(encodePlainArtifactStoredContent({})), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+    const environment = await db.deploymentEnvironment.create({ data: {
+        contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        projectSourceId: source.source.id, createdByAccountId: accountId, controllerMachineId: machine.id,
+        purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', telemetryEventsEnabled: true,
+    } });
+    return { artifact, environment };
+}
+
 describe('hosted analytics Data View source', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
@@ -30,21 +65,146 @@ describe('hosted analytics Data View source', () => {
     });
     afterAll(async () => { vi.unstubAllGlobals(); await harness?.close(); });
 
+    it('reads the retained Run across hosted View renewal until the owner withdraws it', async () => {
+        harness.resetEnv({ ...env, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
+            HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+            HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: '1' });
+        const owner = await db.account.create({ data: {
+            publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro', planSource: 'manual',
+        } });
+        const { artifact, environment } = await createSource(owner.id);
+        const id = randomUUID();
+        const automationId = randomUUID();
+        const headers = { 'x-test-user-id': owner.id };
+        const scheduledAt = Date.now() - 1_000;
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const bucketMs = 60_000;
+        const until = Math.floor(scheduledAt / bucketMs) * bucketMs;
+        const since = until - 2 * bucketMs;
+        const rawTransportCanary = randomUUID();
+        let queries = 0;
+        const logSpies = (['fatal', 'error', 'warn', 'info', 'debug', 'trace'] as const)
+            .map(level => vi.spyOn(logger, level));
+        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            const sql = String(url.searchParams.get('query') ?? init.body).trim();
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            if (sql.includes('grouping(bucket)')) {
+                queries++;
+                return new Response([
+                    { isTotal: 1, bucket: 0, events: 30, actors: 0 },
+                    { isTotal: 0, bucket: since, events: 10, actors: 0, rawTransportCanary },
+                    { isTotal: 0, bucket: since + bucketMs, events: 20, actors: 0, rawTransportCanary },
+                ].map(row => JSON.stringify(row)).join('\n'));
+            }
+            throw new Error('Unexpected ClickHouse query');
+        });
+        try {
+            await withAuthenticatedTestApp(automationRoutes, async app => {
+                const published = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: {
+                    id, viewArtifactId: artifact.id, viewRevision: artifact.bodyVersion,
+                    sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend',
+                        input: { serverId, environmentId: environment.id, since, until, bucketMs } } }),
+                    consent: { cloudMayReadSource: true },
+                } });
+                expect(published.statusCode, published.body).toBe(200);
+                expect(published.json()).toEqual({ ok: true, id, revision: artifact.bodyVersion });
+                const automation = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                    automationId, name: 'Hosted analytics view', enabled: true, assignments: [],
+                    cloudDataView: { dataViewId: id, revision: artifact.bodyVersion },
+                    executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                        workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                            executionTarget: { kind: 'detached_run' }, inlineDefinition: {
+                                version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+                                    input: { message: { kind: 'literal', value: 'Hosted analytics view' } } }],
+                            } } } },
+                    triggers: [{ triggerId, trigger: {
+                        kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt },
+                    } }],
+                } });
+                expect(automation.statusCode, automation.body).toBe(200);
+                await runAutomationScheduleWorkerPass({ now: new Date() });
+                const run = await db.automationRun.findFirstOrThrow({ where: { automationId }, include: { assignments: true } });
+                expect(run).toMatchObject({
+                    triggerId,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                        triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: scheduledAt },
+                    }),
+                    assignments: [],
+                });
+                const worker = startGrowthWorker();
+                try {
+                    const settled = await vi.waitFor(async () => {
+                        const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                        expect(['succeeded', 'failed', 'outcome_uncertain']).toContain(current.state);
+                        return current;
+                    });
+                    expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, dataViewResultRowCount: 2 });
+                    expect(settled.dataViewResultCiphertext).toBeInstanceOf(Uint8Array);
+                    expect(settled.dataViewResultCiphertext!.byteLength).toBeLessThanOrEqual(65_536);
+                } finally {
+                    await worker.stop();
+                }
+                const result = await app.inject({ method: 'GET', headers,
+                    url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id) });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(HostedDataViewReadResultSuccessV1Schema.parse(result.json())).toMatchObject({
+                    ok: true, runId: run.id, viewId: id, viewRevision: artifact.bodyVersion, sourceKind: 'analytics_view',
+                    projection: { totalEvents: 30, uniqueActors: null, buckets: [
+                        { at: since, events: 10, uniqueActors: null },
+                        { at: since + bucketMs, events: 20, uniqueActors: null },
+                    ] },
+                });
+                expect(result.body.includes(rawTransportCanary)).toBe(false);
+                await runAutomationScheduleWorkerPass({ now: new Date() });
+                expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
+                expect(await db.hostedUsageBucket.findMany({
+                    where: { ownerId: owner.id, metric: 'hosted_ingress_events' },
+                    select: { settled: true },
+                })).toEqual([{ settled: 1 }]);
+
+                await db.artifact.update({ where: { id: artifact.id }, data: { bodyVersion: 2 } });
+                const invalidated = await app.inject({ method: 'POST',
+                    url: homeDomainActionPathForMethod(HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, 'POST'), headers,
+                    payload: { hostedDataViewId: id, viewRevision: 2 } });
+                expect(invalidated.statusCode, invalidated.body).toBe(200);
+                const renewed = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: {
+                    id, viewArtifactId: artifact.id, viewRevision: 2, expectedRevision: artifact.bodyVersion,
+                    sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend',
+                        input: { serverId, environmentId: environment.id, since, until, bucketMs } } }),
+                    consent: { cloudMayReadSource: true },
+                } });
+                expect(renewed.statusCode, renewed.body).toBe(200);
+                const retained = await app.inject({ method: 'GET', headers,
+                    url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id) });
+                expect(retained.statusCode, retained.body).toBe(200);
+                expect(retained.json()).toMatchObject({ runId: run.id, viewRevision: artifact.bodyVersion,
+                    sourceKind: 'analytics_view', rowCount: 2 });
+
+                const removed = await app.inject({
+                    method: 'POST', url: homeDomainActionPathForMethod(HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1, 'POST'),
+                    headers, payload: { viewArtifactId: artifact.id },
+                });
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect(removed.json()).toEqual({ ok: true });
+                const erased = await app.inject({ method: 'GET', headers,
+                    url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id) });
+                expect(erased.statusCode).toBe(409);
+                expect(erased.json()).toEqual({ ok: false, code: 'data_view_result_unavailable' });
+                expect(queries).toBe(1);
+                expect(logSpies.some(spy => spy.mock.calls.some(args => JSON.stringify(args).includes(rawTransportCanary))))
+                    .toBe(false);
+            });
+        } finally {
+            for (const spy of logSpies) spy.mockRestore();
+            vi.unstubAllGlobals();
+            harness.resetEnv(env);
+        }
+    });
+
     it('uses the admitted requester, preserves access refusal, and seals only a bounded projection', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
-        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
-            serverId, requestKey: randomUUID(), name: 'Analytics source', audience: [],
-        }));
-        if (!source.ok) throw new Error(source.error);
-        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
-        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id, kind: 'fixture',
-            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
-        const environment = await db.deploymentEnvironment.create({ data: {
-            contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
-            projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: machine.id,
-            purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', telemetryEventsEnabled: true,
-        } });
+        const { artifact, environment } = await createSource(owner.id);
         const id = randomUUID();
         const input = { serverId, environmentId: environment.id, since: 0, until: Date.now() + 10_000, bucketMs: 60_000 };
         const view = await db.dataView.create({ data: { id, accountId: owner.id, viewArtifactId: artifact.id, sourceKind: 'analytics_view',
@@ -80,9 +240,9 @@ describe('hosted analytics Data View source', () => {
             signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) });
         expect(result).toMatchObject({ status: 200, body: { ok: true } });
         if (!result.body.ok) throw new Error(result.body.code);
-        expect(JSON.parse(decryptString(['storage', 'dataViews', owner.id, id, 'result'],
-            new Uint8Array(result.body.projectionCiphertext))))
-            .toEqual({ totalEvents: 7, uniqueActors: null, buckets: [] });
+        expect(openHostedDataViewRunProjection({ accountId: owner.id, viewId: id },
+            new Uint8Array(result.body.projectionCiphertext)))
+            .toEqual({ sourceKind: 'analytics_view', projection: { totalEvents: 7, uniqueActors: null, buckets: [] } });
         expect(result.body.projectionCiphertext.byteLength).toBeLessThanOrEqual(65536);
         expect(await runHostedAnalyticsViewSource({ view: { ...view, outputBytesLimit: 64 }, analyticsService,
             expectedRevision: 3, requesterAccountId: owner.id, env: process.env,

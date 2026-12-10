@@ -1,9 +1,9 @@
 import { HostedDataViewReadResultSuccessV1Schema, type HostedDataViewReadResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 
 import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
-import { decryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { prismaRuntime } from '@/storage/prisma';
+import { openHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 const unavailable = { ok: false, code: 'data_view_result_unavailable' } as const;
 
@@ -13,7 +13,6 @@ type HostedDataViewRunResultRow = Readonly<{
     cloudDataViewRevision: number | bigint | null;
     dataViewResultCiphertext: ArrayBufferView | ArrayBuffer | string | null;
     dataViewResultRowCount: number | bigint | null;
-    viewSourceKind: string | null;
 }>;
 
 function decodeRawBytes(value: ArrayBufferView | ArrayBuffer | string): Uint8Array<ArrayBuffer> {
@@ -39,37 +38,29 @@ export async function readHostedDataViewRunResult(input: Readonly<{
             r.${id('cloudDataViewId')} AS ${id('cloudDataViewId')},
             r.${id('cloudDataViewRevision')} AS ${id('cloudDataViewRevision')},
             r.${id('dataViewResultCiphertext')} AS ${id('dataViewResultCiphertext')},
-            r.${id('dataViewResultRowCount')} AS ${id('dataViewResultRowCount')},
-            v.${id('sourceKind')} AS ${id('viewSourceKind')}
+            r.${id('dataViewResultRowCount')} AS ${id('dataViewResultRowCount')}
         FROM ${id('AutomationRun')} r
-        LEFT JOIN ${id('DataView')} v
-            ON v.${id('id')} = r.${id('cloudDataViewId')}
-            AND v.${id('accountId')} = r.${id('accountId')}
-            AND v.${id('revision')} = r.${id('cloudDataViewRevision')}
         WHERE r.${id('id')} = ${input.runId}
             AND r.${id('accountId')} = ${input.actorAccountId}
             AND r.${id('cloudJobKind')} = ${'data_view_run'}
         LIMIT 1`);
     const run = rows[0];
     if (!run) return { ok: false, code: 'data_view_result_not_found' };
-    const { cloudDataViewId, cloudDataViewRevision, dataViewResultCiphertext, dataViewResultRowCount, viewSourceKind } = run;
+    const { cloudDataViewId, cloudDataViewRevision, dataViewResultCiphertext, dataViewResultRowCount } = run;
     if (run.state !== 'succeeded' || cloudDataViewId === null || cloudDataViewRevision === null
-        || dataViewResultCiphertext === null || dataViewResultRowCount === null || viewSourceKind === null) {
+        || dataViewResultCiphertext === null || dataViewResultRowCount === null) {
         return unavailable;
     }
-    const result = {
-        ok: true as const,
-        viewId: cloudDataViewId,
-        viewRevision: Number(cloudDataViewRevision),
-        rowCount: Number(dataViewResultRowCount),
-        sourceKind: viewSourceKind,
-    };
     try {
-        const projection: unknown = JSON.parse(decryptString(
-            ['storage', 'dataViews', input.actorAccountId, result.viewId, 'result'],
+        const stored = openHostedDataViewRunProjection(
+            { accountId: input.actorAccountId, viewId: cloudDataViewId },
             decodeRawBytes(dataViewResultCiphertext),
-        ));
-        return HostedDataViewReadResultSuccessV1Schema.safeParse({ ...result, runId: input.runId, projection }).data ?? unavailable;
+        );
+        if (!stored) return unavailable;
+        return HostedDataViewReadResultSuccessV1Schema.safeParse({
+            ...stored, ok: true, runId: input.runId, viewId: cloudDataViewId,
+            viewRevision: Number(cloudDataViewRevision), rowCount: Number(dataViewResultRowCount),
+        }).data ?? unavailable;
     } catch {
         return unavailable;
     }
