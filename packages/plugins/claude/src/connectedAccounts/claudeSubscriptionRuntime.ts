@@ -233,9 +233,11 @@ async function writeOptionalCredential(
 
 async function writeMetadata(store: CredentialStore, metadata: ClaudeOauthCredentialMetadata,
   options?: Readonly<{ signal?: AbortSignal }>): Promise<void> {
-  await writeOptionalCredential(store, SUBSCRIPTION_TYPE_KEY, metadata.subscriptionType ?? '', options);
-  await writeOptionalCredential(store, RATE_LIMIT_TIER_KEY, metadata.rateLimitTier ?? '', options);
-  await writeOptionalCredential(store, ORGANIZATION_UUID_KEY, metadata.organizationUuid ?? '', options);
+  await Promise.all([
+    writeOptionalCredential(store, SUBSCRIPTION_TYPE_KEY, metadata.subscriptionType ?? '', options),
+    writeOptionalCredential(store, RATE_LIMIT_TIER_KEY, metadata.rateLimitTier ?? '', options),
+    writeOptionalCredential(store, ORGANIZATION_UUID_KEY, metadata.organizationUuid ?? '', options),
+  ]);
 }
 
 async function writeTokens(
@@ -243,17 +245,17 @@ async function writeTokens(
   tokens: ClaudeTokens,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<void> {
-  await writeMetadata(store, tokens.metadata ?? {}, options);
-  await store.set(ACCESS_TOKEN_KEY, tokens.accessToken, options);
-  await store.set(REFRESH_TOKEN_KEY, tokens.refreshToken, options);
-  await writeOptionalCredential(store, PROVIDER_ACCOUNT_ID_KEY, tokens.providerAccountId, options);
-  await writeOptionalCredential(store, PROVIDER_EMAIL_KEY, tokens.providerEmail, options);
-  await store.set(SCOPES_KEY, JSON.stringify(tokens.scopes), options);
-  if (tokens.expiresAtMs === null) {
-    await store.delete(EXPIRES_AT_MS_KEY, options);
-  } else {
-    await store.set(EXPIRES_AT_MS_KEY, String(tokens.expiresAtMs), options);
-  }
+  await Promise.all([
+    writeMetadata(store, tokens.metadata ?? {}, options),
+    store.set(ACCESS_TOKEN_KEY, tokens.accessToken, options),
+    store.set(REFRESH_TOKEN_KEY, tokens.refreshToken, options),
+    writeOptionalCredential(store, PROVIDER_ACCOUNT_ID_KEY, tokens.providerAccountId, options),
+    writeOptionalCredential(store, PROVIDER_EMAIL_KEY, tokens.providerEmail, options),
+    store.set(SCOPES_KEY, JSON.stringify(tokens.scopes), options),
+    tokens.expiresAtMs === null
+      ? store.delete(EXPIRES_AT_MS_KEY, options)
+      : store.set(EXPIRES_AT_MS_KEY, String(tokens.expiresAtMs), options),
+  ]);
 }
 
 function connectedResult(tokens: Pick<ClaudeTokens, 'providerAccountId' | 'providerEmail' | 'scopes' | 'metadata' | 'expiresAtMs'>) {
@@ -511,11 +513,12 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
             accessToken: credential.accessToken, refreshToken: credential.refreshToken,
             expiresAtMs: credential.expiresAt, scopes: credential.scopes,
             providerAccountId: '', providerEmail: '',
+            metadata: {
+              subscriptionType: credential.subscriptionType ?? '',
+              rateLimitTier: credential.rateLimitTier ?? '',
+            },
           };
-          const operationOptions = { signal };
-          await writeTokens(context.attemptCredentials, tokens, operationOptions);
-          await writeOptionalCredential(context.attemptCredentials, SUBSCRIPTION_TYPE_KEY, credential.subscriptionType ?? '', operationOptions);
-          await writeOptionalCredential(context.attemptCredentials, RATE_LIMIT_TIER_KEY, credential.rateLimitTier ?? '', operationOptions);
+          await writeTokens(context.attemptCredentials, tokens, { signal });
           return connectedResult(tokens);
         },
       } : undefined;
@@ -592,7 +595,12 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
     if (!usesClaudeOAuthCredentials(authenticationModeId)) {
       return readHealth(authenticationModeId, context.credentials, options);
     }
-    const refreshToken = await readCredential(context.credentials, REFRESH_TOKEN_KEY, options);
+    const [refreshToken, fallbackProviderAccountId, fallbackProviderEmail, fallbackScopes] = await Promise.all([
+      readCredential(context.credentials, REFRESH_TOKEN_KEY, options),
+      readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
+      readCredential(context.credentials, PROVIDER_EMAIL_KEY, options),
+      readScopes(context.credentials, options),
+    ]);
     if (!refreshToken) {
       return {
         status: 'reconnectRequired',
@@ -609,17 +617,9 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
         client_id: CLAUDE_SUBSCRIPTION_OAUTH_PROFILE.clientId,
       },
       fallbackRefreshToken: refreshToken,
-      fallbackProviderAccountId: await readCredential(
-        context.credentials,
-        PROVIDER_ACCOUNT_ID_KEY,
-        options,
-      ),
-      fallbackProviderEmail: await readCredential(
-        context.credentials,
-        PROVIDER_EMAIL_KEY,
-        options,
-      ),
-      fallbackScopes: await readScopes(context.credentials, options),
+      fallbackProviderAccountId,
+      fallbackProviderEmail,
+      fallbackScopes,
     }, context, options);
     if (exchanged.status === 'rejected') {
       return {
@@ -637,8 +637,10 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
   async enrichCredentialContext(context, options) {
     if (!usesClaudeOAuthCredentials(modeId(context))) return readHealth(modeId(context), context.credentials, options);
     const signal = options?.signal ?? context.signal;
-    const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
-    const expected = await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options);
+    const [accessToken, expected] = await Promise.all([
+      readCredential(context.credentials, ACCESS_TOKEN_KEY, options),
+      readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
+    ]);
     try {
       const profile = await createRuntimeHttpClient(context).readProfileContext({
         accessToken, expectedProviderAccountId: expected || null, now: Date.now(), signal,
@@ -648,12 +650,16 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
           'Claude profile did not match the credential account.'),
       };
       if (profile.status === 'accepted' && profile.providerAccountId && profile.metadata.organizationUuid) {
-        await writeMetadata(context.stagedCredentials, profile.metadata, options);
-        await writeOptionalCredential(context.stagedCredentials, PROVIDER_ACCOUNT_ID_KEY, profile.providerAccountId, options);
-        await writeOptionalCredential(context.stagedCredentials, PROVIDER_EMAIL_KEY, profile.providerEmail, options);
+        const [, , , scopes, rawExpiresAt] = await Promise.all([
+          writeMetadata(context.stagedCredentials, profile.metadata, options),
+          writeOptionalCredential(context.stagedCredentials, PROVIDER_ACCOUNT_ID_KEY, profile.providerAccountId, options),
+          writeOptionalCredential(context.stagedCredentials, PROVIDER_EMAIL_KEY, profile.providerEmail, options),
+          readScopes(context.credentials, options),
+          readCredential(context.credentials, EXPIRES_AT_MS_KEY, options),
+        ]);
         return connectedResult({ providerAccountId: profile.providerAccountId, providerEmail: profile.providerEmail,
-          scopes: await readScopes(context.credentials, options), metadata: profile.metadata,
-          expiresAtMs: Number(await readCredential(context.credentials, EXPIRES_AT_MS_KEY, options)) || null });
+          scopes, metadata: profile.metadata,
+          expiresAtMs: Number(rawExpiresAt) || null });
       }
     } catch (error) {
       signal.throwIfAborted();

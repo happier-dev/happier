@@ -56,17 +56,19 @@ export function createExceptionIssuePublisher(
     let activeInstances: ReturnType<typeof readActiveInstances> | undefined;
     return async ({ phase, row }) => {
       activeInstances ??= readActiveInstances();
-      for (const record of await activeInstances) {
+      const entryRef = {
+        source: TELEMETRY_EXCEPTION_SOURCE_V1,
+        ...exceptionLocalRefV1(row.rowId),
+      };
+      const issueRef = buildTriageEntryRouteSegmentV1(entryRef);
+      const instances = await activeInstances;
+      await Promise.all(instances.map(async (record) => {
         const sourceInstanceId = record.configured.instance.sourceInstanceId;
-        const entryRef = {
-          source: TELEMETRY_EXCEPTION_SOURCE_V1,
-          ...exceptionLocalRefV1(row.rowId),
-        };
         const transition = TriageIssueTransitionV1Schema.parse({
           phase,
           sourceInstanceId,
           issueFingerprint: row.rowId,
-          issueRef: buildTriageEntryRouteSegmentV1(entryRef),
+          issueRef,
           providerUpdatedAt: row.value.updatedAtMs,
           // App-derived (redacted) text travels only as alert evidence, which the handoff frames as data.
           evidence: {
@@ -103,7 +105,7 @@ export function createExceptionIssuePublisher(
           entryRef,
           title: row.value.title,
         });
-      }
+      }));
     };
   };
 }

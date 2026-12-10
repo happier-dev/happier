@@ -105,16 +105,16 @@ export async function writeCodexConnectedAccountTokens(
   tokens: CodexTokens,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<void> {
-  await store.set(ACCESS_TOKEN_KEY, tokens.accessToken, options);
-  await store.set(REFRESH_TOKEN_KEY, tokens.refreshToken, options);
-  await store.set(ID_TOKEN_KEY, tokens.idToken, options);
-  await store.set(PROVIDER_ACCOUNT_ID_KEY, tokens.providerAccountId, options);
-  if (tokens.expiresAtMs === null) {
-    await store.delete(EXPIRES_AT_MS_KEY, options);
-  } else {
-    await store.set(EXPIRES_AT_MS_KEY, String(tokens.expiresAtMs), options);
-  }
-  await store.set(LAST_REFRESH_AT_MS_KEY, String(Date.now()), options);
+  await Promise.all([
+    store.set(ACCESS_TOKEN_KEY, tokens.accessToken, options),
+    store.set(REFRESH_TOKEN_KEY, tokens.refreshToken, options),
+    store.set(ID_TOKEN_KEY, tokens.idToken, options),
+    store.set(PROVIDER_ACCOUNT_ID_KEY, tokens.providerAccountId, options),
+    tokens.expiresAtMs === null
+      ? store.delete(EXPIRES_AT_MS_KEY, options)
+      : store.set(EXPIRES_AT_MS_KEY, String(tokens.expiresAtMs), options),
+    store.set(LAST_REFRESH_AT_MS_KEY, String(Date.now()), options),
+  ]);
 }
 
 async function readCredential(

@@ -310,7 +310,7 @@ export async function disconnectOpenCodeMcpServers(params: Readonly<{
   registration: Promise<OpenCodeMcpRegistrationResult>;
 }>): Promise<void> {
   const result = await params.registration;
-  for (const server of result.registeredServers) {
+  await Promise.all(result.registeredServers.map(async (server) => {
     try {
       await params.client.mcpRemove(server);
     } catch (error) {
@@ -319,5 +319,5 @@ export async function disconnectOpenCodeMcpServers(params: Readonly<{
         error: projectOpenCodeServerError(error),
       });
     }
-  }
+  }));
 }

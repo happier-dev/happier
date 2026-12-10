@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { growthGscRowV1Schema, growthRowSchema, type GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase, DaemonDatabaseReadTransaction, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
-import { readJsonPage, SEO_HISTORY_ORDER, SEO_HISTORY_TABLES, type SeoHistoryTable } from './database.js';
+import { insertSeoRows, readJsonPage, SEO_HISTORY_ORDER, SEO_HISTORY_TABLES, type SeoHistoryTable } from './database.js';
 import { readCloudCrawlRow } from './crawlRepository.js';
 
 export { finalizeGrowthHistoryImport } from './crawlRepository.js';
@@ -88,38 +88,76 @@ function nativeRow(item: GrowthRow, siteId: string): { table: SeoHistoryTable; r
 export async function importGrowthHistoryPage(db: DaemonDatabase, siteId: string, rows: readonly GrowthRow[],
     signal: AbortSignal): Promise<void> {
     const parsed = rows.map(row => growthRowSchema.parse(row));
-    const tableColumns = new Map<SeoHistoryTable, string[]>();
+    const tableOrderIndex = new Map<SeoHistoryTable, number>(SEO_HISTORY_ORDER.map((table, index) => [table, index]));
+    const tableMeta = new Map<SeoHistoryTable, Readonly<{
+        fields: readonly string[];
+        fieldSet: ReadonlySet<string>;
+        target: string;
+        conflict: string;
+    }>>();
+    const crawlOwnerById = new Map<DaemonDatabaseValue, string | undefined>();
     await db.transaction(async tx => {
+        let pendingTable: SeoHistoryTable | null = null;
+        let pendingRows: Array<readonly (string | number | null)[]> = [];
+        async function flushPending() {
+            if (pendingTable === null || pendingRows.length === 0) return;
+            const meta = tableMeta.get(pendingTable)!;
+            const batch = pendingRows;
+            pendingRows = [];
+            await insertSeoRows(tx, meta.target, batch, signal, meta.conflict);
+        }
         for (const item of parsed) {
             const normalized = item.kind === 'seoHistory'
                 ? { table: item.value.table as SeoHistoryTable, row: asSqlRow(item.value.row) }
                 : nativeRow(item, siteId);
             if (!normalized) continue;
             const { table, row } = normalized;
-            const descriptor = SEO_HISTORY_TABLES[table];
             if (!Object.hasOwn(SEO_HISTORY_TABLES, table)) throw new PluginError({ code: 'seo_history_table_invalid' });
+            const descriptor = SEO_HISTORY_TABLES[table];
             const keys: readonly string[] = descriptor.key;
-            if (item.kind === 'seoHistory' && item.id !== JSON.stringify([SEO_HISTORY_ORDER.indexOf(table), table, ...keys.map(key => row[key])])) {
+            if (item.kind === 'seoHistory' && item.id !== JSON.stringify([tableOrderIndex.get(table) ?? -1, table, ...keys.map(key => row[key])])) {
                 throw new PluginError({ code: 'seo_history_row_invalid' });
+            }
+            if (pendingTable !== null && pendingTable !== table) {
+                await flushPending();
             }
             if ('site_id' in row && row.site_id !== siteId) throw new PluginError({ code: 'seo_history_site_mismatch' });
             if (!('site_id' in row)) {
-                const [owner] = await tx.query<{ site_id: string }>('SELECT site_id FROM crawls WHERE id=?', [row.crawl_id]);
-                if (owner?.site_id !== siteId) throw new PluginError({ code: 'seo_history_site_mismatch' });
+                const crawlId = row.crawl_id;
+                let ownerSiteId: string | undefined;
+                if (crawlOwnerById.has(crawlId)) {
+                    ownerSiteId = crawlOwnerById.get(crawlId);
+                } else {
+                    const [owner] = await tx.query<{ site_id: string }>('SELECT site_id FROM crawls WHERE id=?', [crawlId]);
+                    ownerSiteId = owner?.site_id;
+                    crawlOwnerById.set(crawlId, ownerSiteId);
+                }
+                if (ownerSiteId !== siteId) throw new PluginError({ code: 'seo_history_site_mismatch' });
             }
-            let fields = tableColumns.get(table);
-            if (!fields) {
-                fields = await columns(tx, table);
-                tableColumns.set(table, fields);
+            let meta = tableMeta.get(table);
+            if (!meta) {
+                const fields = await columns(tx, table);
+                const keySet = new Set(keys);
+                const update = fields.filter(field => !keySet.has(field));
+                meta = {
+                    fields,
+                    fieldSet: new Set(fields),
+                    target: `${table} (${fields.join(',')})`,
+                    conflict: `ON CONFLICT (${keys.join(',')}) ${update.length
+                        ? `DO UPDATE SET ${update.map(field => `${field}=excluded.${field}`).join(',')}` : 'DO NOTHING'}`,
+                };
+                tableMeta.set(table, meta);
             }
-            if (fields.some(field => !(field in row)) || Object.keys(row).some(field => !fields.includes(field))) {
+            const rowKeys = Object.keys(row);
+            if (rowKeys.length !== meta.fields.length || rowKeys.some(field => !meta.fieldSet.has(field))) {
                 throw new PluginError({ code: 'seo_history_row_invalid' });
             }
-            const update = fields.filter(field => !keys.includes(field));
-            await tx.execute(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})
-                ON CONFLICT (${keys.join(',')}) ${update.length
-                    ? `DO UPDATE SET ${update.map(field => `${field}=excluded.${field}`).join(',')}` : 'DO NOTHING'}`,
-            fields.map(field => row[field]), { signal });
+            if (table === 'crawls' && 'id' in row) {
+                crawlOwnerById.delete(row.id);
+            }
+            pendingTable = table;
+            pendingRows.push(meta.fields.map(field => row[field] as string | number | null));
         }
+        await flushPending();
     }, { signal });
 }

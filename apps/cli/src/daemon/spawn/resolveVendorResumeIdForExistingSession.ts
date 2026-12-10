@@ -1,11 +1,11 @@
+import { isBundledAgentId } from '@happier-dev/agents/agent-ids';
+import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import {
-  getAgentResumeConfig,
-  resolveAgentIdFromSessionMetadata,
   isLinkedVendorResumeIdentityCurrent,
-  resolveCanonicalAgentIdFromFlavor,
   resolveVendorResumeIdFromSessionMetadata,
   type VendorResumeLinkedSessionCurrentAgent,
-} from '@happier-dev/agents';
+} from '@happier-dev/agents/session/controls/vendorResumePolicy';
 
 import type { StoredCredentials } from '@/persistence';
 import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -30,7 +30,8 @@ export function resolveVendorResumeIdForExistingSession(params: Readonly<{
 
   if (!metaRecord) return null;
 
-  const explicitAgentId = resolveCanonicalAgentIdFromFlavor(params.agent);
+  const explicitResolved = resolveAgentIdFromSessionMetadata({ flavor: params.agent });
+  const explicitAgentId = explicitResolved && isBundledAgentId(explicitResolved) ? explicitResolved : null;
   const agentId = explicitAgentId ?? resolveAgentIdFromSessionMetadata(metaRecord);
   const resumeConfig = agentId ? getAgentResumeConfig(agentId) : null;
   const vendorResumeIdField =

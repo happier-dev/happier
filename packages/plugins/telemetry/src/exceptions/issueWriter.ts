@@ -203,8 +203,7 @@ export function createExceptionIssueWriter(
       } while (cursor);
     }
 
-    let shareFailure: string | undefined;
-    for (const { id, group } of addresses) {
+    const shareFailures = await Promise.all(addresses.map(async ({ id, group }): Promise<string | undefined> => {
       const current = rows?.get(id) ?? (batchRead ? observed.get(id) ?? null : await options.issues.get(id));
       if (current === null) {
         const { row, changed } = await write(id, current, rows, (existing) =>
@@ -217,9 +216,10 @@ export function createExceptionIssueWriter(
                 now: now(),
               }),
         );
-        if (!changed || !row) continue;
+        if (!changed || !row) return undefined;
         const teamId = options.teamOf?.(environment.environmentId);
         let diagnosticWrite: ReturnType<typeof write> | undefined;
+        let localShareFailure: string | undefined;
         if (teamId !== undefined) {
           try {
             await options.issues.sharing.setGrant(id, {
@@ -229,7 +229,7 @@ export function createExceptionIssueWriter(
           } catch (error) {
             if (signalAborted(error)) throw error;
             const code = failureCode(error);
-            shareFailure ??= code;
+            localShareFailure = code;
             diagnosticWrite = write(id, row, rows, (existing) => existing && {
               ...existing.value,
               teamGrantFailure: { code, teamId },
@@ -237,7 +237,7 @@ export function createExceptionIssueWriter(
           }
         }
         await Promise.all([publish({ phase: 'open', row, regressed: false }), diagnosticWrite]);
-        continue;
+        return localShareFailure;
       }
       rows?.set(id, current);
       const resolution =
@@ -270,10 +270,11 @@ export function createExceptionIssueWriter(
       if (row && changed && regressed) await publish({ phase: 'open', row, regressed: true });
       if (row && refreshSummary) {
         const settledRow = await reconcileGrant(row, rows);
-        shareFailure ??= settledRow.value.teamGrantFailure?.code;
+        return settledRow.value.teamGrantFailure?.code;
       }
-    }
-    return shareFailure;
+      return undefined;
+    }));
+    return shareFailures.find((code) => code !== undefined);
   }
 
   return {

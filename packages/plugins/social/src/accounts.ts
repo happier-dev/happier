@@ -134,14 +134,16 @@ type CredentialReader = ConnectedAccountReadContext['credentials'];
 
 async function retainedGrant(credentials: CredentialReader, signal: AbortSignal) {
     const get = (key: string) => credentials.get(key, { signal });
-    const token = field(await get('token'), 'reconnect_required');
-    const id = field(await get('providerId'), 'reconnect_required');
+    const [rawToken, rawId, rawHandle, rawDisplayName, rawProfileUrl, expiresAt, rawScopes] = await Promise.all([
+        get('token'), get('providerId'), get('handle'), get('displayName'), get('profileUrl'), get('expiresAtMs'), get('scopes'),
+    ]);
+    const token = field(rawToken, 'reconnect_required');
+    const id = field(rawId, 'reconnect_required');
     const identity = {
-        id, handle: await get('handle') ?? id, displayName: await get('displayName') ?? id,
-        profileUrl: await get('profileUrl') ?? '',
+        id, handle: rawHandle ?? id, displayName: rawDisplayName ?? id,
+        profileUrl: rawProfileUrl ?? '',
     };
-    const expiresAt = await get('expiresAtMs');
-    const scopes = (await get('scopes') ?? '').split(/\s+/u).filter(Boolean);
+    const scopes = (rawScopes ?? '').split(/\s+/u).filter(Boolean);
     return { token, identity, expiresAtMs: expiresAt === null ? undefined : Number(expiresAt), scopes };
 }
 
@@ -202,8 +204,12 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                 const { signal } = io;
                 try {
                     const store = context.attemptCredentials;
-                    const clientId = field(await store.get('oauthClientId', { signal }), 'reconnect_required');
-                    const secret = field(await store.get('oauthClientSecret', { signal }), 'reconnect_required');
+                    const [rawClientId, rawSecret] = await Promise.all([
+                        store.get('oauthClientId', { signal }),
+                        store.get('oauthClientSecret', { signal }),
+                    ]);
+                    const clientId = field(rawClientId, 'reconnect_required');
+                    const secret = field(rawSecret, 'reconnect_required');
                     const grant = await exchange(io, clientId, secret, buildOAuthAuthorizationCodeForm(input, clientId));
                     const long = meta ? await metaExchange(io,
                         metaOAuth[meta].graph + (meta === 'facebook-pages' ? META_GRAPH_VERSION + '/oauth/access_token' : '/access_token'),
@@ -214,17 +220,19 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                         typeof context.configuration.values.pageId === 'string' ? context.configuration.values.pageId : undefined) : undefined;
                     const identity = selected?.identity ?? ('identify' in config ? await config.identify(io, grant.token) : undefined);
                     if (!identity) throw refusal('reconnect_required');
-                    await store.set('token', selected?.token ?? grant.token, { signal });
-                    if (long) await store.set('metaUserToken', long.token, { signal });
-                    await store.set('providerId', identity.id, { signal });
-                    await store.set('handle', identity.handle, { signal });
-                    await store.set('displayName', identity.displayName, { signal });
-                    await store.set('profileUrl', identity.profileUrl, { signal });
                     const scopes = grant.scopes ?? [...config.scopes];
-                    await store.set('scopes', scopes.join(' '), { signal });
-                    if (grant.refreshToken) await store.set('refreshToken', grant.refreshToken, { signal });
                     const expiry = long ? long.expiresAtMs : grant.expiresAtMs;
-                    if (expiry !== undefined) await store.set('expiresAtMs', String(expiry), { signal });
+                    await Promise.all([
+                        store.set('token', selected?.token ?? grant.token, { signal }),
+                        ...(long ? [store.set('metaUserToken', long.token, { signal })] : []),
+                        store.set('providerId', identity.id, { signal }),
+                        store.set('handle', identity.handle, { signal }),
+                        store.set('displayName', identity.displayName, { signal }),
+                        store.set('profileUrl', identity.profileUrl, { signal }),
+                        store.set('scopes', scopes.join(' '), { signal }),
+                        ...(grant.refreshToken ? [store.set('refreshToken', grant.refreshToken, { signal })] : []),
+                        ...(expiry !== undefined ? [store.set('expiresAtMs', String(expiry), { signal })] : []),
+                    ]);
                     return presentation(identity, scopes, expiry);
                 } catch (error) { return authFailure(error, signal); }
             },
@@ -252,23 +260,30 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                     const selected = await metaAccount(io, meta, refreshed?.token ?? userToken, stored.identity.id);
                     if (selected.identity.id !== stored.identity.id) throw refusal('reconnect_required');
                     const stage = context.stagedCredentials;
-                    await stage.set('token', selected.token, { signal });
-                    if (refreshed) await stage.set('metaUserToken', refreshed.token, { signal });
                     const expiry = refreshed?.expiresAtMs ?? stored.expiresAtMs;
-                    if (expiry !== undefined) await stage.set('expiresAtMs', String(expiry), { signal });
+                    await Promise.all([
+                        stage.set('token', selected.token, { signal }),
+                        ...(refreshed ? [stage.set('metaUserToken', refreshed.token, { signal })] : []),
+                        ...(expiry !== undefined ? [stage.set('expiresAtMs', String(expiry), { signal })] : []),
+                    ]);
                     return presentation(selected.identity, stored.scopes, expiry);
                 }
-                const refreshToken = field(await get('refreshToken'), 'reconnect_required');
-                const clientId = field(await get('oauthClientId'), 'reconnect_required');
-                const secret = field(await get('oauthClientSecret'), 'reconnect_required');
+                const [rawRefreshToken, rawClientId, rawSecret] = await Promise.all([
+                    get('refreshToken'), get('oauthClientId'), get('oauthClientSecret'),
+                ]);
+                const refreshToken = field(rawRefreshToken, 'reconnect_required');
+                const clientId = field(rawClientId, 'reconnect_required');
+                const secret = field(rawSecret, 'reconnect_required');
                 const grant = await exchange(io, clientId, secret, new URLSearchParams({
                     grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken,
                 }));
                 const stage = context.stagedCredentials;
-                await stage.set('token', grant.token, { signal });
-                if (grant.refreshToken) await stage.set('refreshToken', grant.refreshToken, { signal });
-                if (grant.expiresAtMs !== undefined) await stage.set('expiresAtMs', String(grant.expiresAtMs), { signal });
-                if (grant.scopes) await stage.set('scopes', grant.scopes.join(' '), { signal });
+                await Promise.all([
+                    stage.set('token', grant.token, { signal }),
+                    ...(grant.refreshToken ? [stage.set('refreshToken', grant.refreshToken, { signal })] : []),
+                    ...(grant.expiresAtMs !== undefined ? [stage.set('expiresAtMs', String(grant.expiresAtMs), { signal })] : []),
+                    ...(grant.scopes ? [stage.set('scopes', grant.scopes.join(' '), { signal })] : []),
+                ]);
                 return presentation(stored.identity, grant.scopes ?? stored.scopes, grant.expiresAtMs);
             } catch (error) {
                 const failure = authFailure(error, signal);
@@ -301,7 +316,8 @@ function blueskyLogin(handle: unknown, appPassword: unknown, serviceUrl: unknown
 
 async function retainedBluesky({ credentials }: ConnectedAccountReadContext, signal: AbortSignal) {
     const get = (key: string) => credentials.get(key, { signal });
-    return blueskyLogin(await get('handle'), await get('appPassword'), await get('serviceUrl'));
+    const [handle, appPassword, serviceUrl] = await Promise.all([get('handle'), get('appPassword'), get('serviceUrl')]);
+    return blueskyLogin(handle, appPassword, serviceUrl);
 }
 
 function blueskyPresentation({ did, handle }: { did: string; handle: string }) {
@@ -389,12 +405,14 @@ function manualTokenDescriptor(service: 'mastodon' | 'devto', title: string) {
                 if (mastodon && (!origin || origin.protocol !== 'https:' || origin.href !== origin.origin + '/')) throw refusal('invalid_input');
                 const identity = origin ? await mastodonIdentity(io, origin.origin, token) : await devtoIdentity(io, token);
                 const store = context.attemptCredentials;
-                await store.set('token', token, { signal: io.signal });
-                if (origin) await store.set('origin', origin.origin, { signal: io.signal });
-                await store.set('providerId', identity.id, { signal: io.signal });
-                await store.set('handle', identity.handle, { signal: io.signal });
-                await store.set('displayName', identity.displayName, { signal: io.signal });
-                await store.set('profileUrl', identity.profileUrl, { signal: io.signal });
+                await Promise.all([
+                    store.set('token', token, { signal: io.signal }),
+                    ...(origin ? [store.set('origin', origin.origin, { signal: io.signal })] : []),
+                    store.set('providerId', identity.id, { signal: io.signal }),
+                    store.set('handle', identity.handle, { signal: io.signal }),
+                    store.set('displayName', identity.displayName, { signal: io.signal }),
+                    store.set('profileUrl', identity.profileUrl, { signal: io.signal }),
+                ]);
                 return presentation(identity, []);
             } catch (error) { return authFailure(error, io.signal); }
         },

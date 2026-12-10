@@ -26,20 +26,20 @@ async function pruneStaleSessionAttachFiles(baseDir: string): Promise<void> {
   try {
     const entries = await readdir(baseDir, { withFileTypes: true, encoding: 'utf8' });
     const nowMs = Date.now();
-    for (const entry of entries) {
-      if (!entry.name.endsWith('.json')) continue;
-      if (!(entry.isFile() || entry.isSymbolicLink())) continue;
+    await Promise.all(entries.map(async (entry) => {
+      if (!entry.name.endsWith('.json')) return;
+      if (!(entry.isFile() || entry.isSymbolicLink())) return;
 
       const candidate = resolve(join(baseDir, entry.name));
       try {
         assertSessionAttachFilePathWithinBaseDir(baseDir, candidate);
         const s = await lstat(candidate);
-        if (nowMs - s.mtimeMs <= maxAgeMs) continue;
+        if (nowMs - s.mtimeMs <= maxAgeMs) return;
         await unlink(candidate);
       } catch {
         // ignore: best-effort only
       }
-    }
+    }));
   } catch {
     return;
   }

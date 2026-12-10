@@ -206,11 +206,26 @@ export function decodeGithubScanContinuation(
   if (expected.sort !== undefined) {
     // Every configured native lane is either its original grouped query or all of
     // that group's repository members after the existing 422/ceiling decomposition.
+    const membersByScopeAndLane = new Map<string, GithubScanResumeV1['lanes'][number][]>();
+    for (const lane of lanes) {
+      const bucketKey = `${lane.scopeIndex}\0${lane.laneId}`;
+      let bucket = membersByScopeAndLane.get(bucketKey);
+      if (bucket === undefined) {
+        bucket = [];
+        membersByScopeAndLane.set(bucketKey, bucket);
+      }
+      bucket.push(lane);
+    }
     for (const [scopeIndex, scope] of groups.entries()) for (const laneId of GITHUB_SCAN_LANE_ORDER_V1) {
-      const members = lanes.filter(lane => lane.scopeIndex === scopeIndex && lane.laneId === laneId);
+      const members = membersByScopeAndLane.get(`${scopeIndex}\0${laneId}`) ?? [];
       if (members.length === 1 && members[0]?.repositoryIndex === null) continue;
-      if (scope === null || members.length !== scope.length
-        || scope.some((_key, index) => members.filter(lane => lane.repositoryIndex === index).length !== 1)) return null;
+      if (scope === null || members.length !== scope.length) return null;
+      const seen = new Uint8Array(scope.length);
+      for (const lane of members) {
+        const repoIndex = lane.repositoryIndex;
+        if (repoIndex === null || repoIndex < 0 || repoIndex >= scope.length || seen[repoIndex] === 1) return null;
+        seen[repoIndex] = 1;
+      }
     }
   }
 

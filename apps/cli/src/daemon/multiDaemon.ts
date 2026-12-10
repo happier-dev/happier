@@ -208,13 +208,14 @@ export async function resolveLiveDaemonExternalActionEndpoint(
   }
 
   const targets = new Map<string, Readonly<{ machineId: string; accountId?: string }>>();
-  for (const statePath of statePaths) {
+  const resolved = await Promise.all(statePaths.map(async (statePath) => {
     const state = await readDaemonStateFromPath(statePath);
-    if (!state || state.httpPort !== port || (await inspectPublishedDaemonPresence(state)).status !== 'running') continue;
-    if (state.machineId) {
-      const target = { machineId: state.machineId, ...(state.accountId ? { accountId: state.accountId } : {}) };
-      targets.set(JSON.stringify(target), target);
-    }
+    if (!state || state.httpPort !== port || (await inspectPublishedDaemonPresence(state)).status !== 'running') return null;
+    if (!state.machineId) return null;
+    return { machineId: state.machineId, ...(state.accountId ? { accountId: state.accountId } : {}) };
+  }));
+  for (const target of resolved) {
+    if (target) targets.set(JSON.stringify(target), target);
   }
   return targets.size === 1 ? [...targets.values()][0]! : null;
 }
@@ -460,23 +461,26 @@ async function assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths: Re
     throw new DaemonStopIncompleteError({ reason: 'control_client_failure' });
   }
 
-  for (const statePath of statePaths) {
+  const failures = await Promise.all(statePaths.map(async (statePath) => {
     const state = await readDaemonStateFromPath(statePath);
     if (!state) {
-      if (existsSync(statePath)) throw new DaemonStopIncompleteError({ reason: 'control_client_failure' });
+      if (existsSync(statePath)) return new DaemonStopIncompleteError({ reason: 'control_client_failure' });
       const owner = await inspectDaemonLockOwner(`${statePath}.lock`, { unobservablePidIsUnverified: hiddenPublicationPaths.has(statePath) });
       if (owner.status === 'starting') {
-        throw new DaemonStopIncompleteError({ reason: 'startup_in_progress', pid: owner.pid });
+        return new DaemonStopIncompleteError({ reason: 'startup_in_progress', pid: owner.pid });
       }
-      continue;
+      return null;
     }
     if (await observePublishedDaemonOwner(state, `${statePath}.lock`, { unobservablePidIsUnverified: hiddenPublicationPaths.has(statePath) }).isPresent()) {
-      throw new DaemonStopIncompleteError({
+      return new DaemonStopIncompleteError({
         reason: 'graceful_stop_unconfirmed',
         pid: state.pid,
       });
     }
-  }
+    return null;
+  }));
+  const firstFailure = failures.find((failure) => failure !== null);
+  if (firstFailure) throw firstFailure;
 }
 
 export type DaemonsStopResult = Readonly<
@@ -499,51 +503,60 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
     logger.debug('[multi-daemon] failed to enumerate daemon stop targets', error);
     throw new DaemonStopIncompleteError({ reason: 'control_client_failure' });
   }
-  let incomplete: DaemonStopIncompleteError | null = null;
-  let stoppedCount = 0;
-  const hiddenPublicationPaths = new Set<string>();
-  for (const statePath of statePaths) {
+  const outcomes = await Promise.all(statePaths.map(async (statePath) => {
     const state = await readDaemonStateFromPath(statePath);
     if (!state) {
       if (existsSync(statePath)) {
-        incomplete ??= new DaemonStopIncompleteError({ reason: 'control_client_failure' });
-        continue;
+        return { incomplete: new DaemonStopIncompleteError({ reason: 'control_client_failure' }), stopped: false, hidden: false };
       }
       const owner = await inspectDaemonLockOwner(`${statePath}.lock`);
       if (owner.status === 'starting') {
-        incomplete ??= new DaemonStopIncompleteError({ reason: 'startup_in_progress', pid: owner.pid });
-      } else {
-        await reclaimDeadDaemonPublication({ stateFile: statePath });
+        return { incomplete: new DaemonStopIncompleteError({ reason: 'startup_in_progress', pid: owner.pid }), stopped: false, hidden: false };
       }
-      continue;
+      await reclaimDeadDaemonPublication({ stateFile: statePath });
+      return { incomplete: null, stopped: false, hidden: false };
     }
 
     const observation = observePublishedDaemonOwner(state, `${statePath}.lock`);
     if (!await observation.isPresent()) {
       await observation.reclaimIfDead();
-      continue;
+      return { incomplete: null, stopped: false, hidden: false };
     }
 
     const stopped = await stopDaemonViaHttpBestEffort(state, opts);
     if (!stopped) {
-      incomplete ??= new DaemonStopIncompleteError({
-        reason: 'control_client_failure',
-        pid: state.pid,
-      });
-      continue;
+      return {
+        incomplete: new DaemonStopIncompleteError({
+          reason: 'control_client_failure',
+          pid: state.pid,
+        }),
+        stopped: false,
+        hidden: false,
+      };
     }
 
     observation.acknowledgeStop();
     if (!await waitForProcessDeath(observation, 2500)) {
-      incomplete ??= new DaemonStopIncompleteError({
-        reason: 'graceful_stop_unconfirmed',
-        pid: state.pid,
-      });
-      continue;
+      return {
+        incomplete: new DaemonStopIncompleteError({
+          reason: 'graceful_stop_unconfirmed',
+          pid: state.pid,
+        }),
+        stopped: false,
+        hidden: false,
+      };
     }
     await observation.reclaimIfDead();
-    stoppedCount += 1;
-    if (observation.hasHiddenPid()) hiddenPublicationPaths.add(statePath);
+    return { incomplete: null, stopped: true, hidden: observation.hasHiddenPid() };
+  }));
+  let incomplete: DaemonStopIncompleteError | null = null;
+  let stoppedCount = 0;
+  const hiddenPublicationPaths = new Set<string>();
+  for (let index = 0; index < outcomes.length; index += 1) {
+    const outcome = outcomes[index]!;
+    if (outcome.incomplete) incomplete ??= outcome.incomplete;
+    if (outcome.stopped) stoppedCount += 1;
+    if (outcome.hidden) hiddenPublicationPaths.add(statePaths[index]!);
   }
   if (incomplete) throw incomplete;
   await assertNoLiveDaemonPublicationAfterStop(hiddenPublicationPaths);

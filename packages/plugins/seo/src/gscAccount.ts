@@ -112,10 +112,12 @@ const runtime: ConnectedAccountRuntime = {
                 const grant = await context.configuration.exchangeConfidentialOAuth({ clientId,
                     grant: { kind: 'authorizationCode', code: input.code, verifier: input.pkceVerifier,
                         redirectUri: input.callbackUrl } }, { signal });
-                await context.attemptCredentials.set('oauthClientId', clientId, { signal });
-                await context.attemptCredentials.set('refreshToken', grant.refreshToken, { signal });
-                await context.attemptCredentials.set('accessToken', grant.accessToken, { signal });
-                await context.attemptCredentials.set('expiresAtMs', String(grant.expiresAtMs), { signal });
+                await Promise.all([
+                    context.attemptCredentials.set('oauthClientId', clientId, { signal }),
+                    context.attemptCredentials.set('refreshToken', grant.refreshToken, { signal }),
+                    context.attemptCredentials.set('accessToken', grant.accessToken, { signal }),
+                    context.attemptCredentials.set('expiresAtMs', String(grant.expiresAtMs), { signal }),
+                ]);
                 return { status: 'connected', displayName: 'Google Search Console', scopes: [GSC_OAUTH_SCOPE] };
             } catch (error) {
                 const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
@@ -128,8 +130,10 @@ const runtime: ConnectedAccountRuntime = {
         const email = input.fields[emailField]?.trim();
         const key = input.fields[keyField]?.trim();
         if (!email || !key || !readKey(key)) return { status: 'rejected', diagnostic: invalidCredentials };
-        await context.attemptCredentials.set(emailField, email, options);
-        await context.attemptCredentials.set(keyField, key, options);
+        await Promise.all([
+            context.attemptCredentials.set(emailField, email, options),
+            context.attemptCredentials.set(keyField, key, options),
+        ]);
         return { status: 'connected', displayName: email, scopes: [] };
     } } } },
     async status(context, options) {
@@ -144,17 +148,21 @@ const runtime: ConnectedAccountRuntime = {
     async refresh(context, options) {
         if (context.configuration.target.modeId !== oauthMode) return runtime.status(context, options);
         const signal = options?.signal ?? context.signal;
-        const clientId = await context.credentials.get('oauthClientId', { signal });
-        const refreshToken = await context.credentials.get('refreshToken', { signal });
+        const [clientId, refreshToken] = await Promise.all([
+            context.credentials.get('oauthClientId', { signal }),
+            context.credentials.get('refreshToken', { signal }),
+        ]);
         if (!clientId || !refreshToken || !context.configuration.exchangeConfidentialOAuth) {
             return { status: 'reconnectRequired', diagnostic: invalidCredentials };
         }
         try {
             const grant = await context.configuration.exchangeConfidentialOAuth({ clientId,
                 grant: { kind: 'refreshToken', refreshToken } }, { signal });
-            await context.stagedCredentials.set('refreshToken', grant.refreshToken, { signal });
-            await context.stagedCredentials.set('accessToken', grant.accessToken, { signal });
-            await context.stagedCredentials.set('expiresAtMs', String(grant.expiresAtMs), { signal });
+            await Promise.all([
+                context.stagedCredentials.set('refreshToken', grant.refreshToken, { signal }),
+                context.stagedCredentials.set('accessToken', grant.accessToken, { signal }),
+                context.stagedCredentials.set('expiresAtMs', String(grant.expiresAtMs), { signal }),
+            ]);
             return { status: 'connected', displayName: 'Google Search Console' };
         } catch (error) {
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
@@ -170,10 +178,14 @@ const runtime: ConnectedAccountRuntime = {
             throw new PluginError({ code: 'gsc_credential_destination_invalid' });
         }
         if (context.configuration.target.modeId === oauthMode) {
-            const clientId = await context.credentials.get('oauthClientId', options);
-            const refreshToken = await context.credentials.get('refreshToken', options);
-            const expiresAtMs = Number(await context.credentials.get('expiresAtMs', options));
-            let accessToken = await context.credentials.get('accessToken', options);
+            const [clientId, refreshToken, rawExpiresAt, storedAccessToken] = await Promise.all([
+                context.credentials.get('oauthClientId', options),
+                context.credentials.get('refreshToken', options),
+                context.credentials.get('expiresAtMs', options),
+                context.credentials.get('accessToken', options),
+            ]);
+            const expiresAtMs = Number(rawExpiresAt);
+            let accessToken = storedAccessToken;
             if (!clientId || !refreshToken || !context.configuration.exchangeConfidentialOAuth) {
                 throw new PluginError({ code: 'reconnect_required' });
             }
@@ -184,8 +196,10 @@ const runtime: ConnectedAccountRuntime = {
             }
             return { kind: 'httpHeaders', headers: { authorization: 'Bearer ' + accessToken } };
         }
-        const email = await context.credentials.get(emailField, options);
-        const pem = await context.credentials.get(keyField, options);
+        const [email, pem] = await Promise.all([
+            context.credentials.get(emailField, options),
+            context.credentials.get(keyField, options),
+        ]);
         if (!email || !pem) throw new PluginError(invalidCredentials);
         const accessToken = await exchangeGscServiceAccountToken({
             clientEmail: email, privateKey: pem, http: context.services.http, signal: options?.signal ?? context.signal,

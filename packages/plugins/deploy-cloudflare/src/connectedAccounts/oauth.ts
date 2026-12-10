@@ -109,19 +109,23 @@ async function verify(token: string, grants: readonly string[], context: Context
   if (catalogRead.status === 'rejected') throw catalogRead.reason;
   const catalog = catalogRead.value;
   if (!Array.isArray(catalog)) throw new OAuthFailure(unavailable());
+  const catalogByName = new Map<string, Record<string, unknown> | 'duplicate'>();
+  for (const item of catalog) {
+    if (!isObject(item) || typeof item.name !== 'string') continue;
+    catalogByName.set(item.name, catalogByName.has(item.name) ? 'duplicate' : item);
+  }
+  const apiScopeSet = new Set(config.apiScopes);
+  const grantSet = new Set(grants);
   for (const name of config.permissionNames) {
-    const matching = catalog.filter(item => isObject(item) && item.name === name);
-    if (matching.length !== 1) throw new OAuthFailure(missingPermissions());
-    const item: unknown = matching[0];
-    if (!isObject(item) || typeof item.id !== 'string' || !config.apiScopes.includes(item.id) || !grants.includes(item.id)
+    const item = catalogByName.get(name);
+    if (!item || item === 'duplicate' || typeof item.id !== 'string' || !apiScopeSet.has(item.id) || !grantSet.has(item.id)
       || !Array.isArray(item.scopes) || !item.scopes.includes('com.cloudflare.api.account')) throw new OAuthFailure(missingPermissions());
   }
   const permissions = new Set<string>();
   for (const name of cloudflarePermissionNames) {
-    const matching = catalog.filter(item => isObject(item) && item.name === name);
-    const item: unknown = matching[0];
-    if (matching.length === 1 && isObject(item) && typeof item.id === 'string'
-      && config.apiScopes.includes(item.id) && grants.includes(item.id)
+    const item = catalogByName.get(name);
+    if (item && item !== 'duplicate' && typeof item.id === 'string'
+      && apiScopeSet.has(item.id) && grantSet.has(item.id)
       && Array.isArray(item.scopes) && item.scopes.includes(cloudflarePermissionScope(name))) permissions.add(name);
   }
   const features = cloudflareEnabledFeatures(permissions);
@@ -206,13 +210,13 @@ async function exchange(context: Context, form: URLSearchParams, signal: AbortSi
   return { token: body.access_token, refreshToken, expiresAtMs, identity, grants: scopes };
 }
 async function stage(store: ConnectedAccountCredentialStore, result: Awaited<ReturnType<typeof exchange>>, config: OAuthConfiguration, signal: AbortSignal) {
-  for (const [key, value] of Object.entries({ token: result.token, refreshToken: result.refreshToken,
+  signal.throwIfAborted();
+  const entries = Object.entries({ token: result.token, refreshToken: result.refreshToken,
     scopes: JSON.stringify(result.grants), expiresAtMs: String(result.expiresAtMs),
     ...(result.identity.status === 'connected' ? { accountId: result.identity.providerIdentity.organizationId } : {}),
     subject: result.identity.status === 'connected' ? result.identity.providerIdentity.accountId : result.identity.subject,
-    ...(config.publicClient ? { oauthClientId: config.clientId, oauthRegisteredScopes: JSON.stringify(config.apiScopes) } : {}) })) {
-    signal.throwIfAborted(); await store.set(key, value, { signal });
-  }
+    ...(config.publicClient ? { oauthClientId: config.clientId, oauthRegisteredScopes: JSON.stringify(config.apiScopes) } : {}) });
+  await Promise.all(entries.map(([key, value]) => store.set(key, value, { signal })));
   signal.throwIfAborted();
 }
 function failure(error: unknown, signal: AbortSignal): Failure {
@@ -240,8 +244,10 @@ export const cloudflareOAuthMode: Extract<ConnectedAccountAuthenticationModeRunt
       const authorizationUrl = buildOAuthAuthorizationCodeUrl(`${CLOUDFLARE_OAUTH_ORIGIN}/oauth2/auth`, input, config);
       if (authorizationUrl === null) return rejected('cloudflare_invalid_configuration', 'Restart the connection with its PKCE challenge.');
       if (config.publicClient) {
-        await context.attemptCredentials.set('oauthClientId', config.clientId, { signal });
-        await context.attemptCredentials.set('oauthRegisteredScopes', JSON.stringify(config.apiScopes), { signal });
+        await Promise.all([
+          context.attemptCredentials.set('oauthClientId', config.clientId, { signal }),
+          context.attemptCredentials.set('oauthRegisteredScopes', JSON.stringify(config.apiScopes), { signal }),
+        ]);
         signal.throwIfAborted();
       }
       return { status: 'awaitingOAuthRedirect', authorizationUrl, issuer: CLOUDFLARE_OAUTH_ORIGIN };
@@ -271,10 +277,12 @@ export const cloudflareOAuthMode: Extract<ConnectedAccountAuthenticationModeRunt
   async reconcile(context, options) {
     const signal = signalOf(context, options?.signal); signal.throwIfAborted();
     try {
-      const config = await configuration(context, context.attemptCredentials, signal);
-      const token = await context.attemptCredentials.get('token', { signal });
-      const expiry = await context.attemptCredentials.get('expiresAtMs', { signal });
-      const scopes = await retainedScopes(context.attemptCredentials, signal);
+      const [config, token, expiry, scopes] = await Promise.all([
+        configuration(context, context.attemptCredentials, signal),
+        context.attemptCredentials.get('token', { signal }),
+        context.attemptCredentials.get('expiresAtMs', { signal }),
+        retainedScopes(context.attemptCredentials, signal),
+      ]);
       if (!validToken(token) || !scopes || expiry === null || !Number.isSafeInteger(Number(expiry)) || Number(expiry) <= Date.now()) {
         throw new OAuthFailure(rejected('cloudflare_oauth_reconnect_required', 'Reconnect Cloudflare to restore this authorization.'));
       }
@@ -293,9 +301,11 @@ export const cloudflareOAuthMode: Extract<ConnectedAccountAuthenticationModeRunt
 export async function cloudflareOAuthStatus(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }): Promise<ConnectedAccountHealthResult> {
   const signal = signalOf(context, options?.signal); signal.throwIfAborted();
   try {
-    const expiry = await context.credentials.get('expiresAtMs', { signal });
-    const token = await context.credentials.get('token', { signal });
-    const scopes = await retainedScopes(context.credentials, signal);
+    const [expiry, token, scopes] = await Promise.all([
+      context.credentials.get('expiresAtMs', { signal }),
+      context.credentials.get('token', { signal }),
+      retainedScopes(context.credentials, signal),
+    ]);
     if (!validToken(token) || !scopes || expiry === null || !Number.isSafeInteger(Number(expiry))) return { status: 'reconnectRequired', diagnostic: diagnostic('cloudflare_oauth_reconnect_required', 'Reconnect Cloudflare to restore this authorization.') };
     if (Number(expiry) <= Date.now()) return { status: 'expired' };
     const config = await configuration(context, context.credentials, signal);
@@ -309,10 +319,12 @@ export async function cloudflareOAuthStatus(context: ConnectedAccountReadContext
 export async function refreshCloudflareOAuth(context: ConnectedAccountMutationContext, options?: { signal?: AbortSignal }): ReturnType<ConnectedAccountRuntime['refresh']> {
   const signal = signalOf(context, options?.signal); signal.throwIfAborted();
   try {
-    const config = await configuration(context, context.credentials, signal);
-    const refresh = await context.credentials.get('refreshToken', { signal });
+    const [config, refresh, scopes] = await Promise.all([
+      configuration(context, context.credentials, signal),
+      context.credentials.get('refreshToken', { signal }),
+      retainedScopes(context.credentials, signal),
+    ]);
     if (!validToken(refresh)) throw new OAuthFailure(rejected('cloudflare_oauth_reconnect_required', 'Reconnect Cloudflare to obtain a refresh grant.'));
-    const scopes = await retainedScopes(context.credentials, signal);
     const result = await exchange(context, new URLSearchParams({ grant_type: 'refresh_token', client_id: config.clientId, refresh_token: refresh }), signal, config, refresh, scopes ?? undefined);
     if (result.identity.status !== 'connected') throw new OAuthFailure(unavailable());
     await stage(context.stagedCredentials, result, config, signal);
