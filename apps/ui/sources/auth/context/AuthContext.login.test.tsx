@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import * as SecureStore from 'expo-secure-store';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
@@ -103,7 +104,7 @@ const network = {
     accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
 };
 
-function installHomesNetwork() {
+function installHomesNetwork(options: Readonly<{ confirmSignOut?: boolean }> = {}) {
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         network.requests.push(url.href);
@@ -114,6 +115,9 @@ function installHomesNetwork() {
             return Response.json({ success: true });
         }
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+        if (options.confirmSignOut && method === 'POST' && url.pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+            return Response.json(AccountSignInsRevokeOutputSchema.parse({ status: 'signed_out' }));
+        }
         if (url.pathname === '/v1/auth/refresh/bootstrap' && network.refreshBootstrap) {
             return network.refreshBootstrap(new Headers(init?.headers));
         }
@@ -888,6 +892,7 @@ describe('AuthContext.login', () => {
     });
 
     it('explicitly forgets all Home and Account Service credentials without removing Home profiles', async () => {
+        installHomesNetwork({ confirmSignOut: true });
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         await focusHome(homeA);
         const homeACredentials = { token: buildTokenWithSub('home-a') };
@@ -911,7 +916,7 @@ describe('AuthContext.login', () => {
         const screen = await mountAuth(homeACredentials);
         try {
             await act(async () => {
-                await getCurrentAuth()!.logout({ scope: 'all-credentials' });
+                await expect(getCurrentAuth()!.logout({ scope: 'all-credentials' })).resolves.toEqual({ kind: 'completed' });
             });
 
             await expect(readCredentials(homeA)).resolves.toBeNull();
