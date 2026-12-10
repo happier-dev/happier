@@ -19,6 +19,9 @@ import { projectDeploymentPreparationAdmissionV1 } from '../deployments/deployme
 import { DeploymentEnvironmentCreateIntentInputV1Schema } from '../deployments/deploymentTemplateInstantiationV1.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
+import { deriveActionChildRequestIdV1 } from '../workflows/workflowInvocationIdentityV1.js';
+import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
+import { StoredApprovalRequestSchema } from '../approvals/approvalRequestV1.js';
 
 const input = { serverId: 'home-identity', environmentId: 'environment', expectedRevision: 3, requestKey: 'deploy-request',
   targetLinkId: 'link', expectedTargetLinkRevision: 4, contentArtifactId: 'definition', contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -349,6 +352,100 @@ describe('deployment role host-child scope', () => {
       .toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable' });
     expect(await executor.execute('action.invoke', { action: request.action, input: roleInput }, context()))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+  });
+
+  it('preserves the parent requestId on a reviewed-child failure while keeping the derived child requestId in failureCause', async () => {
+    const parentRequestId = 'deploy-request';
+    const expectedChildRequestId = deriveActionChildRequestIdV1({
+      parentRequestId,
+      parentActionId: 'deployments.deploy',
+      childActionId: 'action.invoke',
+      position: 0,
+    });
+    const providerCause = {
+      phase: 'deployment.provider.send',
+      errorClass: 'Error' as const,
+      errorCode: null,
+      nativeErrorCode: '10000',
+      httpStatus: 403,
+    };
+    const executor = createActionExecutor({
+      actionAutomations: createEmptyActionAutomationPortV1(),
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'environment' } }),
+      prepareDeploymentAction: async () => ({
+        input,
+        preview: { sourceMethod: 'gitIntegration' },
+        hostReviewedChildren: { children: [{ action: request.action, role: request.role }] },
+      }),
+      listContributedActionDefinitions: () => [],
+      invokeContributedAction: async () => ({
+        ok: false,
+        errorCode: 'deployment_access_denied',
+        error: 'deployment_access_denied',
+        effectAttempted: true,
+        failureCause: providerCause,
+      }),
+      deploymentAction: async (_id, _input, execContext) => {
+        const result = await execContext.hostReviewedChild!.invoke(request);
+        return result.ok ? { ok: false, errorCode: 'unexpected_runtime', error: 'unexpected_runtime' } : { ...result, details: { phase: 'send' } };
+      },
+    } satisfies Partial<ActionExecutorDeps>);
+    const refused = await executor.execute('deployments.deploy', input, context());
+    expect(refused).toMatchObject({
+      ok: false,
+      errorCode: 'deployment_access_denied',
+      requestId: parentRequestId,
+      effectAttempted: true,
+      failureCause: {
+        ...providerCause,
+        requestId: expectedChildRequestId,
+      },
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      const approvalRequest = StoredApprovalRequestSchema.parse({
+        v: 2,
+        status: 'executing',
+        createdAtMs: 1,
+        updatedAtMs: 2,
+        decision: { kind: 'approve', decidedAtMs: 2 },
+        createdBy: { surface: 'cli' },
+        actionId: 'deployments.deploy',
+        actionArgs: input,
+        summary: 'Deploy',
+        preview: { sourceMethod: 'gitIntegration' },
+        executionOriginV1: {
+          v: 1,
+          surface: 'cli',
+          authority: 'present_user',
+          caller: { kind: 'host' },
+          actionId: 'deployments.deploy',
+          requestId: parentRequestId,
+          serverId: 'home-identity',
+        },
+      });
+      if (approvalRequest.v === 2) {
+        const persisted = {
+          ...approvalRequest,
+          status: 'failed' as const,
+          execution: projectApprovalExecutionFailureV2({
+            request: approvalRequest,
+            failure: refused,
+            executedAtMs: 3,
+          }),
+        };
+        expect(readApprovalExecutionFailure(persisted)).toMatchObject({
+          ok: false,
+          errorCode: 'deployment_access_denied',
+          requestId: parentRequestId,
+          effectAttempted: true,
+          failureCause: {
+            ...providerCause,
+            requestId: expectedChildRequestId,
+          },
+        });
+      }
+    }
   });
 
 });

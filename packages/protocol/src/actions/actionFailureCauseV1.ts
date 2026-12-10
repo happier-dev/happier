@@ -21,6 +21,8 @@ type KnownActionFailureCauseV1 = Readonly<{
   errorClass: ActionErrorClassV1;
   errorCode: string | null;
   httpStatus: number | null;
+  /** Derived child invocation request ID when a nested child Action produced this cause. */
+  requestId?: string;
   /** Provider-authored code, independent of Happier error classification. */
   nativeErrorCode?: string;
   /** Producer-projected public reason code; never raw vendor close prose. */
@@ -44,6 +46,7 @@ export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = l
   phase: ActionFailurePhaseV1Schema,
   errorClass: ActionErrorClassV1Schema,
   errorCode: z.nullable(z.string()),
+  requestId: z.optional(z.string().check(z.minLength(1))),
   nativeErrorCode: z.optional(ActionNativeErrorCodeV1Schema),
   nativeErrorReason: z.optional(ActionNativeErrorCodeV1Schema),
   codexLaunchPathIdentity: z.optional(CodexLaunchPathIdentitySchema),
@@ -84,6 +87,7 @@ export function readActionFailureCauseV1(value: unknown): ActionFailureCauseV1 {
   const nativeErrorCode = native.success ? native.data
     : typeof record.errorCode === 'string' && /^\d+$/u.test(record.errorCode) ? record.errorCode : undefined;
   const nativeReason = ActionNativeErrorCodeV1Schema.safeParse(record.nativeErrorReason);
+  const requestId = typeof record.requestId === 'string' && record.requestId.length > 0 ? record.requestId : undefined;
   const candidate = { phase: settledPhase, errorClass: settledClass,
     errorCode: record.errorCode, httpStatus: null };
   const code = ActionFailureCauseV1Schema.safeParse(candidate);
@@ -91,6 +95,7 @@ export function readActionFailureCauseV1(value: unknown): ActionFailureCauseV1 {
   return { phase: settledPhase, errorClass: settledClass,
     errorCode: code.success ? code.data.errorCode : null,
     httpStatus: status.success ? status.data.httpStatus : null,
+    ...(requestId === undefined ? {} : { requestId }),
     ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }),
     ...(nativeReason.success ? { nativeErrorReason: nativeReason.data } : {}) };
 }

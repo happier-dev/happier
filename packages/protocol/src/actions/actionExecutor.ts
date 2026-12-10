@@ -2944,6 +2944,23 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         sameHome: isSameHome(caller.sessionTargetsV1?.targets[0]?.serverId, caller.serverId, caller) });
       return sessionTargetsV1 === caller.sessionTargetsV1 ? caller : { ...caller, sessionTargetsV1 };
     };
+    const rebindDerivedChildFailure = (
+      result: ActionExecuteResult,
+      parentRequestId: string,
+      childRequestId: string | undefined,
+    ): ActionExecuteResult => {
+      if (result.ok || !parentRequestId || !childRequestId || result.requestId !== childRequestId) return result;
+      const failureCause = result.failureCause && !('kind' in result.failureCause)
+        ? result.failureCause.requestId === undefined
+          ? { ...result.failureCause, requestId: childRequestId }
+          : result.failureCause
+        : result.failureCause;
+      return carryActionFailureDiagnostic({
+        ...result,
+        requestId: parentRequestId,
+        ...(failureCause === undefined ? {} : { failureCause }),
+      }, result);
+    };
     const executeChild = async (childId: ActionId, childInput: unknown, childContext: ActionExecutorContext, hostInternal: boolean,
       execute?: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>) => {
       const inheritedCaller = hostInternal ? childContext : ordinaryChildContext(childContext);
@@ -2957,11 +2974,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         admittedProjectActionPlacement: _parentProjectActionPlacement, ...caller } = inheritedCaller;
       const childCaller = childSessionContext(childId, childInput, caller);
       const parentRequestId = normalizeId(childCaller.actionRequestId);
-      const derivedContext = parentRequestId ? { ...childCaller,
-        actionRequestId: nextChildRequestId(childId, parentRequestId),
-      } : childCaller;
+      const childRequestId = parentRequestId ? nextChildRequestId(childId, parentRequestId) : undefined;
+      const derivedContext = childRequestId ? { ...childCaller, actionRequestId: childRequestId } : childCaller;
       childPositions.set(childId, (childPositions.get(childId) ?? 0) + 1);
-      if (!hostInternal && execute) return execute(childId, childInput, derivedContext);
+      if (!hostInternal && execute) {
+        return rebindDerivedChildFailure(await execute(childId, childInput, derivedContext), parentRequestId, childRequestId);
+      }
       // A private Review continuation remains Review-scoped. It can spend
       // the admitted corpus only for the same caller, Home, Account and target.
       let inheritedScope: CoreOptions['workflowSessionScope'];
@@ -2974,17 +2992,25 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ? workflowSessionScope : null;
       }
       if (!hostInternal && deps.executeOrdinaryChildAction) {
-        return deps.executeOrdinaryChildAction({ actionId: childId, input: childInput, context: derivedContext });
+        return rebindDerivedChildFailure(
+          await deps.executeOrdinaryChildAction({ actionId: childId, input: childInput, context: derivedContext }),
+          parentRequestId,
+          childRequestId,
+        );
       }
       const result = await executeInvocation(childId, childInput, derivedContext, hostInternal, inheritedScope);
       const requestId = derivedContext.actionRequestId;
       if (actionId !== TEAM_SETUP_RUN_ACTION_ID_V1 || !hostInternal || !deps.observeDeferredActionResult
-        || !requestId || !result.ok) return result;
+        || !requestId || !result.ok) return rebindDerivedChildFailure(result, parentRequestId, childRequestId);
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
       if (!approval.success) return result;
       ctx.onTeamSetupBatchProgress?.({ kind: 'childApproval', artifactId: approval.data.artifactId });
       try {
-        return await deps.observeDeferredActionResult({ result, actionId: childId, requestId, signal: derivedContext.signal });
+        return rebindDerivedChildFailure(
+          await deps.observeDeferredActionResult({ result, actionId: childId, requestId, signal: derivedContext.signal }),
+          parentRequestId,
+          childRequestId,
+        );
       } finally {
         ctx.onTeamSetupBatchProgress?.({ kind: 'childApproval', artifactId: null });
       }
