@@ -77,8 +77,9 @@ During subsequent compatible API rolls, drain and replace one API at a time.
 When rolling the worker, wait for the old process to exit before starting its
 replacement. Verify Voice callbacks and Automation backlog recovery after
 replacement. Redis wakes prompt the worker to read durable due work. An API
-holds pending wake kinds until its publisher reconnects. The worker scans on
-startup and after its own subscription recovers.
+holds pending wake kinds during disconnects and retries rejected publishes on
+a ready connection using the Redis client's backoff. The worker scans on startup
+and after its own subscription recovers.
 Keep optional Home Iroh and Home search disabled for the initial full Cloud
 deployment.
 

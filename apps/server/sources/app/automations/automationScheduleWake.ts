@@ -119,27 +119,50 @@ function deliverDueWake(kind: DueWake): void {
 function startDueWakePublisher(channel: string) {
     const pending = new Set<DueWake>();
     let client: ReturnType<typeof getRedisClient> | undefined;
-    let flushScheduled = false;
+    let flushing = false;
+    let consecutiveFailures = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
 
     function scheduleFlush(): void {
-        if (stopped || flushScheduled || pending.size === 0) return;
-        flushScheduled = true;
+        if (stopped || flushing || retryTimer || pending.size === 0) return;
+        flushing = true;
         queueMicrotask(() => {
-            flushScheduled = false;
             if (stopped) return;
             if (!client) {
                 client = getRedisClient();
                 client.on('ready', scheduleFlush);
             }
+            const redis = client;
             // Hold one set of wake kinds across a publisher-only outage.
-            if (client.status !== 'ready') return;
+            if (redis.status !== 'ready') {
+                flushing = false;
+                return;
+            }
             const batch = [...pending];
             pending.clear();
-            void client.publish(channel, batch.join(',')).catch(() => {
+            void redis.publish(channel, batch.join(',')).then(() => {
+                flushing = false;
+                consecutiveFailures = 0;
+                scheduleFlush();
+            }, () => {
+                flushing = false;
                 if (stopped) return;
                 for (const kind of batch) pending.add(kind);
-                warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake');
+                consecutiveFailures += 1;
+                if (consecutiveFailures === 1) {
+                    warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake');
+                }
+                if (redis.status !== 'ready') return; // the next ready event will flush
+
+                // A failed command on a ready link may never trigger another ready event.
+                const delay = redis.options.retryStrategy?.(consecutiveFailures);
+                if (typeof delay !== 'number') return;
+                retryTimer = setTimeout(() => {
+                    retryTimer = undefined;
+                    scheduleFlush();
+                }, delay);
+                retryTimer.unref();
             });
         });
     }
@@ -152,6 +175,7 @@ function startDueWakePublisher(channel: string) {
         stop() {
             stopped = true;
             client?.off('ready', scheduleFlush);
+            clearTimeout(retryTimer);
             pending.clear();
         },
     };
