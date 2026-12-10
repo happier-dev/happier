@@ -12,6 +12,7 @@ export function projectLoadedPluginContributes(
         pluginEnablementById: params.pluginEnablementById,
         admittedGraph: params.admittedGraph,
         providerContributionKeys: params.providerContributionKeys,
+        contributionDomain: params.contributionDomain,
         agentIdentity: params.agentIdentity,
         ...(params.provenance === 'external'
             ? {

@@ -75,7 +75,7 @@ export type ResolvePluginContributesParams = Readonly<{
     happyHomeDir?: string;
     existingAgentIds?: ReadonlySet<string>;
     providerContributionKeys?: readonly string[];
-    contributionDomain?: 'providers';
+    contributionDomain?: 'providers' | 'daemonRuntime';
     agentIdentity?: PluginContributionIdentityV1;
     referenceGraph?: AdmittedPluginContributionGraph;
     pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;
@@ -256,7 +256,46 @@ export function projectLoadedPluginRegistry(
     const pluginRegistry = params.pluginRegistry;
     const provenance = params.provenance;
     const readProvenance = typeof provenance === 'function' ? provenance : () => provenance;
-    const loadResult = { ...params.loadResult, loadedPlugins: pluginRegistry.admittedGraph.loadedPlugins };
+    const stripUiOnlyContributesForDaemon = (plugin: LoadedPlugin): LoadedPlugin => {
+        if (params.contributionDomain !== 'daemonRuntime') return plugin;
+        const c = plugin.manifest.contributes;
+        const emptyList = (): never[] => [];
+        const strippedContributes: LoadedPlugin["manifest"]["contributes"] = {
+            ...c,
+            ui: {
+                ...c.ui,
+                views: emptyList(),
+                renderers: emptyList(),
+                settingsGroups: emptyList(),
+                settingsPages: emptyList(),
+                listExtensions: emptyList(),
+                translations: emptyList(),
+            },
+            openableContentViewers: emptyList(),
+            searchProviders: emptyList(),
+            mediaSource: emptyList(),
+            composerControls: emptyList(),
+            composerRegions: emptyList(),
+            sessionHeaderActions: emptyList(),
+            transcriptActivities: emptyList(),
+            sessionInfoSections: emptyList(),
+            atmospherePictures: emptyList(),
+            sounds: emptyList(),
+            themes: emptyList(),
+        };
+        const { generatedUiArtifactsManifest: _strippedUiArtifacts, ...pluginWithoutUiArtifacts } = plugin;
+        return Object.freeze({
+            ...pluginWithoutUiArtifacts,
+            manifest: Object.freeze({
+                ...plugin.manifest,
+                contributes: strippedContributes,
+            }),
+        });
+    };
+    const loadedPluginsForProjection = params.contributionDomain === 'daemonRuntime'
+        ? pluginRegistry.admittedGraph.loadedPlugins.map(stripUiOnlyContributesForDaemon)
+        : pluginRegistry.admittedGraph.loadedPlugins;
+    const loadResult = { ...params.loadResult, loadedPlugins: loadedPluginsForProjection };
     const diagnosticsByPluginId: Record<string, PluginCompatibilityDiagnostic[]> = {};
     const knownAgentIds = new Set(params.existingAgentIds ?? []);
     const uiViewV2Candidates: ResolvedUiViewV2Contribution[] = [];

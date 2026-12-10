@@ -13,11 +13,11 @@ vi.mock('@/plugins/runtime/reload/singleton', () => ({
 }));
 
 import { readCurrentContributionRegistry } from './snapshot';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { getDaemonRuntimeContributionRegistry } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
 
 describe('readCurrentContributionRegistry', () => {
   it('reads the current active generation and never serves a retired retained generation', () => {
-    const builtIn = getResolvedContributionRegistry();
+    const builtIn = getDaemonRuntimeContributionRegistry();
     const first = { contributes: { marker: 'external-generation-1' } };
     const next = { contributes: { marker: 'external-generation-2' } };
 

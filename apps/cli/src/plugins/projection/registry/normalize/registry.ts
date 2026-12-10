@@ -9,7 +9,7 @@ import { spreadPreservingDeferredFields } from '@happier-dev/protocol/plugins/co
 import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { projectPluginActionInputDefinition, projectPluginActionLocalizedPresentation } from './actionInput';
 import { admitPluginContributionGraph, type AdmittedPluginContributionGraph } from './admission';
-import { readPluginSemanticContributions, type PluginContributionCanonicalizer } from './semantic';
+import { DAEMON_EXCLUDED_UI_ONLY_CONTRIBUTION_FAMILIES, readPluginSemanticContributions, type PluginContributionCanonicalizer, type PluginSemanticContributionSelection } from './semantic';
 import { canonicalizeProviderContributionKeyV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { PluginLanguageServerContributionV1 } from '@happier-dev/protocol/plugins/contributions/languageServers';
 import type {
@@ -396,15 +396,18 @@ export function projectPluginContributionRegistry(params: Readonly<{
   pluginEnablementById?: Parameters<typeof admitPluginContributionGraph>[0]['pluginEnablementById'];
   loadDiagnosticsByPluginId?: Parameters<typeof admitPluginContributionGraph>[0]['loadDiagnosticsByPluginId'];
   providerContributionKeys?: readonly string[];
-  contributionDomain?: 'providers';
+  contributionDomain?: 'providers' | 'daemonRuntime';
   agentIdentity?: PluginContributionIdentityV1;
 }>): PluginContributionRegistry {
   const admittedGraph = params.admittedGraph ?? admitPluginContributionGraph(params);
   const selectedProviderKeys = params.providerContributionKeys && new Set(params.providerContributionKeys.map(canonicalizeProviderContributionKeyV1));
-  const selection = params.agentIdentity
+  const selection: PluginSemanticContributionSelection | undefined = params.agentIdentity
     ? { family: 'agents' as const, keys: new Set([buildQualifiedPluginContributionKey(params.agentIdentity)]) }
     : selectedProviderKeys || params.contributionDomain === 'providers'
-      ? { family: 'providers' as const, keys: selectedProviderKeys } : undefined;
+      ? { family: 'providers' as const, keys: selectedProviderKeys }
+      : params.contributionDomain === 'daemonRuntime'
+        ? { excludeFamilies: DAEMON_EXCLUDED_UI_ONLY_CONTRIBUTION_FAMILIES }
+        : undefined;
   const semanticContributionsByFamily = new Map<string, PluginOwnedSemanticContribution[]>();
   const uiViewsV2: PluginOwnedContribution<PluginUiViewV2>[] = [];
   const openableContentViewers: PluginOwnedOpenableContentViewerContribution[] = [];

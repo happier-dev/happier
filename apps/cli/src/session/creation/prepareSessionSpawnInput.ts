@@ -13,7 +13,7 @@ import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/execut
 import { resolveSessionModelSelectionInputRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, type SessionSpawnNewActionAuthoringInputV2,
   captureSessionSpawnMultiProviderPoolV1, couldUseMultiProviderPoolOnSessionSpawnV2, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -36,7 +36,7 @@ function unavailable(reason: string): never {
 }
 
 function readDefaultSessionAgentTarget() {
-  const identity = getResolvedContributionRegistry().agentDefinitionsById.get(DEFAULT_AGENT_ID)?.identity;
+  const identity = readAgentCatalogSnapshot({ agentId: DEFAULT_AGENT_ID }).agentDefinitionsById.get(DEFAULT_AGENT_ID)?.identity;
   return identity ? listAgentExecutionTargetsV1(identity)[0] : undefined;
 }
 

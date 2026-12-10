@@ -1,5 +1,5 @@
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
-import { getResolvedContributionRegistry, getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
+import { getDaemonRuntimeContributionRegistry, getDaemonRuntimeContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
@@ -23,7 +23,7 @@ function readAdmittedContributions(): ResolvedContributionRegistry | undefined {
  */
 export function readCurrentContributionRegistry(pluginId?: string): ResolvedContributionRegistry {
   return readAdmittedContributions()
-    ?? (pluginId === undefined ? getResolvedContributionRegistry() : getResolvedContributionRegistryForPlugin(pluginId));
+    ?? (pluginId === undefined ? getDaemonRuntimeContributionRegistry() : getDaemonRuntimeContributionRegistryForPlugin(pluginId));
 }
 
 /**

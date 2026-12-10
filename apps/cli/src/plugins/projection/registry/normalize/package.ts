@@ -1,5 +1,6 @@
+import { createRequire } from 'node:module';
 import { defineDeferredDeclarationField } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
-import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
+import type { normalizePluginWorkflowContributionV1 as NormalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
 import { projectPluginContributionRegistry, type PluginContributionRegistry } from './registry';
 export type {
   PluginOwnedContribution, PluginOwnedSemanticContribution, PluginOwnedLocaleContribution,
@@ -10,9 +11,20 @@ export type {
   PluginOwnedComposerControlContribution, PluginOwnedComposerRegionContribution, PluginContributionRegistry,
 } from './registry';
 
+let cachedNormalizeWorkflow: typeof NormalizePluginWorkflowContributionV1 | undefined;
+
+function loadNormalizePluginWorkflowContributionV1(): typeof NormalizePluginWorkflowContributionV1 {
+  if (!cachedNormalizeWorkflow) {
+    const requireFromHere = createRequire(import.meta.url);
+    const mod = requireFromHere('@happier-dev/protocol/workflows/workflowPluginSourceV1') as typeof import('@happier-dev/protocol/workflows/workflowPluginSourceV1');
+    cachedNormalizeWorkflow = mod.normalizePluginWorkflowContributionV1;
+  }
+  return cachedNormalizeWorkflow;
+}
+
 function deferBundledWorkflowNormalization(value: unknown, pluginId: string): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !('definition' in value)) {
-    return normalizePluginWorkflowContributionV1(value, pluginId);
+    return loadNormalizePluginWorkflowContributionV1()(value, pluginId);
   }
   const raw = value as Readonly<Record<string, unknown>>;
   const deferred: Record<string, unknown> = {};
@@ -25,7 +37,7 @@ function deferBundledWorkflowNormalization(value: unknown, pluginId: string): un
         'definition',
         () => {
           if (!resolved) {
-            cached = normalizePluginWorkflowContributionV1(raw, pluginId).definition;
+            cached = loadNormalizePluginWorkflowContributionV1()(raw, pluginId).definition;
             resolved = true;
           }
           return cached;
@@ -47,7 +59,7 @@ export function buildPluginContributionRegistry(
     canonicalize: (entry, value, pluginId, sourceSpec) => entry.manifestKey === 'workflows'
       ? (sourceSpec?.kind === 'bundled'
         ? deferBundledWorkflowNormalization(value, pluginId)
-        : normalizePluginWorkflowContributionV1(value, pluginId))
+        : loadNormalizePluginWorkflowContributionV1()(value, pluginId))
       : value,
   });
 }

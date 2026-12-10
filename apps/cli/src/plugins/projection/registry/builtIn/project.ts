@@ -9,7 +9,7 @@ export type ResolvedBuiltInContributionInputs = ResolvedContributionInputs & Req
 >;
 
 export function projectBuiltInContributionInputs(projected: ResolvedContributionInputs,
-  params?: Readonly<{ pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; contributionDomain?: 'providers'; agentIdentity?: PluginContributionIdentityV1 }>,
+  params?: Readonly<{ pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; contributionDomain?: 'providers' | 'daemonRuntime'; agentIdentity?: PluginContributionIdentityV1 }>,
 ): ResolvedBuiltInContributionInputs {
     const providersOnly = params?.providerContributionKeys || params?.contributionDomain === 'providers';
     const agents = providersOnly ? EMPTY_CONTRIBUTIONS : projectBuiltInAgents({
