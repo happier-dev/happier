@@ -1225,13 +1225,16 @@ describe('handleNewMessageSocketUpdate', () => {
             updateData: buildUpdate({ sid: 's1', messageId: 'm3', messageSeq: 3 }),
         });
 
-        // Both arrivals wait for one frame and are applied together, in order.
-        expect(applied).toEqual([]);
-        expect(onNormalizedMessagesApplied).not.toHaveBeenCalled();
+        // The idle leading arrival applies immediately; the trailing arrival coalesces until the frame.
+        expect(applied).toEqual([{ sessionId: 's1', ids: ['m2'] }]);
+        expect(onNormalizedMessagesApplied).toHaveBeenCalledTimes(1);
 
         await vi.runAllTimersAsync();
 
-        expect(applied).toEqual([{ sessionId: 's1', ids: ['m2', 'm3'] }]);
-        expect(onNormalizedMessagesApplied).toHaveBeenCalledTimes(1);
+        expect(applied).toEqual([
+            { sessionId: 's1', ids: ['m2'] },
+            { sessionId: 's1', ids: ['m3'] },
+        ]);
+        expect(onNormalizedMessagesApplied).toHaveBeenCalledTimes(2);
     });
 });

@@ -227,8 +227,10 @@ describe('createTranscriptStreamSegmentSocketQueueController', () => {
         }));
 
         expect(decryptPayloads).toHaveBeenCalledTimes(1);
-        // The consumed checkpoint waits for its frame.
-        expect(applied).toEqual([]);
+        // The first visible checkpoint on an idle session applies immediately on the leading edge.
+        expect(applied.map((messages) => messages.map((message) => message.localId))).toEqual([
+            ['segment-visible'],
+        ]);
 
         await vi.runAllTimersAsync();
 

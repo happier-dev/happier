@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { noteSocketApplyUserInputActivity } from '@/sync/engine/sessions/socketApplyFrame';
 
 /**
  * Live composer text for one mounted composer, owned outside the React render graph.
@@ -43,6 +44,7 @@ export function createComposerTextStore(initialText: string): ComposerTextStore 
         }
         text = resolved;
         hasText = undefined;
+        noteSocketApplyUserInputActivity();
         for (const listener of Array.from(listeners)) {
             listener();
         }

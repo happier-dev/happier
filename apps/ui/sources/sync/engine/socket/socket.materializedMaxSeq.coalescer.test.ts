@@ -290,26 +290,31 @@ describe('socket new-message + coalescer: materialized max seq', () => {
             await socketOwner.handleUpdate(buildPlainNewMessageUpdate({
                 sessionId, messageId: 'm2', messageSeq: 2, text: 'leading',
             }));
-            // Queued for its frame: not materialized, so the catch-up cursor stays put.
-            expect(readMessageSeqs()).toEqual([1]);
-            expect(socketOwner.readSessionMessagesCatchUpAfterSeq(sessionId)).toBe(1);
+            // Leading edge on an idle active session materializes immediately, opening the 900 ms burst window.
+            expect(readMessageSeqs()).toEqual([1, 2]);
+            expect(socketOwner.readSessionMessagesCatchUpAfterSeq(sessionId)).toBe(2);
 
             await socketOwner.handleUpdate(buildPlainNewMessageUpdate({
-                sessionId, messageId: 'm3', messageSeq: 3, text: 'trailing',
+                sessionId, messageId: 'm3', messageSeq: 3, text: 'trailing-1',
             }));
-            expect(readMessageSeqs()).toEqual([1]);
-            expect(socketOwner.readSessionMessagesCatchUpAfterSeq(sessionId)).toBe(1);
-            // The 900 ms window holds the batch until the frame that ends it.
+            await socketOwner.handleUpdate(buildPlainNewMessageUpdate({
+                sessionId, messageId: 'm4', messageSeq: 4, text: 'trailing-2',
+            }));
+            // Queued for the trailing frame: not materialized yet, so the catch-up cursor stays at 2.
+            expect(readMessageSeqs()).toEqual([1, 2]);
+            expect(socketOwner.readSessionMessagesCatchUpAfterSeq(sessionId)).toBe(2);
+            // The 900 ms window holds the trailing batch until the frame that ends it.
             await vi.advanceTimersByTimeAsync(883);
-            expect(readMessageSeqs()).toEqual([1]);
-            expect(socketOwner.readSessionMessagesCatchUpAfterSeq(sessionId)).toBe(1);
+            expect(readMessageSeqs()).toEqual([1, 2]);
+            expect(socketOwner.readSessionMessagesCatchUpAfterSeq(sessionId)).toBe(2);
             await vi.advanceTimersByTimeAsync(17);
-            expect(readMessageSeqs()).toEqual([1, 2, 3]);
-            expect(socketOwner.readSessionMessagesCatchUpAfterSeq(sessionId)).toBe(3);
-            // One frame publishes both rows, and the transcript publication precedes its
-            // materialized-currentness advance; no synthetic marker or callback count supplies this proof.
+            expect(readMessageSeqs()).toEqual([1, 2, 3, 4]);
+            expect(socketOwner.readSessionMessagesCatchUpAfterSeq(sessionId)).toBe(4);
+            // Transcript publication always precedes its materialized-currentness advance on both
+            // the leading edge and the coalesced trailing frame batch.
             expect(publicationOrder).toEqual([
-                { seqs: [1, 2, 3], materialized: 1 },
+                { seqs: [1, 2], materialized: 1 },
+                { seqs: [1, 2, 3, 4], materialized: 2 },
             ]);
             expect(transcriptRequests).toEqual([]);
         } finally {

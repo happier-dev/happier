@@ -1,5 +1,9 @@
 import { reconcileSessionTupleProjection } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import { reconcileSessionLifecycleProjection } from '@/sync/domains/session/sessionLifecycleProjection';
+import {
+    getSessionSurfaceVisibilitySnapshot,
+    isSessionSurfaceVisible,
+} from '@/sync/domains/session/sessionSurfaceVisibility';
 import { socketApplyFrame, type SocketApplyFrameScheduler } from './socketApplyFrame';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -40,6 +44,7 @@ export function createSessionApplyCoalescer(params: Readonly<{
     getConfig: () => SessionApplyCoalescerConfig;
     applyBatch: ApplySessionBatch;
     frame?: SocketApplyFrameScheduler;
+    isSessionActive?: (sessionId: string) => boolean;
 }>): Readonly<{
     enqueue: (sessions: SessionApplyCoalescerSession[], options?: SessionApplyOptions) => void;
     flushSessionIds: (sessionIds: readonly string[]) => void;
@@ -49,7 +54,19 @@ export function createSessionApplyCoalescer(params: Readonly<{
 }> {
     const queuedSessions = new Map<string, QueuedSession>();
     const frame = params.frame ?? socketApplyFrame;
+    const isSessionActive = params.isSessionActive ?? ((sessionId: string) => (
+        getSessionSurfaceVisibilitySnapshot().visibleSessionIds.length === 0
+            ? true
+            : isSessionSurfaceVisible(sessionId)
+    ));
     let cancelScheduledFlush: (() => void) | null = null;
+
+    function hasActiveQueuedSession(): boolean {
+        for (const sessionId of queuedSessions.keys()) {
+            if (isSessionActive(sessionId)) return true;
+        }
+        return false;
+    }
 
     function clearFlushTimer(): void {
         if (!cancelScheduledFlush) return;
@@ -59,10 +76,16 @@ export function createSessionApplyCoalescer(params: Readonly<{
 
     function scheduleFlush(windowMs: number): void {
         if (cancelScheduledFlush) return;
-        cancelScheduledFlush = frame.schedule(() => {
-            cancelScheduledFlush = null;
-            flushAll();
-        }, windowMs);
+        cancelScheduledFlush = frame.schedule(
+            () => {
+                cancelScheduledFlush = null;
+                flushAll();
+            },
+            windowMs,
+            {
+                priority: () => (hasActiveQueuedSession() ? 'active' : 'background'),
+            },
+        );
     }
 
     function applyImmediate(sessions: SessionApplyCoalescerSession[], maxBatchSize: number, options?: SessionApplyOptions): void {

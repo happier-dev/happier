@@ -12,9 +12,40 @@ function isElementExplicitlyHidden(element: HTMLElement): boolean {
     return typeof checkVisibility === 'function' && !checkVisibility.call(element);
 }
 
+const PARKED_SCROLL_RANGE_WRITE_KEY = 'parked-scroll-range';
+
 let scopedWebTranscriptScrollMetrics: WebTranscriptScrollMetrics | null = null;
+let frameCachedWebTranscriptScrollMetrics: WebTranscriptScrollMetrics | null = null;
 let lazyScopedWebTranscriptScrollMetricsDepth = 0;
 let elementOnlyWebTranscriptScrollLookupDepth = 0;
+
+const pendingPostReadWritesByElement = new WeakMap<HTMLElement, Map<string, () => void>>();
+const dirtyPostReadWriteElements = new Set<HTMLElement>();
+const lastAppliedParkedMinHeightByContent = new WeakMap<HTMLElement, string>();
+let frameBoundaryRafScheduled = false;
+
+function scheduleFrameBoundaryFlush(): void {
+    if (frameBoundaryRafScheduled) return;
+    const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => unknown }).requestAnimationFrame;
+    if (typeof raf !== 'function') return;
+    frameBoundaryRafScheduled = true;
+    raf.call(globalThis, () => {
+        frameBoundaryRafScheduled = false;
+        flushWebTranscriptPostReadWrites();
+        frameCachedWebTranscriptScrollMetrics = null;
+    });
+}
+
+function flushPendingWritesIfNoRafAndUnscoped(): void {
+    if (dirtyPostReadWriteElements.size === 0) return;
+    if (lazyScopedWebTranscriptScrollMetricsDepth > 0 || scopedWebTranscriptScrollMetrics !== null) return;
+    const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => unknown }).requestAnimationFrame;
+    if (typeof raf === 'function') {
+        scheduleFrameBoundaryFlush();
+        return;
+    }
+    flushWebTranscriptPostReadWrites();
+}
 
 /**
  * Resolves only the connected transcript scroll element inside `resolveWebTranscriptScrollMetrics`
@@ -31,13 +62,152 @@ export function withWebTranscriptScrollElementOnly<T>(fn: () => T): T {
 }
 
 /**
- * Invalidates the active synchronous scroll-metrics scope when a programmatic scroll write
- * mutates the scroller inside a scroll callback, ensuring subsequent reads observe live geometry.
+ * Invalidates the active synchronous and frame-scoped scroll-metrics caches when a programmatic
+ * scroll write or new native scroll event mutates the scroller, ensuring subsequent reads observe
+ * live geometry.
  */
 export function invalidateScopedWebTranscriptScrollMetrics(element?: unknown): void {
-    if (scopedWebTranscriptScrollMetrics === null) return;
-    if (element === undefined || scopedWebTranscriptScrollMetrics.element === element) {
-        scopedWebTranscriptScrollMetrics = null;
+    if (scopedWebTranscriptScrollMetrics !== null) {
+        if (element === undefined || scopedWebTranscriptScrollMetrics.element === element) {
+            scopedWebTranscriptScrollMetrics = null;
+        }
+    }
+    if (frameCachedWebTranscriptScrollMetrics !== null) {
+        if (element === undefined || frameCachedWebTranscriptScrollMetrics.element === element) {
+            frameCachedWebTranscriptScrollMetrics = null;
+        }
+    }
+}
+
+/**
+ * Retains an already-read `WebTranscriptScrollMetrics` snapshot across separate callbacks within
+ * the same animation frame (e.g. scroll -> ResizeObserver -> React effects), automatically
+ * clearing on the next `requestAnimationFrame` boundary or immediately on any write invalidation.
+ */
+export function retainWebTranscriptScrollMetricsForFrame(metrics: WebTranscriptScrollMetrics | null): void {
+    if (!metrics || !metrics.element.isConnected) return;
+    const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => unknown }).requestAnimationFrame;
+    if (typeof raf !== 'function') return;
+    frameCachedWebTranscriptScrollMetrics = metrics;
+    scheduleFrameBoundaryFlush();
+}
+
+/**
+ * Queues a DOM write keyed by `(element, key)` so repeated updates in one frame coalesce
+ * (last-write-wins) and execute after all layout reads, preventing Read -> Write -> Read reflows.
+ */
+export function scheduleWebTranscriptPostReadWrite(
+    element: HTMLElement,
+    key: string,
+    write: () => void,
+): void {
+    let writes = pendingPostReadWritesByElement.get(element);
+    if (!writes) {
+        writes = new Map<string, () => void>();
+        pendingPostReadWritesByElement.set(element, writes);
+    }
+    writes.set(key, write);
+    dirtyPostReadWriteElements.add(element);
+    flushPendingWritesIfNoRafAndUnscoped();
+}
+
+/**
+ * Cancels one or all pending post-read DOM writes for `element` (e.g. on unmount cleanup).
+ */
+export function cancelWebTranscriptPostReadWrite(element: HTMLElement, key?: string): void {
+    const writes = pendingPostReadWritesByElement.get(element);
+    if (!writes) return;
+    if (key === undefined) {
+        writes.clear();
+        dirtyPostReadWriteElements.delete(element);
+        return;
+    }
+    writes.delete(key);
+    if (writes.size === 0) {
+        dirtyPostReadWriteElements.delete(element);
+    }
+}
+
+/**
+ * Executes pending post-read DOM writes (optionally scoped to one element) and invalidates cached
+ * scroll geometry for each mutated element.
+ */
+export function flushWebTranscriptPostReadWrites(element?: unknown): void {
+    if (dirtyPostReadWriteElements.size === 0) return;
+    if (element !== undefined) {
+        if (!(typeof HTMLElement !== 'undefined' && element instanceof HTMLElement)) return;
+        if (!dirtyPostReadWriteElements.has(element)) return;
+        dirtyPostReadWriteElements.delete(element);
+        const writes = pendingPostReadWritesByElement.get(element);
+        if (!writes || writes.size === 0) return;
+        const tasks = Array.from(writes.values());
+        writes.clear();
+        for (const task of tasks) {
+            task();
+        }
+        invalidateScopedWebTranscriptScrollMetrics(element);
+        return;
+    }
+
+    const targets = Array.from(dirtyPostReadWriteElements);
+    dirtyPostReadWriteElements.clear();
+    for (const target of targets) {
+        const writes = pendingPostReadWritesByElement.get(target);
+        if (!writes || writes.size === 0) continue;
+        const tasks = Array.from(writes.values());
+        writes.clear();
+        for (const task of tasks) {
+            task();
+        }
+        invalidateScopedWebTranscriptScrollMetrics(target);
+    }
+}
+
+/**
+ * Preserves the parked scroll range through layout `minHeight` while deferring the DOM style write
+ * into the post-read write batch so same-frame scroll/resize readers never hit Read -> Write -> Read
+ * forced reflow interleaving.
+ */
+export function preserveWebParkedScrollRangeForElement(
+    element: HTMLElement,
+    scrollTop: number,
+    heldAtEnd: boolean,
+): void {
+    const content = element.firstElementChild;
+    if (!(content instanceof HTMLElement)) return;
+    // A composer/notice resize can enlarge the viewport past the parked tail gap.
+    // The browser then clamps scrollTop before Legend can maintain its visible row.
+    // Keep that offset in range through layout itself; no competing anchor writer.
+    const minHeight = heldAtEnd ? '100%' : `calc(100% + ${scrollTop}px)`;
+    if (lastAppliedParkedMinHeightByContent.get(content) === minHeight) {
+        cancelWebTranscriptPostReadWrite(element, PARKED_SCROLL_RANGE_WRITE_KEY);
+        return;
+    }
+    scheduleWebTranscriptPostReadWrite(element, PARKED_SCROLL_RANGE_WRITE_KEY, () => {
+        if (!element.isConnected) return;
+        const liveContent = element.firstElementChild;
+        if (!(liveContent instanceof HTMLElement)) return;
+        if (lastAppliedParkedMinHeightByContent.get(liveContent) === minHeight) return;
+        if (liveContent.style.minHeight !== minHeight) {
+            liveContent.style.minHeight = minHeight;
+        }
+        lastAppliedParkedMinHeightByContent.set(liveContent, minHeight);
+    });
+}
+
+/**
+ * Cancels any pending parked-scroll write for `element` and resets `minHeight` on teardown.
+ */
+export function resetWebParkedScrollRangeForElement(element: HTMLElement | null | undefined): void {
+    if (!element) return;
+    cancelWebTranscriptPostReadWrite(element, PARKED_SCROLL_RANGE_WRITE_KEY);
+    const content = element.firstElementChild;
+    if (content instanceof HTMLElement) {
+        lastAppliedParkedMinHeightByContent.delete(content);
+        if (content.style.minHeight !== '100%') {
+            content.style.minHeight = '100%';
+        }
+        lastAppliedParkedMinHeightByContent.set(content, '100%');
     }
 }
 
@@ -57,6 +227,7 @@ export function withScopedWebTranscriptScrollMetrics<T>(
         return fn();
     } finally {
         scopedWebTranscriptScrollMetrics = previous;
+        flushPendingWritesIfNoRafAndUnscoped();
     }
 }
 
@@ -74,6 +245,7 @@ export function withWebTranscriptScrollMetricsScope<T>(fn: () => T): T {
     } finally {
         lazyScopedWebTranscriptScrollMetricsDepth -= 1;
         scopedWebTranscriptScrollMetrics = previous;
+        flushPendingWritesIfNoRafAndUnscoped();
     }
 }
 
@@ -94,6 +266,27 @@ function readWebTranscriptScrollMetrics(element: HTMLElement): WebTranscriptScro
     return metrics;
 }
 
+function matchesElementParams(
+    candidate: WebTranscriptScrollMetrics | null,
+    params: Readonly<{
+        root: HTMLElement | null | undefined;
+        scrollElement?: unknown;
+        cachedElement?: HTMLElement | null | undefined;
+    }>,
+): WebTranscriptScrollMetrics | null {
+    if (!candidate || !candidate.element.isConnected) return null;
+    const scrollElement = params.scrollElement;
+    if (scrollElement !== undefined && scrollElement !== null) {
+        return scrollElement === candidate.element ? candidate : null;
+    }
+    if (params.cachedElement === candidate.element) return candidate;
+    const root = params.root ?? null;
+    if (root && (root === candidate.element || (typeof (root as any).contains === 'function' && (root as any).contains(candidate.element)))) {
+        return candidate;
+    }
+    return null;
+}
+
 function matchScopedMetrics(
     params: Readonly<{
         root: HTMLElement | null | undefined;
@@ -101,18 +294,8 @@ function matchScopedMetrics(
         cachedElement?: HTMLElement | null | undefined;
     }>,
 ): WebTranscriptScrollMetrics | null {
-    const scoped = scopedWebTranscriptScrollMetrics;
-    if (!scoped || !scoped.element.isConnected) return null;
-    const scrollElement = params.scrollElement;
-    if (scrollElement !== undefined && scrollElement !== null) {
-        return scrollElement === scoped.element ? scoped : null;
-    }
-    if (params.cachedElement === scoped.element) return scoped;
-    const root = params.root ?? null;
-    if (root && (root === scoped.element || (typeof (root as any).contains === 'function' && (root as any).contains(scoped.element)))) {
-        return scoped;
-    }
-    return null;
+    return matchesElementParams(scopedWebTranscriptScrollMetrics, params)
+        ?? matchesElementParams(frameCachedWebTranscriptScrollMetrics, params);
 }
 
 /**

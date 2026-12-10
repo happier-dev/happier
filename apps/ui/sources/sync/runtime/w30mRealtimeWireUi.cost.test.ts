@@ -153,6 +153,11 @@ describe('W30-M UI realtime WebSocket / KV dispatch / ApiSocket / coalescer cost
             content: [],
         })) as unknown as NormalizedMessage[];
 
+        // Open the burst window with a leading message, then verify the 50-message trailing batch.
+        coalescer.enqueue('sess-1', [messages[0]!], { shouldContinue: () => true, callbacks });
+        applied.length = 0;
+        durableApplied.length = 0;
+
         coalescer.enqueue('sess-1', messages, { shouldContinue, callbacks });
         expect(scheduled).not.toBeNull();
         scheduled?.();

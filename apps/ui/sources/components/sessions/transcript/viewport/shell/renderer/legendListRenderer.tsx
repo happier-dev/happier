@@ -23,8 +23,12 @@ import {
     TranscriptRendererRowContentDemandProvider,
 } from '../../visibility/TranscriptRowContentDemand';
 import {
+    invalidateScopedWebTranscriptScrollMetrics,
+    preserveWebParkedScrollRangeForElement,
+    resetWebParkedScrollRangeForElement,
     resolveWebTranscriptScrollElement,
     resolveWebTranscriptScrollMetrics,
+    retainWebTranscriptScrollMetricsForFrame,
     withScopedWebTranscriptScrollMetrics,
     withWebTranscriptScrollElementOnly,
     withWebTranscriptScrollMetricsScope,
@@ -88,15 +92,6 @@ const LEGEND_LIST_STYLE = { flex: 1, minHeight: 0, width: '100%' } as const;
 // Compile-time constant: only its identity churned, and it is read on every Legend render.
 const LEGEND_MAINTAIN_VISIBLE_CONTENT_POSITION = { data: true, size: true } as const;
 
-function preserveWebParkedScrollRangeForElement(element: HTMLElement, scrollTop: number, heldAtEnd: boolean) {
-    const content = element.firstElementChild;
-    if (!(content instanceof HTMLElement)) return;
-    // A composer/notice resize can enlarge the viewport past the parked tail gap.
-    // The browser then clamps scrollTop before Legend can maintain its visible row.
-    // Keep that offset in range through layout itself; no competing anchor writer.
-    const minHeight = heldAtEnd ? '100%' : `calc(100% + ${scrollTop}px)`;
-    if (content.style.minHeight !== minHeight) content.style.minHeight = minHeight;
-}
 function preserveWebParkedScrollRange(metrics: WebTranscriptScrollMetrics, heldAtEnd: boolean) {
     preserveWebParkedScrollRangeForElement(metrics.element, metrics.scrollTop, heldAtEnd);
 }
@@ -961,7 +956,9 @@ function LegendListTranscriptRendererInner<TItem>(
         invalidateNativePhysicalViewportCapture();
         cancelWebSettledOffsetReport();
         const cause = pendingViewportCauseRef.current;
+        if (isWebFrame) invalidateScopedWebTranscriptScrollMetrics(webScrollableElementRef.current ?? undefined);
         const webMetrics = isWebFrame ? readWebScrollMetrics() : null;
+        if (webMetrics) retainWebTranscriptScrollMetricsForFrame(webMetrics);
         withScopedWebTranscriptScrollMetrics(isWebFrame ? webMetrics : null, () => {
         const state = readRendererAtEndObservation(isWebFrame ? webMetrics : undefined)?.state ?? null;
         const webScroll = webMetrics?.scrollTop;
@@ -1871,8 +1868,7 @@ function LegendListTranscriptRendererInner<TItem>(
             preserveWebParkedScrollRange(metrics, false);
         }
         return () => {
-            const content = element?.firstElementChild;
-            if (content instanceof HTMLElement) content.style.minHeight = '100%';
+            resetWebParkedScrollRangeForElement(element);
         };
     }, [heldEndOwnership, isWebFrame, props.dataKey, props.frame.rendererOptions.identity.nativeID, readWebScrollMetrics]);
     const legendMaintainScrollAtEnd = React.useMemo<LegendListProps<TItem>['maintainScrollAtEnd']>(() => (

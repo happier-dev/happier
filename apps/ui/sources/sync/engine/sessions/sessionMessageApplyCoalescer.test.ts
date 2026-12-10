@@ -44,17 +44,18 @@ describe('createSessionMessageApplyCoalescer', () => {
             applyBatch: (_sessionId, messages) => applied.push(...messages.map((message) => message.id)),
         });
         try {
-            coalescer.enqueue('long-window', [buildUserTextMessage('deferred', 1)]);
+            coalescer.enqueue('long-window', [buildUserTextMessage('leading', 1)]);
+            coalescer.enqueue('long-window', [buildUserTextMessage('deferred', 2)]);
             await new Promise((resolve) => setTimeout(resolve, 25));
-            expect(applied).toEqual([]);
+            expect(applied).toEqual(['leading']);
             coalescer.flush('long-window');
-            expect(applied).toEqual(['deferred']);
+            expect(applied).toEqual(['leading', 'deferred']);
         } finally {
             coalescer.dropSessionIds(['long-window']);
         }
     });
 
-    it('applies every enqueue that arrives within one frame as one ordered batch at that frame', async () => {
+    it('applies the idle leading enqueue immediately and coalesces trailing enqueues within one frame as one ordered batch', async () => {
         const applied: Array<{ sessionId: string; messageIds: string[] }> = [];
         const coalescer = createSessionMessageApplyCoalescer({
             getConfig: () => ({ enabled: true, windowMs: 16, maxBatchSize: 200 }),
@@ -66,13 +67,16 @@ describe('createSessionMessageApplyCoalescer', () => {
         for (let i = 1; i <= 5; i += 1) {
             coalescer.enqueue('s1', [buildUserTextMessage(`m${i}`, i)]);
         }
-        expect(applied).toEqual([]);
+        expect(applied).toEqual([{ sessionId: 's1', messageIds: ['m1'] }]);
 
         await vi.advanceTimersByTimeAsync(16);
 
-        expect(applied).toEqual([{ sessionId: 's1', messageIds: ['m1', 'm2', 'm3', 'm4', 'm5'] }]);
+        expect(applied).toEqual([
+            { sessionId: 's1', messageIds: ['m1'] },
+            { sessionId: 's1', messageIds: ['m2', 'm3', 'm4', 'm5'] },
+        ]);
         await vi.runAllTimersAsync();
-        expect(applied).toHaveLength(1);
+        expect(applied).toHaveLength(2);
     });
 
     it('applies immediately when disabled', () => {
@@ -103,11 +107,12 @@ describe('createSessionMessageApplyCoalescer', () => {
         coalescer.enqueue('s1', [buildUserTextMessage('m1', 1)]);
         coalescer.enqueue('s1', [buildUserTextMessage('m2', 2)]);
         coalescer.enqueue('s1', [buildUserTextMessage('m3', 3)]);
+        coalescer.enqueue('s1', [buildUserTextMessage('m4', 4)]);
 
-        expect(batches).toEqual([['m1', 'm2']]);
+        expect(batches).toEqual([['m1'], ['m2', 'm3']]);
 
         await vi.runAllTimersAsync();
-        expect(batches).toEqual([['m1', 'm2'], ['m3']]);
+        expect(batches).toEqual([['m1'], ['m2', 'm3'], ['m4']]);
     });
 
     it('exposes queued max seq for in-flight batches', async () => {
@@ -187,8 +192,12 @@ describe('createSessionMessageApplyCoalescer', () => {
 
         coalescer.enqueue('s1', [buildUserTextMessage('m1', 1)]);
         coalescer.enqueue('s1', [buildUserTextMessage('m2', 2)]);
+        coalescer.enqueue('s1', [buildUserTextMessage('m3', 3)]);
 
-        expect(findEvent('sync.socket.messages.coalesce.immediate')).toBeUndefined();
+        expect(findEvent('sync.socket.messages.coalesce.immediate')).toMatchObject({
+            count: 1,
+            fields: { messages: 1 },
+        });
         expect(findEvent('sync.socket.messages.coalesce.queued')).toMatchObject({
             count: 2,
             fields: { messages: 2, queued: 3 },
@@ -218,6 +227,7 @@ describe('createSessionMessageApplyCoalescer', () => {
 
         coalescer.enqueue('s1', [buildUserTextMessage('m1', 1)]);
         coalescer.enqueue('s1', [buildUserTextMessage('m2', 2)]);
+        coalescer.enqueue('s1', [buildUserTextMessage('m3', 3)]);
         flushRealtimeFanoutTelemetry();
 
         expect(findEvent('sync.sessions.realtime.fanout.window')).toMatchObject({
