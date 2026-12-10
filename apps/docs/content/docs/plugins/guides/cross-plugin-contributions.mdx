@@ -202,6 +202,13 @@ If Inspect receives `membershipIntent`, it can return the selected native
 profile ID and non-secret flags in `facts.membership`. Join and leave recipes
 can branch on those flags with an `includes` condition on `membership.flags`.
 
+For a Join prerequisite, `install` can reference a Machine recipe or a
+`systemTool` or `managedDependency` declared by the same plugin as the access
+provider. A system tool must already be present on the Machine. Join ensures a
+managed dependency after approval and before changing membership. If the
+dependency's install policy requires separate consent, install it on the
+Machine and retry Join.
+
 This is an unreleased development contract, not a statement that every built-in
 network adapter or the Home setup UI uses it. The maintained
 [`access-provider author fixture`](https://github.com/happier-dev/happier/blob/v0.3/packages/plugin-sdk/fixtures/external-targeted-packages/target/src/accessProvider.ts)
