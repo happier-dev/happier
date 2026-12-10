@@ -2,6 +2,8 @@
 export const HAPPIER_DATA_METRICS = Object.freeze({
   /** The hero number of a metric. */
   metricValue: Object.freeze({ weight: 'bold' as const, fontSize: 30, lineHeight: 36, letterSpacing: -0.6 }),
+  /** A metric in a phone's two-column grid, where the full step would crowd its neighbour (lab `native-analytics-1202` phone). */
+  compactMetricValue: Object.freeze({ weight: 'bold' as const, fontSize: 24, lineHeight: 30, letterSpacing: -0.4 }),
   /** The one number a widget is about (a period's total), set larger and tighter. */
   heroValue: Object.freeze({ weight: 'bold' as const, fontSize: 44, lineHeight: 50, letterSpacing: -1.4 }),
   /** One of a row of labelled facts. */

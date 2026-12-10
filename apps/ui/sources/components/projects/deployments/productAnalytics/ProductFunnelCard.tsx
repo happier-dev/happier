@@ -252,6 +252,7 @@ export function ProductFunnelCard(
                           variant="micro"
                           style={[
                             styles.delta,
+                            props.phone ? styles.figureFitPhone : null,
                             lanes.after < lanes.before - 0.0005
                               ? styles.warning
                               : styles.quiet,
@@ -274,12 +275,12 @@ export function ProductFunnelCard(
                         >
                           {formatProductCount(step.actors, locale)}
                         </Text>
-                        <Text variant="meta" style={[styles.quiet, styles.share]}>
+                        <Text variant="meta" style={[styles.quiet, styles.share, props.phone ? styles.figureFitPhone : null]}>
                           {formatProductShare(step.conversionFromStart, locale, true)}
                         </Text>
                         <Text
                           variant="micro"
-                          style={[styles.quiet, styles.delta]}
+                          style={[styles.quiet, styles.delta, props.phone ? styles.figureFitPhone : null]}
                         >
                           {index === 0 ||
                           step.previousConversionFromStart === null
@@ -359,6 +360,7 @@ export function ProductFunnelCard(
                   </Text>
                   <View style={styles.stepWords}>
                     <Text
+                      testID={`${props.testID}.step.${index}.title`}
                       variant="body"
                       numberOfLines={1}
                       style={
@@ -371,12 +373,14 @@ export function ProductFunnelCard(
                     </Text>
                     {step.event === PAGEVIEW && step.path ? (
                       <Text
+                        testID={`${props.testID}.step.${index}.detail`}
                         variant="micro"
                         numberOfLines={1}
                         style={styles.monoQuiet}
                       >{`${PAGEVIEW} · path = ${step.path}`}</Text>
                     ) : step.condition ? (
                       <Text
+                        testID={`${props.testID}.step.${index}.detail`}
                         variant="micro"
                         numberOfLines={1}
                         style={styles.monoQuiet}
@@ -838,9 +842,11 @@ const styles = StyleSheet.create((theme) => ({
     width: FIGURES_WIDTH_PX,
   },
   // On a phone the figures sit beside the step name and the track runs beneath (BRIEF §10).
-  figuresPhone: { width: undefined, flexShrink: 0, marginLeft: 'auto' },
+  figuresPhone: { width: 'auto', flexShrink: 0, marginLeft: 'auto' },
   share: { minWidth: 44, textAlign: 'right', fontVariant: ['tabular-nums'] },
   delta: { minWidth: 56, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  // A phone has no figures column to line up, so each figure takes only its own width and the step name keeps the rest (lab `native-analytics-1202` phone).
+  figureFitPhone: { minWidth: 0 },
   // The drop ribbon spans the track only: past the name column on a wide card, the full width on a phone.
   dropRow: { flexDirection: 'row', height: DROP_HEIGHT_PX },
   dropRowWide: {

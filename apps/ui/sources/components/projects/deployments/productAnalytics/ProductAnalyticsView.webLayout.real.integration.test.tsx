@@ -146,3 +146,70 @@ it('wraps the active filter chips and Clear all inside a 390 px phone line', asy
     host.remove();
   }
 });
+
+/**
+ * Phone funnel (lab native-analytics-1202 overview at 390 px, live audit VNA-04): each step's event or page and its
+ * predicate read whole beside the step's figures. They were cut to `purchase_complet…` and `$pageview · path = …`.
+ */
+it('reads every funnel step name and predicate whole on a 390 px phone', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const id = 'project-deployments.telemetry.product.funnel';
+  try {
+    await act(async () =>
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen state="overview" phone /></ModalProvider></AppPresentationPlatformProvider>),
+    );
+    const phone = await measureWebLayout(host, {
+      viewport: { width: 390, height: 3000 },
+      settle: (replay) => act(replay),
+      ...shot('funnel-phone'),
+    });
+    const texts = [...phone.rects.keys()].filter((key) => /^.+\.step\.\d+\.(title|detail)$/.test(key) && key.startsWith(id));
+    expect(texts.length).toBeGreaterThanOrEqual(4);
+    for (const key of texts) {
+      const text = phone.rect(key);
+      expect({ key, clipped: text.clipped ?? false }).toEqual({ key, clipped: false });
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+/**
+ * KPI tiles take the data owner's metric numerals: the full step on a desktop strip, the compact step in the phone
+ * grid (lab native-analytics-1202: 30/36 desktop, 24/30 phone), with each tile's label one card inset from the card's
+ * edge rather than the card's inset plus the tile's own (live audit VNA-03: label at x45 inside a card at x16).
+ */
+it('sets the KPI numerals by width and keeps the tiles on the card inset', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const id = 'project-deployments.telemetry.product';
+  const { HAPPIER_DATA_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+  try {
+    for (const phone of [false, true]) {
+      await act(async () =>
+        root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen key={String(phone)} state="overview" phone={phone} /></ModalProvider></AppPresentationPlatformProvider>),
+      );
+      const layout = await measureWebLayout(host, {
+        viewport: { width: phone ? 390 : 1440, height: 2400 },
+        settle: (replay) => act(replay),
+        ...shot(phone ? 'kpi-phone' : 'kpi-desk'),
+      });
+      const step = phone ? HAPPIER_DATA_METRICS.compactMetricValue : HAPPIER_DATA_METRICS.metricValue;
+      const value = layout.rect(`${id}.kpi.visitors.value`);
+      expect({ phone, fontSize: value.fontSize, lineHeight: value.lineHeight })
+        .toEqual({ phone, fontSize: step.fontSize, lineHeight: step.lineHeight });
+      const card = layout.rect(`${id}.hero`);
+      const label = layout.rect(`${id}.kpi.visitors.label`);
+      // One card inset (16) from the card's edge, as the lab draws it; never the card's and the tile's together.
+      const inset = label.left - card.left;
+      expect({ phone, inset, withinCardInset: inset >= 13.5 && inset <= 17 }).toMatchObject({ phone, withinCardInset: true });
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

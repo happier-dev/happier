@@ -86,8 +86,8 @@ export function ProductKpiStrip(
             locale={props.locale}
             grid={grid}
             short={short}
-            // Dividers sit between tiles only: never after the last tile of a row or the right column of the grid.
-            closing={grid ? index % 2 === 1 : index === props.kpis.length - 1}
+            index={index}
+            count={props.kpis.length}
             wide={
               grid &&
               index === props.kpis.length - 1 &&
@@ -111,7 +111,8 @@ const KpiTile = React.memo(function KpiTile(
     locale: string;
     grid: boolean;
     short: boolean;
-    closing: boolean;
+    index: number;
+    count: number;
     wide: boolean;
     unavailable: boolean;
     testID: string;
@@ -176,20 +177,22 @@ const KpiTile = React.memo(function KpiTile(
       style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
         styles.tile,
         props.grid ? styles.tileGrid : null,
-        props.closing ? styles.tileClosing : null,
+        tileEdges(props.grid, props.index, props.count),
         props.wide ? styles.tileWide : null,
         hovered && !props.selected ? styles.tileHover : null,
       ]}
     >
       <Text
+        testID={`${props.testID}.label`}
         variant="meta"
+        emphasis="medium"
         style={props.selected ? styles.labelSelected : styles.label}
         numberOfLines={1}
       >
         {label}
       </Text>
       <View style={styles.figureLine}>
-        <Text style={[styles.metric, styles.figure]} numberOfLines={1}>
+        <Text testID={`${props.testID}.value`} style={[styles.metric, props.grid ? styles.metricCompact : null, styles.figure]} numberOfLines={1}>
           {figure.value}
           {figure.unit ? (
             <Text variant="label" style={styles.unit}>
@@ -240,8 +243,6 @@ function ImpactSummary(
   const tone = (meaningfulDrop: boolean) =>
     meaningfulDrop ? styles.warning : styles.comparison;
   const count = impact.metrics.length + 2;
-  const closing = (index: number) =>
-    props.grid ? index % 2 === 1 : index === count - 1;
   return (
     <>
       {impact.metrics.map((metric, index) => {
@@ -269,11 +270,11 @@ function ImpactSummary(
             style={[
               styles.tile,
               props.grid ? styles.tileGrid : null,
-              closing(index) ? styles.tileClosing : null,
+              tileEdges(props.grid, index, count),
             ]}
             testID={`${props.testID}.${metric.id}`}
           >
-            <Text variant="meta" style={styles.label} numberOfLines={1}>
+            <Text variant="meta" emphasis="medium" style={styles.label} numberOfLines={1}>
               {metric.id === 'events' ? t('deploymentTelemetry.product.cards.events') : t(`deploymentTelemetry.product.metrics.${metric.id}`)}
             </Text>
             {/* "before → after" is a row of labelled facts, so it takes the stat numerals and keeps both figures whole. */}
@@ -295,11 +296,11 @@ function ImpactSummary(
         style={[
           styles.tile,
           props.grid ? styles.tileGrid : styles.tileShifts,
-          closing(count - 2) ? styles.tileClosing : null,
+          tileEdges(props.grid, count - 2, count),
         ]}
         testID={`${props.testID}.shifts`}
       >
-        <Text variant="meta" style={styles.label}>
+        <Text variant="meta" emphasis="medium" style={styles.label}>
           {t('deploymentTelemetry.product.impact.biggestShifts')}
         </Text>
         {impact.shifts.slice(0, 3).map((shift) => (
@@ -324,12 +325,13 @@ function ImpactSummary(
         style={[
           styles.tile,
           props.grid ? styles.tileGrid : null,
-          closing(count - 1) ? styles.tileClosing : null,
+          tileEdges(props.grid, count - 1, count),
         ]}
         testID={`${props.testID}.release`}
       >
         <Text
           variant="meta"
+          emphasis="medium"
           style={styles.label}
           numberOfLines={1}
         >{`${impact.before.version} → ${impact.after.version}`}</Text>
@@ -366,22 +368,27 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomColor: theme.colors.border.divider,
   },
   grid: { flexWrap: 'wrap' },
+  // Tiles pad like the lab's card inset (`native-analytics-1202`); the strip already sits inside the card's own padding.
   tile: {
     flexGrow: 1,
     flexBasis: 0,
     minWidth: 0,
-    gap: theme.space.s4,
-    paddingTop: theme.space.s12,
-    paddingHorizontal: theme.space.s12,
+    gap: theme.space.s2,
+    paddingTop: theme.space.s16,
+    paddingHorizontal: theme.space.s16,
     borderRightWidth: StyleSheet.hairlineWidth,
     borderRightColor: theme.colors.border.divider,
   },
   tileGrid: {
     flexBasis: '50%',
+    paddingTop: theme.space.s12,
+    paddingHorizontal: theme.space.s14,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.divider,
   },
-  tileClosing: { borderRightWidth: 0 },
+  // The first and last tile of a row sit on the card's inset, so they add none of their own on that side.
+  tileLeading: { paddingLeft: 0 },
+  tileClosing: { borderRightWidth: 0, paddingRight: 0 },
   // Three mono event keys with their changes need more room than a release line.
   tileShifts: { flexGrow: 1.5 },
   tileWide: { flexBasis: '100%', borderRightWidth: 0 },
@@ -392,6 +399,12 @@ const styles = StyleSheet.create((theme) => ({
   metric: {
     ...Typography.default('bold'), color: theme.colors.text.primary, fontSize: HAPPIER_DATA_METRICS.metricValue.fontSize,
     lineHeight: HAPPIER_DATA_METRICS.metricValue.lineHeight, letterSpacing: HAPPIER_DATA_METRICS.metricValue.letterSpacing,
+  },
+  // A phone's two-column grid takes the owner's compact step, so a figure and its sparkline share half the width.
+  metricCompact: {
+    fontSize: HAPPIER_DATA_METRICS.compactMetricValue.fontSize,
+    lineHeight: HAPPIER_DATA_METRICS.compactMetricValue.lineHeight,
+    letterSpacing: HAPPIER_DATA_METRICS.compactMetricValue.letterSpacing,
   },
   figureLine: {
     flexDirection: 'row',
@@ -438,3 +451,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   diffButton: { alignItems: 'flex-start', paddingTop: theme.space.s4 },
 }));
+
+/** A tile's place in its row: dividers sit between tiles only, and the row's outer tiles take the card's inset instead of their own. */
+function tileEdges(grid: boolean, index: number, count: number) {
+  const leading = grid ? index % 2 === 0 : index === 0;
+  const closing = grid ? index % 2 === 1 || index === count - 1 : index === count - 1;
+  return [leading ? styles.tileLeading : null, closing ? styles.tileClosing : null];
+}
