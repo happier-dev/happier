@@ -8,6 +8,8 @@ import type { DbProvider } from "@/config/databaseProvider";
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
 
 import { createPrismaDriverAdapter, withStatementTiming, type DriverStatementObserver, type PostgresDriverTrace } from "./prismaDriverAdapters";
+import { parseSqliteDatabaseUrl } from "./sqliteDriverAdapter";
+import { createSqliteMaintenanceWorkerClient } from "./sqliteMaintenanceWorkerClient";
 
 /**
  * Prisma client construction: the only place a server Prisma client is built (driver adapter,
@@ -267,11 +269,16 @@ export type SqliteMaintenanceClient = Readonly<{
     $disconnect(): Promise<void>;
 }>;
 
-/** Keep checkpoint and vacuum work off the application pool and Prisma query compiler. */
+/** Keep checkpoint and vacuum work off the application pool, Prisma query compiler, and request event loop. */
 export async function createDbSqliteMaintenanceClient(
     busyTimeoutMs = resolveLightSqliteBusyTimeoutMsFromEnv(process.env),
 ): Promise<SqliteMaintenanceClient> {
-    const { factory } = createPrismaDriverAdapter("sqlite", withConnectionLimit(requireDatabaseUrl(undefined), 1), {
+    const databaseUrl = withConnectionLimit(requireDatabaseUrl(undefined), 1);
+    const { path } = parseSqliteDatabaseUrl(databaseUrl);
+    if (path !== ":memory:") {
+        return await createSqliteMaintenanceWorkerClient({ path, busyTimeoutMs });
+    }
+    const { factory } = createPrismaDriverAdapter("sqlite", databaseUrl, {
         sqliteBusyTimeoutMs: busyTimeoutMs,
     });
     const adapter = await factory.connect();
