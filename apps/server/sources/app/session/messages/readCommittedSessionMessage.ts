@@ -80,7 +80,7 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
     const turn = turnRow && isExternalShareableSessionTurnVisible({ row: turnRow, publication })
         ? parseStoredSessionTurn(turnRow) : null;
     return {
-        row: row ? { ...row, turnStartWitnessId: row.turnStartWitnessId ?? turn?.turnId ?? null, turn } : null,
+        row: row ? { ...row, turn } : null,
         accessDecision,
         inputDisposition,
         inputDeliveryIssue,

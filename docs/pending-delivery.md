@@ -352,6 +352,8 @@ substitutes for the exact submitted input's outcome.
 the exact incumbent Turn recorded in its committed receipt. Its final text can
 precede the steer row in the transcript. The read uses the incumbent's
 published assistant anchor when present and leaves the Turn and start count intact.
+Only the input that started the Turn carries its start witness. A committed steer
+carries the incumbent Turn's accepted ID and result.
 
 When a person Sends with `reply: none` after Stop, an issued Resume whose
 acknowledgement times out leaves the Action's accepted Pending receipt intact.

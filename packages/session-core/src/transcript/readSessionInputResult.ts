@@ -81,7 +81,9 @@ export async function readSessionInputResult(params: Readonly<{
             }
         }
         if (params.projection === 'reply') return await readReply();
-        if (message.turn && message.turn.turnId !== message.turnStartWitnessId) return { ok: false, code: 'result_read_failed' };
+        if (message.turn && message.turn.turnId !== (message.turnStartWitnessId ?? message.acceptedTurnId)) {
+            return { ok: false, code: 'result_read_failed' };
+        }
         const outcome = message.turn ? await readAssistantTurnOutcomeAfterCurrentUserTurn({
             localId, materializedSeq: message.seq, materializedContent: message.content,
             hostTurn: message.turn, transcript: target.transcript, ...(params.signal ? { signal: params.signal } : {}),

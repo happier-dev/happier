@@ -39,7 +39,11 @@ it('keeps main results pending through a metadata-only child completion and stil
     });
 });
 
-it('projects final_text for an accepted steer materialized after the same turnâ€™s final message', async () => {
+it.each([
+    { name: 'accepted steer without its own start', acceptedTurnId: 'incumbent-turn', turnStartWitnessId: undefined, related: true },
+    { name: 'unrelated accepted Turn', acceptedTurnId: 'other-turn', turnStartWitnessId: undefined, related: false },
+    { name: 'conflicting start witness', acceptedTurnId: 'incumbent-turn', turnStartWitnessId: 'other-turn', related: false },
+])('projects only the exact late input result for $name', async ({ acceptedTurnId, turnStartWitnessId, related }) => {
     const address = { serverId: 'home', sessionId: 'session' };
     const localId = 'steer-input';
     const turnId = 'incumbent-turn';
@@ -50,17 +54,21 @@ it('projects final_text for an accepted steer materialized after the same turnâ€
         content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'steer' } } } };
     const rows = [final, original, { ...final, id: 'later-answer', seq: 9 }];
 
-    await expect(readSessionInputResult({ localId }, {
+    const result = await readSessionInputResult({ localId }, {
         resolveSession: async () => ({ ok: true, address, transcript: {
             openContent: content => content.t === 'plain' ? content.v : null,
             readPage: async ({ afterSeq }) => rows.filter(row => row.seq > afterSeq),
         } }),
-        readOriginal: async () => ({ type: 'found', message: { ...original, acceptedTurnId: turnId,
-            turnStartWitnessId: turnId, turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 6,
+        readOriginal: async () => ({ type: 'found', message: { ...original, acceptedTurnId,
+            ...(turnStartWitnessId ? { turnStartWitnessId } : {}), turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 6,
                 transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 6, finalAssistantMessageSeq: 5 } } } }),
         readReply: async () => { throw new Error('Unexpected discussion reply read'); },
-    })).resolves.toMatchObject({
-        ok: true, localId, acceptedTurnId: turnId, turnStartWitnessId: turnId, turnStatus: 'completed',
-        result: { kind: 'final_text', text: 'exact steer marker', messageRef: { messageId: final.id } },
+    });
+    expect(result).toEqual(related ? {
+        ok: true, localId, sessionId: address.sessionId, acceptedTurnId: turnId, turnStatus: 'completed',
+        result: { kind: 'final_text', text: 'exact steer marker',
+            messageRef: { kind: 'session', session: address, messageId: final.id } },
+    } : {
+        ok: false, code: 'result_read_failed',
     });
 });
