@@ -55,6 +55,45 @@ async function executable(path, contents) {
   await chmod(path, 0o755);
 }
 
+test('a process started by Mutagen cannot keep the completed flush locked', {
+  skip: process.platform !== 'linux',
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-sync-lock-inheritance-'));
+  const binDir = join(root, 'bin');
+  const daemonInput = join(root, 'daemon-input');
+  const daemonPidFile = join(root, 'daemon-pid');
+  const session = 'happier-linux';
+  const dataDir = join(root, 'mutagen', 'data');
+  const lock = `/tmp/happier-sync-control-${process.getuid()}${root}/mutagen/hstack-control/${session}.lock`;
+  let daemonPid;
+  t.after(async () => {
+    if (daemonPid) process.kill(daemonPid, 'SIGTERM');
+    await removeFixture(root);
+  });
+  await mkdir(binDir);
+  assert.equal(spawnSync('mkfifo', [daemonInput]).status, 0);
+  await executable(join(binDir, 'mutagen'), [
+    '#!/bin/sh',
+    'case "$2" in',
+    '  flush)',
+    `    cat ${JSON.stringify(daemonInput)} >/dev/null 2>&1 &`,
+    `    printf '%s\\n' "$!" > ${JSON.stringify(daemonPidFile)} ;;`,
+    '  list)',
+    '    printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|2|ok|0|0\\n" "$3" ;;',
+    'esac',
+  ].join('\n'));
+  const result = spawnSync(controlExecutable, ['--sync-flush', session, '--', 'mutagen', 'sync', 'flush', session], {
+    env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      MUTAGEN_DATA_DIRECTORY: dataDir, DBUS_SESSION_BUS_ADDRESS: '', HAPPIER_STACK_SYNC_PREPARE_TOOLING: '0' },
+    encoding: 'utf8',
+  });
+  daemonPid = Number((await readFile(daemonPidFile, 'utf8')).trim());
+  process.kill(daemonPid, 0);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(spawnSync('flock', ['--nonblock', lock, 'true']).status, 0,
+    'the next flush can acquire the same lock while the detached Mutagen process is still alive');
+});
+
 test('sync control resolves relative daemon storage before selecting its shared namespace', {
   skip: process.platform === 'win32',
 }, async t => {

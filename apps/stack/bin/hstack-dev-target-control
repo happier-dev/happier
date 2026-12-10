@@ -412,14 +412,21 @@ case "${1-}" in
         exit 130
       }
       trap 'cancel_lock_wait' HUP INT TERM
-      flock --exclusive --no-fork "$lock_dir/$session_name.lock" \
-        "$control_path" --locked-sync-flush "$session_name" "$observed_started" "$@" &
-      lock_child=$!
-      wait "$lock_child"
-      status=$?
-      lock_child=''
-      trap - HUP INT TERM
-      exit "$status"
+      {
+        # The controller owns the descriptor through the flush. A Mutagen
+        # command can auto-start a daemon that outlives the controller.
+        flock --exclusive 9 &
+        lock_child=$!
+        wait "$lock_child" || exit $?
+        lock_child=''
+        "$control_path" --locked-sync-flush "$session_name" "$observed_started" "$@" 9>&- &
+        lock_child=$!
+        wait "$lock_child"
+        status=$?
+        lock_child=''
+        trap - HUP INT TERM
+        exit "$status"
+      } 9>>"$lock_dir/$session_name.lock"
     fi
     shift
     flush_and_check_sync "$@"
