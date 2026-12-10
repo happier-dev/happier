@@ -37,6 +37,7 @@ export type MergedProviderProjectionEntry = Readonly<{
     iconAgentId?: AgentId | null;
     cli?: PluginAgentCliMetadata | null;
     capabilities?: PluginAgentCapabilitiesV2 | null;
+    cloudSession?: true;
     sessionModeDescriptor?: AgentSessionModeDescriptor | null;
     acpRegistryIds?: readonly string[] | null;
     connectedAccounts?: readonly PluginProjectedAgentConnectedAccountPurposeV2[] | null;

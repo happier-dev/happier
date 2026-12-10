@@ -29,6 +29,7 @@ describe('buildPluginProjectionV2 external sessions', () => {
 
         const roster = PluginProjectionV2Schema.parse(buildPluginProjectionV2({ registry, generation: 1 }));
 
+        expect(roster.agentsById[agent.id]?.cloudSession).toBe(true);
         expect(roster.agentsById[agent.id]?.externalSessions?.sources.find(source => source.sourceKind === 'cursorCloud'))
             .toMatchObject({ instances: [{
                 kind: 'qualifiedConnectedAccounts',

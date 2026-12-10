@@ -385,7 +385,7 @@ import {
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { AgentSessionCloudProviderSelectionV1Schema, readAgentSessionCloudProviderSelectionV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
-import { resolveAgentCloudUi, type AgentCloudControllerProps } from '@/agents/registry/agentCloudUi';
+import { resolveCloudPlacementUi, type AgentCloudControllerProps } from '@/agents/registry/agentCloudUi';
 import type { CloudWhereChoice } from '../placement/remoteWorkspacePlacementPresentation';
 import { AgentCloudReadiness } from '@/agents/registry/AgentCloudReadiness';
 import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
@@ -1632,14 +1632,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [canonicalAgentTarget, currentProjectionInputs?.pluginProjectionV2]);
 
     const canChooseCloud = !directoryIntentFixed && executionTarget?.kind !== 'temporary_computer';
-    const getCloudUiForIdentity = React.useCallback((identity: unknown) =>
-        canChooseCloud ? resolveAgentCloudUi(resolveBundledAgentIdFromContributionIdentity(identity)) : undefined,
-    [canChooseCloud]);
-    const offersCloudPlacement = React.useCallback((entry: ResolvedBackendCatalogEntry) => (
-        entry.capabilities?.session?.supported !== false && getCloudUiForIdentity(entry.agentCatalogEntry.identity) !== undefined
-    ), [getCloudUiForIdentity]);
+    const selectedBackendEntry = React.useMemo(() => {
+        return resolvedBackendEntries.find((entry) => entry.backendTargetKey === selectedBackendTargetKey) ?? null;
+    }, [resolvedBackendEntries, selectedBackendTargetKey]);
+    const offersCloudPlacement = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
+        canChooseCloud && entry.agentCatalogEntry.cloudSession === true, [canChooseCloud]);
     const agentOptionState = backendNewSessionOptionStateByTargetKey[selectedBackendTargetKey] ?? null;
-    const cloudUi = canonicalAgentTarget ? getCloudUiForIdentity(canonicalAgentTarget.identity) : undefined;
+    const cloudUi = selectedBackendEntry && offersCloudPlacement(selectedBackendEntry)
+        ? resolveCloudPlacementUi(selectedBackendEntry.agentCatalogEntry) : undefined;
     const hydratedCloudSelection = React.useMemo(() => hydratedTempBackendTarget
         && resolveBackendTargetKeyV2(hydratedTempBackendTarget) === selectedBackendTargetKey
         ? readAgentSessionCloudProviderSelectionV1(hydratedTempAuthoringDraft?.providerSessionResume)
@@ -1674,9 +1674,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         }));
     }, [selectedBackendTargetKey, setBackendNewSessionOptionStateByTargetKey]);
     const launchDirectoryKind = cloudSelected ? 'managed' : directoryKind;
-    const selectedBackendEntry = React.useMemo(() => {
-        return resolvedBackendEntries.find((entry) => entry.backendTargetKey === selectedBackendTargetKey) ?? null;
-    }, [resolvedBackendEntries, selectedBackendTargetKey]);
     const connectedServicesAgent = React.useMemo(() => resolveNewSessionConnectedServicesAgent({
         projection: daemonMergedProjection,
         selectedBackendTargetKey,
@@ -4666,7 +4663,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             && temporaryComputerLaunchBlock === null);
     // Admission, the status line and recovery all consume the exact selected credential's
     // canonical state. Picker eligibility deliberately permits signed-out executables.
-    const requiresLocalAgent = !cloudSelected || cloudUi?.credentialPurpose === undefined;
+    const requiresLocalAgent = !cloudSelected || cloudUi?.requiresLocalAgent === true;
     const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
         agent: selectedCredentialMachineAgent ?? null,
         machineName: selectedMachineSentenceName ?? selectedMachineId,

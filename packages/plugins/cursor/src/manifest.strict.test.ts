@@ -12,7 +12,7 @@ describe('Cursor strict plugin manifest', () => {
     });
     expect(PLUGIN_MANIFEST).not.toHaveProperty('activation');
     expect(PLUGIN_MANIFEST.contributes.agents).toEqual([
-      expect.objectContaining({ id: 'cursor', runtime: { kind: 'custom' }, primary: 'sessions' }),
+      expect.objectContaining({ id: 'cursor', runtime: { kind: 'custom', cloud: true }, primary: 'sessions' }),
     ]);
     for (const retired of ['uses', 'source', 'permissions', 'activationEvents']) {
       expect(retired in PLUGIN_MANIFEST).toBe(false);

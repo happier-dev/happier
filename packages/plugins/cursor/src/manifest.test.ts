@@ -42,7 +42,7 @@ describe('Cursor plugin manifest', () => {
   it('declares the custom session runtime and finite Cursor access', () => {
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
     expect(PLUGIN_MANIFEST.contributes.agents[0]).toMatchObject({
-      id: 'cursor', runtime: { kind: 'custom' }, primary: 'sessions',
+      id: 'cursor', runtime: { kind: 'custom', cloud: true }, primary: 'sessions',
       capabilities: {
         skills: {
           delivery: 'session_dir', nativeDisable: 'unsupported', liveReload: 'unsupported',

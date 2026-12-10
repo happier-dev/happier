@@ -276,6 +276,8 @@ export type PluginAgentRuntimeAcpV2 = z.infer<typeof PluginAgentRuntimeAcpV2Sche
 
 export const PluginAgentRuntimeCustomV2Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('custom'),
+  /** The Agent's Session factory supports vendor Cloud placement. */
+  cloud: z.optional(z.literal(true)),
   /** Static native permission facts also apply when a custom factory owns launch. */
   permissionModeMapping: z.optional(PluginAgentAcpPermissionModeMappingV2Schema),
 }));

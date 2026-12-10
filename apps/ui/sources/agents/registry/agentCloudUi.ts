@@ -4,12 +4,15 @@ import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadat
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
 
+import { normalizeBundledAgentRoutingId, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
+
 import type { CanonicalAgentId } from './registryCore';
 import { isBundledAgentId } from './registryCore';
 import { codexCloudUi } from './agentUiBehavior/codexCloudUi';
 import { cursorCloudUi } from './agentUiBehavior/cursorCloudUi';
 import { droidCloudUi } from './agentUiBehavior/droidCloudUi';
 import { devinCloudUi } from './agentUiBehavior/devinCloudUi';
+import { defaultCloudUi } from './agentUiBehavior/defaultCloudUi';
 
 export type AgentCloudControllerProps = Readonly<{
     machineId: string | null;
@@ -45,6 +48,7 @@ export type AgentCloudUi = Readonly<{
     consequence: (controllerName: string | null) => string;
     Environment: ComponentType<AgentCloudEnvironmentProps>;
     credentialPurpose?: QualifiedConnectedAccountPurposeV1;
+    requiresLocalAgent?: true;
     Readiness: ComponentType<AgentCloudControllerProps & Readonly<{ credentialReadiness?: AgentCloudCredentialReadiness }>>;
     readHeader: (descriptor: RuntimeDescriptorV1, providerSessionId?: string | null) => AgentCloudHeaderPresentation | null;
 }>;
@@ -56,6 +60,12 @@ const bundledCloudUi: Readonly<Partial<Record<CanonicalAgentId, AgentCloudUi>>> 
     devin: devinCloudUi,
 };
 
-export function resolveAgentCloudUi(agentId: string | null | undefined): AgentCloudUi | undefined {
+export function resolveAgentCloudUi(identity: unknown): AgentCloudUi | undefined {
+    const agentId = typeof identity === 'string'
+        ? normalizeBundledAgentRoutingId(identity) : resolveBundledAgentIdFromContributionIdentity(identity);
     return isBundledAgentId(agentId) ? bundledCloudUi[agentId] : undefined;
+}
+
+export function resolveCloudPlacementUi(entry: Readonly<{ cloudSession?: true; identity: unknown }>): AgentCloudUi | undefined {
+    return entry.cloudSession ? resolveAgentCloudUi(entry.identity) ?? defaultCloudUi : undefined;
 }

@@ -715,6 +715,7 @@ export function buildAgentsById(
                 ? { requestCoverage: agent.richDefinition.definition.requestCoverage }
                 : {}),
             identity,
+            ...(agent.richDefinition?.definition.runtime.cloud === true ? { cloudSession: true } : {}),
             title: readAgentTitle(agent),
             subtitle: readAgentSubtitle(agent),
             channel: agent.provenance === 'external' ? 'plugin' : undefined,

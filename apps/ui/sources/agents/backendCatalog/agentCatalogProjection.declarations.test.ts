@@ -42,6 +42,21 @@ describe('bundled Agent declarations without a machine projection', () => {
         expect(entry.installedPackage).toBeNull();
     });
 
+    it('uses the admitted Cloud declaration for the exact Agent identity', () => {
+        const external = { pluginId: 'fixture.agents', localId: 'codex' };
+        expect(resolveAgentCatalogProjection('codex', { enabledAgentIds: [] }).cloudSession).toBe(true);
+        expect(resolveAgentCatalogProjection('codex', {
+            enabledAgentIds: [],
+            mergedProviderProjectionById: { codex: { agentId: 'codex', isBuiltIn: false, identity: external } },
+        }).cloudSession).toBeUndefined();
+        expect(resolveAgentCatalogProjection('fixture.agents/codex', {
+            enabledAgentIds: [],
+            mergedProviderProjectionById: {
+                'fixture.agents/codex': { agentId: 'fixture.agents/codex', identity: external, cloudSession: true },
+            },
+        })).toMatchObject({ cloudSession: true, identity: external });
+    });
+
     it('does not lend bundled declarations to a colliding external Agent or a missing dynamic contribution', () => {
         const external = resolveAgentCatalogProjection('claude', {
             enabledAgentIds: [],

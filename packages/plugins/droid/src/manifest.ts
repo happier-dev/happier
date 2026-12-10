@@ -26,7 +26,7 @@ export const DROID_PLUGIN = definePlugin({
     declaration: {
       title: { key: 'agentInput.agent.droid', fallback: 'Factory Droid' },
       description: { key: 'profiles.aiBackend.droidSubtitleExperimental', fallback: 'Factory Droid (experimental)' },
-      runtime: { kind: 'custom' },
+      runtime: { kind: 'custom', cloud: true },
       connectedAccounts: [
         ...DROID_CONNECTED_ACCOUNT_PURPOSES.map(row => ({ ...row, credentialKinds: [...row.credentialKinds], materializationKinds: [...row.materializationKinds] })),
         { purpose: FACTORY_CLOUD_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, credentialKinds: ['token'], materializationKinds: ['httpHeaders'] },

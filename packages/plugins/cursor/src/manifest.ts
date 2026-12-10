@@ -99,7 +99,7 @@ export const CURSOR_PLUGIN = definePlugin({
     cursor: {
       declaration: {
         title: 'Cursor',
-        runtime: { kind: 'custom' },
+        runtime: { kind: 'custom', cloud: true },
         cli: {
           displayName: 'Cursor Agent CLI',
           executable: {

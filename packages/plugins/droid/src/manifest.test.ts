@@ -12,7 +12,7 @@ describe('Factory Droid plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.agents).toEqual([
       expect.objectContaining({
         id: 'droid',
-        runtime: { kind: 'custom' },
+        runtime: { kind: 'custom', cloud: true },
         providerRequirements: expect.objectContaining({ materialization: 'configFile', applyPolicy: 'restart_session' }),
         primary: 'sessions',
       }),

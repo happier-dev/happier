@@ -71,6 +71,7 @@ export type ResolvedAgentCatalogEntry = Readonly<{
     cli?: PluginAgentCliMetadata | null;
     /** Declared lifecycle facts for presentation; bundled fallback never grants execution. */
     capabilities?: PluginAgentCapabilitiesV2 | null;
+    cloudSession?: true;
     sessionModeDescriptor?: AgentSessionModeDescriptor | null;
     /** Exact data-only registry identities; no executable selection authority. */
     acpRegistryIds?: readonly string[];
@@ -490,6 +491,8 @@ export function resolveAgentCatalogProjection(agentId: string, params: Readonly<
         capabilities: mergedProviderProjection
             ? mergedProviderProjection.capabilities ?? null
             : declaration?.capabilities ?? null,
+        ...((mergedProviderProjection ? mergedProviderProjection.cloudSession : declaration?.cloudSession) === true
+            ? { cloudSession: true } : {}),
         sessionModeDescriptor: mergedProviderProjection
             ? mergedProviderProjection.sessionModeDescriptor ?? null
             : getAgentSessionModeDescriptor(normalizedProviderId),

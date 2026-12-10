@@ -9240,6 +9240,9 @@ const enNewSession = {
     paused: "Refresh to check for updates in Devin",
   },
   cloudWhere: {
+    inCloud: 'In Agent Cloud',
+    environmentId: 'Saved environment ID',
+    environmentRequired: 'Enter the saved environment ID to start',
     onMachine: 'On a Machine',
     environment: 'Environment',
     controller: ({ machine }: { machine: string }) => `Controlled by ${machine}`,

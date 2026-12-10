@@ -1310,6 +1310,7 @@ export const PluginProjectedAgentV2Schema = lazyZodSchema(() => z.strictObject({
   providerRequirements: z.optional(AgentProviderRequirementsV1Schema),
   sessionModeDescriptor: z.optional(AgentSessionModeDescriptorSchema),
   requestCoverage: z.optional(AgentStateRequestCoverageOptionsSchema),
+  cloudSession: z.optional(z.literal(true)),
   providerOwnedEnvironmentKeys: z._default(PluginProjectedProviderOwnedEnvironmentKeysV2Schema, []),
   capabilities: zMini.optional(PluginAgentCapabilitiesV2Schema),
   cli: zMini.optional(PluginAgentCliMetadataSchema),

@@ -138,8 +138,6 @@ describe('machine launch readiness', () => {
     it('keeps Cloud available when the selected Controller has no native executable', async () => {
         const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
         const { createMachineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
-        const { resolveAgentCloudUi } = await import('@/agents/registry/agentCloudUi');
-        const { resolveBundledAgentIdFromContributionIdentity } = await import('@/agents/catalog/catalog');
         const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities');
         const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: ['devin', 'cursor', 'droid', 'codex', 'claude'] });
         const home = await network.addHome('https://cloud-picker.example.test', 'cloud-picker-owner');
@@ -160,9 +158,7 @@ describe('machine launch readiness', () => {
             machineProbesEnabled: false, externalSessionsFeatureEnabled: false, settings: settingsDefaults,
             resumeSessionId: null, backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: entries,
             selectedBackendEntry: null, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
-            offersCloudPlacement: (entry: typeof entries[number]) => resolveAgentCloudUi(
-                resolveBundledAgentIdFromContributionIdentity(entry.agentCatalogEntry.identity),
-            ) !== undefined,
+            offersCloudPlacement: (entry: typeof entries[number]) => entry.agentCatalogEntry.cloudSession === true,
         };
         const hook = await renderHook(() => useNewSessionAvailabilityState({
             ...options, machineAgents: { ...machineAgents, refresh: async () => {} },

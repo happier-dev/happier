@@ -212,7 +212,7 @@ export const CODEX_PLUGIN = definePlugin({
       declaration: {
         title: 'Codex',
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
-        runtime: { kind: 'custom' },
+        runtime: { kind: 'custom', cloud: true },
         cli: {
           displayName: 'OpenAI Codex CLI',
           executable: {
