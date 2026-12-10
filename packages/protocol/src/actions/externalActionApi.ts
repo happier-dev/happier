@@ -1737,6 +1737,11 @@ export function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
 }
 
+/** Home stamps `restrictedTarget` exactly when the requester's effective Machine access class is restricted. */
+export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restrictedTarget?: true }>): 'full' | 'restricted' {
+  return binding.restrictedTarget ? 'restricted' : 'full';
+}
+
 const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     serverIdentityId: ExternalActionServerPrincipalIdV1Schema,
     machineId: ExternalActionTargetIdV1Schema,
@@ -1854,7 +1859,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value)
     || !('authentication' in value) || value.authentication.kind !== 'account'
     || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId
-    || value.workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass !== (value.restrictedTarget ? 'restricted' : 'full'))) {
+    || value.workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass !== readAdmittedRequesterAccessClassV1(value))) {
     context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'], message: 'Requester confirmation binds only the disclosed foreign Workflow Start.' });
   }
   if (value.teamCredentialResourceId !== undefined && value.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {

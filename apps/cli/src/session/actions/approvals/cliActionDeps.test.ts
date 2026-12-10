@@ -1,6 +1,52 @@
 import { describe, expect, it } from 'vitest';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createCliApprovalActionDeps } from './cliActionDeps';
+
+function createDeps() {
+  return createCliApprovalActionDeps({}, {
+    approvalsStore: null, managedMachineReferences: async () => { throw new Error('unexpected_machine_reference_read'); },
+    normalizeStringValue: value => typeof value === 'string' ? value : null,
+    pluginInstallApprovalChangeServices: {}, readRecord: () => ({}),
+    resolvePluginInstallWorkspaceRoot: async () => undefined,
+    resolvePluginInstallRegistry: async () => ({ ok: true, registry: null }),
+  });
+}
+
+/** Home-issued authorization for a Machine-owned spawn; Home alone decides the effective class it stamps. */
+function homeAdmittedSpawn(requesterAccountId: string, restrictedTarget: boolean): NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']> {
+  return { v: 1, token: 'home-admitted-spawn', binding: {
+    accountId: requesterAccountId, custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
+    accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'alice-machine', installationId: 'installation',
+    actionId: 'session.spawn_new', requestId: 'request', target: { kind: 'machine', machineId: 'alice-machine' },
+    requestEnvelopeDigest: 'a'.repeat(43), ...(restrictedTarget ? { restrictedTarget: true as const } : {}),
+  } };
+}
+
+describe('Daemon-created Session creation Approval preview', () => {
+  const input = SessionSpawnNewActionInputV2Schema.parse({ directory: { kind: 'path', path: '/repo' },
+    executionTarget: { serverId: 'home', machineId: 'alice-machine' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+  const defaultPreview = { actionId: 'session.spawn_new' as const, actionArgs: input, summary: 'Start Session' };
+
+  it.each([{ restricted: false, effectiveAccessClass: 'full' }, { restricted: true, effectiveAccessClass: 'restricted' }] as const)(
+    'names the custodian and Home-stamped $effectiveAccessClass class of a voice-started spawn with no requester Account carrier',
+    async ({ restricted, effectiveAccessClass }) => {
+      const preview = await createDeps().buildApprovalPreview!({ actionId: 'session.spawn_new', input, defaultPreview,
+        context: { surface: 'voice', externalActionExecutionAuthorization: homeAdmittedSpawn('bob', restricted) } });
+      expect(preview).toMatchObject({ requesterCredentialDisclosure: {
+        disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
+        custodian: { accountId: 'alice' }, effectiveAccessClass,
+        fullSignIn: true, hostCanInspectLocalProcess: true,
+      } });
+    });
+
+  it('adds no requester disclosure to a spawn on the requester\'s own Machine', async () => {
+    const preview = await createDeps().buildApprovalPreview!({ actionId: 'session.spawn_new', input, defaultPreview,
+      context: { surface: 'voice', externalActionExecutionAuthorization: homeAdmittedSpawn('alice', false) } });
+    expect(preview).toEqual(defaultPreview);
+  });
+});
 
 describe('Session creation approval preview', () => {
   it('accepts authoring intent before placement selects an execution target', async () => {
