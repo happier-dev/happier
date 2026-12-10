@@ -4,7 +4,8 @@ import type { AccountStoredContentCompatibilityEvaluation } from "@/app/clientCo
 import { resolveSessionHostReferencesForAuthenticationInTx } from "@/app/session/pluginCollectionHostReferenceAdapter";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
-import { ChangeKindSchema, readAuthoritativeSessionDeletionChangeV1, type ChangesResponse } from '@happier-dev/protocol/changes';
+import { readAuthoritativeSessionDeletionChangeV1, type ChangesResponse } from '@happier-dev/protocol/changes';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { ExecutionRunIdSchema, SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isPairedProviderAccountUsageChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { projectAccountKvChangeHint } from './accountKvChangeHint';
@@ -42,6 +43,37 @@ type SessionAccessResolutionEntry = Readonly<{
     cursor: number;
     resolution: Readonly<{ status: string }>;
 }>;
+
+const HIDDEN_CHANGE_KINDS_BY_MASK: readonly (readonly string[])[] = Object.freeze([
+    Object.freeze([]),
+    Object.freeze(['pluginDomain']),
+    Object.freeze(['machinePool']),
+    Object.freeze(['pluginDomain', 'machinePool']),
+    Object.freeze(['savedSecretResource']),
+    Object.freeze(['pluginDomain', 'savedSecretResource']),
+    Object.freeze(['machinePool', 'savedSecretResource']),
+    Object.freeze(['pluginDomain', 'machinePool', 'savedSecretResource']),
+]);
+
+/** O(1) zero-allocation hidden change kinds lookup matching `isAccountChangeRowVisibleToCompatibility`. */
+export function resolveHiddenAccountChangeKinds(
+    compatibility: AccountStoredContentCompatibilityEvaluation,
+): readonly string[] {
+    if (compatibility.supportsSessionAccessWitnessProtocol) return HIDDEN_CHANGE_KINDS_BY_MASK[0]!;
+    const mask =
+        (compatibility.supportsPluginDataProtocol ? 0 : 1)
+        | (compatibility.supportsMachinePoolChangeProtocol ? 0 : 2)
+        | (compatibility.supportsSavedSecretResourceChangeProtocol ? 0 : 4);
+    return HIDDEN_CHANGE_KINDS_BY_MASK[mask]!;
+}
+
+let resolvedSessionIdSchema: typeof SessionIdSchema | undefined;
+let resolvedExecutionRunIdSchema: typeof ExecutionRunIdSchema | undefined;
+
+function unwrapLazySchema<T extends object>(schema: T): T {
+    void (schema as { _zod?: unknown })._zod;
+    return getResolvedLazyDefinitionValue(schema);
+}
 
 /** Kinds this peer's stored-content compatibility cannot consume are hidden. */
 export function isAccountChangeRowVisibleToCompatibility(
@@ -367,8 +399,10 @@ async function readAccountChangesSnapshotPostgres(input: Readonly<{
         const seen = new Set<string>();
         for (let i = 0; i < rawTargets.length; i += 1) {
             const target = rawTargets[i]!;
-            const parsedSession = SessionIdSchema.safeParse(target.sessionId);
-            const parsedRun = ExecutionRunIdSchema.safeParse(target.runId);
+            const sessionSchema = resolvedSessionIdSchema ??= unwrapLazySchema(SessionIdSchema);
+            const runSchema = resolvedExecutionRunIdSchema ??= unwrapLazySchema(ExecutionRunIdSchema);
+            const parsedSession = sessionSchema.safeParse(target.sessionId);
+            const parsedRun = runSchema.safeParse(target.runId);
             if (!parsedSession.success || !parsedRun.success) continue;
             const key = `${parsedSession.data}\u0000${parsedRun.data}`;
             if (seen.has(key)) continue;
@@ -403,10 +437,10 @@ export async function readAccountChangesPage(input: Readonly<{
     const supportsFull = compatibility.supportsSessionAccessWitnessProtocol;
     const readThroughSnapshot = selectedKinds !== undefined || !supportsFull;
     // Fill a legacy page with visible rows so its length still signals exhaustion.
-    const hiddenKinds = supportsFull ? [] : ChangeKindSchema.options.filter(kind => !isAccountChangeRowVisibleToCompatibility({ kind }, compatibility));
+    const hiddenKinds = resolveHiddenAccountChangeKinds(compatibility);
     const kindFilter = selectedKinds === undefined && hiddenKinds.length === 0 ? {} : { kind: {
         ...(selectedKinds === undefined ? {} : { in: [...selectedKinds] }),
-        ...(hiddenKinds.length === 0 ? {} : { notIn: hiddenKinds }),
+        ...(hiddenKinds.length === 0 ? {} : { notIn: [...hiddenKinds] }),
     } };
 
     // On PostgreSQL, one MVCC statement atomically captures Account.seq, Account.changesFloor,

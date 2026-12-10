@@ -67,16 +67,50 @@ type CachedHttpMetricHandles = Readonly<{
 // Pre-binding prom-client child handles avoids per-request Histogram.observe closure
 // allocations while remaining safe across register.resetMetrics() (prom-client bound
 // closures resolve this.hashMap dynamically on every observation).
+type RouteStatusHandlesSlot = {
+    status200?: CachedHttpMetricHandles;
+    status204?: CachedHttpMetricHandles;
+    status304?: CachedHttpMetricHandles;
+    other?: Map<number, CachedHttpMetricHandles>;
+};
+
 const MAX_CACHED_HTTP_METRIC_LABELS = 4096;
 let httpMetricLabelsCacheCount = 0;
-const httpMetricLabelsByRoute = new Map<string, Map<string, Map<number, CachedHttpMetricHandles>>>();
+const getRouteMetricSlots = new Map<string, RouteStatusHandlesSlot>();
+const postRouteMetricSlots = new Map<string, RouteStatusHandlesSlot>();
+const otherMethodRouteMetricSlots = new Map<string, Map<string, RouteStatusHandlesSlot>>();
 const routeHotFamilyCache = new Map<string, string | null>();
 
+function getRouteMetricSlotMap(method: string): Map<string, RouteStatusHandlesSlot> {
+    if (method === "GET") return getRouteMetricSlots;
+    if (method === "POST") return postRouteMetricSlots;
+    let byRoute = otherMethodRouteMetricSlots.get(method);
+    if (byRoute === undefined) {
+        byRoute = new Map<string, RouteStatusHandlesSlot>();
+        otherMethodRouteMetricSlots.set(method, byRoute);
+    }
+    return byRoute;
+}
+
 function getCachedHttpMetricHandles(method: string, route: string, statusCode: number): CachedHttpMetricHandles {
-    let byMethod = httpMetricLabelsByRoute.get(route);
-    let byStatus = byMethod?.get(method);
-    const existing = byStatus?.get(statusCode);
-    if (existing !== undefined) return existing;
+    const byRoute = method === "GET"
+        ? getRouteMetricSlots
+        : method === "POST"
+            ? postRouteMetricSlots
+            : getRouteMetricSlotMap(method);
+    let slot = byRoute.get(route);
+    if (slot !== undefined) {
+        if (statusCode === 200) {
+            if (slot.status200 !== undefined) return slot.status200;
+        } else if (statusCode === 204) {
+            if (slot.status204 !== undefined) return slot.status204;
+        } else if (statusCode === 304) {
+            if (slot.status304 !== undefined) return slot.status304;
+        } else {
+            const existing = slot.other?.get(statusCode);
+            if (existing !== undefined) return existing;
+        }
+    }
 
     const status = COMMON_HTTP_STATUS_STRINGS[statusCode] ?? String(statusCode);
     let family = routeHotFamilyCache.get(route);
@@ -99,15 +133,14 @@ function getCachedHttpMetricHandles(method: string, route: string, statusCode: n
         hotHistogram,
     };
     if (httpMetricLabelsCacheCount < MAX_CACHED_HTTP_METRIC_LABELS) {
-        if (byMethod === undefined) {
-            byMethod = new Map<string, Map<number, CachedHttpMetricHandles>>();
-            httpMetricLabelsByRoute.set(route, byMethod);
+        if (slot === undefined) {
+            slot = {};
+            byRoute.set(route, slot);
         }
-        if (byStatus === undefined) {
-            byStatus = new Map<number, CachedHttpMetricHandles>();
-            byMethod.set(method, byStatus);
-        }
-        byStatus.set(statusCode, entry);
+        if (statusCode === 200) slot.status200 = entry;
+        else if (statusCode === 204) slot.status204 = entry;
+        else if (statusCode === 304) slot.status304 = entry;
+        else (slot.other ??= new Map<number, CachedHttpMetricHandles>()).set(statusCode, entry);
         httpMetricLabelsCacheCount += 1;
     }
     return entry;

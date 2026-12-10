@@ -1,4 +1,5 @@
 import type { RedisStreamsAdapterOptions } from "@socket.io/redis-streams-adapter";
+import { Adapter, ClusterAdapter, type BroadcastOptions } from "socket.io-adapter";
 
 import { getSocketAdapterFromEnv, isRedisStreamsEnabled, type SocketAdapter } from "./backends";
 import { parseIntEnv } from "./env";
@@ -88,4 +89,27 @@ export function readSocketAdapterRuntimeConfigFromEnv(env: EnvLike, fallback: So
         redisStreamsEnabled: isRedisStreamsEnabled(env as NodeJS.ProcessEnv, adapter),
         redisStreamsOptions: readRedisStreamsAdapterOptionsFromEnv(env),
     };
+}
+
+/**
+ * Upstream `socket.io-adapter` `ClusterAdapter.prototype.fetchSockets` runs
+ * `Promise.all([super.fetchSockets(opts), this.serverCount()])` before checking
+ * `opts.flags?.local`, issuing a Redis `PUBSUB NUMSUB` round-trip on every
+ * `io.local.in(...).fetchSockets()` call only to discard the count.
+ * Short-circuit local-only fetches directly to `Adapter.prototype.fetchSockets`
+ * while preserving full cluster fanout for non-local queries.
+ */
+export function optimizeLocalClusterAdapterFetchSockets(
+    io: Readonly<{ sockets?: { adapter?: unknown } }> | null | undefined,
+): boolean {
+    const adapter = io?.sockets?.adapter;
+    if (!(adapter instanceof ClusterAdapter)) return false;
+    const originalFetchSockets = adapter.fetchSockets.bind(adapter);
+    adapter.fetchSockets = (opts: BroadcastOptions) => {
+        if (opts?.flags?.local === true) {
+            return Adapter.prototype.fetchSockets.call(adapter, opts);
+        }
+        return originalFetchSockets(opts);
+    };
+    return true;
 }

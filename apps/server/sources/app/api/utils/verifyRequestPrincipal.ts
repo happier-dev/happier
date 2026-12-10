@@ -145,9 +145,18 @@ function parseTrimmedEvidenceString(value: unknown): string | null {
     return trimmed.length >= 1 && trimmed.length <= 512 ? trimmed : null;
 }
 
+const verifiedFrozenEvidenceCache = new WeakMap<
+    readonly AuthTokenAuthenticationEvidenceV1[],
+    AuthTokenAuthenticationEvidenceV1[] | null
+>();
+
 function parseStrictAuthenticationEvidenceSet(
     raw: unknown,
 ): AuthTokenAuthenticationEvidenceV1[] | null {
+    if (Array.isArray(raw) && Object.isFrozen(raw)) {
+        const cached = verifiedFrozenEvidenceCache.get(raw);
+        if (cached !== undefined) return cached;
+    }
     if (!Array.isArray(raw) || raw.length < 1 || raw.length > AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS) {
         return null;
     }
@@ -185,6 +194,9 @@ function parseStrictAuthenticationEvidenceSet(
         if (seen.has(identity)) return null;
         seen.add(identity);
         parsed.push(item);
+    }
+    if (Object.isFrozen(raw)) {
+        verifiedFrozenEvidenceCache.set(raw as readonly AuthTokenAuthenticationEvidenceV1[], parsed);
     }
     return parsed;
 }
@@ -271,11 +283,16 @@ export async function verifyRequestPrincipal(input: Readonly<{
     const token = input.bearerToken !== undefined ? input.bearerToken : readBearerCredential(input.authorizationHeader);
     if (token === null) return { status: "absent" };
 
-    const disposition = await verifyRequestTokenDispositionOnce(
-        input.request,
-        token,
-        input.allowLegacyHomeToken ? ALLOW_LEGACY_HOME_OPTIONS : STRICT_HOME_OPTIONS,
-    );
+    const cachedEntry = input.request ? requestTokenDispositionByRequest.get(input.request) : undefined;
+    const disposition = cachedEntry !== undefined
+        && cachedEntry.token === token
+        && cachedEntry.allowLegacyHome === input.allowLegacyHomeToken
+        ? cachedEntry.disposition
+        : await verifyRequestTokenDispositionOnce(
+            input.request,
+            token,
+            input.allowLegacyHomeToken ? ALLOW_LEGACY_HOME_OPTIONS : STRICT_HOME_OPTIONS,
+        );
     if (disposition.status === "rejected_restricted") {
         return { status: "rejected_restricted", kind: disposition.authTokenKind };
     }

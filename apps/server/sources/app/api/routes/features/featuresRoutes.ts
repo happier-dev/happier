@@ -8,7 +8,7 @@ import { type Fastify } from '../../types';
 
 import { featuresSchema, type FeaturesResponse } from '@/app/features/types';
 import { resolveFeaturesFromEnvReadOnly } from '@/app/features/registry';
-import { admitImmutableResponse } from '@/app/api/utils/enableSchemaValidation';
+import { admitImmutableResponse, readPreSerializedResponseJson } from '@/app/api/utils/enableSchemaValidation';
 import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
@@ -57,6 +57,8 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         effectiveHomeMethods: EffectiveHomeAuthMethodsResult;
         serverIdentityId: string | null;
         homeHostFact: HomeHostFact | undefined;
+        homeSearch: HomeSearchCapabilities | undefined;
+        fileStorage: ReturnType<typeof readFileStorageAvailability>;
         homeSearchKey: string;
         fileStorageKey: string;
         admittedPayload: FeaturesResponse;
@@ -143,8 +145,10 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
             resolvedHomeConnectionDescriptor === undefined
             && !hasPublicProvisionDenyConfig
             && effectiveHomeMethods.status === 'ready';
-        const homeSearchKey = homeSearch === undefined ? '' : JSON.stringify(homeSearch);
-        const fileStorageKey = fileStorage === undefined ? '' : JSON.stringify(fileStorage);
+        let computedHomeSearchKey: string | undefined;
+        let computedFileStorageKey: string | undefined;
+        const getHomeSearchKey = () => (computedHomeSearchKey ??= homeSearch === undefined ? '' : JSON.stringify(homeSearch));
+        const getFileStorageKey = () => (computedFileStorageKey ??= fileStorage === undefined ? '' : JSON.stringify(fileStorage));
 
         reply.header("Cache-Control", "no-store");
         if (canUseAdmittedCache) {
@@ -155,8 +159,8 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                     && entry.effectiveHomeMethods === effectiveHomeMethods
                     && entry.serverIdentityId === serverIdentityId
                     && entry.homeHostFact === homeHostFact
-                    && entry.homeSearchKey === homeSearchKey
-                    && entry.fileStorageKey === fileStorageKey
+                    && (entry.homeSearch === homeSearch || entry.homeSearchKey === getHomeSearchKey())
+                    && (entry.fileStorage === fileStorage || entry.fileStorageKey === getFileStorageKey())
                 ) {
                     if (i > 0) {
                         admittedFeaturesCache.splice(i, 1);
@@ -265,14 +269,16 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         });
         if (canUseAdmittedCache) {
             const admittedPayload = admitImmutableResponse(featuresSchema, assembledResponse);
-            const etag = makeHttpEntityTag(JSON.stringify(admittedPayload));
+            const etag = makeHttpEntityTag(readPreSerializedResponseJson(admittedPayload) ?? JSON.stringify(admittedPayload));
             admittedFeaturesCache.unshift({
                 environmentPayload,
                 effectiveHomeMethods,
                 serverIdentityId,
                 homeHostFact,
-                homeSearchKey,
-                fileStorageKey,
+                homeSearch,
+                fileStorage,
+                homeSearchKey: getHomeSearchKey(),
+                fileStorageKey: getFileStorageKey(),
                 admittedPayload,
                 etag,
             });

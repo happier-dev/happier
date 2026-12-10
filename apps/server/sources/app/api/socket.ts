@@ -101,7 +101,7 @@ import {
 } from "@/storage/redis/redis";
 import { randomUUID } from "node:crypto";
 import { forwardRpcCall } from './socket/rpc/forwardRpcCall';
-import { readSocketAdapterRuntimeConfigFromEnv } from "@/config/socketAdapter";
+import { optimizeLocalClusterAdapterFetchSockets, readSocketAdapterRuntimeConfigFromEnv } from "@/config/socketAdapter";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { readSharedQaSchemaMismatchDiagnostic } from '@/storage/prismaErrors';
 import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
@@ -322,6 +322,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
         connectTimeout: 20000,
         serveClient: false // Don't serve the client files
     });
+    optimizeLocalClusterAdapterFetchSockets(io);
 
     const pendingMachineDisconnects = new Set<Promise<void>>();
     registerClientDisconnectCleanup(io);

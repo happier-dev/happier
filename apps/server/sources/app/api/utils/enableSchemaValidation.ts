@@ -342,6 +342,23 @@ export function recordAssembledResponse<T extends object>(schema: object, value:
     return value;
 }
 
+/**
+ * Returns the pre-serialized JSON string captured by `admitImmutableResponse`
+ * when `value` carries one, avoiding a duplicate `JSON.stringify` pass for ETags.
+ */
+export function readPreSerializedResponseJson(value: unknown): string | null {
+    if (value === null || typeof value !== 'object') return null;
+    const admitted = admittedResponses.get(value);
+    if (
+        typeof admitted === 'object'
+        && admitted !== null
+        && preSerializedResponseSymbol in admitted
+    ) {
+        return (admitted as PreSerializedResponse).json;
+    }
+    return null;
+}
+
 type NestedMemberOrder = {
     readonly key: string;
     readonly kind: 'object' | 'array';
@@ -488,6 +505,59 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
     const keyCount = keys.length;
     const keyIndices = order.keyIndices;
     const nestedByIndex = order.nestedByIndex;
+
+    if (isPlain && nestedByIndex === null) {
+        // Fast leaf-object path: no nested objects or arrays to recurse into.
+        let expected = 0;
+        let seenPassthrough = false;
+        let outOfOrder = false;
+        let presentDeclaredCount = 0;
+        let minDeclaredIdx = keyCount;
+        let maxDeclaredIdx = -1;
+        let passthroughKeys: string[] | undefined;
+
+        for (const key in source) {
+            let idx: number | undefined;
+            if (!outOfOrder && expected < keyCount && key === keys[expected]) {
+                idx = expected;
+                if (seenPassthrough) outOfOrder = true;
+                else expected++;
+            } else {
+                idx = keyIndices[key];
+                if (idx === undefined) {
+                    seenPassthrough = true;
+                    if (passthroughKeys === undefined) passthroughKeys = [key];
+                    else passthroughKeys.push(key);
+                } else if (!outOfOrder) {
+                    if (seenPassthrough || idx < expected) outOfOrder = true;
+                    else expected = idx + 1;
+                }
+            }
+            if (idx !== undefined) {
+                presentDeclaredCount++;
+                if (idx < minDeclaredIdx) minDeclaredIdx = idx;
+                if (idx > maxDeclaredIdx) maxDeclaredIdx = idx;
+            }
+        }
+        if (!outOfOrder) return source;
+        const ordered: Record<string, unknown> = {};
+        let copiedDeclared = 0;
+        for (let index = minDeclaredIdx; index <= maxDeclaredIdx && copiedDeclared < presentDeclaredCount; index++) {
+            const key = keys[index]!;
+            const raw = source[key];
+            if (raw !== undefined || (key in source && Object.hasOwn(source, key))) {
+                ordered[key] = raw;
+                copiedDeclared++;
+            }
+        }
+        if (passthroughKeys !== undefined) {
+            for (let i = 0; i < passthroughKeys.length; i++) {
+                const key = passthroughKeys[i]!;
+                ordered[key] = source[key];
+            }
+        }
+        return ordered;
+    }
 
     if (isPlain) {
         // Single-pass scan over present keys only: avoids probing absent optional
@@ -790,6 +860,92 @@ function tryExtractObjectDiscriminator(
     return null;
 }
 
+type FastCheckFn = (value: unknown) => unknown;
+
+function compileZodCheckFn(check: unknown): FastCheckFn | null {
+    if (check === null || typeof check !== 'object') return null;
+    const cZod = Reflect.get(check, '_zod');
+    const cDef = cZod !== null && typeof cZod === 'object' ? Reflect.get(cZod, 'def') : undefined;
+    if (cDef === null || typeof cDef !== 'object') return null;
+    const kind = Reflect.get(cDef, 'check');
+    if (kind === 'meta') {
+        return (v) => v;
+    }
+    if (kind === 'overwrite') {
+        const tx = Reflect.get(cDef, 'tx');
+        if (typeof tx !== 'function') return null;
+        const transform = tx as (val: unknown) => unknown;
+        return (v) => transform(v);
+    }
+    if (kind === 'custom') {
+        const runCheck = Reflect.get(cZod as object, 'check');
+        if (typeof runCheck !== 'function') return null;
+        const fn = runCheck as (payload: { value: unknown; issues: unknown[] }) => unknown;
+        return (v) => {
+            const payload = { value: v, issues: [] as unknown[] };
+            const res = fn(payload);
+            if (res instanceof Promise || payload.issues.length > 0) return FAST_RESPONSE_INVALID;
+            return payload.value;
+        };
+    }
+    if (kind === 'length_equals') {
+        const expectedLen = Reflect.get(cDef, 'length');
+        if (typeof expectedLen !== 'number' || !Number.isFinite(expectedLen) || expectedLen < 0) return null;
+        return (v) => (typeof v === 'string' || Array.isArray(v)) && v.length === expectedLen ? v : FAST_RESPONSE_INVALID;
+    }
+    if (kind === 'string_format' && Reflect.get(cDef, 'format') === 'regex') {
+        const pattern = Reflect.get(cDef, 'pattern');
+        if (!(pattern instanceof RegExp)) return null;
+        const resetIndex = pattern.global || pattern.sticky;
+        return (v) => {
+            if (typeof v !== 'string') return FAST_RESPONSE_INVALID;
+            if (resetIndex) pattern.lastIndex = 0;
+            return pattern.test(v) ? v : FAST_RESPONSE_INVALID;
+        };
+    }
+    if (kind === 'min_length') {
+        const minimum = Reflect.get(cDef, 'minimum');
+        if (typeof minimum !== 'number' || !Number.isFinite(minimum) || minimum < 0) return null;
+        return (v) => (typeof v === 'string' || Array.isArray(v)) && v.length >= minimum ? v : FAST_RESPONSE_INVALID;
+    }
+    if (kind === 'max_length') {
+        const maximum = Reflect.get(cDef, 'maximum');
+        if (typeof maximum !== 'number' || !Number.isFinite(maximum) || maximum < 0) return null;
+        return (v) => (typeof v === 'string' || Array.isArray(v)) && v.length <= maximum ? v : FAST_RESPONSE_INVALID;
+    }
+    return null;
+}
+
+function compileGenericChecks(checks: unknown): FastCheckFn | null {
+    if (checks === undefined) return (v) => v;
+    if (!Array.isArray(checks) || checks.length === 0) return (v) => v;
+    const compiled: FastCheckFn[] = [];
+    for (let i = 0; i < checks.length; i += 1) {
+        const fn = compileZodCheckFn(checks[i]);
+        if (fn === null) return null;
+        compiled.push(fn);
+    }
+    if (compiled.length === 1) return compiled[0]!;
+    const count = compiled.length;
+    return (v) => {
+        let cur = v;
+        for (let i = 0; i < count; i += 1) {
+            cur = compiled[i]!(cur);
+            if (cur === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+        }
+        return cur;
+    };
+}
+
+function createLeafZodFallbackValidator(schema: object): FastResponseValidator | null {
+    const concrete = resolveConcreteZodSchema(schema);
+    if (!(concrete instanceof core.$ZodType)) return null;
+    return (v) => {
+        const parsed = core.safeParse(concrete, v);
+        return parsed.error ? FAST_RESPONSE_INVALID : parsed.data;
+    };
+}
+
 function extractSimpleLengthBounds(def: Record<string, unknown>): { min: number; max: number } | null {
     const checks = def.checks;
     if (checks === undefined) return { min: 0, max: Infinity };
@@ -881,12 +1037,20 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
 
     if (type === 'string') {
         const bounds = extractSimpleLengthBounds(def);
-        if (bounds === null) return null;
-        const { min, max } = bounds;
-        if (min === 0 && max === Infinity) {
-            return (v) => (typeof v === 'string' ? v : FAST_RESPONSE_INVALID);
+        if (bounds !== null) {
+            const { min, max } = bounds;
+            if (min === 0 && max === Infinity) {
+                return (v) => (typeof v === 'string' ? v : FAST_RESPONSE_INVALID);
+            }
+            return (v) => (typeof v === 'string' && v.length >= min && v.length <= max ? v : FAST_RESPONSE_INVALID);
         }
-        return (v) => (typeof v === 'string' && v.length >= min && v.length <= max ? v : FAST_RESPONSE_INVALID);
+        const checkRunner = compileGenericChecks(def.checks);
+        if (checkRunner === null) return null;
+        return (v) => {
+            if (typeof v !== 'string') return FAST_RESPONSE_INVALID;
+            const checked = checkRunner(v);
+            return typeof checked === 'string' ? checked : FAST_RESPONSE_INVALID;
+        };
     }
 
     if (type === 'number') {
@@ -938,6 +1102,39 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
         return tryCompileFastResponseValidator(target, depth + 1);
     }
 
+    if (type === 'pipe') {
+        if (hasChecks || def.in === null || typeof def.in !== 'object' || def.out === null || typeof def.out !== 'object') {
+            return null;
+        }
+        const inValidator = tryCompileFastResponseValidator(def.in, depth + 1);
+        if (inValidator === null) return null;
+        const outDef = readDefinition(def.out);
+        if (!outDef) return null;
+        const outHasChecks = Array.isArray(outDef.checks) && outDef.checks.length > 0;
+        if (
+            outDef.type === 'transform'
+            && !outHasChecks
+            && typeof outDef.transform === 'function'
+            && (outDef.transform as (...args: unknown[]) => unknown).length <= 1
+        ) {
+            const transform = outDef.transform as (val: unknown) => unknown;
+            return (v) => {
+                const parsedIn = inValidator(v);
+                if (parsedIn === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                const transformed = transform(parsedIn);
+                return transformed instanceof Promise ? FAST_RESPONSE_INVALID : transformed;
+            };
+        }
+        const outValidator = tryCompileFastResponseValidator(def.out, depth + 1)
+            ?? createLeafZodFallbackValidator(def.out);
+        if (outValidator === null) return null;
+        return (v) => {
+            const parsedIn = inValidator(v);
+            if (parsedIn === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+            return outValidator(parsedIn);
+        };
+    }
+
     if (type === 'record') {
         if (hasChecks || def.keyType === null || typeof def.keyType !== 'object' || def.valueType === null || typeof def.valueType !== 'object') {
             return null;
@@ -965,7 +1162,8 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
     }
 
     if (type === 'union') {
-        if (hasChecks || !Array.isArray(def.options) || def.options.length === 0 || def.options.length > 16) {
+        const unionChecks = hasChecks ? compileGenericChecks(def.checks) : null;
+        if ((hasChecks && unionChecks === null) || !Array.isArray(def.options) || def.options.length === 0 || def.options.length > 32) {
             return null;
         }
         const options = def.options as unknown[];
@@ -973,7 +1171,8 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
         for (let i = 0; i < options.length; i += 1) {
             const opt = options[i];
             if (opt === null || typeof opt !== 'object') return null;
-            const compiled = tryCompileFastResponseValidator(opt, depth + 1);
+            const compiled = tryCompileFastResponseValidator(opt, depth + 1)
+                ?? createLeafZodFallbackValidator(opt);
             if (compiled === null) return null;
             armValidators[i] = compiled;
         }
@@ -984,20 +1183,36 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
             for (let i = 0; i < armValidators.length; i += 1) {
                 byTag.set(disc.armValues[i]!, armValidators[i]!);
             }
-            return (v) => {
-                if (v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
-                const arm = byTag.get((v as Record<string, unknown>)[discKey]);
-                return arm !== undefined ? arm(v) : FAST_RESPONSE_INVALID;
-            };
+            return unionChecks === null
+                ? (v) => {
+                    if (v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
+                    const arm = byTag.get((v as Record<string, unknown>)[discKey]);
+                    return arm !== undefined ? arm(v) : FAST_RESPONSE_INVALID;
+                }
+                : (v) => {
+                    if (v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
+                    const arm = byTag.get((v as Record<string, unknown>)[discKey]);
+                    if (arm === undefined) return FAST_RESPONSE_INVALID;
+                    const validated = arm(v);
+                    return validated === FAST_RESPONSE_INVALID ? FAST_RESPONSE_INVALID : unionChecks(validated);
+                };
         }
         const armCount = armValidators.length;
-        return (v) => {
-            for (let i = 0; i < armCount; i += 1) {
-                const validated = armValidators[i]!(v);
-                if (validated !== FAST_RESPONSE_INVALID) return validated;
+        return unionChecks === null
+            ? (v) => {
+                for (let i = 0; i < armCount; i += 1) {
+                    const validated = armValidators[i]!(v);
+                    if (validated !== FAST_RESPONSE_INVALID) return validated;
+                }
+                return FAST_RESPONSE_INVALID;
             }
-            return FAST_RESPONSE_INVALID;
-        };
+            : (v) => {
+                for (let i = 0; i < armCount; i += 1) {
+                    const validated = armValidators[i]!(v);
+                    if (validated !== FAST_RESPONSE_INVALID) return unionChecks(validated);
+                }
+                return FAST_RESPONSE_INVALID;
+            };
     }
 
     if (type === 'literal') {
@@ -1037,14 +1252,16 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
 
     if (type === 'optional') {
         if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
-        const inner = tryCompileFastResponseValidator(def.innerType, depth + 1);
+        const inner = tryCompileFastResponseValidator(def.innerType, depth + 1)
+            ?? createLeafZodFallbackValidator(def.innerType);
         if (inner === null) return null;
         return (v) => (v === undefined ? undefined : inner(v));
     }
 
     if (type === 'nullable') {
         if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
-        const inner = tryCompileFastResponseValidator(def.innerType, depth + 1);
+        const inner = tryCompileFastResponseValidator(def.innerType, depth + 1)
+            ?? createLeafZodFallbackValidator(def.innerType);
         if (inner === null) return null;
         return (v) => (v === null ? null : inner(v));
     }
@@ -1054,12 +1271,24 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
         return tryCompileFastResponseValidator(def.innerType, depth + 1);
     }
 
+    if (type === 'default') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
+        const inner = tryCompileFastResponseValidator(def.innerType, depth + 1)
+            ?? createLeafZodFallbackValidator(def.innerType);
+        const fallback = createLeafZodFallbackValidator(schema);
+        if (inner === null || fallback === null) return null;
+        return (v) => (v === undefined ? fallback(undefined) : inner(v));
+    }
+
     if (type === 'array') {
         const bounds = extractSimpleLengthBounds(def);
-        if (bounds === null || def.element === null || typeof def.element !== 'object') return null;
-        const elementValidator = tryCompileFastResponseValidator(def.element, depth + 1);
+        const arrayChecks = bounds === null ? compileGenericChecks(def.checks) : null;
+        if ((bounds === null && arrayChecks === null) || def.element === null || typeof def.element !== 'object') return null;
+        const elementValidator = tryCompileFastResponseValidator(def.element, depth + 1)
+            ?? createLeafZodFallbackValidator(def.element);
         if (elementValidator === null) return null;
-        const { min, max } = bounds;
+        const min = bounds?.min ?? 0;
+        const max = bounds?.max ?? Infinity;
         return (v) => {
             if (!Array.isArray(v)) return FAST_RESPONSE_INVALID;
             const len = v.length;
@@ -1074,12 +1303,14 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
                     copy[i] = validated;
                 }
             }
-            return copy ?? v;
+            const result = copy ?? v;
+            return arrayChecks === null ? result : arrayChecks(result);
         };
     }
 
     if (type === 'object') {
-        if (hasChecks) return null;
+        const objectChecks = hasChecks ? compileGenericChecks(def.checks) : null;
+        if (hasChecks && objectChecks === null) return null;
         let mode: 'strip' | 'strict' | 'loose';
         if (def.catchall === undefined) {
             mode = 'strip';
@@ -1098,16 +1329,29 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
         const keyCount = keys.length;
         const keyIndices = Object.create(null) as Record<string, number>;
         const fields: CompiledResponseField[] = new Array(keyCount);
+        let defaultFieldIndices: number[] | null = null;
+        let requiredCount = 0;
         for (let i = 0; i < keyCount; i += 1) {
             const key = keys[i]!;
             const fieldSchema = shapeRecord[key];
             if (fieldSchema === null || typeof fieldSchema !== 'object') return null;
             const fieldDef = readDefinition(fieldSchema);
             if (!fieldDef) return null;
-            const optional = fieldDef.type === 'optional';
-            const validate = tryCompileFastResponseValidator(fieldSchema, depth + 1);
+            const fieldType = fieldDef.type;
+            if (fieldType === 'prefault' || fieldType === 'catch') {
+                return null;
+            }
+            const isDefault = fieldType === 'default';
+            const optional = fieldType === 'optional' || isDefault;
+            if (isDefault) {
+                (defaultFieldIndices ??= []).push(i);
+            } else if (!optional) {
+                requiredCount += 1;
+            }
+            const validate = tryCompileFastResponseValidator(fieldSchema, depth + 1)
+                ?? createLeafZodFallbackValidator(fieldSchema);
             if (validate === null) return null;
-            const kind = classifyFastFieldKind(fieldSchema);
+            const kind = isDefault ? 0 : classifyFastFieldKind(fieldSchema);
             keyIndices[key] = i;
             fields[i] = { key, optional, kind, validate };
         }
@@ -1118,33 +1362,37 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
             let expected = 0;
             let seenPassthrough = false;
             let needsRebuild = false;
+            let seenRequired = 0;
+            let singleChangedKey: string | undefined;
+            let singleChangedVal: unknown;
+            let changedMap: Map<string, unknown> | undefined;
+
             for (const key in record) {
-                if (expected < keyCount && key === keys[expected]) {
+                let idx: number | undefined;
+                if (!needsRebuild && expected < keyCount && key === keys[expected]) {
+                    idx = expected;
                     if (seenPassthrough) needsRebuild = true;
                     else expected++;
                 } else {
-                    const idx = keyIndices[key];
+                    idx = keyIndices[key];
                     if (idx === undefined) {
                         if (mode === 'strict') return FAST_RESPONSE_INVALID;
                         seenPassthrough = true;
                         if (mode === 'strip') needsRebuild = true;
-                    } else {
+                        continue;
+                    }
+                    if (!needsRebuild) {
                         if (seenPassthrough || idx < expected) needsRebuild = true;
                         else expected = idx + 1;
                     }
                 }
-            }
-            let out: Record<string, unknown> | undefined = needsRebuild ? {} : undefined;
-            for (let i = 0; i < keyCount; i += 1) {
-                const field = fields[i]!;
-                const raw = record[field.key];
+                const field = fields[idx]!;
+                const raw = record[key];
                 if (raw === undefined) {
                     if (!field.optional) return FAST_RESPONSE_INVALID;
-                    if (out !== undefined && Object.hasOwn(record, field.key)) {
-                        out[field.key] = undefined;
-                    }
                     continue;
                 }
+                if (!field.optional) seenRequired += 1;
                 let validated: unknown;
                 const kind = field.kind;
                 if (kind === 1) {
@@ -1165,26 +1413,74 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
                     validated = field.validate(raw);
                     if (validated === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
                 }
-                if (validated !== raw && out === undefined) {
-                    out = {};
-                    for (let j = 0; j < i; j += 1) {
-                        const prevKey = fields[j]!.key;
-                        if (Object.hasOwn(record, prevKey)) out[prevKey] = record[prevKey];
-                    }
-                }
-                if (out !== undefined) {
-                    out[field.key] = validated;
-                }
-            }
-            if (out === undefined) return record;
-            if (mode === 'loose' && seenPassthrough) {
-                for (const key in record) {
-                    if (keyIndices[key] === undefined) {
-                        out[key] = record[key];
+                if (validated !== raw) {
+                    if (changedMap !== undefined) {
+                        changedMap.set(key, validated);
+                    } else if (singleChangedKey === undefined) {
+                        singleChangedKey = key;
+                        singleChangedVal = validated;
+                    } else {
+                        changedMap = new Map<string, unknown>();
+                        changedMap.set(singleChangedKey, singleChangedVal);
+                        changedMap.set(key, validated);
                     }
                 }
             }
-            return out;
+            if (seenRequired !== requiredCount) return FAST_RESPONSE_INVALID;
+            if (defaultFieldIndices !== null) {
+                for (let i = 0; i < defaultFieldIndices.length; i += 1) {
+                    const field = fields[defaultFieldIndices[i]!]!;
+                    if (record[field.key] === undefined) {
+                        const materialized = field.validate(undefined);
+                        if (materialized === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                        needsRebuild = true;
+                        if (changedMap !== undefined) {
+                            changedMap.set(field.key, materialized);
+                        } else if (singleChangedKey === undefined) {
+                            singleChangedKey = field.key;
+                            singleChangedVal = materialized;
+                        } else {
+                            changedMap = new Map<string, unknown>();
+                            changedMap.set(singleChangedKey, singleChangedVal);
+                            changedMap.set(field.key, materialized);
+                        }
+                    }
+                }
+            }
+
+            let result: Record<string, unknown>;
+            if (!needsRebuild && singleChangedKey === undefined) {
+                result = record;
+            } else {
+                const out: Record<string, unknown> = {};
+                if (!needsRebuild) {
+                    for (const key in record) {
+                        out[key] = changedMap !== undefined
+                            ? (changedMap.has(key) ? changedMap.get(key) : record[key])
+                            : (key === singleChangedKey ? singleChangedVal : record[key]);
+                    }
+                } else {
+                    for (let i = 0; i < keyCount; i += 1) {
+                        const key = keys[i]!;
+                        const raw = record[key];
+                        const hasChanged = changedMap !== undefined ? changedMap.has(key) : key === singleChangedKey;
+                        if (hasChanged) {
+                            out[key] = changedMap !== undefined ? changedMap.get(key) : singleChangedVal;
+                        } else if (raw !== undefined || (key in record && Object.hasOwn(record, key))) {
+                            out[key] = raw;
+                        }
+                    }
+                    if (mode === 'loose' && seenPassthrough) {
+                        for (const key in record) {
+                            if (keyIndices[key] === undefined) {
+                                out[key] = record[key];
+                            }
+                        }
+                    }
+                }
+                result = out;
+            }
+            return objectChecks === null ? result : objectChecks(result);
         };
     }
 

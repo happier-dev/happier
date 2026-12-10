@@ -6,6 +6,7 @@ import type {
     Transaction,
 } from "@prisma/driver-adapter-utils";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import type pg from "pg";
@@ -235,11 +236,169 @@ function rewritePendingBeginConfig(pendingBegin: PendingPostgresBegin, config: u
     return config;
 }
 
+type PgFieldDescLike = Readonly<{ name: string; dataTypeID: number; format?: string }>;
+type PgTypesLike = Readonly<{ getTypeParser: (oid: number, format?: string) => (val: string) => unknown }>;
+type PgResultLike = {
+    command: string | null;
+    rowCount: number | null;
+    oid: number | null;
+    rows: unknown[];
+    fields: readonly PgFieldDescLike[];
+    _parsers: Array<(val: string) => unknown> | undefined;
+    _types: PgTypesLike | undefined;
+    RowCtor: null;
+    rowAsArray: boolean;
+    parseRow: (rowData: readonly (string | null)[]) => unknown;
+    _parseRowAsArray: (rowData: readonly (string | null)[]) => unknown;
+    _prebuiltEmptyResultObject: null;
+};
+type PgArrayQueryConfig = Readonly<{
+    text?: string;
+    values?: unknown[];
+    rows?: number;
+    types?: PgTypesLike;
+    name?: string;
+    queryMode?: string;
+    binary?: boolean;
+    portal?: string;
+    rowMode?: string;
+    callback?: unknown;
+    submit?: unknown;
+    query_timeout?: number;
+}>;
+type FastPgQueryInstance = {
+    text: string | undefined;
+    values: unknown[] | undefined;
+    rows: number | undefined;
+    types: PgTypesLike | undefined;
+    name: string | undefined;
+    queryMode: string | undefined;
+    binary: boolean | undefined;
+    portal: string;
+    callback: ((err: unknown, res: unknown) => void) | undefined;
+    query_timeout?: number;
+    _rowMode: string;
+    _result: PgResultLike;
+    _results: PgResultLike;
+    _canceledDueToError: boolean;
+};
+
+type FastArrayPgQueryFactory = (config: PgArrayQueryConfig) => FastPgQueryInstance;
+
+const fastArrayPgQueryFactoryByCtor = new WeakMap<object, FastArrayPgQueryFactory | null>();
+
+function buildFastArrayPgQueryFactory(QueryCtor: typeof pg.Query | undefined): FastArrayPgQueryFactory | null {
+    if (typeof QueryCtor !== "function") return null;
+    const cached = fastArrayPgQueryFactoryByCtor.get(QueryCtor);
+    if (cached !== undefined) return cached;
+    try {
+        const probe = new QueryCtor({ text: "" }) as unknown as {
+            submit?: unknown;
+            _result?: { constructor?: { prototype?: Record<string, unknown> }; _parseRowAsArray?: unknown };
+        };
+        const resultProto = probe?._result?.constructor?.prototype;
+        if (
+            typeof probe?.submit !== "function"
+            || !resultProto
+            || typeof resultProto.addFields !== "function"
+            || typeof resultProto._parseRowAsArray !== "function"
+        ) {
+            fastArrayPgQueryFactoryByCtor.set(QueryCtor, null);
+            return null;
+        }
+        const queryProto = QueryCtor.prototype;
+        const parseRowAsArray = resultProto._parseRowAsArray as (rowData: readonly (string | null)[]) => unknown;
+        const fallbackAddFields = resultProto.addFields as (this: PgResultLike, fields: readonly PgFieldDescLike[]) => void;
+
+        // Specialized Result prototype for rowMode === "array": populates `fields` and `_parsers`
+        // directly without allocating `Object.create(null)` or spreading `_prebuiltEmptyResultObject`,
+        // which `parseRowAsArray` never reads.
+        const fastArrayResultProto = Object.create(resultProto) as Record<string, unknown>;
+        fastArrayResultProto.addFields = function addFieldsArrayFast(
+            this: PgResultLike,
+            fieldDescriptions: readonly PgFieldDescLike[],
+        ): void {
+            const customTypes = this._types;
+            if (!customTypes) {
+                fallbackAddFields.call(this, fieldDescriptions);
+                return;
+            }
+            this.fields = fieldDescriptions;
+            const len = fieldDescriptions.length;
+            if (len === 0) return;
+            const parsers = new Array<(val: string) => unknown>(len);
+            for (let i = 0; i < len; i += 1) {
+                const desc = fieldDescriptions[i]!;
+                parsers[i] = customTypes.getTypeParser(desc.dataTypeID, desc.format || "text");
+            }
+            this._parsers = parsers;
+        };
+
+        const createResult = (types: PgTypesLike | undefined): PgResultLike => {
+            const res = Object.create(fastArrayResultProto) as PgResultLike;
+            res.command = null;
+            res.rowCount = null;
+            res.oid = null;
+            res.rows = [];
+            res.fields = [];
+            res._parsers = undefined;
+            res._types = types;
+            res.RowCtor = null;
+            res.rowAsArray = true;
+            res.parseRow = parseRowAsArray;
+            res._prebuiltEmptyResultObject = null;
+            return res;
+        };
+
+        const factory: FastArrayPgQueryFactory = (config: PgArrayQueryConfig): FastPgQueryInstance => {
+            const query = Object.create(queryProto) as FastPgQueryInstance;
+            EventEmitter.call(query as unknown as EventEmitter);
+            query.text = config.text;
+            query.values = config.values;
+            query.rows = config.rows;
+            query.types = config.types;
+            query.name = config.name;
+            query.queryMode = config.queryMode;
+            query.binary = config.binary;
+            query.portal = config.portal || "";
+            query.callback = undefined;
+            if (config.query_timeout !== undefined) query.query_timeout = config.query_timeout;
+            query._rowMode = "array";
+            const result = createResult(config.types);
+            query._result = result;
+            query._results = result;
+            query._canceledDueToError = false;
+            return query;
+        };
+        fastArrayPgQueryFactoryByCtor.set(QueryCtor, factory);
+        return factory;
+    } catch {
+        fastArrayPgQueryFactoryByCtor.set(QueryCtor, null);
+        return null;
+    }
+}
+
+/** Internal test hook for verifying FastArrayPgQuery construction & Result.addFields. */
+export function createFastArrayPgQueryForTest(QueryCtor: typeof pg.Query, config: PgArrayQueryConfig): FastPgQueryInstance | null {
+    return buildFastArrayPgQueryFactory(QueryCtor)?.(config) ?? null;
+}
+
+function canUseFastArrayPgQuery(config: unknown, values: unknown, callback: unknown): config is PgArrayQueryConfig {
+    if (callback !== undefined || values !== undefined || config === null || typeof config !== "object") return false;
+    const cfg = config as PgArrayQueryConfig;
+    return cfg.rowMode === "array"
+        && typeof cfg.submit !== "function"
+        && cfg.callback === undefined
+        && !(process as { domain?: unknown }).domain;
+}
+
 function createManagedPostgresClient(
     Client: typeof pg.Client,
+    QueryCtor: typeof pg.Query | undefined,
     onDriverStatement: DriverStatementObserver | undefined,
     sqlTelemetry: boolean,
 ): typeof pg.Client {
+    const fastArrayQuery = buildFastArrayPgQueryFactory(QueryCtor);
     if (!onDriverStatement && !sqlTelemetry) {
         return class ManagedPostgresClient extends Client {
             __happierPendingBegin: PendingPostgresBegin | null = null;
@@ -251,6 +410,16 @@ function createManagedPostgresClient(
                 if (pendingBegin !== null) {
                     this.__happierPendingBegin = null;
                     config = rewritePendingBeginConfig(pendingBegin, config);
+                }
+                if (fastArrayQuery !== null && canUseFastArrayPgQuery(config, values, callback)) {
+                    const query = fastArrayQuery(config);
+                    return new Promise((resolve, reject) => {
+                        query.callback = (err, res) => (err ? reject(err) : resolve(res));
+                        (super.query as (q: unknown) => unknown)(query);
+                    }).catch((err: unknown) => {
+                        if (err && typeof err === "object") Error.captureStackTrace(err);
+                        throw err;
+                    });
                 }
                 if (callback === undefined) {
                     if (values === undefined) {
@@ -283,6 +452,16 @@ function createManagedPostgresClient(
                     onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
                 }
             }
+            if (fastArrayQuery !== null && canUseFastArrayPgQuery(config, values, callback)) {
+                const query = fastArrayQuery(config);
+                return new Promise((resolve, reject) => {
+                    query.callback = (err, res) => (err ? reject(err) : resolve(res));
+                    (super.query as (q: unknown) => unknown)(query);
+                }).catch((err: unknown) => {
+                    if (err && typeof err === "object") Error.captureStackTrace(err);
+                    throw err;
+                });
+            }
             if (callback === undefined) {
                 if (values === undefined) {
                     return (super.query as (c?: unknown) => unknown)(config);
@@ -293,6 +472,9 @@ function createManagedPostgresClient(
         }
     };
 }
+
+/** Internal test hook for ManagedPostgresClient unit tests. */
+export const createManagedPostgresClientForTest = createManagedPostgresClient;
 
 /** Load the selected network driver at Prisma's first connection. */
 function deferNetworkDriver(
@@ -345,7 +527,7 @@ function createPostgresAdapter(
             connectionTimeoutMillis: Math.round(poolTimeoutSeconds * 1000),
             ...(ssl !== undefined ? { ssl } : {}),
             ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
-            Client: createManagedPostgresClient(pg.Client, onDriverStatement, sqlTelemetry),
+            Client: createManagedPostgresClient(pg.Client, pg.Query, onDriverStatement, sqlTelemetry),
         });
         const pendingBeginStorage = new AsyncLocalStorage<PendingPostgresBegin>();
         let activePendingBegins = 0;
@@ -377,9 +559,9 @@ function createPostgresAdapter(
                 return {
                     provider: adapter.provider,
                     adapterName: adapter.adapterName,
-                    queryRaw: (query: SqlQuery) => adapter.queryRaw(query),
-                    executeRaw: (query: SqlQuery) => adapter.executeRaw(query),
-                    executeScript: (script: string) => adapter.executeScript(script),
+                    queryRaw: adapter.queryRaw.bind(adapter),
+                    executeRaw: adapter.executeRaw.bind(adapter),
+                    executeScript: adapter.executeScript.bind(adapter),
                     startTransaction: async (isolationLevel) => {
                         const frame = postgresTransactionFrameStorage.getStore();
                         const claimFrame = frame !== undefined && !frame.claimed;
