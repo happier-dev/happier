@@ -619,9 +619,7 @@ async function resolvePatActionTransportPlan(params: Readonly<{
   // In each case the selector remains this adapter's only Session-target input
   // and is resolved to the immutable Session id before crossing the API seam.
   const requestedSessionId = executionPlacement === 'session'
-    ? (spec.contextualDefaults?.sessionId === 'current_session'
-      ? readNonEmptyString(params.context?.defaultSessionId)
-      : null) ?? inputSessionId ?? readNonEmptyString(params.context?.defaultSessionId)
+    ? inputSessionId ?? readNonEmptyString(params.context?.defaultSessionId)
     : null;
   if (requestedSessionId) {
     const resolved = await resolvePatSessionTarget({

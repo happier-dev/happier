@@ -25,6 +25,8 @@ import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 const persistentMachineBootstrap = ExternalActionMachineBootstrapListV1Schema.parse([
   { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null },
 ]);
+const legacyE2eeCurrentness = { mode: 'e2ee', version: 1, updatedAt: 1, accountScopedWriteV2At: null,
+  signingKeyFingerprint: null, contentKeyFingerprint: null };
 
 describe('CLI encrypted SDK transport through real HTTP', () => {
   it.each([false, true])('keeps local credential custody and protects the complete Action (direct daemon: %s)', async (directDaemon) => {
@@ -46,7 +48,9 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
         captured.push({ path: request.url, authorization: request.headers.authorization, body });
         expect(request.headers.authorization).toBe(`Bearer ${bearer}`);
         let result: unknown;
-        if (request.url?.endsWith('/encryption-access')) {
+        if (request.url === '/v1/account/encryption/currentness') {
+          result = legacyE2eeCurrentness;
+        } else if (request.url?.endsWith('/encryption-access')) {
           expect(body).toBe('{}');
           result = { v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess };
         } else if (request.url?.endsWith('/v1/machines')) {
@@ -118,7 +122,7 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
     }
   });
 
-  it.each([false, true])('carries the token requester content access for a contributed Action invoked over MCP (direct daemon: %s)', async (directDaemon) => {
+  it.each([false, true])('carries the token requester and authored child target over MCP (direct daemon: %s)', async (directDaemon) => {
     // SQ6: a token MCP caller's contributed Action must reach its Machine as the
     // token's requester with content custody, never as the installed daemon's Account.
     const material = { type: 'dataKey' as const, machineKey: Uint8Array.from({ length: 32 }, (_, i) => i + 1) };
@@ -132,13 +136,16 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
       randomBytes: (length) => new Uint8Array(length).fill(3) });
     const invoked: unknown[] = [];
     const failures: unknown[] = [];
+    const childSessionId = 'c123456789012345678901234';
     const server = createServer((request, response) => {
       void (async () => {
         let body = '';
         for await (const chunk of request) body += String(chunk);
         expect(request.headers.authorization).toBe(`Bearer ${bearer}`);
         let result: unknown;
-        if (request.url?.endsWith('/encryption-access')) {
+        if (request.url === '/v1/account/encryption/currentness') {
+          result = legacyE2eeCurrentness;
+        } else if (request.url?.endsWith('/encryption-access')) {
           result = { v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess };
         } else if (request.url?.endsWith('/v1/machines')) {
           result = persistentMachineBootstrap;
@@ -149,8 +156,12 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
             credentialId: context.tokenId, actionId, requestId: envelope.requestId, target: envelope.target! };
           const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding, material });
           invoked.push({ actionId, target: envelope.target, contentAccess: Boolean(opened?.apiTokenContentAccess) });
+          if (actionId === 'sessions.subagents.list') expect(opened?.input).toEqual({ sessionId: childSessionId });
+          const output = actionId === 'sessions.subagents.list'
+            ? { rows: [], nextBeforeSeq: null }
+            : { rows: [] };
           result = prepareExternalActionResponseV2({ request: envelope, binding, material, executedMachineId: 'machine-1',
-            randomBytes: (length) => new Uint8Array(length).fill(4), execution: { ok: true, result: { rows: [] } } }).response;
+            randomBytes: (length) => new Uint8Array(length).fill(4), execution: { ok: true, result: output } }).response;
         }
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify(result));
@@ -186,13 +197,24 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
               machineId: 'machine-1' } }));
             if (failures.length) throw new AggregateError(failures, 'HTTP fixture failed');
             expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
+            const childList = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
+              actionId: 'sessions.subagents.list', input: { sessionId: childSessionId },
+            } }));
+            if (failures.length) throw new AggregateError(failures, 'HTTP fixture failed');
+            expect(childList.isError, JSON.stringify(childList)).not.toBe(true);
+            const childListText = childList.content.find(part => part.type === 'text');
+            expect(childListText && childListText.type === 'text' && JSON.parse(childListText.text))
+              .toEqual({ rows: [], nextBeforeSeq: null });
           } finally {
             await client.close();
             await mcp.close();
           }
         });
         expect(failures).toEqual([]);
-        expect(invoked).toEqual([{ actionId: 'action.invoke', target: { kind: 'machine', machineId: 'machine-1' }, contentAccess: true }]);
+        expect(invoked).toEqual([
+          { actionId: 'action.invoke', target: { kind: 'machine', machineId: 'machine-1' }, contentAccess: true },
+          { actionId: 'sessions.subagents.list', target: { kind: 'machine', machineId: 'machine-1' }, contentAccess: false },
+        ]);
       });
     } finally {
       env.restore(); reloadConfiguration();
@@ -221,7 +243,9 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
         for await (const chunk of request) body += String(chunk);
         let status = 200;
         let result: unknown;
-        if (request.url?.endsWith('/encryption-access')) {
+        if (request.url === '/v1/account/encryption/currentness') {
+          result = legacyE2eeCurrentness;
+        } else if (request.url?.endsWith('/encryption-access')) {
           result = { v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess };
         } else if (request.url?.endsWith('/v1/machines')) {
           result = ExternalActionMachineBootstrapListV1Schema.parse([...persistentMachineBootstrap,
@@ -316,7 +340,9 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
         captured.push({ path: request.url ?? '', body });
         expect(request.headers.authorization).toBe(`Bearer ${bearer}`);
         let result: unknown;
-        if (request.url?.endsWith('/encryption-access')) {
+        if (request.url === '/v1/account/encryption/currentness') {
+          result = legacyE2eeCurrentness;
+        } else if (request.url?.endsWith('/encryption-access')) {
           result = { v: 1, accountId: context.accountId, tokenId: context.tokenId, encryptionAccess };
         } else if (request.url?.endsWith('/v1/machines')) {
           // Session targets also use the real Runner bootstrap projection before
@@ -383,6 +409,7 @@ describe('CLI encrypted SDK transport through real HTTP', () => {
         expect(captured.map(({ path }) => path)).toEqual([
           '/v1/machines',
           '/v1/auth/api-tokens/encryption-access',
+          '/v1/account/encryption/currentness',
           '/v1/actions/session.board.item.upsert',
         ]);
         expect(JSON.stringify(captured)).not.toContain('sentinel');
