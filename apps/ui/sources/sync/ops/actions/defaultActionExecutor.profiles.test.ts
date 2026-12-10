@@ -47,7 +47,7 @@ import { useLegacyProfileSecretRequirements } from '@/components/profiles/edit/l
 import { useProfilePromptStack } from '@/sync/store/useProfilePromptStack';
 import { Modal } from '@/modal';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { createArtifactListHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { EnvironmentVariablesList } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -270,6 +270,14 @@ async function fixture() {
                     artifactWriteAcknowledged = true;
                 return result;
             }
+        }
+        // Opening an Artifact-backed definition reads it through the Home's batch read, which publishes each row's audience.
+        if (target.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+            return createArtifactReadBatchHttpResponse(JSON.parse(String(init.body)), id => {
+                const artifact = artifacts.get(id);
+                return artifact ? { artifactId: id, ok: true, artifact: { ...artifact, publicAudience: 'none' }, recipientCensus: null }
+                    : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+            });
         }
         if (target.pathname === '/v1/artifacts') {
             if (init?.method === 'POST') {

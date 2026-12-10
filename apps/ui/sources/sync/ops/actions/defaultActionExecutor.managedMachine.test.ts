@@ -18,7 +18,7 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { captureLazyActionAccountContext } from './actionAccountContext';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -60,6 +60,7 @@ function answerMachineRows(url: URL, init: RequestInit | undefined, rows: unknow
         return row ? { ...createPlainMachineRowFixture({ id, accountId: row.access?.custodian?.accountId ?? 'account-a' }), ...row } : null;
     });
 }
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 beforeAll(loadSyncSingletonForTests);
 afterEach(() => { resetRuntimeFetch(); invalidateAccountEncryptionModeCache(); actionOperationStore.reset(); clearPluginAccountAvailabilityProjection(); vi.restoreAllMocks(); });
 
@@ -155,11 +156,20 @@ describe('managed native UI Action frontdoor', () => {
             expect(effects).toEqual([]);
             return;
         }
-        const result = await executor.execute('machines.managed.acquire', actionInput, context);
+        // The person's own Ask confirms in place: an admitted descriptor reaches that review (never an Inbox Artifact),
+        // and the person declines it; a refused descriptor never reaches a review.
+        const confirmation = holdNativeConfirmation();
+        const pending = executor.execute('machines.managed.acquire', actionInput, context);
+        if (admittedDescriptor) {
+            await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+            confirmation.settle(false);
+        }
+        const result = await pending;
         expect(result).toMatchObject(admittedDescriptor
-            ? { ok: true, result: { kind: 'approval_request_created' } }
+            ? { ok: false, errorCode: 'approval_canceled' }
             : { ok: false, errorCode: 'admission_unavailable' });
-        expect(artifacts.list()).toHaveLength(admittedDescriptor ? 1 : 0);
+        expect(confirmation.presented).toHaveLength(admittedDescriptor ? 1 : 0);
+        expect(artifacts.list()).toHaveLength(0);
         expect(effects).toEqual([]);
         if (!controller) expect(machineReads).toBe(0);
     });
@@ -230,7 +240,9 @@ describe('managed native UI Action frontdoor', () => {
                 actionsSettingsV1: settings,
             } }, version: 1 });
             if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [
-                createPlainMachineRowFixture({ id: input.machineId, accountId: 'account-a' }),
+                // A reviewed own-Machine Action seals its private invocation to the installation's public key.
+                createPlainMachineRowFixture({ id: input.machineId, accountId: 'account-a', machine: createMachineFixture({
+                    id: input.machineId, activeAt: Date.now(), installationPublicKey: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }) }),
             ]);
             expect(url.pathname).toBe(`/v1/actions/${actionId}`);
             const envelope = JSON.parse(String(init?.body)) as { requestId: string; input: unknown; target: unknown };
@@ -361,15 +373,22 @@ describe('managed native UI Action frontdoor', () => {
                 machineOverride: { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
             }) };
         }
-        const result = await executor.execute('machines.managed.delete', {
+        // Without a retained controller the Delete's own Ask confirms in place; the person declines it.
+        const confirmation = holdNativeConfirmation();
+        const pending = executor.execute('machines.managed.delete', {
             homeId, managedId: 'managed-a', when: 'now', expectedRevision: 3, intent: 'delete', reviewedDependencies: true,
         }, { serverId: target.id, expectedAccountId: 'account-a', surface: 'ui', authority: 'present_user',
             ...(relationship === 'bypass' ? { bypassApprovals: true } : {}) });
+        if (relationship === 'no-controller') {
+            await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+            confirmation.settle(false);
+        }
+        const result = await pending;
         expect(result, JSON.stringify(result)).toMatchObject(relationship === 'no-controller'
-            ? { ok: true, result: { kind: 'approval_request_created', actionId: 'machines.managed.delete' } }
+            ? { ok: false, errorCode: 'approval_canceled' }
             : { ok: false, errorCode: relationship === 'bypass' ? 'admission_unavailable'
                 : relationship === 'wrong-managed' || relationship === 'wrong-home' ? 'managed_response_invalid' : 'permission_denied' });
-        expect(artifacts.list()).toHaveLength(relationship === 'no-controller' ? 1 : 0);
+        expect(artifacts.list()).toHaveLength(0);
         expect(nativeEffects).toEqual([]);
     });
     it.each([
@@ -400,7 +419,8 @@ describe('managed native UI Action frontdoor', () => {
             const url = new URL(String(rawUrl));
             expect(url.origin).toBe(target.serverUrl);
             const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
-            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            // The Account's default lets spoken consent approve; this journey is the Voice caller without that preference.
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: { voice: { canApproveRequests: false } } }, version: 1 });
             if (url.pathname === '/v1/machines' || url.pathname === '/v1/machines/read-batch') return answerMachineRows(url, init, [
                 { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'account-a' }), runnerContentKeyBinding: null },
             ]);
@@ -416,7 +436,9 @@ describe('managed native UI Action frontdoor', () => {
             serverId: target.id, expectedAccountId: 'account-a', surface,
             ...(surface === 'ui' && setupEffect ? { presentUserConfirmation: { actionId } } : {}),
         })).toEqual({ ok: true, result: surface === 'voice' && setupEffect
-            ? { kind: 'approval_request_created', actionId, artifactId: 'native-ask' } : output });
+            ? { kind: 'approval_request_created', actionId, artifactId: 'native-ask' } : output,
+            // Without the spoken-consent preference, a Voice Ask tells the caller a tap is required.
+            ...(surface === 'voice' && setupEffect ? { voiceApprovalGuidance: 'tap_required' } : {}) });
         expect(requests).toEqual([expect.objectContaining({ target: { kind: 'machine', machineId: 'controller' }, input })]);
     });
 
@@ -584,7 +606,7 @@ describe('managed native UI Action frontdoor', () => {
             v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'system' },
             requestedSurface: 'ui', actionId: 'machines.managed.acquire', actionArgs, summary: 'Acquire Guest',
             executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
-                serverId: target.id, accountId: 'account-a', actionId: 'machines.managed.acquire', requestId: 'approved-acquire-a' },
+                serverId: target.id, serverIdentityId: 'srv_native_approved', accountId: 'account-a', actionId: 'machines.managed.acquire', requestId: 'approved-acquire-a' },
         });
         const account = await captureLazyActionAccountContext(target.id);
         try { await account.createArtifact(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request)); }
@@ -757,7 +779,8 @@ describe('managed native UI Action frontdoor', () => {
             const url = new URL(String(rawUrl));
             const plainAccount = createPlainAccountActionAdmissionHttpResponse(url.pathname); if (plainAccount) return plainAccount;
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
-            if (init?.method === 'POST') effects.push(url.pathname);
+            // Reading the Account's own retained Machine row is not an effect; only an Action execution is.
+            if (init?.method === 'POST' && url.pathname.startsWith('/v1/actions/')) effects.push(url.pathname);
             return Response.json({ error: 'unsupported' }, { status: 404 });
         });
         const result = await createDefaultActionExecutor().execute('machines.managed.power.set', {
