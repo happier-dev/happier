@@ -40,11 +40,11 @@ export { formatUtcUsagePeriod, type HostedUsageBucketKey, type HostedUsageBucket
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
 
-function paidTeamWhere(table: ResolvedLimitTable, now: Date): Prisma.TeamWhereInput {
+function paidTeamWhere(endsAfter: Date): Prisma.TeamWhereInput {
     return {
         archivedAt: null,
         paidSeats: { gt: 0 },
-        OR: [{ planEndsAt: null }, { planEndsAt: { gt: paidTeamGraceCutoff(table, now) } }],
+        OR: [{ planEndsAt: null }, { planEndsAt: { gt: endsAfter } }],
     };
 }
 
@@ -1159,7 +1159,7 @@ export function accountTierWhere(tier: string | null, table: ResolvedLimitTable,
     const inheritedPlanId = table.teamPlan?.id;
     const inheritedRank = inheritedPlanId ? table.planOrder.indexOf(inheritedPlanId) : -1;
     const paidMembership = inheritedPlanId && inheritedRank >= 0
-        ? { status: 'active' as const, ...SEATED_TEAM_ROLE_WHERE, team: paidTeamWhere(table, now) }
+        ? { status: 'active' as const, ...SEATED_TEAM_ROLE_WHERE, team: paidTeamWhere(graceCutoff) }
         : null;
     const base: Prisma.AccountWhereInput = {
         OR: [
@@ -1184,6 +1184,7 @@ export function accountTierWhere(tier: string | null, table: ResolvedLimitTable,
         ],
     };
     if (!paidMembership) return personal;
+    const livePaidMembership = { ...paidMembership, team: paidTeamWhere(now) };
     const withoutPaidMembership: Prisma.AccountWhereInput = { teamMemberships: { none: paidMembership } };
     const tierRank = table.planOrder.indexOf(tier);
     if (tier === inheritedPlanId) {
@@ -1191,13 +1192,15 @@ export function accountTierWhere(tier: string | null, table: ResolvedLimitTable,
             teamMemberships: { some: paidMembership },
             OR: [
                 { plan: null },
-                { plan: { in: table.planOrder.slice(0, inheritedRank) } },
-                { plan: { in: table.planOrder.slice(inheritedRank) }, planEndsAt: { lte: now } },
+                { plan: { in: table.planOrder.slice() }, planEndsAt: { lte: now } },
+                { plan: { in: table.planOrder.slice(0, inheritedRank) }, teamMemberships: { some: livePaidMembership } },
             ],
         }] };
     }
     if (tierRank >= 0 && tierRank < inheritedRank) {
-        return { ...personal, ...withoutPaidMembership };
+        return { AND: [personal, { OR: [withoutPaidMembership, {
+            OR: activePersonal, teamMemberships: { none: livePaidMembership },
+        }] }] };
     }
     if (tierRank > inheritedRank) {
         return { AND: [personal, { OR: [...activePersonal, withoutPaidMembership] }] };

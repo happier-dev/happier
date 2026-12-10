@@ -407,6 +407,16 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(graceEntitlement?.team?.id).toBe(team.id);
         expect(graceEntitlement?.resolved.plan?.id).toBe("pro");
         expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] } })).toBe(1);
+
+        await db.team.update({ where: { id: team.id }, data: { planEndsAt: now } });
+        await db.account.update({ where: { id: account.id }, data: {
+            plan: LITE.id, planEndsAt: new Date(now.getTime() + DAY_MS),
+        } });
+        const livePersonal = await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now));
+        expect(livePersonal).toMatchObject({ ok: true, team: null, inGrace: false, plan: { id: LITE.id },
+            limits: { includedManagedServers: LITE.limits.includedManagedServers } });
+        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("lite", table, now)] } })).toBe(1);
+        expect(await db.account.count({ where: { AND: [{ id: account.id }, accountTierWhere("pro", table, now)] } })).toBe(0);
     });
 
     it("places an expired higher personal plan in the lower paid Team tier", async () => {
@@ -454,7 +464,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
                 plan: "lite", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
             db.account.create({ data: { id: `${prefix}-e`, publicKey: `pk-${randomUUID()}` } }),
             db.account.create({ data: { id: `${prefix}-f`, publicKey: `pk-${randomUUID()}`,
-                plan: "lite", planSource: "polar", planEndsAt: new Date("2027-01-01T00:00:00.000Z") } }),
+                plan: "lite", planSource: "polar", planEndsAt: new Date("2026-12-05T12:00:00.000Z") } }),
             db.account.create({ data: { id: `${prefix}-g`, publicKey: `pk-${randomUUID()}`,
                 plan: "retired-plan", planSource: "manual" } }),
         ]);
@@ -548,7 +558,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
                 env: CLOUD_ENV, now, afterAccountId: `${prefix}-`, take: 1, planId: "pro", source: "team",
                 accountIds: accounts.map(account => account.id),
             }));
-            expect(effectivePage).toEqual({ ok: true, rows: [{
+            expect(effectivePage).toEqual({ ok: true, planOrder: table.planOrder, rows: [{
                 accountId: accounts[1]!.id, effectivePlanId: "pro", effectivePlanSource: "team",
                 effectivePlanEndsAt: null,
             }] });
