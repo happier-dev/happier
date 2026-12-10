@@ -237,7 +237,7 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         return metadata ? { metadataRead: { environmentId: input.environmentId, deploymentId, contentCustody: true } }
             : artifactId === receipt.contentArtifactId;
     }
-    const parent = routing.kind === 'review' || routing.kind === 'prepare' ? null : await tx.deployment.findUnique({ where: { id: routing.deploymentId } });
+    const parent = routing.kind === 'review' || routing.kind === 'prepare' ? null : await tx.deployment.findUnique({ where: { id: routing.deploymentId }, select: { id: true, promotedFromDeploymentId: true, rollbackOfDeploymentId: true } });
     const promotedFromDeploymentId = parent && 'promotedFromDeploymentId' in parent && typeof parent.promotedFromDeploymentId === 'string'
         ? parent.promotedFromDeploymentId : null;
     const promotionReceipt = routing.kind !== 'prepare' && routing.kind !== 'teardown' && routing.promotion

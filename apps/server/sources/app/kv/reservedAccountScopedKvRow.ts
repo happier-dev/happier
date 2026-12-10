@@ -296,6 +296,8 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     tx: Tx,
     input: Readonly<{
         accountId: string;
+        /** Caller already holds this Account's admitted mode in the same snapshot/tx. */
+        mode?: "plain" | "e2ee";
         physicalPrefix: string;
         /** Singleton reserved keys must not admit ordinary keys sharing their prefix. */
         physicalKey?: string;
@@ -346,6 +348,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     let hasMore = false;
     const uniquePhysicalKeys = input.physicalKeys === undefined ? undefined : [...new Set(input.physicalKeys)];
     const singleStatementKeys = uniquePhysicalKeys !== undefined
+        && input.mode === undefined
         && uniquePhysicalKeys.length > 0
         && uniquePhysicalKeys.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 })
         && input.conditional === undefined
@@ -384,9 +387,13 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
             return [{ key: row.kvKey, version: Number(row.version), value: row.value, createdAt }];
         });
     } else if (uniquePhysicalKeys !== undefined) {
-        const resolved = await resolveAccountScopeInTx(tx, input.accountId);
-        if (resolved.status !== "ready") return resolved;
-        scope = resolved;
+        if (input.mode !== undefined) {
+            scope = { status: "ready", mode: input.mode };
+        } else {
+            const resolved = await resolveAccountScopeInTx(tx, input.accountId);
+            if (resolved.status !== "ready") return resolved;
+            scope = resolved;
+        }
         const candidateKeys = uniquePhysicalKeys
             .filter((key) =>
                 (input.cursor === undefined || key > input.cursor)
@@ -439,9 +446,13 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
             ? conditional.validator(scope.mode, pageRows as Array<{ id: string; key: string; version: number; updatedAt: Date }>)
             : undefined;
     } else {
-        const resolved = await resolveAccountScopeInTx(tx, input.accountId);
-        if (resolved.status !== "ready") return resolved;
-        scope = resolved;
+        if (input.mode !== undefined) {
+            scope = { status: "ready", mode: input.mode };
+        } else {
+            const resolved = await resolveAccountScopeInTx(tx, input.accountId);
+            if (resolved.status !== "ready") return resolved;
+            scope = resolved;
+        }
         const keyScope = input.physicalKey !== undefined
             ? { equals: input.physicalKey }
             : { startsWith: input.physicalPrefix };

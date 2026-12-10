@@ -106,7 +106,18 @@ export async function authorizeRunnerBrokerReadiness(input: Readonly<{
     return await inReadSnapshot(async (tx) => {
         const activation = await readVerifiedRunnerBrokerReadinessInTx(tx, input.request);
         if (!activation || activation.resourceId !== input.resourceId) return null;
-        const resource = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId } });
+        const resource = await tx.teamCredentialResource.findUnique({
+            where: { id: input.resourceId },
+            select: {
+                id: true,
+                teamId: true,
+                custodianAccountId: true,
+                revision: true,
+                sourceBindingJson: true,
+                brokerMachineId: true,
+                brokerPoolId: true,
+            },
+        });
         if (!resource || resource.custodianAccountId !== input.custodianAccountId) return null;
         const actor = await resolveTeamActorContextInTx(tx, {
             teamId: resource.teamId,

@@ -21,7 +21,13 @@ export async function prepareUploadedImage(userId: string, directory: string, pr
         where: {
             accountId: userId,
             reuseKey: uploadedPublicImageUrlReuseKeyPrefix + url,
-        }
+        },
+        select: {
+            path: true,
+            thumbhash: true,
+            width: true,
+            height: true,
+        },
     });
 
     if (existing && existing.path.startsWith(ownedPrefix) && existing.thumbhash && existing.width && existing.height) {
@@ -62,6 +68,7 @@ export async function prepareUploadedImage(userId: string, directory: string, pr
                     thumbhash: processed.thumbhash,
                     storedSizeBytes: BigInt(processed.bytes.byteLength),
                 },
+                select: { id: true },
             });
         },
     };

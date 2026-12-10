@@ -15,6 +15,7 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/ac
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import { canEditDeploymentEnvironmentData, type DeploymentAuthentication } from './deploymentAdmission';
@@ -112,9 +113,9 @@ export async function finishHostedAnalyticsEnvironmentErasure(environmentId: str
 }
 
 export async function finishPendingHostedAnalyticsEnvironmentErasures(env: NodeJS.ProcessEnv): Promise<void> {
-    const markers = await inReadSnapshot(tx => tx.simpleCache.findMany({
+    const markers = await db.simpleCache.findMany({
         where: { key: { startsWith: environmentErasurePrefix } }, select: { key: true },
-    }));
+    });
     for (const marker of markers) {
         await finishHostedAnalyticsEnvironmentErasure(marker.key.slice(environmentErasurePrefix.length), env);
     }

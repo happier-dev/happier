@@ -56,6 +56,8 @@ import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { getHomeEnrollmentTokenRecipientProfile, readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { admitAccountPrivateLabelWriteInTx, projectAccountPrivateLabelForRecipientV1 } from '@/app/encryption/accountPrivateLabelContent';
 
+const UTF8_ENCODER = new TextEncoder();
+
 const HOME_DIRECTORY_ENTRY_SELECT = {
     homeServerIdentityId: true,
     canonicalServerUrl: true,
@@ -917,7 +919,7 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
             if (!credentialPayload.success) {
                 throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer returned invalid credentials");
             }
-            const credentialPlaintext = new TextEncoder().encode(JSON.stringify(credentialPayload.data));
+            const credentialPlaintext = UTF8_ENCODER.encode(JSON.stringify(credentialPayload.data));
             if (credentialPlaintext.byteLength > ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) {
                 throw new AccountDirectoryError("home_redemption_unavailable", "Home credential payload exceeds its plaintext bound");
             }

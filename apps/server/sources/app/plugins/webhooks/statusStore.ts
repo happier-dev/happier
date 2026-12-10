@@ -11,6 +11,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { inReadSnapshot } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { decodeStoredText } from "@/storage/storedContent";
 
 import { ageOverduePluginWebhookDeliveriesV1, recoverExpiredPluginWebhookClaimsV1 } from "./claimStore";
@@ -167,13 +168,13 @@ export async function readPluginWebhookAccountStatusV1(
         });
         const page = rows.slice(0, input.pageSize);
         const endpointIds = page.map((row) => row.id);
-        const counts = endpointIds.length === 0 ? [] : await tx.pluginWebhookDelivery.groupBy({
+        const readCountsChunk = (idChunk: readonly string[]) => tx.pluginWebhookDelivery.groupBy({
             by: ["endpointId", "state", "attemptCount"],
-            where: { accountId: params.accountId, endpointId: { in: endpointIds } },
+            where: { accountId: params.accountId, endpointId: { in: [...idChunk] } },
             _count: { _all: true },
             _min: { receivedAt: true },
         });
-        const transferCounts = endpointIds.length === 0 ? [] : await tx.pluginWebhookDelivery.groupBy({
+        const readTransferCountsChunk = (idChunk: readonly string[]) => tx.pluginWebhookDelivery.groupBy({
             by: [
                 "endpointId",
                 "targetMachineId",
@@ -184,12 +185,18 @@ export async function readPluginWebhookAccountStatusV1(
             ],
             where: {
                 accountId: params.accountId,
-                endpointId: { in: endpointIds },
+                endpointId: { in: [...idChunk] },
                 state: { in: ["queued", "dead_letter"] },
                 payloadBytes: { gt: 0n },
             },
             _count: { _all: true },
         });
+        const counts: Awaited<ReturnType<typeof readCountsChunk>> = [];
+        const transferCounts: Awaited<ReturnType<typeof readTransferCountsChunk>> = [];
+        for (const idChunk of portableQueryChunks({ values: endpointIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+            counts.push(...await readCountsChunk(idChunk));
+            transferCounts.push(...await readTransferCountsChunk(idChunk));
+        }
         const configuredEndpoints = page.flatMap((row) => {
             if (
                 row.pluginId === null

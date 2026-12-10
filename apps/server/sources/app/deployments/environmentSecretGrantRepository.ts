@@ -10,6 +10,7 @@ import { projectEnvironmentSecretBindingRequiredUsesV1, selectEnvironmentSecretC
 import type { Tx } from '@/storage/inTx';
 import { deploymentInProgressStates, readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { deploymentFailure, type DeploymentFailure } from './deploymentAdmission';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
@@ -221,11 +222,40 @@ export async function setEnvironmentCopyRestoreSealInTx(tx: Tx, input: Readonly<
             .forEach(row => present.set(row.subjectKey, row.contentEnvelope));
     }
     const toCreate: ReturnType<typeof grantRow>[] = [];
+    const toUpdate: Array<Readonly<{ subjectKey: string; previous: string; sealedContent: string }>> = [];
     for (const [subjectKey, grant] of desired) {
         const previous = present.get(subjectKey);
         if (previous === undefined) toCreate.push(grantRow(grant));
         else if (!readEnvironmentMachineSecretGrantEnvelope(previous)) {
-            await tx.machineSecretGrant.updateMany({ where: { subjectKey, contentEnvelope: previous }, data: { contentEnvelope: grant.sealedContent } });
+            toUpdate.push({ subjectKey, previous, sealedContent: grant.sealedContent });
+        }
+    }
+    if (toUpdate.length > 1 && typeof (tx as Partial<Pick<Tx, '$executeRaw'>>).$executeRaw === 'function') {
+        const { sql, identifier } = storageSql();
+        const table = identifier('MachineSecretGrant');
+        const subjectKeyCol = identifier('subjectKey');
+        const contentEnvelopeCol = identifier('contentEnvelope');
+        for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 4, fixedBindings: 0 })) {
+            const cases = sql.join(
+                chunk.map(item => sql.sql`WHEN ${item.subjectKey} THEN ${item.sealedContent}`),
+                ' ',
+            );
+            const predicates = sql.join(
+                chunk.map(item => sql.sql`(${subjectKeyCol} = ${item.subjectKey} AND ${contentEnvelopeCol} = ${item.previous})`),
+                ' OR ',
+            );
+            await tx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${contentEnvelopeCol} = CASE ${subjectKeyCol} ${cases} ELSE ${contentEnvelopeCol} END
+                WHERE ${predicates}
+            `);
+        }
+    } else {
+        for (const item of toUpdate) {
+            await tx.machineSecretGrant.updateMany({
+                where: { subjectKey: item.subjectKey, contentEnvelope: item.previous },
+                data: { contentEnvelope: item.sealedContent },
+            });
         }
     }
     for (const rows of portableQueryChunks({ values: toCreate, bindingsPerValue: Object.keys(toCreate[0] ?? {}).length || 1 })) {

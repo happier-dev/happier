@@ -17,18 +17,21 @@ import type { Tx } from '@/storage/inTx';
 import { inTx, transactionResult, type TransactionResult } from '@/storage/inTx';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { openPlainAccountSettingsDbValue, PlainAccountSettingsStorageUnavailableError } from '@/app/encryption/accountSettingsStorage';
 import { AccountSettingsPublicationConflict, writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSettingsInTx';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
-import { PROFILE_ACCOUNT_KV_PREFIX, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, buildProfilePhysicalKey, parseProfilePhysicalKey } from '@/app/kv/accountScopedKv';
+import { PROFILE_ACCOUNT_KV_PREFIX, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_TRANSFER_ACCOUNT_KV_KEY, buildProfilePhysicalKey, parseProfilePhysicalKey } from '@/app/kv/accountScopedKv';
 import {
-    readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowInTx, listReservedAccountScopedKvRowsInTx,
+    readReservedAccountScopedKvRowInSnapshot, readReservedAccountScopedKvRowInTx, readReservedAccountScopedKvRowWithModeInTx,
+    readReservedAccountScopedKvRowsWithModeInTx, listReservedAccountScopedKvRowsInTx,
     mutateReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowsInTx,
     readReservedAccountScopedKvRowMutationConflict,
-    type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure,
+    type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure, type ReservedAccountScopedKvRowReadResult,
 } from '@/app/kv/reservedAccountScopedKvRow';
-import { readProfileTransferControlInTx, profileTransferControlReadResponseV1 } from './profileTransferControl';
+import type { ProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { profileTransferDomain, readProfileTransferControlInTx, profileTransferControlReadResponseV1 } from './profileTransferControl';
 import { readArtifactForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
 import { mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -83,13 +86,31 @@ export async function readProfileRowInTx(tx: Tx, input: Readonly<{ accountId: st
     return result;
 }
 
+function projectProfileReferenceGuardResult(
+    result: ReservedAccountScopedKvRowReadResult<unknown>,
+): Readonly<{ status: 'ready'; revision: number | 'absent' }> | ReservedAccountScopedKvRowFailure {
+    if (result.status === 'absent') return { status: 'ready', revision: 'absent' };
+    if (result.status === 'deleted') return { status: 'ready', revision: result.revision };
+    return result.status === 'present' ? { status: 'invalid-stored-content' } : result;
+}
+
 export async function listProfileRowsInTx(tx: Tx, input: Readonly<{ accountId: string; cursor?: string; limit?: number }>): Promise<ProfileRowsListResponseV1> {
     const result = await listReservedAccountScopedKvRowsInTx(tx, { ...input, physicalPrefix: PROFILE_ACCOUNT_KV_PREFIX,
         domain: profileRecordDomain, diagnostics: true });
     if (result.status !== 'listed') return result;
-    const guard = await readProfileReferenceGuardInTx(tx, input);
+    const companions = await readReservedAccountScopedKvRowsWithModeInTx<unknown>(tx, {
+        accountId: input.accountId,
+        mode: result.mode,
+        items: [
+            { physicalKey: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, domain: profileReferenceGuardDomain },
+            { physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY, domain: profileTransferDomain },
+        ],
+    });
+    const guard = projectProfileReferenceGuardResult(
+        companions.get(PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY) ?? { status: 'absent' },
+    );
     if (guard.status !== 'ready') return guard;
-    const control = await readProfileTransferControlInTx(tx, input);
+    const control = (companions.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY) ?? { status: 'absent' }) as ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>;
     if (control.status !== 'present' && control.status !== 'absent' && control.status !== 'deleted') return control;
     const rows: ProfileRowV1[] = [];
     const diagnostics: Array<{ id: string; revision: number; reason: 'invalid-stored-content' }> = [];
@@ -114,16 +135,29 @@ export async function validateProfileReferenceCensusInTx(tx: Tx, input: Readonly
     accountId: string; referenceGuardRevision: number | 'absent'; rows: readonly Readonly<{ id: string; revision: number }>[];
     expectedAccountMode?: 'plain' | 'e2ee';
 }>): Promise<Readonly<{ status: 'ready'; rows: readonly ProfileRowV1[] }> | Readonly<{ status: 'reference-conflict' }> | ReservedAccountScopedKvRowFailure> {
-    if (input.expectedAccountMode !== undefined) {
-        const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { encryptionMode: true } });
-        if (!account) return { status: 'account-not-found' };
-        if (account.encryptionMode !== input.expectedAccountMode) return { status: 'account-mode-mismatch' };
+    const account = await tx.account.findUnique({
+        where: { id: input.accountId },
+        select: { encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true },
+    });
+    if (!account) return { status: 'account-not-found' };
+    if (input.expectedAccountMode !== undefined && account.encryptionMode !== input.expectedAccountMode) {
+        return { status: 'account-mode-mismatch' };
     }
-    const guard = await readProfileReferenceGuardInTx(tx, input);
+    const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
+    if (currentness.status !== 'ready') {
+        return { status: 'account-inconsistent', reason: currentness.reason };
+    }
+    const accountMode = currentness.currentness.encryptionMode;
+    const guard = projectProfileReferenceGuardResult(await readReservedAccountScopedKvRowWithModeInTx(tx, {
+        accountId: input.accountId,
+        mode: accountMode,
+        physicalKey: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY,
+        domain: profileReferenceGuardDomain,
+    }));
     if (guard.status !== 'ready') return guard;
     if (guard.revision !== input.referenceGuardRevision) return { status: 'reference-conflict' };
     const listed = await listReservedAccountScopedKvRowsInTx(tx, { accountId: input.accountId,
-        physicalPrefix: PROFILE_ACCOUNT_KV_PREFIX, domain: profileRecordDomain });
+        mode: accountMode, physicalPrefix: PROFILE_ACCOUNT_KV_PREFIX, domain: profileRecordDomain });
     if (listed.status !== 'listed') return listed;
     const captured = new Map(input.rows.map(row => [row.id, row.revision]));
     if (captured.size !== input.rows.length || listed.rows.length !== captured.size) return { status: 'reference-conflict' };

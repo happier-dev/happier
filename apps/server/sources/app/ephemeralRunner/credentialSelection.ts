@@ -25,6 +25,7 @@ import {
     resolvePlannedRunnerCredentialSelectionBindingInTx,
     validatePlannedSessionTeamCredentialResourceInTx,
 } from "@/app/teams/credentials/sessionBinding";
+import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx } from "./activationCurrentness";
 import {
@@ -293,7 +294,7 @@ async function selectRunnerBrokerMachine(input: Readonly<{
     readPoolSourceEligibility: TeamCredentialPoolSourceEligibilityReader;
     signal: AbortSignal;
 }>): Promise<RunnerBrokerMachineSelection> {
-    const resource = await inReadSnapshot(tx => tx.teamCredentialResource.findUnique({
+    const resource = await db.teamCredentialResource.findUnique({
         where: { id: input.request.selection.resourceId },
         select: {
             id: true,
@@ -304,7 +305,7 @@ async function selectRunnerBrokerMachine(input: Readonly<{
             brokerMachineId: true,
             brokerPoolId: true,
         },
-    }));
+    });
     if (!resource) return { ok: false, reason: "resource_missing" };
     if (resource.teamId !== input.request.selection.teamId
         || resource.revision !== input.request.selection.expectedResourceRevision) {

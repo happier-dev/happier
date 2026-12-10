@@ -15,6 +15,8 @@ import { readDiscordGatewayRouteWithActiveBindingV1, type ActivePluginWebhookRou
 import { discordProviderInstallationIdV1 } from './routingKind';
 import { emitPluginWebhookDeliveryCommittedWakeV1 } from './wake';
 
+const UTF8_ENCODER = new TextEncoder();
+
 type DiscordHomeGatewayPlugin = typeof import('@happier-dev/plugins-channel-discord/home-gateway');
 
 const leaseRetryMs = MIN_GLOBAL_LOCK_TTL_MS / 2;
@@ -94,7 +96,7 @@ export function startHomeDiscordGateway(params: Readonly<{
                             sender: { kind: 'discordSenderAllowListV1', senderId: dispatch.senderId },
                             installation: { installationId: discordProviderInstallationIdV1(configuration.applicationId, scope.data) },
                         },
-                        rawBody: new TextEncoder().encode(JSON.stringify(dispatch.observation)),
+                        rawBody: UTF8_ENCODER.encode(JSON.stringify(dispatch.observation)),
                         headers: { 'content-type': 'application/json' },
                         signal: deliverySignal,
                         onCommittedWake: emitPluginWebhookDeliveryCommittedWakeV1,

@@ -8,6 +8,7 @@ import { mayInjectResourceContextInTx, type ContextDisclosureResource } from '@/
 import { readArtifactForCallerInTx, resolveArtifactAudienceInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextInjection';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
 import { discussionJsonText, discussionSqlName as name } from './readSql';
@@ -73,8 +74,14 @@ export async function resolveDiscussionDocSourcesInTx(tx: Tx, input: Readonly<{
         if (provider === 'mysql') {
             // MySQL's configured recursive-CTE depth can reject valid deep
             // threads. Retain its existing transport; PG/SQLite recurse below.
-            rows = await tx.discussionMessage.findMany({ where: { discussionId: input.discussionId, id: { in: missing } },
-                select: { id: true, replyTargetV1: true } });
+            const fetched: Array<{ id: string; replyTargetV1: unknown }> = [];
+            for (const idChunk of portableQueryChunks({ values: missing, bindingsPerValue: 1, fixedBindings: 1 })) {
+                fetched.push(...await tx.discussionMessage.findMany({
+                    where: { discussionId: input.discussionId, id: { in: [...idChunk] } },
+                    select: { id: true, replyTargetV1: true },
+                }));
+            }
+            rows = fetched;
             if (rows.length !== missing.length) return discussionFailure('discussion_invalid_reply_target');
             continue;
         }

@@ -2,7 +2,8 @@ import { z } from 'zod/mini';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readMachineInstallationDataKeyInTx, setMachineInstallationDataKeyInTx } from '@/app/machines/machineInstallationDataKey';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import type { Fastify } from '../../types';
 
 const params = z.strictObject({ id: z.string().check(z.minLength(1)) });
@@ -19,7 +20,7 @@ export function registerMachineInstallationDataKeyRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const read = await inReadSnapshot(tx => readMachineInstallationDataKeyInTx(tx, { accountId: request.userId, machineId: request.params.id }));
+        const read = await readMachineInstallationDataKeyInTx(db, { accountId: request.userId, machineId: request.params.id });
         if (!read.ok) return reply.code(404).send({ error: 'machine-not-found' });
         const key = read.installationDataEncryptionKey;
         return reply.send({ installationDataEncryptionKey: key ? encodeBase64(key) : null });

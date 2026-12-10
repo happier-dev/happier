@@ -92,11 +92,17 @@ export async function admitArtifactBlobWriteInTx(tx: Tx, input: Readonly<{
     if (!prepared || prepared.row.id !== input.blob.blobId || prepared.row.encryptionMode !== input.mode) return false;
     if (input.mode === 'plain' && (!reference.success || reference.data.blobId !== input.blob.blobId
         || reference.data.sizeBytes !== prepared.sizeBytes || reference.data.sha256 !== prepared.contentSha256)) return false;
-    const existing = await tx.artifactBlob.findUnique({ where: { id: input.blob.blobId } });
+    const existing = await tx.artifactBlob.findUnique({
+        where: { id: input.blob.blobId },
+        select: { id: true, artifactId: true, storageKey: true, encryptionMode: true },
+    });
     if (prepared.candidate) {
         return existing === null && await isAccountPrivateFileUploadActiveInTx(tx, prepared.accountId)
-            && Boolean(await tx.uploadedFile.findFirst({ where: { accountId: prepared.accountId, path: prepared.row.storageKey,
-                reuseKey: `${artifactBlobWritingUploadPrefix}${prepared.row.artifactId}` } }));
+            && Boolean(await tx.uploadedFile.findFirst({
+                where: { accountId: prepared.accountId, path: prepared.row.storageKey,
+                    reuseKey: `${artifactBlobWritingUploadPrefix}${prepared.row.artifactId}` },
+                select: { id: true },
+            }));
     }
     if (!existing || existing.artifactId !== input.artifactId || existing.storageKey !== prepared.row.storageKey || existing.encryptionMode !== input.mode) return false;
     return input.currentBlobId === existing.id || Boolean(await tx.artifactRevision.findFirst({ where: { artifactId: input.artifactId, blobId: existing.id }, select: { bodyVersion: true } }));

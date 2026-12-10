@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { inReadSnapshot } from '@/storage/inTx';
+import { db } from '@/storage/db';
 import { readQualifiedConnectedAccountConfiguration, readQualifiedConnectedServiceCredential,
     acquireQualifiedConnectedServiceRefreshLease, mutateQualifiedConnectedServiceCredential,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -37,9 +37,9 @@ export async function acquireHostedQualifiedCredential(input: Readonly<{
     invoke(input: Invocation): Promise<Awaited<ReturnType<ConnectedAccountRuntime['refresh']>> | string>;
 }>): Promise<HostedQualifiedCredentialResult> {
     const { ref, ownerAccountId } = input;
-    const owner = await inReadSnapshot(tx => tx.account.findUnique({
+    const owner = await db.account.findUnique({
         where: { id: ownerAccountId }, select: { encryptionMode: true },
-    }));
+    });
     if (!owner) return { ok: false, error: 'cloud_credential_missing' };
     if (owner.encryptionMode !== 'plain') return { ok: false, error: 'secret_requires_home_managed_storage' };
     const account = await readQualifiedConnectedServiceCredential({ accountId: ownerAccountId, ref });

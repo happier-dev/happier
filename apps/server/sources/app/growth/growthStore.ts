@@ -8,6 +8,7 @@ import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
 import { assertUserKvKeyStorageAdmission } from '@/app/kv/userKvKeyStorage';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
 import { decryptString, encryptString } from '@/modules/encrypt';
+import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -417,8 +418,8 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return row && (!scope || row.value.siteId === scope.siteId && (row.value.teamId ?? null) === scope.teamId)
                 ? row : null;
         }),
-        listScheduledSocialPosts: page => inReadSnapshot(async tx => {
-            const rows = await tx.userKVStore.findMany({ where: { accountId, key: { startsWith: scheduledSocialPrefix,
+        listScheduledSocialPosts: async page => {
+            const rows = await db.userKVStore.findMany({ where: { accountId, key: { startsWith: scheduledSocialPrefix,
                 ...(page.afterId === undefined ? {} : { gt: scheduledSocialKey(page.afterId) }) } },
                 orderBy: { key: 'asc' }, take: page.take, select: { key: true, value: true, version: true } });
             const mapped = rows.map(row => {
@@ -426,7 +427,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 return { value: decodeScheduledSocial(row.key, new Uint8Array(row.value)), revision: row.version };
             });
             return { rows: mapped, ...(mapped.length === page.take ? { nextAfterId: mapped.at(-1)!.value.id } : {}) };
-        }),
+        },
         putScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, false),
         putAuthoringScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, true),
         deleteScheduledSocialPost: (id, expectedRevision) => inTx(async tx => {
@@ -517,15 +518,15 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return { ok: true };
         }),
         writeCrawlRowsInTx,
-        readSiteRow: (siteId, kind, id) => inReadSnapshot(async tx => {
+        readSiteRow: async (siteId, kind, id) => {
             const key = `${historyPrefix(siteId)}${kind}/${encodeId(id)}`;
-            const record = await tx.userKVStore.findUnique({
+            const record = await db.userKVStore.findUnique({
                 where: { accountId_key: { accountId, key } }, select: { value: true },
             });
             return record?.value
                 ? storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(record.value)))).row
                 : null;
-        }),
+        },
         writeGscSnapshot: (siteId, revision, property, rows) => inTx(async tx => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;

@@ -966,7 +966,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         const userId = request.userId;
         const migrationRequest = request.body;
         if (
-            new TextEncoder().encode(JSON.stringify(migrationRequest)).byteLength
+            Buffer.byteLength(JSON.stringify(migrationRequest), "utf8")
             > ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES
         ) {
             return reply.code(400).send({ error: "migration_too_large" });

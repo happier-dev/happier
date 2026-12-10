@@ -31,7 +31,9 @@ import {
     resolveMachineAdmissionsWithIrohEndpointsInTx,
 } from '@/app/machines/machineAccess';
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRequestMachineDriveCaller, readRestrictedDriveTargetsInTx } from '@/app/machines/machineDriveReach';
+import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
     createServerFeatureGatePreHandler,
@@ -367,19 +369,29 @@ export function registerPeerMediationGrantRoutes(
         let targetEndpoint: IrohEndpointDescriptorV1 | undefined;
         if (!hasCustomIrohEndpointAuthorityReader) {
             const uniqueMachineIds = [...new Set(machineEndpoints.map(entry => entry.machineId))];
-            const rows = await inReadSnapshot(tx => tx.machine.findMany({
-                where: {
-                    id: { in: uniqueMachineIds },
-                    ...(transportOnly ? {} : { accountId }),
-                },
-                select: {
-                    id: true,
-                    revokedAt: true,
-                    replacedByMachineId: true,
-                    operationProtocolCapabilities: true,
-                    operationProtocolCapabilitiesRevision: true,
-                },
-            }));
+            const rows: Array<{
+                id: string;
+                revokedAt: Date | null;
+                replacedByMachineId: string | null;
+                operationProtocolCapabilities: unknown;
+                operationProtocolCapabilitiesRevision: number | null;
+            }> = [];
+            for (const machineIdChunk of portableQueryChunks({ values: uniqueMachineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const chunkRows = await db.machine.findMany({
+                    where: {
+                        id: { in: [...machineIdChunk] },
+                        ...(transportOnly ? {} : { accountId }),
+                    },
+                    select: {
+                        id: true,
+                        revokedAt: true,
+                        replacedByMachineId: true,
+                        operationProtocolCapabilities: true,
+                        operationProtocolCapabilitiesRevision: true,
+                    },
+                });
+                rows.push(...chunkRows);
+            }
             const byId = new Map(rows.map(row => [row.id, row]));
             for (const expected of machineEndpoints) {
                 const machine = byId.get(expected.machineId) ?? null;

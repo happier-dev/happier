@@ -15,6 +15,8 @@ import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protoc
 import { MachineInstallationPublicFactsV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineProvisionerNativeExecResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
+const UTF8_DECODER = new TextDecoder();
+
 const RELEASED_GUEST_INSTALLATION_KEY_COMMAND = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
 
 type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuffixes?: readonly string[];
@@ -187,7 +189,7 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
     }
     let publicKey: Uint8Array;
     try {
-        const encoded = new TextDecoder().decode(decodeBase64(stdoutBase64, 'base64')).trim();
+        const encoded = UTF8_DECODER.decode(decodeBase64(stdoutBase64, 'base64')).trim();
         if (input.requireRestrictedInstallation) {
             const installation = MachineInstallationPublicFactsV1Schema.parse(JSON.parse(encoded));
             return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation };

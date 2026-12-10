@@ -1,4 +1,4 @@
-import { getDbProviderFromEnv } from "@/storage/db";
+import { db, getDbProviderFromEnv } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
@@ -439,7 +439,7 @@ export async function retireExpiredPluginWebhookCredentialsV1(params: Readonly<{
         throw new TypeError("Plugin webhook credential retirement batch size must be an integer from 1 through 500");
     }
 
-    const candidates = await inReadSnapshot(async (tx) => await tx.pluginWebhookCredential.findMany({
+    const candidates = await db.pluginWebhookCredential.findMany({
         where: {
             state: "previous",
             acceptUntil: { lte: now },
@@ -447,7 +447,7 @@ export async function retireExpiredPluginWebhookCredentialsV1(params: Readonly<{
         orderBy: [{ acceptUntil: "asc" }, { id: "asc" }],
         take: batchSize,
         select: { id: true, routeId: true },
-    }));
+    });
     if (candidates.length === 0) return { retired: 0 };
 
     if (candidates.length === 1) {

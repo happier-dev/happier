@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from '@/app/changes/markAccountChanged';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import {
     MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1,
     ManagedMachineSignInOccurrenceV1Schema, type ManagedMachineSignInOccurrenceReportV1,
@@ -50,16 +51,14 @@ export async function reportManagedMachineSignInOccurrence(input: ManagedMachine
 
 /** First observation and reconnection read the same projection that the Account feed pushes. */
 export async function listPendingManagedMachineSignInOccurrences(accountId: string) {
-    return inReadSnapshot(async tx => {
-        const rows = await tx.accountChange.findMany({
-            where: { accountId, kind: 'account', entityId: { startsWith: MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 },
-                hint: jsonPathEquals(['state'], 'pending') },
-            orderBy: { cursor: 'asc' },
-            select: { hint: true },
-        });
-        return { occurrences: rows.flatMap(({ hint }) => {
-            const occurrence = ManagedMachineSignInOccurrenceV1Schema.safeParse(hint);
-            return occurrence.success ? [occurrence.data] : [];
-        }) };
+    const rows = await db.accountChange.findMany({
+        where: { accountId, kind: 'account', entityId: { startsWith: MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1 },
+            hint: jsonPathEquals(['state'], 'pending') },
+        orderBy: { cursor: 'asc' },
+        select: { hint: true },
     });
+    return { occurrences: rows.flatMap(({ hint }) => {
+        const occurrence = ManagedMachineSignInOccurrenceV1Schema.safeParse(hint);
+        return occurrence.success ? [occurrence.data] : [];
+    }) };
 }

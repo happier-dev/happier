@@ -11,6 +11,7 @@ import {
     removeExternalGroupBindingInTx,
 } from "../memberships/externalFacts";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { projectDirectorySyncFreshness } from "./directorySourceProjection";
 import type { DirectoryGroup, DirectoryGroupMember, DirectoryPerson } from "./directorySourceEvidence";
 import {
@@ -288,6 +289,13 @@ async function applyPeopleBatchInTx(
     };
     const toCreate = new Map<string, PersonObservation & { lastSeenReconcileRunId: string }>();
     const toUpdate = new Map<string, Partial<PersonObservation> & { lastSeenReconcileRunId?: string }>();
+    const identityInitialEnumOrDate = new Map<string, Readonly<{ state: string; externalUpdatedAtMs: number | null }>>();
+    for (const [externalUserId, row] of existingById) {
+        identityInitialEnumOrDate.set(externalUserId, {
+            state: row.state,
+            externalUpdatedAtMs: row.externalUpdatedAt?.getTime() ?? null,
+        });
+    }
     const markerOnlyIds = new Set<string>();
 
     for (const person of params.people) {
@@ -374,7 +382,75 @@ async function applyPeopleBatchInTx(
             });
         }
     }
+    const scalarIdentityUpdates: Array<Readonly<{
+        externalUserId: string;
+        data: Partial<PersonObservation> & { lastSeenReconcileRunId?: string };
+    }>> = [];
+    const prismaIdentityUpdates: Array<Readonly<{
+        externalUserId: string;
+        data: Partial<PersonObservation> & { lastSeenReconcileRunId?: string };
+    }>> = [];
     for (const [externalUserId, data] of toUpdate) {
+        const initial = identityInitialEnumOrDate.get(externalUserId);
+        const stateUnchanged = initial !== undefined && (data.state === undefined || data.state === initial.state);
+        const dateUnchanged = initial !== undefined
+            && (data.externalUpdatedAt === undefined || (data.externalUpdatedAt?.getTime() ?? null) === initial.externalUpdatedAtMs);
+        if (stateUnchanged && dateUnchanged) {
+            scalarIdentityUpdates.push({ externalUserId, data });
+        } else {
+            prismaIdentityUpdates.push({ externalUserId, data });
+        }
+    }
+    if (scalarIdentityUpdates.length > 1 && typeof (tx as Partial<Pick<Tx, "$executeRaw">>).$executeRaw === "function") {
+        const { sql, identifier } = storageSql();
+        const table = identifier("TeamProvisionedIdentity");
+        const sourceIdCol = identifier("directorySourceId");
+        const externalUserIdCol = identifier("externalUserId");
+        const updatedAtCol = identifier("updatedAt");
+        const now = new Date();
+        // Up to 5 string columns (2 binds/row each) + 1 IN bind/row = 11 binds/row.
+        for (const chunk of portableQueryChunks({ values: scalarIdentityUpdates, bindingsPerValue: 11, fixedBindings: 3 })) {
+            const setClauses = [sql.sql`${updatedAtCol} = ${now}`];
+            const appendStringCol = (
+                colName: string,
+                pick: (d: Partial<PersonObservation> & { lastSeenReconcileRunId?: string }) => string | null | undefined,
+            ) => {
+                const present = chunk.filter((item) => pick(item.data) !== undefined);
+                if (present.length === 0) return;
+                const col = identifier(colName);
+                const hasNonNull = present.some((item) => pick(item.data) !== null);
+                if (!hasNonNull && present.length === chunk.length) {
+                    setClauses.push(sql.sql`${col} = NULL`);
+                    return;
+                }
+                const cases = sql.join(
+                    present.map((item) => {
+                        const value = pick(item.data)!;
+                        return value === null
+                            ? sql.sql`WHEN ${item.externalUserId} THEN NULL`
+                            : sql.sql`WHEN ${item.externalUserId} THEN ${value}`;
+                    }),
+                    " ",
+                );
+                setClauses.push(sql.sql`${col} = CASE ${externalUserIdCol} ${cases} ELSE ${col} END`);
+            };
+            appendStringCol("externalSubjectId", (d) => d.externalSubjectId);
+            appendStringCol("normalizedEmail", (d) => d.normalizedEmail);
+            appendStringCol("displayName", (d) => d.displayName);
+            appendStringCol("externalLogin", (d) => d.externalLogin);
+            appendStringCol("lastSeenReconcileRunId", (d) => d.lastSeenReconcileRunId);
+            const idList = sql.join(chunk.map((item) => sql.sql`${item.externalUserId}`));
+            await tx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${sql.join(setClauses, ", ")}
+                WHERE ${sourceIdCol} = ${params.sourceId}
+                    AND ${externalUserIdCol} IN (${idList})
+            `);
+        }
+    } else {
+        prismaIdentityUpdates.push(...scalarIdentityUpdates);
+    }
+    for (const { externalUserId, data } of prismaIdentityUpdates) {
         await tx.teamProvisionedIdentity.update({
             where: {
                 directorySourceId_externalUserId: {
@@ -431,6 +507,13 @@ async function applyGroupsBatchInTx(
     };
     const toCreate = new Map<string, GroupObservation & { lastSeenReconcileRunId: string }>();
     const toUpdate = new Map<string, GroupObservation & { lastSeenReconcileRunId: string }>();
+    const groupInitialEnumOrDate = new Map<string, Readonly<{ state: string; externalUpdatedAtMs: number | null }>>();
+    for (const [externalGroupId, row] of existingById) {
+        groupInitialEnumOrDate.set(externalGroupId, {
+            state: row.state,
+            externalUpdatedAtMs: row.externalUpdatedAt?.getTime() ?? null,
+        });
+    }
     const markerOnlyIds = new Set<string>();
 
     for (const group of params.groups) {
@@ -487,7 +570,59 @@ async function applyGroupsBatchInTx(
             });
         }
     }
+    const scalarGroupUpdates: Array<Readonly<{
+        externalGroupId: string;
+        data: GroupObservation & { lastSeenReconcileRunId: string };
+    }>> = [];
+    const prismaGroupUpdates: Array<Readonly<{
+        externalGroupId: string;
+        data: GroupObservation & { lastSeenReconcileRunId: string };
+    }>> = [];
     for (const [externalGroupId, data] of toUpdate) {
+        const initial = groupInitialEnumOrDate.get(externalGroupId);
+        if (
+            initial !== undefined
+            && initial.state === data.state
+            && initial.externalUpdatedAtMs === (data.externalUpdatedAt?.getTime() ?? null)
+        ) {
+            scalarGroupUpdates.push({ externalGroupId, data });
+        } else {
+            prismaGroupUpdates.push({ externalGroupId, data });
+        }
+    }
+    if (scalarGroupUpdates.length > 1 && typeof (tx as Partial<Pick<Tx, "$executeRaw">>).$executeRaw === "function") {
+        const { sql, identifier } = storageSql();
+        const table = identifier("TeamDirectoryGroup");
+        const sourceIdCol = identifier("directorySourceId");
+        const externalGroupIdCol = identifier("externalGroupId");
+        const externalDisplayNameCol = identifier("externalDisplayName");
+        const lastSeenReconcileRunIdCol = identifier("lastSeenReconcileRunId");
+        const updatedAtCol = identifier("updatedAt");
+        const now = new Date();
+        // 2 CASE string cols (2 binds/row each) + 1 IN bind/row = 5 binds/row.
+        for (const chunk of portableQueryChunks({ values: scalarGroupUpdates, bindingsPerValue: 5, fixedBindings: 3 })) {
+            const nameCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.externalGroupId} THEN ${item.data.externalDisplayName}`),
+                " ",
+            );
+            const runCases = sql.join(
+                chunk.map((item) => sql.sql`WHEN ${item.externalGroupId} THEN ${item.data.lastSeenReconcileRunId}`),
+                " ",
+            );
+            const idList = sql.join(chunk.map((item) => sql.sql`${item.externalGroupId}`));
+            await tx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${externalDisplayNameCol} = CASE ${externalGroupIdCol} ${nameCases} ELSE ${externalDisplayNameCol} END,
+                    ${lastSeenReconcileRunIdCol} = CASE ${externalGroupIdCol} ${runCases} ELSE ${lastSeenReconcileRunIdCol} END,
+                    ${updatedAtCol} = ${now}
+                WHERE ${sourceIdCol} = ${params.sourceId}
+                    AND ${externalGroupIdCol} IN (${idList})
+            `);
+        }
+    } else {
+        prismaGroupUpdates.push(...scalarGroupUpdates);
+    }
+    for (const { externalGroupId, data } of prismaGroupUpdates) {
         await tx.teamDirectoryGroup.update({
             where: {
                 directorySourceId_externalGroupId: {

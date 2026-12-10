@@ -8,7 +8,8 @@ import {
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { mutateReservedAccountScopedKvRowInTx } from '@/app/kv/reservedAccountScopedKvRow';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
-import { inReadSnapshot, inTx, transactionResult } from '@/storage/inTx';
+import { db } from '@/storage/db';
+import { inTx, transactionResult } from '@/storage/inTx';
 import { markProjectAccountRowChangedInTx, readProjectAccountRowInTx } from './projectAccountRowService';
 import { projectAccountRowStorageDomain } from './projectAccountRowStorage';
 
@@ -26,8 +27,8 @@ export async function recordProjectAccountRowAuthoringSession(input: Readonly<{ 
     const { key, session } = parsed.data;
     const readInput = { accountId: input.accountId, key, includeAuthoringSession: true as const };
     // The SQLite write fence itself reserves a writer with a no-op UPDATE.
-    // An already-recorded relationship needs only the canonical read snapshot.
-    const existing = settled(await inReadSnapshot(tx => readProjectAccountRowInTx(tx, readInput)), session);
+    // An already-recorded relationship needs only one single-statement snapshot query.
+    const existing = settled(await readProjectAccountRowInTx(db, readInput), session);
     if (existing) return existing;
     try {
         return await inTx(async tx => {

@@ -23,6 +23,8 @@ import { inspectTerminalProvisioningV3Payload } from '@happier-dev/protocol/cryp
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 
+const UTF8_ENCODER = new TextEncoder();
+
 const MAX_PERSISTED_BOX_BUNDLE_TOKEN_CHARS = 16_384;
 const EXPIRED_ACCOUNT_AUTH_CLEANUP_LIMIT = 32;
 
@@ -464,7 +466,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
                     authority: "present_user",
                 },
             );
-            const plaintext = new TextEncoder().encode(token);
+            const plaintext = UTF8_ENCODER.encode(token);
             const tokenEncrypted = privacyKit.encodeBase64(protectedToken
                 ? await sealHomeEnrollmentTokenOther({
                     purpose: 'qr-token',

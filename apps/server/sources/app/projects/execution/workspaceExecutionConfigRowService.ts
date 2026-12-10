@@ -16,7 +16,7 @@ import {
     listReservedAccountScopedKvRowsInTx,
     mutateReservedAccountScopedKvRowInTx,
     readReservedAccountScopedKvRowMutationConflict,
-    readReservedAccountScopedKvRowInTx,
+    readReservedAccountScopedKvRowInSnapshot,
     type ReservedAccountScopedKvRowDomain,
     type ReservedAccountScopedKvRowFailure,
     type ReservedAccountScopedKvRowReadResult,
@@ -47,7 +47,7 @@ export async function markWorkspaceExecutionConfigChangedInTx(tx: Tx, input: Rea
 
 /** The shared primitive owns Account mode, envelope admission and tombstone revisions. */
 export async function readWorkspaceExecutionConfigRowInTx(tx: Tx, input: Readonly<{ accountId: string; address: WorkspaceExecutionConfigAddressV1 }>): Promise<ReservedAccountScopedKvRowReadResult<WorkspaceExecutionConfigContentV1>> {
-    return await readReservedAccountScopedKvRowInTx(tx, {
+    return await readReservedAccountScopedKvRowInSnapshot(tx, {
         accountId: input.accountId, physicalKey: buildWorkspaceExecutionConfigPhysicalKeyV1(buildWorkspaceExecutionConfigRowIdV1(input.address)),
         domain: workspaceExecutionConfigRowDomain,
     });

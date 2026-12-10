@@ -13,6 +13,8 @@ import {
 } from "./openaiCodexIdTokenClaims";
 import { fetchConnectedServiceOauthEndpoint, resolveOpenAiCodexOauthClientId, resolveOpenAiCodexOauthTokenUrl } from "../oauthConfig";
 
+const UTF8_ENCODER = new TextEncoder();
+
 export { OPENAI_CODEX_DEVICE_REDIRECT_URI, OPENAI_CODEX_DEVICE_VERIFICATION_URL };
 
 const OAUTH_POLLING_SAFETY_MARGIN_MS = 3_000;
@@ -178,7 +180,7 @@ export async function exchangeOpenAiCodexDeviceAuthApprovalForBundle(params: Rea
     now: params.now,
   });
 
-  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+  const plaintext = UTF8_ENCODER.encode(JSON.stringify(payload));
   const bundle = sealBoxBundle({
     plaintext,
     recipientPublicKey,

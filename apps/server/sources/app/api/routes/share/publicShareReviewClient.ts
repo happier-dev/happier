@@ -7,6 +7,8 @@ import {
     type MessageReactionV1, type PublicShareReviewCommentReactionV1, type PublicShareReviewCommentV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
 
+const UTF8_ENCODER = new TextEncoder();
+
 export const PUBLIC_SHARE_GUEST_SECRET_HEADER = 'x-public-share-guest-secret';
 const GUEST_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
@@ -180,7 +182,7 @@ export function createPublicShareReviewClient(input: Readonly<{
         const address = value?.trim();
         if (!address || review.email.mode === 'hidden') return undefined;
         if (review.email.mode === 'plain') return { t: 'plain' as const, v: address };
-        return { t: 'encrypted' as const, c: encodeBase64(sealBoxBundle({ plaintext: new TextEncoder().encode(address),
+        return { t: 'encrypted' as const, c: encodeBase64(sealBoxBundle({ plaintext: UTF8_ENCODER.encode(address),
             recipientPublicKey: decodeBase64(review.email.publicKey), randomBytes: input.randomBytes })) };
     }
 

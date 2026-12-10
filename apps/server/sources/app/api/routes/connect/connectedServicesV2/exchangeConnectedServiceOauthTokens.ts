@@ -21,6 +21,8 @@ import {
     resolveOpenAiCodexOauthTokenUrl,
 } from "./oauthConfig";
 
+const UTF8_ENCODER = new TextEncoder();
+
 export class ConnectedServiceOauthTimeoutError extends Error {
     constructor() {
         super("Token exchange timed out");
@@ -306,7 +308,7 @@ export async function exchangeConnectedServiceOauthTokens(params: OauthExchangeI
         throw new Error("Unsupported connected service");
     })();
 
-    const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+    const plaintext = UTF8_ENCODER.encode(JSON.stringify(payload));
     const bundle = sealBoxBundle({
         plaintext,
         recipientPublicKey,

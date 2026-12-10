@@ -25,6 +25,7 @@ import { db } from "@/storage/db";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { validateSavedSecretResourceReferencesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import {
@@ -185,6 +186,108 @@ class QualifiedCredentialGroupCasConflictError extends Error {
  * row in the same transaction. Qualified structural writers publish through that
  * row, so this snapshot cannot race an independently committed membership change.
  */
+type QualifiedAuthGroupActiveData = ReturnType<typeof encodeQualifiedGroupActiveMemberData>;
+type QualifiedAuthGroupCasUpdate = Readonly<{
+    id: string;
+    generation: number;
+    runtimeStateRevision: number;
+    activeData?: QualifiedAuthGroupActiveData;
+}>;
+
+async function applyQualifiedAuthGroupCasUpdatesInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountId?: string;
+        updates: readonly QualifiedAuthGroupCasUpdate[];
+    }>,
+): Promise<void> {
+    if (input.updates.length === 0) return;
+    if (input.updates.length === 1 || typeof (tx as Partial<Pick<Tx, "$executeRaw">>).$executeRaw !== "function") {
+        for (const item of input.updates) {
+            const updated = await tx.connectedServiceAuthGroup.updateMany({
+                where: {
+                    id: item.id,
+                    ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+                    generation: item.generation,
+                    runtimeStateRevision: item.runtimeStateRevision,
+                },
+                data: {
+                    generation: { increment: 1 },
+                    ...(item.activeData ?? {}),
+                },
+            });
+            if (updated.count !== 1) {
+                throw new QualifiedCredentialGroupCasConflictError();
+            }
+        }
+        return;
+    }
+    const { sql, identifier } = storageSql();
+    const table = identifier("ConnectedServiceAuthGroup");
+    const idCol = identifier("id");
+    const accountIdCol = identifier("accountId");
+    const generationCol = identifier("generation");
+    const runtimeStateRevisionCol = identifier("runtimeStateRevision");
+    const activeConnectedAccountIdCol = identifier("active_connected_account_id");
+    const activeTeamCredentialMemberKeyCol = identifier("active_team_credential_member_key");
+    const activeProfileIdCol = identifier("activeProfileId");
+    const stateJsonCol = identifier("stateJson");
+    const updatedAtCol = identifier("updatedAt");
+    const now = new Date();
+    // Up to 4 nullable string CASE columns (2 binds/row each) + 3 WHERE CAS binds/row = 11 binds/row.
+    for (const chunk of portableQueryChunks({ values: input.updates, bindingsPerValue: 11, fixedBindings: 3 })) {
+        const setClauses = [
+            sql.sql`${generationCol} = ${generationCol} + 1`,
+            sql.sql`${updatedAtCol} = ${now}`,
+        ];
+        const appendNullableStringColumn = (
+            col: ReturnType<typeof identifier>,
+            pick: (data: QualifiedAuthGroupActiveData) => string | null,
+        ) => {
+            const changed = chunk.filter((item) => item.activeData !== undefined);
+            if (changed.length === 0) return;
+            const hasNonNull = changed.some((item) => pick(item.activeData!) !== null);
+            if (!hasNonNull && changed.length === chunk.length) {
+                setClauses.push(sql.sql`${col} = NULL`);
+                return;
+            }
+            const cases = sql.join(
+                changed.map((item) => {
+                    const value = pick(item.activeData!);
+                    return value === null
+                        ? sql.sql`WHEN ${item.id} THEN NULL`
+                        : sql.sql`WHEN ${item.id} THEN ${value}`;
+                }),
+                " ",
+            );
+            setClauses.push(sql.sql`${col} = CASE ${idCol} ${cases} ELSE ${col} END`);
+        };
+        appendNullableStringColumn(activeConnectedAccountIdCol, (data) => data.activeConnectedAccountId);
+        appendNullableStringColumn(activeTeamCredentialMemberKeyCol, (data) => data.activeTeamCredentialMemberKey);
+        appendNullableStringColumn(activeProfileIdCol, (data) => data.activeProfileId);
+        appendNullableStringColumn(stateJsonCol, (data) => data.stateJson);
+
+        const predicates = sql.join(
+            chunk.map(
+                (item) =>
+                    sql.sql`(${idCol} = ${item.id} AND ${generationCol} = ${item.generation} AND ${runtimeStateRevisionCol} = ${item.runtimeStateRevision})`,
+            ),
+            " OR ",
+        );
+        const whereClause = input.accountId !== undefined
+            ? sql.sql`${accountIdCol} = ${input.accountId} AND (${predicates})`
+            : sql.sql`(${predicates})`;
+        const affected = await tx.$executeRaw(sql.sql`
+            UPDATE ${table}
+            SET ${sql.join(setClauses, ", ")}
+            WHERE ${whereClause}
+        `);
+        if (affected !== chunk.length) {
+            throw new QualifiedCredentialGroupCasConflictError();
+        }
+    }
+}
+
 export async function clearQualifiedConnectedAccountsForAccountInTx(
     tx: Tx,
     params: Readonly<{ accountId: string }>,
@@ -218,7 +321,7 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
         where: { accountId: params.accountId, teamCredentialResourceId: { not: null } },
     });
 
-    let reconciledGroupCount = 0;
+    const groupUpdates: QualifiedAuthGroupCasUpdate[] = [];
     for (const group of groups) {
         const structuralStateChanged =
             group.members.length > 0
@@ -226,30 +329,25 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
             || group.activeConnectedAccountId !== null
             || group.activeProfileId !== null;
         if (!structuralStateChanged) continue;
-
-        const updated = await tx.connectedServiceAuthGroup.updateMany({
-            where: {
-                id: group.id,
-                accountId: params.accountId,
-                generation: group.generation,
-                runtimeStateRevision: group.runtimeStateRevision,
-            },
-            data: {
-                ...encodeQualifiedGroupActiveMemberData({
-                    currentStateJson: group.stateJson,
-                    previous: group.activeTeamCredentialMemberKey !== null
-                        ? { memberKey: group.activeTeamCredentialMemberKey }
-                        : group.activeConnectedAccountId === null ? null : { connectedAccountId: group.activeConnectedAccountId },
-                    next: null,
-                }),
-                generation: { increment: 1 },
-            },
+        const activeData = encodeQualifiedGroupActiveMemberData({
+            currentStateJson: group.stateJson,
+            previous: group.activeTeamCredentialMemberKey !== null
+                ? { memberKey: group.activeTeamCredentialMemberKey }
+                : group.activeConnectedAccountId === null ? null : { connectedAccountId: group.activeConnectedAccountId },
+            next: null,
         });
-        if (updated.count !== 1) {
-            throw new QualifiedCredentialGroupCasConflictError();
-        }
-        reconciledGroupCount += 1;
+        groupUpdates.push({
+            id: group.id,
+            generation: group.generation,
+            runtimeStateRevision: group.runtimeStateRevision,
+            activeData,
+        });
     }
+    await applyQualifiedAuthGroupCasUpdatesInTx(tx, {
+        accountId: params.accountId,
+        updates: groupUpdates,
+    });
+    const reconciledGroupCount = groupUpdates.length;
 
     return {
         deletedCredentialCount: deletedCredentials.count,
@@ -3187,34 +3285,28 @@ export async function deleteQualifiedConnectedServiceCredential(
                         stateJson: membership.group.stateJson,
                     });
                 }
+                const groupUpdates: QualifiedAuthGroupCasUpdate[] = [];
                 for (const [groupDbId, group] of groups) {
                     const wasActive =
                         group.activeConnectedAccountId === ref.accountId;
-                    const updated =
-                        await tx.connectedServiceAuthGroup.updateMany({
-                            where: {
-                                id: groupDbId,
-                                generation: group.generation,
-                                runtimeStateRevision:
-                                    group.runtimeStateRevision,
-                            },
-                            data: {
-                                generation: { increment: 1 },
-                                ...(wasActive
-                                    ? encodeQualifiedGroupActiveMemberData({
-                                        currentStateJson: group.stateJson,
-                                        previous: { connectedAccountId: ref.accountId },
-                                        next: group.fallback,
-                                        legacyProfileId: group.vendor !== null && group.fallback && "connectedAccountId" in group.fallback
-                                            ? group.fallback.connectedAccountId : null,
-                                    })
-                                    : {}),
-                            },
-                        });
-                    if (updated.count !== 1) {
-                        throw new QualifiedCredentialGroupCasConflictError();
-                    }
+                    groupUpdates.push({
+                        id: groupDbId,
+                        generation: group.generation,
+                        runtimeStateRevision: group.runtimeStateRevision,
+                        activeData: wasActive
+                            ? encodeQualifiedGroupActiveMemberData({
+                                currentStateJson: group.stateJson,
+                                previous: { connectedAccountId: ref.accountId },
+                                next: group.fallback,
+                                legacyProfileId: group.vendor !== null && group.fallback && "connectedAccountId" in group.fallback
+                                    ? group.fallback.connectedAccountId : null,
+                            })
+                            : undefined,
+                    });
                 }
+                await applyQualifiedAuthGroupCasUpdatesInTx(tx, {
+                    updates: groupUpdates,
+                });
             }
             await recordConnectedServiceAccountProfileChange({
                 tx,

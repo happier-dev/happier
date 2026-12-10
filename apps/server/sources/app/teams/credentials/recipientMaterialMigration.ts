@@ -14,6 +14,8 @@ import {
     readLegacyPlainTeamCredentialRecipientMaterial,
 } from "./recipientMaterialStorage";
 
+const UTF8_DECODER = new TextDecoder();
+
 export const TEAM_CREDENTIAL_RECIPIENT_MATERIAL_SEALED_MIGRATION = "20261206210500_seal_team_credential_recipient_material";
 
 type MigrationTarget = Readonly<{ provider: DbProvider; databaseUrl?: string; env: NodeJS.ProcessEnv }>;
@@ -54,7 +56,7 @@ async function sealLegacyTeamCredentialRecipientMaterial(target: MigrationTarget
             // An interrupted deploy can leave already-sealed rows before the completion marker.
             let legacy;
             try {
-                legacy = readLegacyPlainTeamCredentialRecipientMaterial(JSON.parse(new TextDecoder().decode(row.storedMaterial)));
+                legacy = readLegacyPlainTeamCredentialRecipientMaterial(JSON.parse(UTF8_DECODER.decode(row.storedMaterial)));
             } catch {
                 throw new Error("Invalid legacy plain Direct Team recipient material during sealing migration");
             }

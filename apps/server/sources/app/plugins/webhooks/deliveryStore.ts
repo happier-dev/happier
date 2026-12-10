@@ -15,6 +15,7 @@ import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plu
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { isPrismaErrorCode } from "@/storage/db";
 import { afterTx, inTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 
 import {
@@ -169,19 +170,21 @@ export async function movePendingPluginWebhookDeliveriesV1(params: Readonly<{
         if (movableIds.length > 0) {
             // Same difference predicate as the scan inside the Serializable tx:
             // all movable rows on this page share the same target update.
-            const updated = await tx.pluginWebhookDelivery.updateMany({
-                where: {
-                    id: { in: movableIds },
-                    endpointId: endpoint.id,
-                    state: { in: ["queued", "dead_letter"] },
-                    payloadBytes: { gt: 0n },
-                    NOT: currentTargetWhere,
-                },
-                data: { ...currentTargetWhere,
-                    executionTarget: { kind: "materializedMachine", machineId: currentTargetWhere.targetMachineId } satisfies ExecutionTargetV1,
-                    revision: { increment: 1 } },
-            });
-            moved = updated.count;
+            for (const idChunk of portableQueryChunks({ values: movableIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+                const updated = await tx.pluginWebhookDelivery.updateMany({
+                    where: {
+                        id: { in: [...idChunk] },
+                        endpointId: endpoint.id,
+                        state: { in: ["queued", "dead_letter"] },
+                        payloadBytes: { gt: 0n },
+                        NOT: currentTargetWhere,
+                    },
+                    data: { ...currentTargetWhere,
+                        executionTarget: { kind: "materializedMachine", machineId: currentTargetWhere.targetMachineId } satisfies ExecutionTargetV1,
+                        revision: { increment: 1 } },
+                });
+                moved += updated.count;
+            }
         }
         if (moved > 0) {
             await markPluginWebhookAccountChangedInTxV1(tx, {
@@ -504,9 +507,11 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 select: { id: true },
             });
             if (expired.length > 0) {
-                compactedTerminalRows = (await tx.pluginWebhookDelivery.deleteMany({
-                    where: { id: { in: expired.map((row) => row.id) } },
-                })).count;
+                for (const idChunk of portableQueryChunks({ values: expired.map((row) => row.id), bindingsPerValue: 1 })) {
+                    compactedTerminalRows += (await tx.pluginWebhookDelivery.deleteMany({
+                        where: { id: { in: [...idChunk] } },
+                    })).count;
+                }
                 // This Serializable snapshot counted the exact terminal set;
                 // deleting its known subset cannot require another census.
                 accountTerminalRows -= compactedTerminalRows;
