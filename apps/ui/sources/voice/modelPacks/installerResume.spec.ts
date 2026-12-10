@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/model-packs';
 
 import { createExpoModelPackInstallerHost, reconcileExpoModelPackPromotion } from '@/voice/modelPacks/installer/host.native';
-import { createMemFs, createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(Buffer.from(bytes)).digest('hex');

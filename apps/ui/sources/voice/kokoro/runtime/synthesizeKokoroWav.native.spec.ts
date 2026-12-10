@@ -9,7 +9,7 @@ import {
   streamKokoroWavSentences,
   synthesizeKokoroWav,
 } from '@/voice/kokoro/runtime/synthesizeKokoroWav.native';
-import { createMemFs, createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { ensureModelPackInstalled } from '@/voice/modelPacks/installer.native';
 import { filePathToUri } from '@/platform/fileUri';
 

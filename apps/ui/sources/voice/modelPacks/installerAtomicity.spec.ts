@@ -8,7 +8,7 @@ import {
   getModelPackInstallSummary,
   removeModelPack,
 } from '@/voice/modelPacks/installer.native';
-import { createMemFs, createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { createExpoModelPackInstallerHost, reconcileExpoModelPackPromotion } from '@/voice/modelPacks/installer/host.native';
 import { deriveModelPackStagingPlan } from '@happier-dev/model-packs';
 import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';

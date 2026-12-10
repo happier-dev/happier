@@ -20,7 +20,7 @@ import { DaemonVoiceInferenceSttStreamStartRequestSchema, DaemonVoiceInferenceSt
 import type { TurnEndpointSignal } from './TurnEndpointController';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 import { createDeferred } from '@/dev/testkit';
-import { createMemFs } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import type { SherpaNativeModule } from '@happier-dev/sherpa-native';
 

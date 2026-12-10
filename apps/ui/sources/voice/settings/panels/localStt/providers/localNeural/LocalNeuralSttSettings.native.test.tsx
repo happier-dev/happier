@@ -5,7 +5,7 @@ import 'fake-indexeddb/auto';
 
 import { createDeferred, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
-import { createMemFs } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { t } from '@/text';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

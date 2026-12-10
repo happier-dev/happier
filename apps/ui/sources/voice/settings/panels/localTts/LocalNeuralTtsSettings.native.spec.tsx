@@ -180,9 +180,11 @@ describe('LocalNeuralTtsSettings (native)', () => {
     });
     const { screen, menu, sampleButton } = await mountPreviewPicker();
     await act(async () => { menu().props.onOpenChange(true); });
-    await act(async () => { sampleButton().props.onPress(); });
+    await act(async () => {
+      sampleButton().props.onPress();
+      await synthesisStarted.promise;
+    });
     expect(localNeuralTtsPreviewController.read()).toBe('af_heart');
-    await synthesisStarted.promise;
     expect(heldJobId).not.toBe('');
     if (retirement === 'close') await act(async () => { menu().props.onOpenChange(false); });
     else await screen.unmount();
@@ -505,7 +507,7 @@ describe('LocalNeuralTtsSettings (native)', () => {
         });
     boundary.machineRpc.mockImplementation(async request => {
       if (request.method === 'daemon.inference.models.list') return DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models: [status] });
-      if (request.method === 'daemon.inference.models.status') return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
+      if (request.method === 'daemon.inference.models.status') return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [status] });
       throw new Error(`Unexpected model catalog RPC: ${request.method}`);
     });
     function DaemonSettings() {

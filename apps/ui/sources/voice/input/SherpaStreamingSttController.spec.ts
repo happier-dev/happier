@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, type Deferred } from '@/dev/testkit';
 import { createHash } from 'node:crypto';
 import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
-import { createMemFs } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { VOICE_RUNTIME_STT_PCM_FORMAT } from '@happier-dev/protocol/voice/runtimeConfig';
 import type { SherpaNativeModule, SherpaNativeStreamingFinalResult } from '@happier-dev/sherpa-native';
 

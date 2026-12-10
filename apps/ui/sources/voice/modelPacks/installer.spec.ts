@@ -3,7 +3,7 @@ import type { DownloadOptions, DownloadProgressData, DownloadResumable } from 'e
 
 import { checkModelPackUpdateAvailable, ensureModelPackInstalled, findRunningModelPackInstall, getModelPackInstallSummary, removeModelPack } from '@/voice/modelPacks/installer.native';
 import { isModelPackCancellation } from '@/voice/modelPacks/installer/network';
-import { createMemFs, createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { deriveModelPackStagingPlan } from '@happier-dev/model-packs';
 import { createDeferred } from '@/dev/testkit';
 

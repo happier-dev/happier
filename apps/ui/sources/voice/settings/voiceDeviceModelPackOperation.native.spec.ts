@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DownloadOptions, DownloadProgressData, DownloadResumable } from 'expo-file-system/legacy';
-import { createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';
+import { createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
 import { invokeVoiceDeviceModelPackOperation } from './voiceDeviceModelPackOperation.native';
@@ -15,7 +15,7 @@ import * as backgroundTasks from '@/utils/system/fireAndForget';
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 
-const filesystem = await vi.hoisted(async () => (await import('@/voice/modelPacks/installerTestFs')).createMemFs());
+const filesystem = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/modelPackFileSystem')).createMemFs());
 const nativeDialogs = vi.hoisted(() => ({
     alert: vi.fn<typeof import('react-native')['Alert']['alert']>(),
 }));

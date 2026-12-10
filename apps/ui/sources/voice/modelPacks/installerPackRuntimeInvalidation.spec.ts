@@ -10,7 +10,7 @@ vi.mock('@happier-dev/sherpa-native', () => ({
 }));
 
 import { checkModelPackUpdateAvailable, removeModelPack } from '@/voice/modelPacks/installer.native';
-import { createMemFs } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { cacheSpeakerCountForAssetsDir, readCachedSpeakerCountForAssetsDir } from '@/voice/kokoro/runtime/kokoroSpeakerCountCache';
 
 describe('default pack runtime invalidation', () => {

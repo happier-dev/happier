@@ -13,7 +13,7 @@ import { DaemonVoiceClientRawCredentialAuthorizationInspectResponseV1Schema,
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createHash } from 'node:crypto';
 import { createDeferred, flushHookEffects, registerStandardCleanupTarget, renderScreen, waitForTestEvent } from '@/dev/testkit';
-import { createMemFs, createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 

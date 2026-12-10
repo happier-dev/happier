@@ -13,7 +13,7 @@ import { DaemonVoiceSpeechSynthesizeRequestSchema, DaemonVoiceSpeechSynthesizeRe
   DaemonVoiceSpeechDownloadChunkResponseSchema, type DaemonVoiceSpeechSynthesizeRequest } from '@happier-dev/protocol/daemon/voiceSpeech';
 import type { VoiceProviderOperationErrorCode } from '@happier-dev/protocol/voice/providerOperations';
 import type { SessionVoicePreferenceV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
-import { createMemFs } from '@/voice/modelPacks/installerTestFs';
+import { createMemFs } from '@/dev/testkit/mocks/modelPackFileSystem';
 import type { SherpaNativeSynthesizeParams, SherpaNativeInitializeParams, SherpaNativeCancelInitializationParams,
   SherpaNativeCancelParams, SherpaNativeListVoicesParams, SherpaNativeVoice } from '@happier-dev/sherpa-native';
 import { createVoiceEncodedAudioNativeBoundary } from './voiceEncodedAudioNativeBoundary';

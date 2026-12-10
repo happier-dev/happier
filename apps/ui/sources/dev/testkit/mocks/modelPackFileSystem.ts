@@ -1,4 +1,4 @@
-import type { InstallerFs, ExpoFsFile } from './installer/types';
+import type { InstallerFs, ExpoFsFile } from '@/voice/modelPacks/installer/types';
 
 /**
  * Test-only in-memory filesystem that models a real directory tree for the
@@ -15,6 +15,7 @@ export type MemFs = {
     delete(): void;
     open(...args: Parameters<ExpoFsFile['open']>): ReturnType<ExpoFsFile['open']>;
     writeSync(...args: Parameters<ExpoFsFile['writeSync']>): ReturnType<ExpoFsFile['writeSync']>;
+    write(...args: Parameters<ExpoFsFile['writeSync']>): Promise<void>;
   }; Paths: { document: string; availableDiskSpace?: number } };
   files: Map<string, Uint8Array>;
   root: string;
@@ -137,6 +138,9 @@ export function createMemFs(): MemFs {
       const bytes = files.get(this.uri);
       if (!bytes) throw new Error('copy_source_missing');
       files.set(destination.uri, bytes.slice());
+    }
+    async write(data: string | Uint8Array, options?: { append?: boolean }) {
+      this.writeSync(data, options);
     }
     writeSync(data: string | Uint8Array, options?: { append?: boolean }) {
       const buf = typeof data === 'string' ? new TextEncoder().encode(data) : data;
