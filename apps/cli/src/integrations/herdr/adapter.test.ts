@@ -80,6 +80,30 @@ describe('Herdr terminal host creation', () => {
       expect([...api.panes]).toEqual([]);
     });
   });
+  it('preserves a withdrawn launch refusal discovered before creating a workspace or pane', async () => {
+    await withHerdrApi(async (api) => {
+      api.setEmpty();
+      let withdrawn = false;
+      const refusal = Object.assign(new Error('Requester authority withdrawn'), { code: 'agent_isolation_unavailable' });
+      api.beforeResponse.set('session.snapshot', () => {
+        // Withdraw during host resolution after the initial server version check.
+        if (api.requests.filter(request => request.method === 'session.snapshot').length === 2) withdrawn = true;
+      });
+      try {
+        await expect(adapterFor(api.socketPath).createOrAttachHost({
+          ...launch,
+          async prepareLaunch() {
+            if (withdrawn) throw refusal;
+            return launch;
+          },
+        })).rejects.toBe(refusal);
+        expect(withdrawn).toBe(true);
+        expect(api.requests.some(({ method }) => method === 'workspace.create' || method === 'layout.apply')).toBe(false);
+      } finally {
+        await discardSpec(readSpecPath(api.requests));
+      }
+    });
+  });
   it('reports an unsupported server before creating a pane', async () => {
     await withHerdrApi(async (api) => {
       api.setServerVersion('0.9.1');

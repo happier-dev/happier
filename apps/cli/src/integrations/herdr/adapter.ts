@@ -174,27 +174,28 @@ export function createHerdrTerminalHostAdapter(params: Readonly<{
             startupTimeoutMs: params.startupTimeoutMs,
           });
       await admitHerdrServer(launchClient);
-      if (opts.prepareLaunch) opts = { ...opts, ...await opts.prepareLaunch() };
-      let launch: Awaited<ReturnType<typeof createHerdrLaunchSpec>>;
-      try {
-        launch = opts.preparedLaunch ?? await createHerdrLaunchSpec(opts);
-      } catch (error) {
-        if (error instanceof TerminalHostCreationError) throw error;
-        throw new TerminalHostCreationError([error], 'Herdr launch preparation failed before native launch', {
-          creationDisposition: 'not_created', cleanupIncomplete: false,
-        });
-      }
+      let launch: Awaited<ReturnType<typeof createHerdrLaunchSpec>> | undefined;
       let pane;
       try {
         pane = await launchClient.createPane({
           label: opts.label ?? opts.sessionName,
-          cwd: opts.workingDirectory,
-          argv: launch.argv,
-          env: {},
+          async prepareLaunch() {
+            if (opts.prepareLaunch) opts = { ...opts, ...await opts.prepareLaunch() };
+            try {
+              launch = opts.preparedLaunch ?? await createHerdrLaunchSpec(opts);
+              return { cwd: opts.workingDirectory, argv: launch.argv, env: {} };
+            } catch (error) {
+              if (error instanceof TerminalHostCreationError) throw error;
+              throw new TerminalHostCreationError([error], 'Herdr launch preparation failed before native launch', {
+                creationDisposition: 'not_created', cleanupIncomplete: false,
+              });
+            }
+          },
         });
       } catch (error) {
+        if (!(error instanceof HerdrPaneCreationError)) throw error;
         let failure = error;
-        if (error instanceof HerdrPaneCreationError && error.launchDisposition !== 'unconfirmed') {
+        if (launch && error.launchDisposition !== 'unconfirmed') {
           try {
             await launch.discard();
           } catch (cleanupError) {
@@ -203,8 +204,8 @@ export function createHerdrTerminalHostAdapter(params: Readonly<{
         }
         // Do not serialize the error's causes: OS/API errors can contain launch inputs.
         logger.infoFile('[WARN] [herdr] Pane creation failed', {
-          launchDisposition: failure instanceof HerdrPaneCreationError ? failure.launchDisposition : 'unconfirmed',
-          cleanupIncomplete: failure instanceof HerdrPaneCreationError ? failure.cleanupIncomplete : true,
+          launchDisposition: failure.launchDisposition,
+          cleanupIncomplete: failure.cleanupIncomplete,
         });
         throw failure;
       }

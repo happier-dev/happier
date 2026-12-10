@@ -25,7 +25,10 @@ vi.mock('node:child_process', async (importOriginal) => ({
 import { createHerdrClient, readHerdrCreatedWorkspaceTarget } from './client';
 import { withHerdrApi } from './herdrApi.testkit';
 
-const launch = { label: 'work', cwd: '/tmp', argv: ['/managed/happier', 'claude'], env: {} };
+const launch = {
+  label: 'work',
+  prepareLaunch: async () => ({ cwd: '/tmp', argv: ['/managed/happier', 'claude'], env: {} }),
+};
 const clientFor = (socketPath: string) => {
   inventory.socketPath = socketPath;
   return createHerdrClient({ binary: 'herdr', sessionName: 'work', actionTimeoutMs: 100, startupTimeoutMs: 100 });

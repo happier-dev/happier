@@ -293,22 +293,32 @@ export function createHerdrClient(params: Readonly<{
 
   async function createPane(input: Readonly<{
     label: string;
-    cwd: string;
-    argv: readonly string[];
-    env: Readonly<Record<string, string>>;
+    prepareLaunch(): Promise<Readonly<{
+      cwd: string;
+      argv: readonly string[];
+      env: Readonly<Record<string, string>>;
+    }>>;
   }>): Promise<HerdrPane> {
+    let snapshot: ReturnType<typeof record>;
+    try {
+      await ensureServer();
+      snapshot = record((await api('session.snapshot')).snapshot);
+    } catch (error) {
+      throw new HerdrPaneCreationError([error], 'not_started', false);
+    }
+    const workspaces = Array.isArray(snapshot?.workspaces) ? snapshot.workspaces.map(record) : [];
+    const active = workspaces.find((workspace) => workspace?.focused === true) ?? workspaces[0];
+    let workspaceId = string(active?.workspace_id);
+    // Resolve the target before committing the caller's launch authority. Both
+    // workspace bootstrap and pane creation can start a native process.
+    const launch = await input.prepareLaunch();
     let bootstrapTabId: string | null = null;
     let paneId: string | null = null;
     let layoutSubmitted = false;
     let bootstrapCloseAttempted = false;
     try {
-      await ensureServer();
-      const snapshot = record((await api('session.snapshot')).snapshot);
-      const workspaces = Array.isArray(snapshot?.workspaces) ? snapshot.workspaces.map(record) : [];
-      const active = workspaces.find((workspace) => workspace?.focused === true) ?? workspaces[0];
-      let workspaceId = string(active?.workspace_id);
       if (!workspaceId) {
-        const created = await api('workspace.create', { cwd: input.cwd, focus: false });
+        const created = await api('workspace.create', { cwd: launch.cwd, focus: false });
         const target = readHerdrCreatedWorkspaceTarget(created);
         workspaceId = target.workspaceId;
         bootstrapTabId = target.tabId;
@@ -321,9 +331,9 @@ export function createHerdrClient(params: Readonly<{
         root: {
           type: 'pane',
           label: input.label,
-          cwd: input.cwd,
-          command: [...input.argv],
-          env: input.env,
+          cwd: launch.cwd,
+          command: [...launch.argv],
+          env: launch.env,
         },
       });
       paneId = string(record(applied.layout)?.focused_pane_id);
