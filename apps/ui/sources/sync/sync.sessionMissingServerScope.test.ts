@@ -3780,7 +3780,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         getCredentialsForServerUrlMock.mockResolvedValue({ token: mountedToken });
         runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input);
-            if (url.endsWith('/v1/features')) return currentPendingInputFeaturesResponse();
+            if (url === 'https://home-b.example/v1/features/authenticated') return currentPendingInputFeaturesResponse();
             if (url.endsWith('/pending/home-b-delete') && init?.method === 'DELETE') {
                 return new Response(null, { status: 204 });
             }
@@ -3816,13 +3816,14 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         );
 
         expect(requestMock).not.toHaveBeenCalled();
-        const mutationCalls = runtimeFetchMock.mock.calls.filter(([input]) => !String(input).endsWith('/v1/features'));
-        expect(mutationCalls.map(([input]) => String(input))).toEqual([
+        const scopedCalls = runtimeFetchMock.mock.calls;
+        expect(scopedCalls.map(([input]) => String(input))).toEqual([
+            'https://home-b.example/v1/features/authenticated',
             `https://home-b.example/v2/sessions/${sessionId}/pending/home-b-delete`,
             `https://home-b.example/v2/sessions/${sessionId}/pending/reorder`,
             `https://home-b.example/v2/sessions/${sessionId}/pending?includeDiscarded=1`,
         ]);
-        for (const [, init] of mutationCalls) {
+        for (const [, init] of scopedCalls) {
             expectHeaderValue(init?.headers, 'Authorization', `Bearer ${mountedToken}`);
         }
         const rows = storage.getState().sessionPending[sessionId]?.messages ?? [];
@@ -4938,7 +4939,11 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(requestMock).toHaveBeenCalledWith(
             '/v1/account/encryption/currentness',
             expect.objectContaining({ method: 'GET' }),
-            { includeAuth: false, retry: 'none' },
+            { includeAuth: false, retry: 'none', requestOrigin: {
+                owner: 'account-encryption',
+                purpose: 'read-identity',
+                callSite: 'sync/api/account/apiAccountEncryptionMode.ts#readReportedAccountEncryptionCurrentness',
+            } },
         );
         expect(
             emitSessionMetadataUpdateWithServerScopeMock,
