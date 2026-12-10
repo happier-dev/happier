@@ -30,7 +30,8 @@ import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/review
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { fetchAccountEncryptionMode, fetchBorrowedAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionSnapshot, getServerProfileById, readActiveHomeTransport, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
@@ -379,9 +380,51 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             endpointRequest: ServerFetch,
             currentObservation: AccountEncryptionObservationBinding | undefined,
         ) => {
-            admittedRequestObservation = readAccountEncryptionObservationBinding(endpointRequest, credentials)
-                ? (currentObservation ?? null)
+            admittedRequestObservation = currentObservation
+                ? readAccountEncryptionObservationBinding(endpointRequest, credentials)
                 : null;
+        };
+        // A direct-HTTPS Home context can borrow its already-admitted live socket observation
+        // before its first HTTP request runs; non-HTTPS carriers (e.g. relay/bridge) wait for
+        // resolveServerScopedTransport to admit the carrier endpoint via adoptRequestObservation.
+        const resolveCurrentRequestObservation = (): AccountEncryptionObservationBinding | null => {
+            if (!accountLifetime.isCurrent() || credentialAuthorityKind === 'api_token') return null;
+            if (admittedRequestObservation?.isCurrent()) return admittedRequestObservation;
+            const requestProfile = kind === 'transport' ? getServerProfileById(serverId) : capturedProfile;
+            if (!requestProfile || requestProfile.id !== capturedProfile.id
+                || requestProfile.serverIdentityId !== capturedProfile.serverIdentityId
+                || requestProfile.serverUrl !== capturedProfile.serverUrl
+                || requestProfile.canonicalServerUrl !== capturedProfile.canonicalServerUrl
+                || requestProfile.homeConnectionDescriptor?.revision !== capturedProfile.homeConnectionDescriptor?.revision) {
+                return null;
+            }
+            const directEndpointUrl = canonicalizeServerUrl(requestProfile.canonicalServerUrl ?? requestProfile.serverUrl);
+            if (!directEndpointUrl) return null;
+            const descriptor = requestProfile.homeConnectionDescriptor
+                ?? getSavedHomeConnectionSnapshot({ canonicalServerUrl: directEndpointUrl, serverIdentityId: requestProfile.serverIdentityId })?.homeConnectionDescriptor;
+            let expectedRuntimeOrigin = directEndpointUrl;
+            if (descriptor) {
+                const focused = readActiveHomeTransport({
+                    serverIdentityId: descriptor.homeServerIdentityId,
+                    canonicalServerUrl: directEndpointUrl,
+                });
+                if (focused?.carrier === 'https' && focused.runtimeOrigin) {
+                    expectedRuntimeOrigin = canonicalizeServerUrl(focused.runtimeOrigin);
+                } else {
+                    const onlyDirectHttps = descriptor.endpoints.length > 0
+                        && descriptor.endpoints.every(endpoint => endpoint.kind === 'https'
+                            && canonicalizeServerUrl(endpoint.url) === directEndpointUrl);
+                    if (!onlyDirectHttps) return null;
+                }
+            }
+            const current = refreshAccountEncryptionObservation();
+            if (!current?.isCurrent() || current.homeCarrierEndpointId !== null) return null;
+            if (!expectedRuntimeOrigin
+                || canonicalizeServerUrl(current.endpointUrl) !== directEndpointUrl
+                || canonicalizeServerUrl(current.runtimeOrigin) !== expectedRuntimeOrigin) {
+                return null;
+            }
+            return current;
         };
         // Restricted reads retain their invocation's Action authorization; a
         // neutral Account transport cannot borrow mutation/claim admission.
@@ -466,7 +509,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 cancellation.dispose();
             }
         }
-        const request: ServerFetch = bindCurrentAccountEncryptionObservation(requestAtHome, () => admittedRequestObservation);
+        const request: ServerFetch = bindCurrentAccountEncryptionObservation(requestAtHome, () => resolveCurrentRequestObservation());
         if (kind === 'transport') return { kind, context: { accountLifetime, serverIdentityId, credentials, request, dispose } };
         const readTransport = credentialAuthorityKind === 'api_token' ? undefined
             : createCapturedServerReadTransport({ serverId, profile, credentials, accountEncryptionObservation,

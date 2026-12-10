@@ -124,13 +124,18 @@ export function captureAccountEncryptionObservationForHome(params: Readonly<{
             && matchesAccountEncryptionObservationCredentials(binding, params.credentials));
     const captured = sync?.getAccountEncryptionObservationBinding(params.credentials, serverId);
     if (!admits(captured)) return undefined;
-    // A socket reconnect replaces the transport's observation, not its owner: the Home, endpoint and
-    // credential stay the capture's, so the replacement passes the same admission and is borrowed.
+    // Reconnect can replace the observation while retaining the admitted Home,
+    // credentials and route. Callers still hold the original route metadata.
+    const capturedRuntimeOrigin = canonicalizeServerUrl(captured.runtimeOrigin);
     let source = captured;
     const live = (): AccountEncryptionObservationBinding | null => {
         if (source.isCurrent()) return source;
         const published = sync?.getAccountEncryptionObservationBinding(params.credentials, serverId);
-        if (!admits(published) || !published.isCurrent()) return null;
+        if (!admits(published) || !published.isCurrent()
+            || canonicalizeServerUrl(published.runtimeOrigin) !== capturedRuntimeOrigin
+            || published.homeCarrierEndpointId !== captured.homeCarrierEndpointId) {
+            return null;
+        }
         source = published;
         return source;
     };
