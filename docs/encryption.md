@@ -4529,6 +4529,10 @@ authoring device seals the Workflow definition, launch facts and Run recipient
 projection to the current Full controller installation's verified X-Wing key.
 That installation attests its per-arm delegate key with its enrolled Ed25519 key.
 The Account signs the exact delegation, including a digest of the sealed content.
+The scoped Account client checks the arm's Home, Account, Automation revision,
+resources and expiry, then verifies any installation attestation against that
+arm's admitted installation before signing. The Account signing callback stays
+on the authoring client. The paired computer attests with its installation key.
 Home checks the current Workflow-purpose Machine grant and selected resource
 consent. The pinned opener checks both installation keys and the current Account
 recipient before releasing the scoped material.

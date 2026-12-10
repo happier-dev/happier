@@ -252,7 +252,7 @@ const restrictedDelegationFields = () => ({
 const restrictedDelegatePublicKey = z.string().check(z.refine(
     value => decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
 ));
-const RestrictedArmingDelegationScopeV1Schema = lazyZodSchema(() => z.strictObject(restrictedDelegationFields()));
+export const RestrictedArmingDelegationScopeV1Schema = lazyZodSchema(() => z.strictObject(restrictedDelegationFields()));
 export type RestrictedArmingDelegationScopeV1 = z.infer<typeof RestrictedArmingDelegationScopeV1Schema>;
 
 export const RestrictedArmingDelegationV1Schema = lazyZodSchema(() => z.strictObject({

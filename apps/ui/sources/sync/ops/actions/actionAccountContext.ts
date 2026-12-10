@@ -60,6 +60,7 @@ import { publishArtifactDeletion } from './artifactDeletionPublication';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { recoverBrowserApprovalClaim, retainBrowserApprovalClaim, type BrowserApprovalClaim } from './browserApprovalClaim';
+import { prepareScopedAutomationArmingGrant, type ScopedAutomationArmingGrantInput } from './actionAccountAutomationArming';
 
 function artifactContentUnavailable(): Error & Readonly<{ code: 'content_unavailable' }> {
     return Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' as const });
@@ -189,6 +190,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             request: embed.request, requestEffectReceipt: unavailable, requestHomeAction: undefined, readTransport: undefined, prepareRequest: undefined,
             assertCurrent, assertAccountCurrent, assertResultCurrent, dispose: () => {},
             resolveAccountMode: unavailable, resolveAccountEncryption: unavailable, withAccountEncryptionReadRequest: unavailable,
+            prepareAutomationArmingGrant: async (_input: ScopedAutomationArmingGrantInput, _signal?: AbortSignal) => null,
             readSettings: unavailable, readRawSettings: unavailable,
             readRawSettingsSnapshot: unavailable,
             readLaunchProfiles: unavailable, readLaunchProfileSnapshot: unavailable,
@@ -1010,6 +1012,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             resolveHomeTarget, shareableServerUrl,
             request, requestEffectReceipt, requestHomeAction, assertCurrent, assertAccountCurrent, assertResultCurrent, dispose, accountLifetime, accountOnlyLifetime,
             resolveAccountMode, resolveAccountEncryption, readBorrowedAccountEncryptionCurrentness, withAccountEncryptionReadRequest,
+            prepareAutomationArmingGrant: (input: ScopedAutomationArmingGrantInput, operationSignal?: AbortSignal) =>
+                withActionAccountRequestSignal({ accountLifetime, invocationSignal: signal }, operationSignal, ownedSignal =>
+                    prepareScopedAutomationArmingGrant({
+                        homeId: serverIdentityId, accountId, credentials,
+                        isCurrent: () => accountLifetime.isCurrent() && ownedSignal?.aborted !== true,
+                    }, input)),
             readLaunchProfileSnapshot,
             readLaunchProfiles: async (rawProfiles: unknown) => {
                 return (await readLaunchProfileSnapshot(rawProfiles)).entries
