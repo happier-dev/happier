@@ -7,6 +7,7 @@ import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creat
 import type { ApiClient } from '@/api/api';
 import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import type { SessionCreationOutcome } from '@/api/types';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { SessionBirthProjectPlacement } from '@/workspaces/resolveSessionProjectKey';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -59,7 +60,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   options: SpawnSessionOptions;
   directory: string;
   signal?: AbortSignal;
-  /** The launch owner retains birth identity even if attach or binding preparation fails. */
+  /** Record durable birth identity synchronously. A returned promise keeps post-commit preparation ordered before attach. */
   onCommitted?: (session: Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created'>) => void | Promise<void>;
   agentModeId?: string;
   agentModeUpdatedAt?: number;
@@ -78,6 +79,10 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const { options } = input;
   const signal = input.signal ?? options.projectSetupOperation?.signal;
   signal?.throwIfAborted();
+  // Select the reply contract for the installed bearer. Home authenticates the
+  // signed Action and its exact installation before committing a Restricted birth.
+  const restrictedBirth = options.spawnActionContext?.externalActionExecutionAuthorization?.binding.actionId === 'session.spawn_new'
+    && Boolean(readRestrictedMachineCredentialScope(input.credentials.token));
   if (options.discussionParticipant !== undefined
     || options.sessionCreationCorrespondence?.recipe.discussionParticipant !== undefined) {
     SpawnDaemonSessionRequestSchema.parse(pickDefinedSpawnSessionOptions(options));
@@ -104,7 +109,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...pickSessionCreateOriginFields(options),
       ...(signal ? { signal } : {}),
       tag,
-      requestLaunchWitness: true,
+      requestLaunchWitness: !restrictedBirth,
       ...(input.localBirthMachineId ? { localBirthMachineId: input.localBirthMachineId } : {}),
       ...(options.creationAuthorization ? { creationAuthorization: options.creationAuthorization } : {}),
       ...(project ? { initialProjectKey: project.projectKey } : {}),
@@ -151,25 +156,37 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       },
     };
   }
+  const sessionId = created.id;
   const creationOutcome = created.sessionCreationOutcome;
   const createdHere = creationOutcome?.disposition === 'created';
-  await input.onCommitted?.({ sessionId: created.id, created: createdHere });
+  const postCommitPreparation = input.onCommitted?.({ sessionId, created: createdHere });
+  const offerBirthReceipt = () => {
+    const acceptance = options.projectSetupOperation?.operationAcceptance;
+    if (acceptance?.actionId === 'session.spawn_new') {
+      acceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId });
+    }
+  };
+  // The requester needs the durable ID to publish the installation's exact grants.
+  if (restrictedBirth && creationOutcome) offerBirthReceipt();
+  await postCommitPreparation;
+
+  const witness = createdHere && !restrictedBirth ? created.launchWitness : undefined;
   const selectedTeamModel = options.modelSelection?.v === 2 && options.modelSelection.ref.source === 'team_resource'
     ? options.modelSelection.ref
     : undefined;
   const requestedTeamResourceId = selectedTeamModel?.resourceId
     ?? findAssignedProviderModelCredentialBinding(options.teamCredentialBindings)?.resourceId;
-  if (!creationOutcome || (createdHere && !created.launchWitness)) {
+  if (!creationOutcome || (createdHere && !restrictedBirth && !witness)) {
     return { ok: false, result: requestedTeamResourceId
       ? projectSpawnValidationFailure('team_credential_provider_binding_unavailable')
       : projectDaemonSpawnUnavailable('daemon_invalid_response', 'The Home did not return the committed Session launch witness.') };
   }
-  const attach = created.launchWitness && createdHere
+  const attach = witness
     ? await buildExistingSessionAttachContext({
-        ...created.launchWitness, credentials: input.credentials,
+        ...witness, credentials: input.credentials,
       })
     : await resolveExistingSessionAttachContext({
-        token: input.credentials.token, sessionId: created.id, credentials: input.credentials,
+        token: input.credentials.token, sessionId, credentials: input.credentials, signal,
       });
   const acceptedTeamModel = attach.ok ? attach.attachPayload.snapshot?.acceptedTeamCredentialBinding : null;
   const missingTeamModelWitness = requestedTeamResourceId !== undefined
@@ -179,9 +196,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     return { ok: false, result: !attach.ok ? mapExistingSessionAttachFailureToSpawnError(attach) : projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
   }
 
-  // The accepted birth witness exists now, but no caller has yet observed the
-  // committed Session. Keep genuine spawn custody through its exact first
-  // native install before acceptance may retire the ingress or launch Agent work.
+  // Keep Account spawn custody through the exact first native install before
+  // acceptance may retire the ingress or launch Agent work.
   let releaseNativeBindingOnLaunchFailure: (() => Promise<void>) | undefined;
   if (acceptedTeamModel?.resourceId && acceptedTeamModel.deliveryMode === 'vendor-native') {
     if (!input.prepareNativeTeamCredentialBinding) throw new SessionTeamCredentialLaunchUnavailableError();
@@ -190,13 +206,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
 
   // The same operation continues launch, native open and original-input admission.
   // Only its individually opted-in observers can receive this committed proof.
-  const acceptance = options.projectSetupOperation?.operationAcceptance;
-  if (acceptance?.actionId === 'session.spawn_new') {
-    acceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: created.id });
-  }
+  if (!restrictedBirth) offerBirthReceipt();
 
   const rejoined = !createdHere;
-  const witness = createdHere ? created.launchWitness : undefined;
   const attached = attach.attachPayload.snapshot;
   const rawSession = witness?.rawSession;
   const committedLaunchTuple = witness?.accountEncryptionCurrentness && rawSession
@@ -243,7 +255,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     ok: true,
     session: {
       ...(releaseNativeBindingOnLaunchFailure ? { releaseNativeBindingOnLaunchFailure } : {}),
-      sessionId: created.id,
+      sessionId,
       created: createdHere,
       ...(createdHere && created.machineAccessBindingCommittedFor
         ? { machineAccessBindingCommittedFor: created.machineAccessBindingCommittedFor } : {}),
@@ -259,7 +271,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(openedBirthMetadata ? { openedBirthMetadata } : {}),
       options: {
         ...optionsWithoutIdentity,
-        existingSessionId: created.id,
+        existingSessionId: sessionId,
         ...(identity ? { connectedServiceMaterializationIdentityV1: identity } : {}),
         attachMetadataIdentityPolicy: options.attachMetadataIdentityPolicy ?? 'replace_with_runtime_identity',
       },

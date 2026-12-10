@@ -11065,23 +11065,26 @@ not event replay or polling. Reusing an unchanged installed binding performs no
 controller policy work per inference request. Controller-offline removal cannot
 be guaranteed; upstream key rotation/revocation is the independent hard stop.
 
-#### Direct Team launch material commits the Session first
+#### Daemon Session birth and launch material
 
-Normally the runner creates a fresh Session from its creation tag. A fresh daemon
-launch is different when its connected services select a Team resource with
-direct delivery. The Home gives direct material only to an existing Session
-that carries its own accepted Team binding, and the daemon opens launch material
-before the runner starts. So the daemon first commits the Session through the
-runner's own create-or-load call (`ApiClient.getOrCreateSession`, same creation
-tag). That call sends the initial access, primary Team and Team slot bindings, so
-the Home writes the accepted binding in the create transaction. From then on the
-launch is an attach to that exact Session:
+In 0.3 development source, the daemon commits a fresh Session through
+`ApiClient.getOrCreateSession` using the launch's creation tag. The Home writes
+initial access, primary Team and accepted Team slot bindings in the create
+transaction. The daemon uses the Account launch witness from that reply to
+prepare attachment and open any direct Team material before the runner starts.
+From then on the launch is an attach to that exact Session:
 
 - the pre-spawn materialization subject names the Session as its direct-material
   consumer;
 - the runner receives `--existing-session` and the attach file, with
   `replace_with_runtime_identity`;
 - the daemon-held create-or-rejoin outcome is carried on the tracked Session.
+
+For an admitted foreign Restricted birth, the creator offers the pending
+accepted receipt once the Home confirms the commit and the launch owner records
+the Session ID. An opted-in requester uses that ID to publish installation
+grants. The creator awaits post-commit directory binding before attachment,
+and the installation must still pass Restricted Session attachment checks.
 
 The creator seeds only the launch intents an attaching runner never takes from
 its own process: session mode, configuration overrides and capability selection. A

@@ -70,6 +70,71 @@ function plainSessionRow(id: string, metadata: Record<string, unknown>) {
 }
 
 describe('commitDaemonLaunchSession', () => {
+  it('offers the durable foreign Restricted birth before the installation has any grant to read', async () => {
+    const homeId = 'srv_cliFixture';
+    const machineId = 'installed-machine';
+    const installationId = 'installed-instance';
+    const custodianAccountId = 'machine-owner';
+    const accountId = 'requester';
+    const scope = { v: 1, homeId, machineId, installationId } as const;
+    const tokenClaims = { sub: custodianAccountId, sid: 'installation-sign-in', restrictedMachine: scope,
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
+    const installed = { token: `header.${Buffer.from(JSON.stringify(tokenClaims)).toString('base64url')}.signature`, encryption: null };
+    const operations = createHostActionOperationRuntime({ serverId: homeId, machineId,
+      resolveAccountId: async () => accountId, generateOperationId: () => 'restricted-birth-operation' });
+    const input = { creationKey: 'foreign-creation', observeSessionCommit: true, executionTarget: { serverId: homeId, machineId },
+      directory: { kind: 'path' as const, path: '/repo' }, agentTarget: { kind: 'agent' as const,
+        identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const authorization = { v: 1, token: 'home-signed-spawn', binding: {
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      accountId, custodianAccountId, serverIdentityId: homeId, machineId, installationId, requestId: 'foreign-spawn',
+      requestEnvelopeDigest: 'a'.repeat(64), target: { kind: 'machine', machineId },
+    } } as const;
+    const created = new Array<string>();
+    const getOrCreateSession = vi.fn(async () => ({ id: 'foreign-session', encryptionMode: 'plain' as const,
+      metadata: { path: '/repo', host: machineId }, seq: 0, metadataVersion: 1, agentState: null, agentStateVersion: 0,
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+    }));
+    const readHome = vi.mocked(axios.get).mockClear().mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 403, data: { error: 'present_user_required' } };
+      if (path === '/v2/sessions/foreign-session') return { status: 403, data: { error: 'credential_scope_denied' } };
+      throw new Error(`Unexpected Restricted launch Home read: ${path}`);
+    });
+    let releaseDirectoryBinding!: () => void;
+    const directoryBinding = new Promise<void>(resolve => { releaseDirectoryBinding = resolve; });
+    let offered: unknown;
+
+    const observed = operations.observeExecution({ actionId: 'session.spawn_new', input, execute: async operation => {
+      const result = await commitDaemonLaunchSession({ api: { getOrCreateSession }, credentials: installed,
+        directory: '/repo', accountSettings: {}, onCommitted: birth => {
+          created.push(birth.sessionId);
+          return directoryBinding;
+        },
+        options: { directory: '/repo', projectSetupOperation: operation,
+          spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
+      if (!result.ok) {
+        const { errorCode, errorDetail } = result.result;
+        return { ok: false, errorCode, error: errorDetail?.kind === 'launch_error' ? errorDetail.code : errorCode };
+      }
+      throw new Error('The install cannot launch without a grant');
+    } }).then(value => { offered = value; return value; });
+
+    try {
+      await vi.waitFor(() => expect(offered).toMatchObject({ ok: true, result: {
+        type: 'pending', outcome: 'accepted', sessionId: 'foreign-session',
+      } }));
+      expect(created).toEqual(['foreign-session']);
+      expect(readHome).not.toHaveBeenCalled();
+      const { observeSessionCommit: _observer, ...terminalInput } = input;
+      const terminal = operations.observeExecution({ actionId: 'session.spawn_new', input: terminalInput,
+        execute: async () => { throw new Error('The committed launch must not execute twice'); } });
+      releaseDirectoryBinding();
+      await expect(terminal).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        error: 'credential_scope_denied' });
+    } finally { releaseDirectoryBinding(); await observed; }
+  });
+
   it('offers committed progress after authenticated attach and before physical launch completion', async () => {
     const operations = createHostActionOperationRuntime({ serverId: 'home', machineId: 'machine',
       resolveAccountId: async () => 'account', generateOperationId: () => 'commit-operation' });
