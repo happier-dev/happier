@@ -3,14 +3,14 @@ import type { Prisma } from '@prisma/client';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
+import { StrictJsonValueSchema, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
+import { openSessionDataKeyBundle, sealSessionDataKeyBundleV0, sealSessionMessageDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { createUsageSessionEvidenceStreamDecoder, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { persistUsageHistoryFacts } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { getUsageSessionFactRecordAddress, type UsageSessionFactKindV1 } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { createUsageSessionFactRecordsV1, createUsageSessionWorkFactsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { openSessionStoredContent, sealSessionStoredContent } from '../../../../../../packages/sync-client/src/content/sessionStoredContent';
-import { decryptWithDataKey, encryptWithDataKey } from '../../../../../cli/src/api/encryption';
-import { sealSessionStoredContent as sealCliSessionStoredContent } from '../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
 import { LegacyHostSessionSystemRecordSchema, LegacyHostSessionSystemRecordPageResponseSchema,
     SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { db } from '@/storage/db';
@@ -342,15 +342,13 @@ describe('Usage compact work-facts evidence', () => {
         const owner = await account();
         const subject = await session(owner.id);
         const key = randomBytes(32);
-        const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key, encryptionVariant: 'dataKey' as const } };
         const witness = { id: subject.id, seq: subject.seq, metadata: null, agentState: null };
         const detail = { status: 'available' as const, phaseEvents: Array.from({ length: 20 }, (_, index) => ({
             evidenceId: `event-${index}`, sessionId: subject.id, turnId: 'native-turn', observedAtMs: 100 + index,
             kind: 'read' as const, method: 'tool_classification' as const,
         })) };
         const full = createUsageSessionWorkFactsV1(witness, detail);
-        const legacy = sealCliSessionStoredContent({ ...crypto, payload: full });
-        await record(owner.id, subject.id, legacy);
+        await record(owner.id, subject.id, { t: 'encrypted', c: encodeBase64(await sealSessionDataKeyBundleV0(full, key)) });
         const writeAuthentication = { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined };
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const read = async () => {
@@ -361,13 +359,14 @@ describe('Usage compact work-facts evidence', () => {
                 expect(result.statusCode).toBe(200);
                 const content: { t: 'encrypted'; c: string } = result.json().results[0].workFacts.records[0].content;
                 expect(content.t).toBe('encrypted');
-                expect(decryptWithDataKey(decodeBase64(content.c), key)).toEqual(full);
+                await expect(openSessionDataKeyBundle(decodeBase64(content.c), key))
+                    .resolves.toEqual({ status: 'authenticated', value: full });
                 return content.c.length;
             };
             const previousBytes = await read();
-            const seal = (payload: Parameters<typeof sealCliSessionStoredContent>[0]['payload'], contentVersion?: 1) => {
-                const options = { ...crypto, payload, contentVersion };
-                return Promise.resolve(sealCliSessionStoredContent(options));
+            const seal = async (payload: unknown, contentVersion?: 1) => {
+                const sealContent = contentVersion === 1 ? sealSessionMessageDataKeyBundle : sealSessionDataKeyBundleV0;
+                return { t: 'encrypted' as const, c: encodeBase64(await sealContent(payload, key)) };
             };
             await expect(persistUsageHistoryFacts({ session: witness, detail, kinds: ['work'], seal,
                 write: async ({ address, content }) => {
@@ -387,21 +386,24 @@ describe('Usage compact work-facts evidence', () => {
         const encrypted = await session(encryptedOwner.id);
         const facts = createUsageSessionWorkFactsV1({ id: plain.id, seq: plain.seq, metadata: null, agentState: null }, { status: 'available' });
         const authentication = { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined };
-        const sealedPlain = await sealSessionStoredContent({ mode: 'plain' }, facts);
+        const sealedPlain = await sealSessionStoredContent({ mode: 'plain' }, StrictJsonValueSchema.parse(facts));
         if (sealedPlain.status !== 'ready') throw new Error('Plain facts must seal without encryption material');
         await expect(upsertSessionSystemRecordV1({ actorUserId: owner.id, sessionId: plain.id, authentication,
             address: getUsageSessionFactRecordAddress('work'), content: sealedPlain.content })).resolves.toMatchObject({ ok: true });
         const key = randomBytes(32);
         const encryptedContext = { mode: 'e2ee' as const, encryption: {
-            encryptRaw: async (payload: unknown) => encodeBase64(encryptWithDataKey(payload, key)),
-            decryptRaw: async (ciphertext: string): Promise<unknown> => decryptWithDataKey(decodeBase64(ciphertext), key),
+            encryptRaw: async (payload: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(payload, key)),
+            decryptRaw: async (ciphertext: string): Promise<unknown> => {
+                const opened = await openSessionDataKeyBundle(decodeBase64(ciphertext), key);
+                return opened.status === 'authenticated' ? opened.value : null;
+            },
         } };
         const encryptedFacts = createUsageSessionFactRecordsV1({ id: encrypted.id, seq: encrypted.seq,
             metadata: null, agentState: null }, { status: 'available', coach: { compositionCoverage: 'complete', composition: [],
                 detail: { coverage: 'complete', compactions: [], modelRequests: [], mcpUsage: [] } } });
-        const envelopes = [];
+        const envelopes: { kind: UsageSessionFactKindV1; content: StrictSessionStoredMessageContentEnvelope }[] = [];
         for (const facts of encryptedFacts) {
-            const sealed = await sealSessionStoredContent(encryptedContext, facts);
+            const sealed = await sealSessionStoredContent(encryptedContext, StrictJsonValueSchema.parse(facts));
             if (sealed.status !== 'ready') throw new Error('Encrypted facts must seal with Session material');
             envelopes.push({ kind: facts.kind, content: sealed.content });
             await expect(upsertSessionSystemRecordV1({ actorUserId: encryptedOwner.id, sessionId: encrypted.id, authentication,
