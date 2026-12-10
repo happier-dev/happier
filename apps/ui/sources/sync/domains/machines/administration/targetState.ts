@@ -20,8 +20,7 @@ import { compareMachineListOrder } from '../machineListOrder';
 import { isMachineAdministrationCandidateSelectable } from './targetSelection';
 
 /** Target-only surfaces read labels and eligibility, rather than Machine content revisions. */
-export const readMachineAdministrationTargetFacts: MachineInventoryFactsSelector = (machine, scope, nowMs) => {
-    const availability = resolveFleetMachineAvailability(scope, machine, nowMs);
+export const readMachineAdministrationTargetFacts: MachineInventoryFactsSelector = (machine, _scope, _nowMs, availability) => {
     const runtime = machine.managedInputRuntime;
     const sessionWake = runtime?.newSessionWake;
     return [machine.id, machine.kind, machine.metadata === null, machine.metadata?.displayName, machine.metadata?.host,
@@ -39,7 +38,7 @@ export const readMachineAdministrationTargetFacts: MachineInventoryFactsSelector
  * add-Machine recovery. Labels, content and a flip that keeps two or more online are not inputs.
  */
 export const MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND: MachineInventoryFactsDemand = Object.freeze({
-    select: (machine, scope, nowMs) => resolveFleetMachineAvailability(scope, machine, nowMs) === 'online' ? [machine.id] : [],
+    select: (machine, _scope, _nowMs, availability) => availability === 'online' ? [machine.id] : [],
     summarize: (machineFacts) => {
         const online = machineFacts.flat();
         return [machineFacts.length === 0, Math.min(online.length, 2), online.length === 1 ? online[0] : null];
@@ -141,7 +140,10 @@ export function buildMachineAdministrationCandidateInventoryRowsFromSnapshots(pa
             const machineNameParts = displayNameParts.get(machine.id)!;
             const managed = params.managedMachinesByServerId?.[snapshot.profileId]?.[machine.id];
             const availability = managed && isManagedMachineResourceAbsent(managed) ? 'missing'
-                : resolveFleetMachineAvailability(createServerAccountScope(snapshot.serverIdentityId, snapshot.accountId), machine, params.nowMs, resolveScopeId);
+                : (Object.hasOwn(snapshot.fleetAvailabilityByMachineId ?? {}, machine.id)
+                    ? snapshot.fleetAvailabilityByMachineId![machine.id]
+                    : resolveFleetMachineAvailability(createServerAccountScope(snapshot.serverIdentityId, snapshot.accountId),
+                        machine, params.nowMs, resolveScopeId));
             const replacementTarget = availability === 'replaced'
                 ? buildReplacementTarget(validatedServerIdentityId, machine)
                 : undefined;

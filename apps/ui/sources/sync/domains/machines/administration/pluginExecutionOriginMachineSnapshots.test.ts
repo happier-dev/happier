@@ -927,11 +927,13 @@ describe('execution-origin Machine publication', () => {
             observe.mockRestore();
             const original = work.machines[0]!;
             const changed = { ...original, metadata: { ...original.metadata!, displayName: 'Renamed worker' } };
+            const activity = { active: true, activeAt: work.now + 1 };
             const target = { serverIdentityId: work.home.serverIdentityId, machineId: changed.id };
             const connection = work.connections[0]!;
             const initialSelection = connection.getSnapshot();
             const initialFact = connection.readCurrent().readMachineFact(target);
             demandReads.mockClear();
+            publishMachineActivity(changed, activity, []);
             publishMachineSnapshot({ machineListByServerId: { [work.home.id]: [changed, ...work.machines.slice(1)] } });
             expect(demandReads.mock.calls.length).toBe(0);
             expect(connection.getSnapshot()).toBe(initialSelection);
@@ -939,6 +941,7 @@ describe('execution-origin Machine publication', () => {
             expect(current.readMachineFact(target)).toBe(initialFact);
             const renamed = current.snapshots.find(snapshot => snapshot.kind === 'resolved')?.machines.find(row => row.id === changed.id);
             expect(renamed?.metadata?.displayName).toBe('Renamed worker');
+            expect(renamed && readMachineActivity(renamed).activeAt).toBe(activity.activeAt);
 
             publishMachineActivity(changed, { active: false, activeAt: work.now + 2 }, []);
             publishMachineSnapshot({ machineListByServerId: { [work.home.id]: [changed, ...work.machines.slice(1)] } });
@@ -1066,7 +1069,7 @@ describe('execution-origin Machine publication', () => {
         });
     });
 
-    it('publishes suppressed heartbeat ordering, expiry and refusal while retaining unchanged eligibility', () => {
+    it('keeps the mounted inventory and demands stable on an advancing heartbeat and publishes an offline transition', () => {
         vi.useFakeTimers();
         const { now, machine, home, source, inputs, connect } = fixture();
         const second = createMachineFixture({ id: 'second-origin-machine', activeAt: now + 1 });
@@ -1105,13 +1108,12 @@ describe('execution-origin Machine publication', () => {
         expect(storedMachine.activeAt).toBe(now);
         expect(project).not.toHaveBeenCalled();
         expect(serialize).toHaveBeenCalledTimes(1);
-        expect(update).toHaveBeenCalledTimes(1);
+        expect(update).not.toHaveBeenCalled();
         expect(metadataReads).toBe(0);
-        expect(connection.getSnapshot().key).not.toBe(first.key);
-        expect(connection.getSnapshot().eligibilityKey).toBe(first.eligibilityKey);
-        expect(connection.readCurrent().readMachineFact({ serverIdentityId: home.serverIdentityId, machineId: machine.id }).activeAt).toBe(now + 2);
-        expect(connection.readCurrent().snapshots.find(snapshot => snapshot.kind === 'resolved')?.machines
-            .find(row => row.id === machine.id)?.activeAt).toBe(now + 2);
+        expect(connection.getSnapshot()).toBe(first);
+        expect(connection.readCurrent().snapshots).toBe(first.snapshots);
+        const row = first.snapshots.find(snapshot => snapshot.kind === 'resolved')?.machines.find(row => row.id === machine.id);
+        expect(row && readMachineActivity(row).activeAt).toBe(now + 2);
         vi.advanceTimersByTime(120_000);
         expect(connection.readCurrent().readMachineFact({ serverIdentityId: home.serverIdentityId, machineId: machine.id }).rejection).toBeNull();
         storage.getState().applyMachineActivityUpdates([{ id: machine.id, active: false, activeAt: now + 2 }], { sourceServerId: home.id });

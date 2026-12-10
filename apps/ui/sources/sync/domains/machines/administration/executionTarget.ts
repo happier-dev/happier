@@ -24,6 +24,7 @@ const EMPTY_MACHINE_LIST_STATUSES: NonNullable<StorageState['machineListStatusBy
  */
 let membershipIndex: {
     lists: StorageState['machineListByServerId'];
+    records: StorageState['machineRecordsByServerId'];
     statuses: NonNullable<StorageState['machineListStatusByServerId']>;
     resolveScopeId: ProfileScopeResolver;
     byTarget: Map<string, LiveTargetResolution | null>;
@@ -31,22 +32,23 @@ let membershipIndex: {
 
 function readLiveTargetMembership(target: MachineAdministrationTargetV1, state: StorageState): LiveTargetResolution | null {
     const lists = state.machineListByServerId ?? EMPTY_MACHINE_LISTS;
+    const records = state.machineRecordsByServerId;
     const statuses = state.machineListStatusByServerId ?? EMPTY_MACHINE_LIST_STATUSES;
     // The resolver keeps its identity while the profile projection is unchanged
     // and is rebuilt for every other profile snapshot.
     const resolveScopeId = captureServerProfileScopeResolver();
-    if (membershipIndex?.lists !== lists || membershipIndex.statuses !== statuses || membershipIndex.resolveScopeId !== resolveScopeId) {
-        membershipIndex = { lists, statuses, resolveScopeId, byTarget: new Map() };
+    if (membershipIndex?.lists !== lists || membershipIndex.records !== records || membershipIndex.statuses !== statuses || membershipIndex.resolveScopeId !== resolveScopeId) {
+        membershipIndex = { lists, records, statuses, resolveScopeId, byTarget: new Map() };
     }
     const key = `${target.serverIdentityId}\n${target.machineId}`;
     if (membershipIndex.byTarget.has(key)) return membershipIndex.byTarget.get(key) ?? null;
     // Scoped membership never reads the active display inventory (no active
     // server fallback), so neither the active rows nor the active server is an input.
-    const resolution = resolvePortableMachineAdministrationTarget<Machine>({
-        target, activeServerId: '', activeMachines: [], machineListByServerId: lists, machineListStatusByServerId: statuses,
-    });
+    const inventory = { activeServerId: '', activeMachines: [], machineListByServerId: lists,
+        machineRecordsByServerId: records, machineListStatusByServerId: statuses };
+    const resolution = resolvePortableMachineAdministrationTarget<Machine>({ ...inventory, target });
     const live = resolution.kind === 'resolved' && readLiveMachineInventoryRows<Machine>({
-        activeServerId: '', activeMachines: [], machineListByServerId: lists, machineListStatusByServerId: statuses,
+        ...inventory, machineId: resolution.machine.id,
         profile: resolution.profile, serverIdentityId: resolution.target.serverIdentityId,
     }, resolveScopeId).has(resolution.machine) ? resolution : null;
     membershipIndex.byTarget.set(key, live);

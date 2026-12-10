@@ -29,6 +29,39 @@ async function activateMigrationHome(suffix: string, accountId = `account-migrat
     return { home, scope: { serverId: home.serverIdentityId, accountId } };
 }
 
+it('keeps the active migration roster stable on a foreign Home content push', async () => {
+    const { scope } = await activateMigrationHome('content-local');
+    const serverUrl = 'https://migration-content-foreign.test';
+    const foreign = { serverId: 'srv_migration_content_foreign', accountId: 'foreign-owner' };
+    await network.addHome(serverUrl, foreign.accountId);
+    await adoptHomeProfile({ source: 'manual', descriptor: { v: 1, homeServerIdentityId: foreign.serverId,
+        canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] } });
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const machines = Array.from({ length: 128 }, (_, index) =>
+        createMachineFixture({ id: `migration-content-${index}`, activeAt: Date.now() }));
+    await publishMachineInventoryForTest(scope, machines);
+    await publishMachineInventoryForTest(foreign, [machines[0]!]);
+    const visits = vi.spyOn(await import('@/sync/domains/machines/administration/fleetUnion'), 'resolveFleetMachineAvailability');
+    const hook = await renderHook(() => useLegacyProfileMigrationTarget());
+    const rename = (target: typeof scope) => act(async () => {
+        const row = storage.getState().machineRecordsByServerId[target.serverId]![machines[0]!.id]!;
+        storage.getState().applyMachines([{ ...row, metadataVersion: row.metadataVersion + 1,
+            metadata: { ...row.metadata!, displayName: 'Renamed' } }], false,
+        { sourceServerId: target.serverId, sourceAccountId: target.accountId });
+    });
+    try {
+        await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().targetMachines).toHaveLength(128)); });
+        visits.mockClear();
+        await rename(scope);
+        const local = visits.mock.calls.length;
+        const next = hook.getCurrent().targetMachines;
+        visits.mockClear();
+        await rename(foreign);
+        expect({ local, foreign: visits.mock.calls.length }).toEqual({ local: 1, foreign: 0 });
+        expect(hook.getCurrent().targetMachines).toBe(next);
+    } finally { await hook.unmount(); visits.mockRestore(); }
+});
+
 it('offers only executable migration targets and withdraws a selected target after request failure', async () => {
     const { scope } = await activateMigrationHome('eligibility');
     const machines = [

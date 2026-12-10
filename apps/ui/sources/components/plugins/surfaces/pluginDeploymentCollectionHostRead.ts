@@ -5,7 +5,7 @@ import type { DeploymentControllerAvailabilityV1 } from '@happier-dev/protocol/d
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readDeploymentProjectOwner } from '@/components/projects/deployments/useDeploymentProject';
-import { createMachinePresenceSnapshotSource } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { createMachinePresenceSnapshotSource, createOrderedPresenceProjection, rawInventorySelection } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -37,12 +37,14 @@ export function createPluginDeploymentCollectionHostReadStore(input: Readonly<{
         const machineIds = 'items' in value
             ? [...new Set(value.items.map(item => item.environment.controllerMachineId).filter(id => id !== null))].sort() : [];
         const readMachines = () => machineIds.map(id => resolveServerScopedMachine(getStorage().getState(), input.lifetime.scope.serverId, id));
-        const source = createMachinePresenceSnapshotSource(readMachines, () => readMachines().map((machine, index): DeploymentControllerAvailabilityV1 => {
-            const presence = machine ? resolveMachinePresence(machine) : 'unknown';
-            return { machineId: machineIds[index]!, state: presence === 'unknown' ? 'unknown' : presence === 'online' ? 'available' : 'paused' };
-        }),
-        [{ serverId: input.lifetime.scope.serverId, machineIds }], (left, right) => left.length === right.length
-            && left.every((fact, index) => fact.machineId === right[index]!.machineId && fact.state === right[index]!.state));
+        const readAvailability = createOrderedPresenceProjection<DeploymentControllerAvailabilityV1>(readMachines, [],
+            (machine, previous, nowMs, _resolveScopeId, _changed, index) => {
+                const presence = machine ? resolveMachinePresence(machine, nowMs) : 'unknown';
+                const state = presence === 'unknown' ? 'unknown' : presence === 'online' ? 'available' : 'paused';
+                return previous?.state === state ? previous : { machineId: machineIds[index]!, state };
+            });
+        const source = createMachinePresenceSnapshotSource(readMachines, readAvailability,
+            [{ serverId: input.lifetime.scope.serverId, machineIds }], undefined, undefined, undefined, undefined, rawInventorySelection);
         return { ...source, key: JSON.stringify(machineIds) };
     };
     return createPluginUiResourceStore({ accountLifetime: input.lifetime, client: {

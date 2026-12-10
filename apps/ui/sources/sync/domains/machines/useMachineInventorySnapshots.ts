@@ -5,31 +5,25 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { areServerProfileIdentifiersEquivalent, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { loadMachineDisplayWarmCacheEntries } from '@/sync/domains/state/warmCachePersistence';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 import {
-    resolveAllProfileMachineInventorySnapshots,
+    createMachineInventorySnapshotReader,
+    type MachineInventoryFactsDemand,
     type ServerMachineInventorySnapshotV1,
 } from './machineInventorySnapshots';
-import { useMachinePresenceSnapshot } from './reachability/useMachinePresenceSummary';
+import { rawInventorySelection, useMachinePresenceSnapshot } from './reachability/useMachinePresenceSummary';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerScopedMachineInventory } from './resolveServerScopedMachines';
 import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structuralSharing';
 
 const EMPTY_MACHINE_INVENTORY_SNAPSHOTS: readonly ServerMachineInventorySnapshotV1[] = Object.freeze([]);
-const EMPTY_MACHINES: readonly Machine[] = Object.freeze([]);
-type InventorySelection = Readonly<{ scope: Pick<ServerAccountScope, 'serverId'>; machineId: string | null }>;
-
-export type MachineInventoryFactsSelector = (
-    machine: Machine, scope: ServerAccountScope | null, nowMs: number,
-) => readonly unknown[];
-
-/** A consumer that reads one summary of a Home's Machines, not each Machine's facts. */
-export type MachineInventoryFactsDemand = MachineInventoryFactsSelector | Readonly<{
-    select: MachineInventoryFactsSelector;
-    summarize: (machineFacts: readonly (readonly unknown[])[]) => readonly unknown[];
+type InventorySelection = Readonly<{
+    scope: Pick<ServerAccountScope, 'serverId'>;
+    machineId: string | null;
+    includeExecutionRows?: boolean;
 }>;
+export type { MachineInventoryFactsDemand, MachineInventoryFactsSelector } from './machineInventorySnapshots';
 
 /**
  * The one React projection over the all-profile raw inventory and its
@@ -45,6 +39,7 @@ export function useAllProfileMachineInventorySnapshots(enabled = true, selection
     const profiles = React.useMemo(() => listServerProfiles(), [serverProfilesGeneration]);
     const serverId = selection?.scope.serverId;
     const machineId = selection?.machineId ?? undefined;
+    const includeExecutionRows = selection?.includeExecutionRows;
     const bindings = useServerCredentialAccountScopeBindings(enabled
         ? serverId ? [serverId] : profiles.map(profile => profile.serverIdentityId) : []);
     const accountScopesByServerId = React.useMemo(() => new Map([...bindings].flatMap(([serverId, binding]) =>
@@ -61,37 +56,23 @@ export function useAllProfileMachineInventorySnapshots(enabled = true, selection
             machineRecordsByServerId: state.machineRecordsByServerId,
             machineListStatusByServerId: state.machineListStatusByServerId };
     }, [store, activeServer.serverId]);
-    const readInventories = React.useCallback(() => {
+    const readMachines = React.useCallback(() => {
         const inputs = readInputs();
-        return selectedProfiles.map(profile => {
-            const inventoryInputs = { ...inputs, serverId: profile.serverIdentityId ?? profile.id,
-                serverIdAliases: [profile.id, ...(profile.legacyServerIds ?? [])], machineId };
-            const inventory = resolveServerScopedMachineInventory(inventoryInputs);
-            return { profile, ...inventory,
-                scoped: resolveServerScopedMachineInventory({ ...inventoryInputs, activeServerId: '' }).machines !== null };
-        });
+        return selectedProfiles.flatMap(profile => resolveServerScopedMachineInventory({
+            ...inputs, serverId: profile.serverIdentityId ?? profile.id,
+            serverIdAliases: [profile.id, ...(profile.legacyServerIds ?? [])], machineId,
+        }).machines ?? []);
     }, [readInputs, selectedProfiles, machineId]);
-    const readMachines = React.useCallback(() => readInventories().flatMap(inventory => inventory.machines ?? EMPTY_MACHINES), [readInventories]);
-    // Select source facts before display conversion. Raw consumers omit this selector.
-    const readDemandedInputs = React.useMemo(() => {
-        if (!demand) return undefined;
-        const select = typeof demand === 'function' ? demand : demand.select;
-        const summarize = typeof demand === 'function' ? undefined : demand.summarize;
-        return (nowMs: number) => readInventories().flatMap(inventory => {
-            const scope = accountScopesByServerId.get(inventory.profile.serverIdentityId ?? '') ?? null;
-            const machineFacts = (inventory.machines ?? []).map(machine => select(machine, scope, nowMs));
-            return [inventory.profile.id, inventory.status, inventory.scoped, inventory.machines !== null,
-                ...(summarize ? summarize(machineFacts) : machineFacts.flat())];
-        });
-    }, [demand, readInventories, accountScopesByServerId]);
-    const readSnapshot = React.useCallback((nowMs: number) => enabled ? resolveAllProfileMachineInventorySnapshots({
+    const readSnapshot = React.useMemo(() => enabled ? createMachineInventorySnapshotReader(() => ({
         ...readInputs(),
         profiles,
         serverId,
         machineId,
+        includeExecutionRows,
         accountScopesByServerId,
-        nowMs,
         loadWarmEntries: loadMachineDisplayWarmCacheEntries,
-    }) : EMPTY_MACHINE_INVENTORY_SNAPSHOTS, [enabled, readInputs, accountScopesByServerId, profiles, serverId, machineId]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, areSnapshotProjectionsEquivalent, readDemandedInputs);
+    }), demand) : () => EMPTY_MACHINE_INVENTORY_SNAPSHOTS,
+    [enabled, readInputs, accountScopesByServerId, profiles, serverId, machineId, includeExecutionRows, demand]);
+    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, areSnapshotProjectionsEquivalent,
+        undefined, undefined, rawInventorySelection);
 }

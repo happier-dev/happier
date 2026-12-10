@@ -11,7 +11,6 @@ import { createServerAccountScope, serverAccountScopeListKey, serverAccountScope
 import { machineAdministrationTargetObservationsState } from '@/sync/domains/state/machineAdministrationUiState';
 import { areSnapshotProjectionsEquivalent, retainIfEqual, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { resolveAllProfileMachineInventorySnapshots, type ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
-import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { readMachineRequestReachabilityRevision, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
 import { readMachineActivity, readMachinePresenceAnswer } from '@/sync/domains/machines/machineActivity';
@@ -145,8 +144,6 @@ function isInventoryPendingFor(demand: Readonly<{ targets: readonly PluginExecut
 }
 type InventoryRow = Readonly<{
     machine: ServerMachineInventorySnapshotV1['machines'][number];
-    displayIndex: number;
-    sourceIndex: number | null;
     eligible: boolean;
     presence: string;
     fact: InventoryMachineFact;
@@ -154,7 +151,6 @@ type InventoryRow = Readonly<{
 type InventoryHome = Readonly<{
     snapshot: Extract<ServerMachineInventorySnapshotV1, { kind: 'resolved' }>;
     rows: ReadonlyMap<string, InventoryRow>;
-    sourceMachines: readonly StorageState['machines'][string][] | null;
 }>;
 type Demand = {
     inputs: ExecutionOriginMachineSnapshotInputs;
@@ -660,13 +656,6 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
                     }
                 }
                 if (snapshot.kind !== 'resolved') continue;
-                const profile = context.inputs.profiles.find(entry => entry.id === snapshot.profileId);
-                const sourceMachines = resolveServerScopedMachineInventory({
-                    serverId: snapshot.serverIdentityId, serverIdAliases: [snapshot.profileId, ...(profile?.legacyServerIds ?? [])],
-                    activeServerId: context.inputs.activeServerId, activeMachines,
-                    machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId,
-                }, resolveScopeId).machines;
-                const sourceIndices = new Map(sourceMachines?.map((machine, index) => [machine.id, index] as const));
                 const old = previous?.homes.get(snapshot.serverIdentityId);
                 const sameAdmission = old !== undefined && old.snapshot.accountId === snapshot.accountId
                     && old.snapshot.observation === snapshot.observation && old.snapshot.settled === snapshot.settled;
@@ -678,32 +667,29 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
                 const eligible = new Set(snapshot.executionEligibleMachineIds);
                 const rows = new Map<string, InventoryRow>();
                 const scope = createServerAccountScope(snapshot.serverIdentityId, snapshot.accountId);
-                for (const [displayIndex, machine] of snapshot.machines.entries()) {
-                    const sourceIndex = sourceIndices.get(machine.id) ?? null;
+                for (const machine of snapshot.machines) {
                     const before = old?.rows.get(machine.id);
                     const executionEligible = eligible.has(machine.id);
-                    const sameRow = sameAdmission && before?.machine === machine
-                        && before.fact.activeAt === readMachineActivity(machine).activeAt;
                     const livePresence = resolveMachinePickerPresence(machine, nowMs, scope, resolveScopeId);
                     const presence = livePresence.status === 'offline' ? livePresence.reason : livePresence.status;
-                    const unchanged = sameRow && before!.eligible === executionEligible && before!.presence === presence;
-                    let row = before;
-                    if (!unchanged) {
-                        const proposed = { activeAt: readMachineActivity(machine).activeAt ?? 0, eligible: executionEligible,
-                            rejection: resolveFleetSnapshotMachineRejection({ snapshot, machine, executionEligible }) };
-                        const fact = before && before.fact.activeAt === proposed.activeAt && before.fact.eligible === proposed.eligible
-                            && before.fact.rejection === proposed.rejection ? before.fact : proposed;
-                        row = { machine, displayIndex, sourceIndex, eligible: executionEligible, presence, fact };
-                    } else if (row!.displayIndex !== displayIndex || row!.sourceIndex !== sourceIndex) {
-                        row = { ...row!, displayIndex, sourceIndex };
+                    const samePresence = sameAdmission && before !== undefined
+                        && before.eligible === executionEligible && before.presence === presence;
+                    let row: InventoryRow;
+                    if (samePresence && before.machine === machine) {
+                        row = before;
+                    } else {
+                        const rejection = resolveFleetSnapshotMachineRejection({ snapshot, machine, executionEligible });
+                        const fact = samePresence && before.fact.rejection === rejection ? before.fact
+                            : { activeAt: readMachineActivity(machine).activeAt ?? 0, eligible: executionEligible, rejection };
+                        row = { machine, eligible: executionEligible, presence, fact };
                     }
-                    rows.set(machine.id, row!);
-                    if (before?.fact !== row!.fact) markChanged({ serverIdentityId: snapshot.serverIdentityId, machineId: machine.id });
+                    rows.set(machine.id, row);
+                    if (before?.fact !== row.fact) markChanged({ serverIdentityId: snapshot.serverIdentityId, machineId: machine.id });
                 }
                 for (const machineId of old?.rows.keys() ?? []) if (!rows.has(machineId)) {
                     markChanged({ serverIdentityId: snapshot.serverIdentityId, machineId });
                 }
-                homes.set(snapshot.serverIdentityId, { snapshot, rows, sourceMachines });
+                homes.set(snapshot.serverIdentityId, { snapshot, rows });
             }
             for (const [serverIdentityId, old] of previous?.homes ?? []) if (!homes.has(serverIdentityId)) {
                 for (const machineId of old.rows.keys()) markChanged({ serverIdentityId, machineId });
@@ -739,52 +725,21 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
         const nowMs = Date.now();
         // Semantic/root, scope and reachability transitions still use
         // the canonical census. Exact receipts with retained roots change only
-        // liveness; their row coordinates were established by that census.
+        // liveness on the display rows already linked to the activity owner.
         if (previous.state.machines !== state.machines || previous.state.machineListByServerId !== state.machineListByServerId
             || previous.state.machineListStatusByServerId !== state.machineListStatusByServerId
             || previous.reachabilityRevision !== readMachineRequestReachabilityRevision()) {
             publishContext(context, true);
             return;
         }
-        const profile = context.inputs.profiles.find(entry => entry.id === snapshot.profileId);
-        const sourceMachines = resolveServerScopedMachineInventory({
-            serverId: snapshot.serverIdentityId, serverIdAliases: [snapshot.profileId, ...(profile?.legacyServerIds ?? [])],
-            activeServerId: context.inputs.activeServerId,
-            get activeMachines() { return Object.values(state.machines); },
-            machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId,
-        }, resolveScopeId).machines;
-        let rows: Map<string, InventoryRow> | null = null;
-        let machines: Array<InventoryRow['machine']> | null = null;
-        const changedTargets: PluginExecutionOriginContextualTarget[] = [];
         const scope = createServerAccountScope(snapshot.serverIdentityId, snapshot.accountId);
-        for (const machineId of new Set(machineIds)) {
+        for (const machineId of machineIds) {
             const before = home.rows.get(machineId);
-            const source = before?.sourceIndex != null ? sourceMachines?.[before.sourceIndex] : undefined;
-            if (!before || !source || source.id !== machineId) { publishContext(context, true); return; }
-            const activeAt = readMachineActivity(source).activeAt ?? 0;
-            const livePresence = resolveMachinePickerPresence(source, nowMs, scope, resolveScopeId);
+            if (!before) { publishContext(context, true); return; }
+            const livePresence = resolveMachinePickerPresence(before.machine, nowMs, scope, resolveScopeId);
             const presence = livePresence.status === 'offline' ? livePresence.reason : livePresence.status;
-            if (before.fact.activeAt === activeAt && before.machine.updatedAt === source.updatedAt && presence === before.presence) continue;
             if (presence !== before.presence) { publishContext(context, true); return; }
-            const machine = { ...before.machine, activeAt, updatedAt: source.updatedAt };
-            const fact = before.fact.activeAt === activeAt ? before.fact : { ...before.fact, activeAt };
-            const row: InventoryRow = { ...before, machine, fact };
-            rows ??= new Map(home.rows);
-            machines ??= [...snapshot.machines];
-            rows.set(machineId, row);
-            machines[before.displayIndex] = machine;
-            if (fact !== before.fact) changedTargets.push({ serverIdentityId: snapshot.serverIdentityId, machineId });
         }
-        if (!rows || !machines) return;
-        const nextSnapshot = { ...snapshot, machines: Object.freeze(machines) };
-        const homes = new Map(previous.homes);
-        homes.set(snapshot.serverIdentityId, { ...home, rows, sourceMachines, snapshot: nextSnapshot });
-        const snapshots = [...previous.snapshots];
-        snapshots[snapshotIndex] = nextSnapshot;
-        context.inventory = { ...previous, snapshots: Object.freeze(snapshots), homes, state,
-            changedTargets, fullRefresh: false,
-            readMachineFact: createInventoryMachineFactReader(homes) };
-        for (const demand of context.demands) publishDemand(demand);
     }
 
     function publish() {

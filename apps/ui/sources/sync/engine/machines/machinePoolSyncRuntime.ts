@@ -1,12 +1,13 @@
 import * as React from 'react';
 
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { createOrderedPresenceProjection, type PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 import {
     invalidateMachinePoolProjection,
@@ -22,7 +23,6 @@ type CanonicalMachinePoolLifecycleSnapshot = Readonly<{
     structuralFactsById: ReadonlyMap<string, string>;
     settledPoolMemberIds: ReadonlySet<string> | null;
     memberActivityById: ReadonlyMap<string, boolean>;
-    token: string;
 }>;
 
 const lifecycleByServerId = new Map<string, CanonicalMachinePoolLifecycleSnapshot>();
@@ -33,49 +33,59 @@ export function readCanonicalMachinePoolMachines(serverId: string): readonly Mac
     const resolved = resolveServerScopedMachines({
         serverId,
         activeServerId: getActiveServerSnapshot().serverId,
-        activeMachines: Object.values(state.machines),
+        get activeMachines() { return Object.values(state.machines); },
         machineListByServerId: state.machineListByServerId,
         machineListStatusByServerId: state.machineListStatusByServerId,
     });
     return resolved ?? [];
 }
 
-/**
- * Computes the canonical per-Home lifecycle snapshot from store state:
- * - Structural membership/kind/revocation/replacement for every Machine in the Home.
- * - `active` liveness gated strictly to members of already-hydrated Pools.
- */
-export function readCanonicalMachinePoolLifecycleSnapshot(serverId: string): CanonicalMachinePoolLifecycleSnapshot {
-    const state = storage.getState();
-    const machines = [...readCanonicalMachinePoolMachines(serverId)].sort((left, right) => left.id.localeCompare(right.id));
-    const pools = state.machinePoolListByServerId[serverId];
-    const poolMemberIds = Array.isArray(pools)
-        ? new Set(pools.flatMap((view) => view.pool.members.map((member) => member.machineId)))
-        : null;
-    const structuralParts: string[] = [];
-    const structuralFactsById = new Map<string, string>();
-    const memberActivityParts: string[] = [];
-    const memberActivityById = new Map<string, boolean>();
-    for (const machine of machines) {
-        const structuralFacts = [
-            machine.kind ?? '',
-            machine.revokedAt ?? '',
-            machine.replacedByMachineId ?? '',
-        ].join(':');
-        structuralParts.push(`${machine.id}:${structuralFacts}`);
-        structuralFactsById.set(machine.id, structuralFacts);
-        if (poolMemberIds?.has(machine.id)) {
-            const active = readMachineActivity(machine).active;
-            memberActivityById.set(machine.id, active);
-            memberActivityParts.push(`${machine.id}:${active ? '1' : '0'}`);
+type PoolMachineFacts = Readonly<{ id: string; structure: string; active?: boolean }>;
+
+function createMachinePoolLifecycleReader(serverId: string) {
+    let memberIds: ReadonlySet<string> | null;
+    let settled: ReadonlySet<string> | null;
+    let previousRows: readonly PoolMachineFacts[] | undefined;
+    let snapshot: CanonicalMachinePoolLifecycleSnapshot;
+    const readRows = createOrderedPresenceProjection<PoolMachineFacts>(() => readCanonicalMachinePoolMachines(serverId), [],
+        (machine, previous) => {
+            const row = machine!;
+            const structure = [row.kind ?? '', row.revokedAt ?? '', row.replacedByMachineId ?? ''].join(':');
+            const active = memberIds?.has(row.id) ? readMachineActivity(row).active : undefined;
+            return previous?.id === row.id && previous.structure === structure && previous.active === active
+                ? previous : { id: row.id, structure, active };
+        });
+    return (...args: Parameters<typeof readRows>) => {
+        const [, changed] = args;
+        if (!changed) {
+            const state = storage.getState();
+            const pools = state.machinePoolListByServerId[serverId];
+            memberIds = Array.isArray(pools)
+                ? new Set(pools.flatMap(view => view.pool.members.map(member => member.machineId))) : null;
+            settled = state.machinePoolListStatusByServerId[serverId] === 'idle' ? memberIds : null;
         }
-    }
-    const structuralKey = structuralParts.join('|');
-    const token = `${structuralKey}#${memberActivityParts.join('|')}`;
-    const settledPoolMemberIds = state.machinePoolListStatusByServerId[serverId] === 'idle'
-        ? poolMemberIds
-        : null;
-    return { structuralKey, structuralFactsById, settledPoolMemberIds, memberActivityById, token };
+        const rows = readRows(...args);
+        if (previousRows === rows && snapshot.settledPoolMemberIds === settled) return snapshot;
+        previousRows = rows;
+        const ordered = [...rows].sort((left, right) => left.id.localeCompare(right.id));
+        const structuralFactsById = new Map(ordered.map(row => [row.id, row.structure] as const));
+        const memberActivityById = new Map(ordered.flatMap(row => row.active === undefined ? [] : [[row.id, row.active] as const]));
+        const structuralKey = ordered.map(row => `${row.id}:${row.structure}`).join('|');
+        snapshot = { structuralKey, structuralFactsById, settledPoolMemberIds: settled, memberActivityById };
+        return snapshot;
+    };
+}
+
+export function createMachinePoolLifecycleReaders(serverIds: readonly string[]) {
+    const readers = serverIds.map(createMachinePoolLifecycleReader);
+    let snapshots: readonly CanonicalMachinePoolLifecycleSnapshot[] = [];
+    return (nowMs: number, changed?: ReadonlySet<Machine>, _inputs?: readonly unknown[], replacement?: PresenceInventoryReplacement<Machine>) => {
+        const resolveScopeId = captureServerProfileScopeResolver();
+        snapshots = readers.map((read, index) => replacement
+            && !areServerProfileIdentifiersEquivalent(serverIds[index], replacement.serverId, resolveScopeId)
+            ? snapshots[index]! : read(nowMs, changed, undefined, replacement));
+        return snapshots;
+    };
 }
 
 function didPoolMemberStructureChange(
@@ -120,30 +130,18 @@ function registerMachinePoolProjectionDemand(serverIds: readonly string[]): () =
 export function useMachinePoolProjectionSync(
     demandsRaw: readonly Readonly<{
         serverId: string;
-        machineRevisionKey: string;
+        machineLifecycle: CanonicalMachinePoolLifecycleSnapshot;
         transportEnabled: boolean;
         needsHydration: boolean;
     }>[],
 ): void {
     const accountLifetime = useActiveServerAccountScopeLifetime();
     const previousAccountLifetime = React.useRef(accountLifetime);
-    const demandsKey = React.useMemo(() => JSON.stringify(
-        [...new Map(demandsRaw
-            .map((demand) => [
-                demand.serverId.trim(),
-                [demand.machineRevisionKey, demand.transportEnabled, demand.needsHydration] as const,
-            ] as const)
-            .filter(([serverId]) => Boolean(serverId))).entries()]
-            .sort(([left], [right]) => left.localeCompare(right)),
-    ), [demandsRaw]);
-    const demands = React.useMemo(
-        () => JSON.parse(demandsKey) as Array<[
-            serverId: string,
-            demand: [machineRevisionKey: string, transportEnabled: boolean, needsHydration: boolean],
-        ]>,
-        [demandsKey],
-    );
-    const serverIdsKey = React.useMemo(() => demands.map(([serverId]) => serverId).join('\u0000'), [demands]);
+    const demands = React.useMemo(() => [...new Map(demandsRaw
+        .filter(demand => Boolean(demand.serverId.trim()))
+        .map(demand => { const serverId = demand.serverId.trim(); return [serverId, { ...demand, serverId }] as const; })).values()],
+    [demandsRaw]);
+    const serverIdsKey = React.useMemo(() => demands.map(demand => demand.serverId).sort().join('\u0000'), [demands]);
 
     React.useEffect(() => {
         const serverIds = serverIdsKey ? serverIdsKey.split('\u0000') : [];
@@ -153,8 +151,7 @@ export function useMachinePoolProjectionSync(
     React.useEffect(() => {
         const accountChanged = previousAccountLifetime.current !== accountLifetime;
         previousAccountLifetime.current = accountLifetime;
-        for (const [serverId, [_machineRevisionKey, transportEnabled, needsHydration]] of demands) {
-            const canonical = readCanonicalMachinePoolLifecycleSnapshot(serverId);
+        for (const { serverId, machineLifecycle: canonical, transportEnabled, needsHydration } of demands) {
             const previous = lifecycleByServerId.get(serverId);
             // Keep the observed lifecycle even with transport disabled. The Home-change
             // loader owns the first read when that Home later advertises Pools.

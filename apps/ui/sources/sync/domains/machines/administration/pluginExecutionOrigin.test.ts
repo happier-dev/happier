@@ -17,6 +17,7 @@ import { resolveAllProfileMachineInventorySnapshots } from '@/sync/domains/machi
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createMachineFixture } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { parseToken } from '@/utils/auth/parseToken';
 import { publishMachineActivities } from '@/sync/domains/machines/machineActivity';
 
@@ -87,14 +88,18 @@ describe('execution-origin Machine fact serialization', () => {
         const rows = ['machine-a', 'machine-b'];
         const materializations = rows.map(machineId => candidate({ serverIdentityId: 'srv_one', machineId,
             materializationId: machineId }).materialization);
-        const serialize = (activity: readonly number[], revoked: boolean, includeEligibility = true) => serializePluginMachineExecutionOriginMachineFacts({
-            pluginId: 'acme.plugin', materializations, sources: [],
-            machineSnapshots: [{ kind: 'resolved', profileId: 'home', serverIdentityId: 'srv_one',
-                serverName: 'Home', accountId, observation: 'live', inventoryStatus: 'idle',
-                ...(includeEligibility ? { executionEligibleMachineIds: revoked ? [] : rows } : {}),
-                machines: rows.map((id, index) => createMachineFixture({ id, active: true,
-                    activeAt: Date.now() + activity[index], ...(revoked ? { revokedAt: 1 } : {}) })) }],
-        }).activityKey;
+        const now = Date.now();
+        const serialize = (activity: readonly number[], revoked: boolean, includeEligibility = true) => {
+            const machines = rows.map((id, index) => createMachineFixture({ id, active: true,
+                activeAt: now + activity[index], ...(revoked ? { revokedAt: 1 } : {}) }));
+            publishMachineActivityForTest(machines);
+            return serializePluginMachineExecutionOriginMachineFacts({
+                pluginId: 'acme.plugin', materializations, sources: [],
+                machineSnapshots: [{ kind: 'resolved', profileId: 'home', serverIdentityId: 'srv_one',
+                    serverName: 'Home', accountId, observation: 'live', inventoryStatus: 'idle',
+                    ...(includeEligibility ? { executionEligibleMachineIds: revoked ? [] : rows } : {}), machines }],
+            }).activityKey;
+        };
         expect(serialize([1, 2], true)).toBe(serialize([2, 1], true));
         expect(serialize([1, 2], false)).not.toBe(serialize([2, 1], false));
         expect(serialize([1, 2], false, false)).not.toBe(serialize([2, 1], false, false));
@@ -454,9 +459,10 @@ describe('resolvePluginMachineExecutionOriginState', () => {
             pluginId: 'acme.plugin', sourceCustody: { kind: 'development', registeredRootId: 'reachability-root' } } },
             version: '1.0.0', occurrenceId: 'reachability-occurrence', serverId },
             releaseContent: 'matched', validation: { kind: 'admitted' } } as const;
+        const machines = [createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })];
+        publishMachineActivityForTest(machines);
         const machineSnapshots = [{ kind: 'resolved', accountId, profileId: serverId, serverIdentityId: 'srv_reachability',
-            serverName: 'Studio', observation: 'live', machines: [{ id: machineId, updatedAt: 1, active: true,
-                activeAt: Date.now(), revokedAt: null, metadataVersion: 1, metadata: null }] }] as const;
+            serverName: 'Studio', observation: 'live', machines }] as const;
         const readCandidates = () => [
             ...buildPluginMachineExecutionOriginCandidates({ pluginId: 'acme.plugin', materializations: [materialization],
                 machineSnapshots, classifyRelease: () => ({ releaseContent: 'matched', validation: { kind: 'admitted' } }) }),
@@ -534,6 +540,8 @@ describe('resolvePluginMachineExecutionOriginState', () => {
             machineId: 'machine-a',
             materializationId: 'mat-a',
         }).materialization;
+        const machines = [createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now() })];
+        publishMachineActivityForTest(machines);
         const candidates = buildPluginMachineExecutionOriginCandidates({
             pluginId: 'acme.plugin',
             materializations: [materialization],
@@ -544,15 +552,7 @@ describe('resolvePluginMachineExecutionOriginState', () => {
                 serverIdentityId: 'srv_one',
                 serverName: 'Server One',
                 observation: 'live',
-                machines: [{
-                    id: 'machine-a',
-                    updatedAt: 100,
-                    active: true,
-                    activeAt: Date.now(),
-                    revokedAt: null,
-                    metadataVersion: 1,
-                    metadata: null,
-                }],
+                machines,
             }],
             classifyRelease: () => ({
                 releaseContent: 'matched',
@@ -862,20 +862,23 @@ describe('resolvePluginMachineExecutionOriginState', () => {
         const machineId = 'pinned-offline-machine';
         const origin = { serverIdentityId: 'srv_pinned', sourceRef: { machineId, pluginId: 'acme.plugin',
             sourceCustody: { kind: 'development', registeredRootId: 'pinned-root' } } } as const;
-        const snapshotWith = (activeAt: number, machines = [{ id: machineId, updatedAt: 1, active: activeAt > 0,
-            activeAt, revokedAt: null, metadataVersion: 1, metadata: null }]) => [{ kind: 'resolved', accountId,
-            profileId: 'pinned-home', serverIdentityId: 'srv_pinned', serverName: 'Studio', observation: 'live',
-            settled: true, machines }] as const;
+        const snapshotWith = (machines: readonly Machine[]) => {
+            publishMachineActivityForTest(machines);
+            return [{ kind: 'resolved', accountId, profileId: 'pinned-home', serverIdentityId: 'srv_pinned',
+                serverName: 'Studio', observation: 'live', settled: true, machines }] as const;
+        };
         const stateWith = (machineSnapshots: ReturnType<typeof snapshotWith>) => resolvePluginMachineExecutionOriginState({
             pluginId: 'acme.plugin', storedOrigin: origin, candidates: [],
             storedOriginMachinePresence: resolveFleetMachineRejection({ serverIdentityId: 'srv_pinned', machineId, machineSnapshots }) });
         recordMachineRequestFailed({ serverId: 'srv_pinned', accountId, machineId, observedAtMs: 2 });
-        expect(stateWith(snapshotWith(0))).toMatchObject({ kind: 'unavailable', storedOrigin: origin, reasons: ['home_unreachable'] });
+        expect(stateWith(snapshotWith([createMachineFixture({ id: machineId, active: false, activeAt: 0 })])))
+            .toMatchObject({ kind: 'unavailable', storedOrigin: origin, reasons: ['home_unreachable'] });
         // The machine itself is gone from its Home: the source is missing, not offline.
-        expect(stateWith(snapshotWith(0, []))).toMatchObject({ kind: 'unavailable', reasons: ['missing'] });
+        expect(stateWith(snapshotWith([]))).toMatchObject({ kind: 'unavailable', reasons: ['missing'] });
         // An online machine that no longer offers the stored source keeps blaming the source.
         recordMachineRequestSucceeded({ serverId: 'srv_pinned', accountId, machineId, observedAtMs: 3 });
-        expect(stateWith(snapshotWith(Date.now()))).toMatchObject({ kind: 'unavailable', reasons: ['missing'] });
+        expect(stateWith(snapshotWith([createMachineFixture({ id: machineId, active: true, activeAt: Date.now() })])))
+            .toMatchObject({ kind: 'unavailable', reasons: ['missing'] });
     });
 
     it('reports a vanished install epoch as missing instead of relocating to a healthy replica', () => {

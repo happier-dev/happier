@@ -11,6 +11,40 @@ const { useSessionPlacementCandidateRows } = await import('./useSessionPlacement
 describe('useSessionPlacementCandidateRows', () => {
     afterEach(standardCleanup);
 
+    it('reclassifies only the changed checkout Machine and ignores another Home with the same id', async () => {
+        const previous = storage.getState();
+        const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const scope = { serverId: getActiveServerId(), accountId: 'placement-count-owner' };
+        const foreign = { serverId: 'placement-count-foreign', accountId: 'placement-count-other' };
+        const machines = Array.from({ length: 128 }, (_, index) =>
+            createMachineFixture({ id: `checkout-${index}`, activeAt: Date.now() }));
+        const candidates = machines.map(machine => ({
+            projectKey: { id: machine.id }, serverId: scope.serverId, machineId: machine.id, rootPath: '/h/app', reachable: true, worktrees: [],
+        }));
+        await publishMachineInventoryForTest(scope, machines);
+        await publishMachineInventoryForTest(foreign, [machines[0]!]);
+        const readiness = vi.spyOn(await import('@/sync/domains/machines/identity/resolveMachineSpawnReadiness'), 'resolveMachineSpawnReadiness');
+        const hook = await renderHook(() => useSessionPlacementCandidateRows(candidates));
+        const publish = (target: typeof scope, displayName: string) => act(async () => {
+            const row = storage.getState().machineRecordsByServerId[target.serverId]![machines[0]!.id]!;
+            storage.getState().applyMachines([{ ...row, metadataVersion: row.metadataVersion + 1,
+                metadata: { ...row.metadata!, displayName } }], false,
+            { sourceServerId: target.serverId, sourceAccountId: target.accountId });
+        });
+        try {
+            readiness.mockClear();
+            await publish(scope, 'Renamed checkout');
+            const local = readiness.mock.calls.length;
+            const next = hook.getCurrent();
+            readiness.mockClear();
+            await publish(foreign, 'Foreign checkout');
+            expect({ local, foreign: readiness.mock.calls.length }).toEqual({ local: 1, foreign: 0 });
+            expect(next.find(row => row.index === 0)?.subtitle).toContain('Renamed checkout');
+            expect(hook.getCurrent()).toBe(next);
+        } finally { await hook.unmount(); readiness.mockRestore(); storage.setState(previous, true); }
+    });
+
     it('names a Machine as soon as its list answers, and an unrelated publication changes nothing', async () => {
         const previous = storage.getState();
         const serverId = 'server-1';

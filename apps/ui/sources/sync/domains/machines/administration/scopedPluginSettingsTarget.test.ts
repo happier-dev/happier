@@ -7,6 +7,7 @@ import { removeServerProfile, setActiveServerId, setServerProfileIdentityForUrl,
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 import { useScopedPluginSettingsDaemonTargetBinding } from './scopedPluginSettingsTarget';
 
@@ -43,10 +44,9 @@ describe('useScopedPluginSettingsDaemonTargetBinding', () => {
                 isDataReady: true,
                 profileScope: scope,
                 settingsScope: scope,
-                machineListByServerId: { [profile.id]: [machineA, machineB] },
-                machineListStatusByServerId: { [profile.id]: 'idle' },
                 settings: { ...state.settings, machineAdministrationTargetsLocalV1: { 'plugins.home': targetA } },
             }));
+            await publishMachineInventoryForTest(scope, [machineA, machineB]);
             const hook = await renderHook(() => useScopedPluginSettingsDaemonTargetBinding('plugins.home', {
                 allowSoleCandidate: false,
             }));
@@ -65,7 +65,7 @@ describe('useScopedPluginSettingsDaemonTargetBinding', () => {
             expect(hook.getCurrent().resolveCurrentExecutionTarget).toBe(original.resolveCurrentExecutionTarget);
 
             await act(async () => {
-                storage.setState({ machineListByServerId: { [profile.id]: [{ ...machineA, daemonStateVersion: 2 }, machineB] } });
+                await publishMachineInventoryForTest(scope, [{ ...machineA, daemonStateVersion: 2 }, machineB]);
             });
             const updated = hook.getCurrent();
             expect(updated.executionTarget).not.toBe(original.executionTarget);

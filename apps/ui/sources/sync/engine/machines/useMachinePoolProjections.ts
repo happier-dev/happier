@@ -17,10 +17,10 @@ import {
     useMachinePoolListStatusByServerId,
 } from '@/sync/domains/state/storage';
 import type { MachinePoolListStatus } from '@/sync/store/domains/machinePools';
-import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { rawInventorySelection, useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 import {
-    readCanonicalMachinePoolLifecycleSnapshot,
+    createMachinePoolLifecycleReaders,
     readCanonicalMachinePoolMachines,
     useMachinePoolProjectionSync,
 } from './machinePoolSyncRuntime';
@@ -103,16 +103,16 @@ export function useMachinePoolProjections(
         () => scopeIds.flatMap((scopeId) => readCanonicalMachinePoolMachines(scopeId)),
         [scopeIds],
     );
-    const readLifecycleKeys = React.useCallback(
-        () => scopeIds.map((scopeId) => readCanonicalMachinePoolLifecycleSnapshot(scopeId).token),
-        // Re-seed pool member activity when hydrated pool membership changes.
-        [scopeIds, poolListByServerId],
-    );
+    // Re-seed Pool member activity when hydrated Pool membership changes.
+    const readLifecycles = React.useMemo(() => createMachinePoolLifecycleReaders(scopeIds),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [scopeIds, poolListByServerId, poolListStatusByServerId]);
     const presenceTargets = React.useMemo(
         () => scopeIds.map((serverId) => ({ serverId })),
         [scopeIds],
     );
-    const lifecycleKeys = useMachinePresenceSnapshot(readMachines, readLifecycleKeys, presenceTargets, shallow);
+    const lifecycles = useMachinePresenceSnapshot(readMachines, readLifecycles, presenceTargets, shallow,
+        undefined, undefined, rawInventorySelection);
 
     const projections = React.useMemo<readonly MachinePoolProjection[]>(() => scopes.map((scope, index) => {
         const scopeId = scopeIds[index] ?? scope.serverId;
@@ -177,7 +177,7 @@ export function useMachinePoolProjections(
         const accountScope = accountScopes.get(scopeId);
         return {
             serverId: scopeId,
-            machineRevisionKey: lifecycleKeys[index]!,
+            machineLifecycle: lifecycles[index]!,
             transportEnabled: projection.featureEnabled,
             // A signed-out or failed Home keeps its last-known rows visible but inert. Those states
             // recover from the canonical credential/Home-change lifecycle, not from a render-driven
@@ -190,7 +190,7 @@ export function useMachinePoolProjections(
                 )
                 && (poolListStatusByServerId[scopeId] ?? 'idle') === 'idle',
         };
-    }), [accountScopes, lifecycleKeys, poolAccountIdByServerId, poolListByServerId, projections, scopeIds]);
+    }), [accountScopes, lifecycles, poolAccountIdByServerId, poolListByServerId, projections, scopeIds]);
     // Every visible Home participates in the shared feature/currentness wake, while Pool transport
     // itself is admitted only after the Home positively advertises it. This lets a live Home move
     // from unsupported/disabled to enabled without a remount or an unsupported speculative Action.

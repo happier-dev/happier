@@ -80,7 +80,8 @@ function readInventoryMachineActivity(machineSnapshots: readonly ServerMachineIn
     if (!activity) {
         activity = machineSnapshots.flatMap(snapshot => snapshot.kind === 'resolved'
             ? snapshot.machines.map(machine => ({ serverIdentityId: snapshot.serverIdentityId, machineId: machine.id,
-                activeAt: readMachineActivity(machine).activeAt ?? 0 })) : []);
+                // Elections can read the live clock while the shared inventory stays stable.
+                get activeAt() { return readMachineActivity(machine).activeAt ?? 0; } })) : []);
         machineActivityBySnapshots.set(machineSnapshots, activity);
     }
     return activity;

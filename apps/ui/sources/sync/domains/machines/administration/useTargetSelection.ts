@@ -11,11 +11,8 @@ import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/us
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { readMachineInventoryStatus } from '@/sync/domains/machines/machineInventorySnapshots';
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
-import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { MachineInventoryReadStatus, ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
 import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
-import { resolveFleetMachineAvailability } from './fleetUnion';
 import {
     type PortableMachineAdministrationTargetResolution,
 } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -209,21 +206,19 @@ export function useMachineAdministrationTargetRows(options?: Readonly<{
     // A closed named scope keeps its initial choices, but only its selected
     // record's facts can change its presentation. Opening reads the full chooser.
     const selectedMachineId = options?.selectedMachineId;
-    const selectFacts = React.useCallback<typeof readMachineAdministrationTargetFacts>((machine, scope, nowMs) =>
-        selectedMachineId && machine.id !== selectedMachineId ? [machine.id]
-            : readMachineAdministrationTargetFacts(machine, scope, nowMs), [selectedMachineId]);
+    const selectFacts = React.useCallback<typeof readMachineAdministrationTargetFacts>((machine, scope, nowMs, availability) =>
+        selectedMachineId && machine.id !== selectedMachineId ? [machine.id, availability]
+            : readMachineAdministrationTargetFacts(machine, scope, nowMs, availability), [selectedMachineId]);
     const snapshots = useAllProfileMachineInventorySnapshots(enabled, selection, options ? selectFacts : undefined);
     const inventoryRows = useMachineAdministrationInventoryRows(snapshots,
-        enabled && options?.managedInventoryDemand !== false, enabled && onlyMachineId === undefined);
+        enabled && options?.managedInventoryDemand !== false);
     const pickerRows = React.useMemo(() => enabled ? buildMachineAdministrationTargetPickerRows(inventoryRows) : [], [enabled, inventoryRows]);
     return React.useMemo(() => ({ inventoryRows, pickerRows }), [inventoryRows, pickerRows]);
 }
 
-const NO_PRESENCE_TARGETS: readonly Readonly<{ serverId: string; machineIds: readonly string[] }>[] = Object.freeze([]);
-
-/** Inventory owns content; the shared presence owner advances only changed availability facts. */
-function useMachineAdministrationInventoryRows(snapshots: readonly ServerMachineInventorySnapshotV1[], managedInventoryDemand = true,
-    livePresence = true): readonly MachineAdministrationTargetPickerRowV1[] {
+/** Present inventory availability alongside the managed resource owner's withdrawals. */
+function useMachineAdministrationInventoryRows(snapshots: readonly ServerMachineInventorySnapshotV1[],
+    managedInventoryDemand: boolean): readonly MachineAdministrationTargetPickerRowV1[] {
     // Keep the resource receipt demanded even when its last choice disappears.
     // The shared list borrows this same loader; it does not issue another census.
     const managedHomes = React.useMemo(() => managedInventoryDemand
@@ -234,38 +229,14 @@ function useMachineAdministrationInventoryRows(snapshots: readonly ServerMachine
         snapshots: readonly ServerMachineInventorySnapshotV1[];
         rows: readonly MachineAdministrationTargetPickerRowV1[];
     } | null>(null);
-    const projection = React.useMemo(() => {
+    return React.useMemo(() => {
         const current = { snapshots, rows: buildMachineAdministrationCandidateInventoryRowsFromSnapshots({
             snapshots, managedMachinesByServerId: machinesByEnrolledMachineIdByServerId,
             previous: retainedProjection.current ?? undefined,
         }) };
         retainedProjection.current = current;
-        return current;
+        return current.rows;
     }, [snapshots, machinesByEnrolledMachineIdByServerId]);
-    const targets = React.useMemo(() => livePresence ? snapshots.flatMap(snapshot => snapshot.kind === 'resolved'
-        ? [{ serverId: snapshot.profileId, machineIds: snapshot.machines.map(machine => machine.id) }] : []) : NO_PRESENCE_TARGETS,
-    [livePresence, snapshots]);
-    const readMachines = React.useCallback(() => livePresence ? projection.rows.map(row => row.machine) : [], [livePresence, projection]);
-    const readSnapshot = React.useMemo(() => {
-        if (!livePresence) return () => projection.rows;
-        const scopes = new Map(snapshots.flatMap(snapshot => snapshot.kind === 'resolved'
-            ? [[snapshot.profileId, createServerAccountScope(snapshot.serverIdentityId, snapshot.accountId)] as const] : []));
-        return (nowMs: number) => {
-            const resolveScopeId = captureServerProfileScopeResolver();
-            let changed = false;
-            const next = projection.rows.map(row => {
-                // Presence cannot resurrect a resource the managed owner says is absent.
-                if (row.candidate.availability === 'missing') return row;
-                const availability = resolveFleetMachineAvailability(scopes.get(row.serverId), row.machine, nowMs, resolveScopeId);
-                if (availability === row.candidate.availability) return row;
-                changed = true;
-                return Object.freeze({ ...row, candidate: Object.freeze({ ...row.candidate, availability }) });
-            });
-            if (changed) projection.rows = Object.freeze(next);
-            return projection.rows;
-        };
-    }, [livePresence, projection, snapshots]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets);
 }
 
 /**
@@ -346,8 +317,7 @@ export function useMachineAdministrationTargetSelection(
                 && areServerProfileIdentifiersEquivalent(value.scope.serverId, accountScope.serverId)));
         return resolveFreshMachineAdministrationExecutionTarget(target, { ...options, accountScope: binding?.scope ?? null });
     }, [bindings, accountScope?.serverId, accountScope?.accountId]);
-    // A selected-row reader's snapshot already re-reads its demanded presence; managed inventory and per-row presence belong to the open chooser.
-    const inventoryRows = useMachineAdministrationInventoryRows(snapshots, rowsMode !== 'selected', rowsMode !== 'selected');
+    const inventoryRows = useMachineAdministrationInventoryRows(snapshots, rowsMode !== 'selected');
     const pickerRows = React.useMemo(() => buildMachineAdministrationTargetPickerRows(inventoryRows), [inventoryRows]);
     const candidates = React.useMemo(
         () => Object.freeze(inventoryRows.map((row) => row.candidate)),

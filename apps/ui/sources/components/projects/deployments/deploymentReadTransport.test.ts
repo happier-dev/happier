@@ -1167,11 +1167,16 @@ describe('deployment scoped read transport', () => {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
         const controllerMachine = createMachineFixture({ id: 'preview-controller', active: true, presenceProtocolVersion: 1 });
+        const secondController = createMachineFixture({ id: 'preview-second-controller', active: true, presenceProtocolVersion: 1 });
         const machineScope = { sourceServerId: serverId, sourceAccountId: 'alice' };
-        getStorage().getState().applyMachines([controllerMachine], true, machineScope);
+        const foreignScope = { sourceServerId: 'preview-foreign-home', sourceAccountId: 'other' };
+        getStorage().getState().applyMachines([controllerMachine, secondController], true, machineScope);
+        getStorage().getState().markMachineListSettled(serverId);
+        getStorage().getState().applyMachines([controllerMachine], true, foreignScope);
+        getStorage().getState().markMachineListSettled(foreignScope.sourceServerId);
         const rows = ['first', 'later', 'hosted'].map(id => {
             const environment = createDeploymentEnvironmentHeaderV1({ id, serverId, contentArtifactId: `${id}-content`,
-                controllerMachineId: id === 'hosted' ? null : controllerMachine.id,
+                controllerMachineId: id === 'hosted' ? null : id === 'first' ? controllerMachine.id : secondController.id,
                 ...(id === 'hosted' ? { buildMachineId: undefined } : {}),
                 owner: { kind: 'account', accountId: 'alice' } });
             const deployment = createDeploymentReceiptHeaderV1({ id: `${id}-receipt`, environmentId: id,
@@ -1203,6 +1208,19 @@ describe('deployment scoped read transport', () => {
         try {
             await entry.refresh();
             expect(value().items.map(row => row.environment.id)).toEqual(['first', 'later', 'hosted']);
+            const presence = vi.spyOn(await import('@/sync/domains/machines/reachability/machinePresence'), 'resolveMachinePresence');
+            const rename = (scope: typeof machineScope, displayName: string) => {
+                const row = getStorage().getState().machineRecordsByServerId[scope.sourceServerId]![controllerMachine.id]!;
+                getStorage().getState().applyMachines([{ ...row, metadataVersion: row.metadataVersion + 1,
+                    metadata: { ...row.metadata!, displayName } }], false, scope);
+            };
+            try {
+                rename(machineScope, 'Renamed controller');
+                const local = presence.mock.calls.length;
+                presence.mockClear();
+                rename(foreignScope, 'Foreign controller');
+                expect({ local, foreign: presence.mock.calls.length }).toEqual({ local: 1, foreign: 0 });
+            } finally { presence.mockRestore(); }
             const before = reads();
             push('unrelated', 'unrelated-receipt');
             expect(reads()).toBe(before);
@@ -1211,11 +1229,13 @@ describe('deployment scoped read transport', () => {
             await vi.waitFor(() => expect(value().items[1]?.currentDeployment?.state).toBe('succeeded'));
             expect(reads()).toBe(before + 2);
             const onlineDigest = entry.getSnapshot().value?.digest;
-            expect(value().controllerAvailability).toEqual([{ machineId: controllerMachine.id, state: 'available' }]);
+            expect(value().controllerAvailability).toEqual([{ machineId: controllerMachine.id, state: 'available' },
+                { machineId: secondController.id, state: 'available' }]);
             getStorage().getState().applyMachineActivityUpdates([{ id: controllerMachine.id, active: false, activeAt: 2 }], machineScope);
             await vi.waitFor(() => expect(entry.getSnapshot().value?.digest).not.toBe(onlineDigest));
             const pausedDigest = entry.getSnapshot().value?.digest;
-            expect(value().controllerAvailability).toEqual([{ machineId: controllerMachine.id, state: 'paused' }]);
+            expect(value().controllerAvailability).toEqual([{ machineId: controllerMachine.id, state: 'paused' },
+                { machineId: secondController.id, state: 'available' }]);
             expect(reads()).toBe(before + 2);
             getStorage().getState().applyMachineActivityUpdates([{ id: controllerMachine.id, active: true, activeAt: 3 }], machineScope);
             await vi.waitFor(() => expect(entry.getSnapshot().value?.digest).toBe(onlineDigest));

@@ -41,6 +41,7 @@ function poolWire(memberMachineIds: readonly string[], revision: number): Machin
 describe('W3-10 useMachinePoolProjections canonical revision key & pool-member activity gating', () => {
     let serverId = '';
     let listRequests = 0;
+    let poolMemberIds: readonly string[];
 
     beforeEach(async () => {
         resetMachinePoolSyncRuntimeForTests();
@@ -50,6 +51,7 @@ describe('W3-10 useMachinePoolProjections canonical revision key & pool-member a
         getStorage().setState(initialStorageState, true);
         serverId = (await upsertAndActivateServer({ serverUrl: 'https://pool-w3-10.test', name: 'Pool W3-10' })).id;
         listRequests = 0;
+        poolMemberIds = ['pool-member-1'];
         getStorage().getState().activateProfileScope({ serverId, accountId: 'account-w3-10' });
         getStorage().setState({ machinePoolListByServerId: {}, machinePoolListStatusByServerId: {} });
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: createAccountTokenForTests('account-w3-10') });
@@ -68,10 +70,54 @@ describe('W3-10 useMachinePoolProjections canonical revision key & pool-member a
             if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 0 });
             if (pathname === '/v1/machines/pools/list') {
                 listRequests += 1;
-                return Response.json({ pools: [poolWire(['pool-member-1'], listRequests)] });
+                return Response.json({ pools: [poolWire(poolMemberIds, listRequests)] });
             }
             throw new Error(`Unexpected request: ${pathname}`);
         });
+    });
+
+    it('does not reclassify unchanged Pool members on local or foreign content pushes', async () => {
+        const store = getStorage();
+        const local = { sourceServerId: serverId, sourceAccountId: 'account-w3-10' };
+        const foreign = { sourceServerId: 'pool-lifecycle-other-home', sourceAccountId: 'other' };
+        const machines = Array.from({ length: 128 }, (_, index) =>
+            createMachineFixture({ id: `pool-member-${index}`, activeAt: Date.now() }));
+        poolMemberIds = machines.map(machine => machine.id);
+        store.getState().applyMachines(machines, true, local);
+        store.getState().markMachineListSettled(serverId);
+        store.getState().applyMachines([machines[0]!], true, foreign);
+        store.getState().markMachineListSettled(foreign.sourceServerId);
+        const scopes: readonly MachinePoolProjectionScope[] = [{ serverId, machines: [] }];
+        function Consumer() {
+            useMachinePoolProjections(scopes);
+            return null;
+        }
+        const screen = await renderScreen(React.createElement(Consumer));
+        let mounted = true;
+        try {
+            await vi.waitFor(() => expect(store.getState().machinePoolListByServerId[serverId]?.[0]?.pool.members).toHaveLength(128));
+            await flushHookEffects();
+            const activity = vi.spyOn(await import('@/sync/domains/machines/machineActivity'), 'readMachineActivity');
+            const rename = async (scope: typeof local, displayName: string) => {
+                activity.mockClear();
+                await act(async () => {
+                    const row = store.getState().machineRecordsByServerId[scope.sourceServerId]![machines[0]!.id]!;
+                    store.getState().applyMachines([{ ...row, metadataVersion: row.metadataVersion + 1,
+                        metadata: { ...row.metadata!, displayName } }], false, scope);
+                });
+                return activity.mock.calls.filter(([row]) => 'seq' in row).length;
+            };
+            const localVisits = await rename(local, 'Observed Pool member');
+            const foreignVisits = await rename(foreign, 'Observed foreign member');
+            const requestsAfterRename = listRequests;
+            await screen.unmount();
+            mounted = false;
+            // Repeat the same store publication without a Pool consumer to account for ingress work.
+            const localIngress = await rename(local, 'Unobserved Pool member');
+            const foreignIngress = await rename(foreign, 'Unobserved foreign member');
+            expect({ local: localVisits - localIngress, foreign: foreignVisits - foreignIngress }).toEqual({ local: 1, foreign: 0 });
+            expect(listRequests).toBe(requestsAfterRename);
+        } finally { if (mounted) await screen.unmount(); }
     });
 
     afterEach(() => {

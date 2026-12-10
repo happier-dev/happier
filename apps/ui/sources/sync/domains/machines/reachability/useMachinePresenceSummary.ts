@@ -128,8 +128,8 @@ export function useMachinePresenceSummaries(
                 ? previous : { name, sentenceName, homeDir, reachability, lastSeenAt, machineIsKnown, nativeState, nativeReady, presenceOnline };
         },
     ), [readMachines, scope, store, targetServerId]);
-    const publish = React.useCallback((nowMs: number, changed?: ChangedActivityRows<Machine>) =>
-        cached.current = readSnapshot(nowMs, changed), [readSnapshot]);
+    const publish = React.useCallback((...args: Parameters<typeof readSnapshot>) =>
+        cached.current = readSnapshot(...args), [readSnapshot]);
     const targets = React.useMemo(() => [{ serverId: targetServerId, machineIds: ids }], [targetServerId, ids]);
     return useMachinePresenceSnapshot(readMachines, publish, targets, areEqual, undefined, undefined, rawInventorySelection);
 }
@@ -147,26 +147,34 @@ type PresenceRowSelection<Row> = Readonly<{
     selectAttachedRows?: (serverId: string, machineIds: Iterable<string>) => Iterable<Row>;
 }>;
 
-const rawInventorySelection: PresenceRowSelection<Machine> = { fromInventory: machine => machine };
+export const rawInventorySelection: PresenceRowSelection<Machine> = { fromInventory: machine => machine };
 
 /**
  * Ordered caller output, indexed once per membership. Duplicate caller slots
  * share a Machine input but keep their output positions.
  */
-function createOrderedPresenceProjection<T>(
+export function createOrderedPresenceProjection<T>(
     readMachines: (resolveScopeId: ProfileScopeResolver) => readonly (Machine | null)[],
     initial: readonly T[],
     project: (machine: Machine | null, previous: T | undefined, nowMs: number, resolveScopeId: ProfileScopeResolver,
         changed: ChangedActivityRows<Machine> | undefined, index: number) => T,
 ) {
     let output = initial;
-    const slots = new Map<string, number[]>();
-    return (nowMs: number, changed?: ChangedActivityRows<Machine>) => {
+    const slots = new Map<Machine, number[]>();
+    return (nowMs: number, changed?: ChangedActivityRows<Machine>, _inputs?: readonly unknown[],
+        replacement?: PresenceInventoryReplacement<Machine>) => {
         const resolve = captureServerProfileScopeResolver();
         if (changed) {
             let next: T[] | undefined;
             for (const machine of changed) {
-                for (const index of slots.get(machine.id) ?? []) {
+                const previous = replacement?.previousByRow.get(machine) ?? machine;
+                const indices = slots.get(previous);
+                if (!indices) continue;
+                if (previous !== machine) {
+                    slots.delete(previous);
+                    slots.set(machine, indices);
+                }
+                for (const index of indices) {
                     const value = project(machine, output[index], nowMs, resolve, changed, index);
                     if (value === output[index]) continue;
                     next ??= output.slice();
@@ -178,9 +186,9 @@ function createOrderedPresenceProjection<T>(
             slots.clear();
             const next = readMachines(resolve).map((machine, index) => {
                 if (machine) {
-                    const indices = slots.get(machine.id);
+                    const indices = slots.get(machine);
                     if (indices) indices.push(index);
-                    else slots.set(machine.id, [index]);
+                    else slots.set(machine, [index]);
                 }
                 return project(machine, output[index], nowMs, resolve, undefined, index);
             });
@@ -199,8 +207,8 @@ export function useOrderedMachinePresence<T>(
     const held = React.useRef<readonly T[]>([]);
     const readSnapshot = React.useMemo(() => createOrderedPresenceProjection(readMachines, held.current, projectRow),
         [readMachines, projectRow]);
-    const read = React.useCallback((nowMs: number, changed?: ChangedActivityRows<Machine>) =>
-        held.current = readSnapshot(nowMs, changed), [readSnapshot]);
+    const read = React.useCallback((...args: Parameters<typeof readSnapshot>) =>
+        held.current = readSnapshot(...args), [readSnapshot]);
     return useMachinePresenceSnapshot(readMachines, read, targets, undefined, undefined, undefined, rawInventorySelection);
 }
 
@@ -354,9 +362,10 @@ export function useMachineCliUpdateFacts(
                 return fact;
             },
         );
-        return (nowMs: number, changed?: ChangedActivityRows<Machine>): MachineCliUpdateFactsSnapshot => {
+        return (...args: Parameters<typeof project>): MachineCliUpdateFactsSnapshot => {
             const previous = cached.current;
-            const facts = project(nowMs, changed);
+            const facts = project(...args);
+            const [, changed] = args;
             if (facts !== previous.facts) {
                 const idsChanged = !changed && (facts.length !== previous.machineIds.length
                     || facts.some((fact, index) => fact.id !== previous.machineIds[index]));

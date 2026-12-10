@@ -463,15 +463,16 @@ export function readPluginMachineScopedContributors(pluginId: string, materializ
 }
 
 // Machine activity is one list per inventory publication, shared by every demand.
-const machineActivityIndexes = new WeakMap<readonly (MachineAdministrationTargetV1 & Readonly<{ activeAt: number }>)[], ReadonlyMap<string, number>>();
+type MachineActivityTarget = MachineAdministrationTargetV1 & Readonly<{ activeAt: number }>;
+const machineActivityIndexes = new WeakMap<readonly MachineActivityTarget[], ReadonlyMap<string, MachineActivityTarget>>();
 
-function readMachineActivityIndex(activity: readonly (MachineAdministrationTargetV1 & Readonly<{ activeAt: number }>)[]) {
+function readMachineActivityIndex(activity: readonly MachineActivityTarget[]) {
     let index = machineActivityIndexes.get(activity);
     if (index) return index;
-    const byTarget = new Map<string, number>();
+    const byTarget = new Map<string, MachineActivityTarget>();
     for (const target of activity) {
         const key = machineTargetKey(target);
-        if (!byTarget.has(key)) byTarget.set(key, target.activeAt);
+        if (!byTarget.has(key)) byTarget.set(key, target);
     }
     index = byTarget;
     machineActivityIndexes.set(activity, index);
@@ -546,7 +547,8 @@ function rankPluginMachineExecutionOriginCandidates(
     const activityIndex = params.machineActivity && readMachineActivityIndex(params.machineActivity);
     const activity = (candidate: PluginExecutionOriginCandidateV1) => {
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-        return activityIndex?.get(machineTargetKey({ serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId })) ?? 0;
+        const target = machineTargetKey({ serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId });
+        return activityIndex?.get(target)?.activeAt ?? 0;
     };
     const isDefault = (candidate: PluginExecutionOriginCandidateV1) => params.declaredDefaultOrigins?.some(origin => candidateMatchesOrigin(candidate, origin)) === true;
     const [candidate] = [...alternatives].sort((left, right) =>

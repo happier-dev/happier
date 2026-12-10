@@ -83,7 +83,7 @@ const liveRowsByInventory = new WeakMap<readonly MachineWithId[], {
 }>();
 const EMPTY_LIVE_MACHINE_ROWS: ReadonlySet<never> = new Set();
 
-function isLiveMachineInventoryRow(machine: MachineWithId, retainOpenedContent: boolean): boolean {
+export function isLiveMachineInventoryRow(machine: MachineWithId, retainOpenedContent: boolean): boolean {
     return readMachineInventoryRowReadiness(machine) === 'available'
         || (retainOpenedContent && machine.availability?.kind === 'available' && machine.metadata != null);
 }
@@ -118,12 +118,15 @@ export type PortableMachineAdministrationTargetResolution<T extends MachineWithI
     }>;
 
 /** Raw scoped membership shared by presentation and fresh invocation admission. */
-export function readLiveMachineInventoryRows<T extends MachineWithId>(params: MachineInventoryState<T> & Readonly<{
+type LiveMachineInventoryInput<T extends MachineWithId> = MachineInventoryState<T> & Readonly<{
     profile: ServerProfile;
     serverIdentityId: string;
     /** Presentation may retain opened content while a newer hint is pending; never grants fresh invocation authority. */
     retainOpenedContent?: boolean;
-}>, resolveScopeId: ProfileScopeResolver = captureServerProfileScopeResolver()): ReadonlySet<T> {
+}>;
+
+export function resolveScopedMachineInventoryForContent<T extends MachineWithId>(params: LiveMachineInventoryInput<T>,
+    resolveScopeId: ProfileScopeResolver): readonly T[] | null {
     const inventory = resolveServerScopedMachineInventory({
         ...params,
         // Presentation's active fallback is not evidence of scoped membership.
@@ -132,13 +135,18 @@ export function readLiveMachineInventoryRows<T extends MachineWithId>(params: Ma
         serverIdAliases: [params.profile.id, ...(params.profile.legacyServerIds ?? [])],
     }, resolveScopeId);
     // A failed list read (`error`) never proves a retained row gone; only an unobserved or signed-out Home admits nothing.
-    if (inventory.status !== 'idle' && inventory.status !== 'loading' && inventory.status !== 'error') return EMPTY_LIVE_MACHINE_ROWS;
+    if (inventory.status !== 'idle' && inventory.status !== 'loading' && inventory.status !== 'error') return null;
+    return inventory.machines;
+}
+
+export function readLiveMachineInventoryRows<T extends MachineWithId>(params: LiveMachineInventoryInput<T>,
+    resolveScopeId: ProfileScopeResolver = captureServerProfileScopeResolver()): ReadonlySet<T> {
     // A row's admitted content need not wait for unrelated fleet hydration.
     // Use scoped membership here: the active display fallback may still contain
     // an older row or a socket-only presence shell absent from the current list.
     // A refresh may retain the previous idle list status while newer content is
     // pending, so the row's readiness is required for both list states.
-    const machines = inventory.machines;
+    const machines = resolveScopedMachineInventoryForContent(params, resolveScopeId);
     if (!machines) return EMPTY_LIVE_MACHINE_ROWS;
     const retainOpenedContent = params.retainOpenedContent === true;
     if (params.machineId) {
@@ -314,6 +322,7 @@ export function resolvePortableMachineAdministrationTarget<T extends MachineWith
     activeServerId: string;
     activeMachines: ReadonlyArray<T>;
     machineListByServerId: Readonly<Record<string, ReadonlyArray<T> | null | undefined>>;
+    machineRecordsByServerId?: MachineInventoryState<T>['machineRecordsByServerId'];
     machineListStatusByServerId?: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined>>;
 }>): PortableMachineAdministrationTargetResolution<T> {
     const profileResolution = resolveServerProfileForPortableIdentity(params.target.serverIdentityId);
@@ -346,6 +355,7 @@ export function resolvePortableMachineAdministrationTarget<T extends MachineWith
         activeServerId: params.activeServerId,
         activeMachines: params.activeMachines,
         machineListByServerId: params.machineListByServerId,
+        machineRecordsByServerId: params.machineRecordsByServerId,
         machineListStatusByServerId: params.machineListStatusByServerId,
     });
     if (!machine) {

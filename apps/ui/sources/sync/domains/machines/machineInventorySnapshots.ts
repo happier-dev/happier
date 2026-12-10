@@ -6,10 +6,11 @@ import type { MachineDisplayCacheEntryV1 } from '@/sync/domains/state/warmCacheP
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, getServerProfileById, type ProfileScopeResolver, type ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { readLiveMachineInventoryRows, readMachineInventoryRowReadiness, resolveServerScopedMachineInventory, type MachineInventoryState } from './resolveServerScopedMachines';
-import { isMachineSelectableForFleet } from './administration/fleetUnion';
+import { isLiveMachineInventoryRow, readMachineInventoryRowReadiness, resolveScopedMachineInventoryForContent, resolveServerScopedMachineInventory, type MachineInventoryState } from './resolveServerScopedMachines';
+import { isFleetMemberCurrent, resolveFleetMachineAvailability } from './administration/fleetUnion';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { createOrderedPresenceProjection, type PresenceInventoryReplacement } from './reachability/useMachinePresenceSummary';
 
 import {
     buildMachineDisplayRenderableFromMachine,
@@ -38,8 +39,11 @@ export type ServerMachineInventorySnapshotV1 =
         inventoryStatus?: MachineInventoryStatus;
         /** Eligibility of the last opened live content for presentation, never fresh invocation authority. */
         executionEligibleMachineIds?: readonly string[];
+        /** The live selector may request the scoped records for its eligible display choices. */
+        executionEligibleMachines?: readonly Machine[];
         /** Online rows still opening content, including after a list read settles. */
         executionPendingMachineIds?: readonly string[];
+        fleetAvailabilityByMachineId?: Readonly<Record<string, FleetAvailability>>;
         machines: readonly MachineDisplayRenderable[];
     }>
     | Readonly<{
@@ -82,10 +86,6 @@ function normalizePortableIdentity(value: unknown): string | null {
     return normalized || null;
 }
 
-function compareMachineDisplays(left: MachineDisplayRenderable, right: MachineDisplayRenderable): number {
-    return compareCodeUnits(left.id, right.id);
-}
-
 function resolveRawMachineList(params: MachineInventoryState<Machine> & Readonly<{
     profile: ServerProfile;
     serverIdentityId: string;
@@ -118,17 +118,125 @@ function resolveRawMachineList(params: MachineInventoryState<Machine> & Readonly
  * warm cache. It preserves raw live rows, but stale cache entries are always
  * explicitly labelled and can never become an RPC target by themselves.
  */
-export function resolveAllProfileMachineInventorySnapshots(params: MachineInventoryState<Machine> & Readonly<{
+type InventoryParams = MachineInventoryState<Machine> & Readonly<{
     profiles: readonly ServerProfile[];
     /** Optional admitted Home demand; identity conflicts are still checked against all profiles. */
     serverId?: string;
+    includeExecutionRows?: boolean;
     accountScopesByServerId: ReadonlyMap<string, ServerAccountScope>;
     nowMs?: number;
     loadWarmEntries: (
         serverId: string,
         accountId: string,
     ) => Record<string, MachineDisplayCacheEntryV1>;
-}>): readonly ServerMachineInventorySnapshotV1[] {
+}>;
+
+type FleetAvailability = ReturnType<typeof resolveFleetMachineAvailability>;
+
+export type MachineInventoryFactsSelector = (
+    machine: Machine, scope: ServerAccountScope | null, nowMs: number, availability: FleetAvailability,
+) => readonly unknown[];
+
+/** A consumer may observe one summary of a Home's Machines. */
+export type MachineInventoryFactsDemand = MachineInventoryFactsSelector | Readonly<{
+    select: MachineInventoryFactsSelector;
+    summarize: (machineFacts: readonly (readonly unknown[])[]) => readonly unknown[];
+}>;
+
+type LiveHomeSnapshot = Extract<ServerMachineInventorySnapshotV1, { kind: 'resolved' }>;
+type LiveHomeHeader = Omit<LiveHomeSnapshot, 'machines' | 'executionEligibleMachineIds' | 'executionPendingMachineIds'>;
+type InventoryRowFacts = Readonly<{
+    id: string;
+    scopedMember: boolean;
+    display: MachineDisplayRenderable | null;
+    executionRow: Machine | null;
+    availability: FleetAvailability;
+    eligible: boolean;
+    pending: boolean;
+    demand: readonly unknown[];
+}>;
+type LiveHomeRows = Readonly<{
+    read: (nowMs: number, changed?: ReadonlySet<Machine>, replacement?: PresenceInventoryReplacement<Machine>) => LiveHomeSnapshot;
+}>;
+
+function createLiveHomeRows(
+    header: LiveHomeHeader, machines: readonly Machine[], scopedRows: readonly Machine[] | null,
+    scope: ServerAccountScope | null, readWarmDisplay: (id: string) => MachineDisplayRenderable | undefined,
+    mounted: boolean, includeExecutionRows: boolean, demand?: MachineInventoryFactsDemand,
+): LiveHomeRows {
+    const scoped = scopedRows === machines ? null : new Set(scopedRows);
+    const select = typeof demand === 'function' ? demand : demand?.select;
+    const summarize = typeof demand === 'function' ? undefined : demand?.summarize;
+    const displayOrder = machines.map((row, index) => ({ id: row.id, index }))
+        .sort((left, right) => compareCodeUnits(left.id, right.id)).map(row => row.index);
+    let output: LiveHomeSnapshot;
+    let summary: readonly unknown[] | undefined;
+    let previousFacts: readonly InventoryRowFacts[] | undefined;
+    const project = createOrderedPresenceProjection<InventoryRowFacts>(() => machines, [],
+        (row, previous, nowMs, resolveScopeId, changed) => {
+            const machine = row!;
+            const availability = resolveFleetMachineAvailability(scope, machine, nowMs, resolveScopeId);
+            const demanded = select?.(machine, scope, nowMs, availability) ?? [];
+            // A consumer whose row facts are unchanged keeps its previous projection.
+            if (select && previous && demanded.length === previous.demand.length
+                && demanded.every((value, index) => Object.is(value, previous.demand[index]))) return previous;
+            const scopedMember = changed && previous ? previous.scopedMember : scoped === null || scoped.has(machine);
+            const selectable = isFleetMemberCurrent({ observation: 'live', availability });
+            const display = isPersistentMachine(machine) ? buildMachineDisplayRenderableFromMachine(machine,
+                scope && machine.metadata === null && machine.availability === undefined ? readWarmDisplay(machine.id) : undefined) : null;
+            const eligible = selectable && scopedMember && isLiveMachineInventoryRow(machine, true);
+            const pending = selectable && header.observation === 'live' && readMachineInventoryRowReadiness(machine) === 'pending';
+            const executionRow = includeExecutionRows && eligible && display ? machine : null;
+            return previous && previous.display === display && previous.eligible === eligible && previous.pending === pending
+                && previous.availability === availability && previous.executionRow === executionRow && !select
+                ? previous : { id: machine.id, scopedMember, display, executionRow, eligible, pending, availability, demand: demanded };
+        });
+    return { read(nowMs, changed, replacement) {
+        const facts = project(nowMs, changed, undefined, replacement);
+        if (facts === previousFacts) return output;
+        previousFacts = facts;
+        if (summarize) {
+            const next = summarize(facts.map(row => row.demand));
+            if (summary && next.length === summary.length && next.every((value, index) => Object.is(value, summary![index]))) return output;
+            summary = next;
+        }
+        output = Object.freeze({ ...header,
+            executionEligibleMachineIds: Object.freeze(facts.flatMap(row => row.eligible ? [row.id] : [])),
+            executionPendingMachineIds: Object.freeze(facts.flatMap(row => row.pending ? [row.id] : [])),
+            machines: Object.freeze(displayOrder.flatMap(index => facts[index]!.display ?? [])),
+            ...(includeExecutionRows ? { executionEligibleMachines: Object.freeze(displayOrder.flatMap(index => facts[index]!.executionRow ?? [])) } : {}),
+            ...(mounted ? { fleetAvailabilityByMachineId: Object.freeze(Object.fromEntries(facts.map(row => [row.id, row.availability]))) } : {}),
+        });
+        return output;
+    } };
+}
+
+export function createMachineInventorySnapshotReader(readInputs: () => InventoryParams, demand?: MachineInventoryFactsDemand) {
+    const homes = new Map<string, LiveHomeRows>();
+    let snapshots: readonly ServerMachineInventorySnapshotV1[] = [];
+    return (nowMs: number, changed?: ReadonlySet<Machine>, _inputs?: readonly unknown[], replacement?: PresenceInventoryReplacement<Machine>) => {
+        if (!changed) {
+            homes.clear();
+            snapshots = resolveAllProfileMachineInventorySnapshots({ ...readInputs(), nowMs }, homes, demand);
+            return snapshots;
+        }
+        if (!homes.size) return snapshots;
+        const resolveScopeId = captureServerProfileScopeResolver();
+        let next: ServerMachineInventorySnapshotV1[] | undefined;
+        for (const [index, snapshot] of snapshots.entries()) {
+            if (replacement && !areServerProfileIdentifiersEquivalent(snapshot.profileId, replacement.serverId, resolveScopeId)) continue;
+            const update = homes.get(snapshot.profileId)?.read(nowMs, changed, replacement);
+            if (!update || update === snapshot) continue;
+            next ??= snapshots.slice();
+            next[index] = update;
+        }
+        if (next) snapshots = Object.freeze(next);
+        return snapshots;
+    };
+}
+
+export function resolveAllProfileMachineInventorySnapshots(params: InventoryParams,
+    liveHomes?: Map<string, LiveHomeRows>, demand?: MachineInventoryFactsDemand): readonly ServerMachineInventorySnapshotV1[] {
     // Profile correspondence is immutable during this synchronous projection;
     // presence, content readiness and request failures below remain live facts.
     const resolveScopeId = captureServerProfileScopeResolver();
@@ -178,30 +286,15 @@ export function resolveAllProfileMachineInventorySnapshots(params: MachineInvent
         const scopeCandidate = params.accountScopesByServerId.get(serverIdentityId);
         const accountScope = scopeCandidate?.serverId === serverIdentityId ? scopeCandidate : null;
         if (raw.machines !== null) {
-            const liveRows = readLiveMachineInventoryRows({ ...inventoryInputs, retainOpenedContent: true }, resolveScopeId);
-            const executionEligibleMachineIds: string[] = [];
-            const executionPendingMachineIds: string[] = [];
-            const machines: MachineDisplayRenderable[] = [];
             let warmById: ReadonlyMap<string, MachineDisplayRenderable> | undefined;
-            for (const machine of raw.machines) {
-                // Presence is a live, self-expiring fact. Resolve it once for
-                // both projections without making display reuse an admission.
-                if (isMachineSelectableForFleet(accountScope, machine, params.nowMs, resolveScopeId)) {
-                    if (liveRows.has(machine)) executionEligibleMachineIds.push(machine.id);
-                    if (raw.observation === 'live' && readMachineInventoryRowReadiness(machine) === 'pending') {
-                        executionPendingMachineIds.push(machine.id);
-                    }
-                }
-                if (isPersistentMachine(machine)) {
-                    if (accountScope && machine.metadata === null && machine.availability === undefined) {
-                        warmById ??= new Map(readWarmMachineDisplays({ profile, serverIdentityId,
-                            accountId: accountScope.accountId, machineId: params.machineId,
-                            loadWarmEntries: params.loadWarmEntries }).map(display => [display.id, display]));
-                    }
-                    machines.push(buildMachineDisplayRenderableFromMachine(machine, warmById?.get(machine.id)));
-                }
-            }
-            snapshots.push(Object.freeze({
+            const readWarmDisplay = (id: string) => {
+                if (!accountScope) return undefined;
+                warmById ??= new Map(readWarmMachineDisplays({ profile, serverIdentityId,
+                    accountId: accountScope.accountId, machineId: params.machineId,
+                    loadWarmEntries: params.loadWarmEntries }).map(display => [display.id, display]));
+                return warmById.get(id);
+            };
+            const rows = createLiveHomeRows({
                 kind: 'resolved',
                 accountId: accountScope?.accountId ?? null,
                 profileId: profile.id,
@@ -210,10 +303,10 @@ export function resolveAllProfileMachineInventorySnapshots(params: MachineInvent
                 observation: raw.observation,
                 inventoryStatus: raw.inventoryStatus,
                 ...(raw.settled ? { settled: true as const } : {}),
-                executionEligibleMachineIds: Object.freeze(executionEligibleMachineIds),
-                executionPendingMachineIds: Object.freeze(executionPendingMachineIds),
-                machines: Object.freeze(machines.sort(compareMachineDisplays)),
-            }));
+            }, raw.machines, resolveScopedMachineInventoryForContent(inventoryInputs, resolveScopeId),
+            accountScope, readWarmDisplay, liveHomes !== undefined, params.includeExecutionRows === true, demand);
+            liveHomes?.set(profile.id, rows);
+            snapshots.push(rows.read(params.nowMs ?? Date.now()));
             continue;
         }
 
