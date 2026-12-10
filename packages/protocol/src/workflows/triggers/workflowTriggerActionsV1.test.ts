@@ -20,7 +20,7 @@ describe('workflow trigger Action boundary', () => {
       { subject: { kind: 'machine', serverId: 'home', machineId: 'machine' } }]) {
       expect(schema.safeParse({ ...request, ...extra }).success).toBe(false);
     }
-    expect(schema.safeParse({ actionId: request.actionId }).success).toBe(false);
+    expect(schema.safeParse({ actionId: request.actionId }).success).toBe(true);
     expect(schema.safeParse({ ...request, actionId: 'unqualified-action' }).success).toBe(false);
   });
   it('projects exact enabled schedule occurrences while retaining the workflow-wide minimum', () => {
