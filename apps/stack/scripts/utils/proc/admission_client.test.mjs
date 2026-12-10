@@ -1091,3 +1091,170 @@ node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
     assert.equal(statusLargeEsbuild, 0);
     assert.equal(JSON.parse(await readFile(probePath, 'utf8')).esbuild, '6');
   });
+
+test('worker compiler sends its compiler-scope host memory floor so the broker queues instead of granting and failing exit 75',
+  { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const gib = 1024 * 1024;
+    let hostAvailable = 54 * gib;
+    let onSample;
+    const broker = createAdmissionBroker({
+      root: fixture.native.admissionRoot,
+      oldLockPath: join(fixture.root, 'old-admission.lock'),
+      readCpuCapacity: () => 48,
+      readCpuPressure: () => 0,
+      sampleResources: async ({ slots }) => {
+        const result = await readAdmissionMemorySample({
+          slots,
+          readProcesses: () => new Map(),
+          readMemory: () => ({ availableMemoryKiB: hostAvailable, totalMemoryKiB: 128 * gib, hostAvailableMemoryKiB: hostAvailable }),
+        });
+        onSample?.();
+        return result;
+      },
+    });
+    await broker.start();
+    t.after(() => broker.close());
+
+    // Capture only the broker's recovery catch-up timer so hostAvailable updates trigger a real resample.
+    const activeRecovery = new Map();
+    const nativeSetTimeout = globalThis.setTimeout;
+    const nativeClearTimeout = globalThis.clearTimeout;
+    t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+      if (ms !== DEFAULT_FILE_CHANGE_CATCH_UP_MS) return nativeSetTimeout(callback, ms, ...args);
+      const timer = { unref() {} };
+      activeRecovery.set(timer, () => { activeRecovery.delete(timer); return callback(); });
+      return timer;
+    });
+    t.mock.method(globalThis, 'clearTimeout', timer => {
+      if (!activeRecovery.delete(timer)) nativeClearTimeout(timer);
+    });
+
+    const unit = 'happier-jobs-79-fixture.scope';
+    const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/${unit}`;
+    const limitFile = join(fixture.root, 'compiler-memory.max');
+    await writeFile(limitFile, 'max');
+    writeFakeBin({
+      root: fixture.root,
+      name: 'systemctl',
+      content: `#!/bin/sh
+[ "$1 $2 $3 $4" = '--user set-property --runtime ${unit}' ] || exit 99
+printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
+`,
+    });
+
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      if (path === '/proc/self/cgroup') return `0::${scope}\n`;
+      if (path === '/proc/meminfo') return `MemAvailable: ${hostAvailable} kB\n`;
+      if (path === `/sys/fs/cgroup${scope}/memory.max`) return read(limitFile, 'utf8');
+      if (path === `/sys/fs/cgroup${scope}/memory.events.local`) return 'oom 0\n';
+      return read(path, ...args);
+    });
+    syncBuiltinESMExports();
+
+    const acquires = [];
+    const admittedMessages = [];
+    const nativeWrite = Socket.prototype.write;
+    t.mock.method(Socket.prototype, 'write', function (chunk, ...args) {
+      if (typeof chunk === 'string' && chunk.startsWith('{')) {
+        for (const line of chunk.split('\n').filter(Boolean)) {
+          try {
+            const parsed = JSON.parse(line);
+            if (parsed.kind === 'acquire') acquires.push(parsed);
+            if (parsed.kind === 'admitted') admittedMessages.push(parsed);
+          } catch {}
+        }
+      }
+      return nativeWrite.call(this, chunk, ...args);
+    });
+    const stderrLines = [];
+    t.mock.method(console, 'error', (...args) => { stderrLines.push(args.join(' ')); });
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+    const workerEnv = (extra = {}) => ({
+      ...buildNativeAdmissionFixtureEnv(),
+      HAPPIER_DEV_TARGET_EXECUTION: '1',
+      PATH: `${fixture.path('bin')}:/usr/bin:/bin`,
+      ...extra,
+    });
+
+    // Live bug: autoHostMemoryFloorKiB=25 GiB + gate-type-coherence ceiling=36 GiB = 61 GiB needed,
+    // while hostAvailable=54 GiB. Broker must queue (not grant a slot that fails exit 75).
+    let settledStatus;
+    const observed = new Promise(resolve => { onSample = resolve; });
+    const pending = runAdmissionCommand({
+      root: fixture.native.admissionRoot,
+      className: 'gate-type-coherence',
+      floorKiB: 36 * gib,
+      machine: 'fixture',
+      repoDir: fixture.root,
+      cacheBaseDir: fixture.root,
+      failureId: 'compiler-splitbrain',
+      readJobPeakKiB: () => null,
+      env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    }).then(status => { settledStatus = status; return status; });
+
+    await observed;
+    const snapshot = await requestAdmissionSample(fixture.native.admissionRoot);
+    assert.equal(admittedMessages.length, 0,
+      `broker must not grant compiler slot at 54 GiB when 61 GiB is required (settled=${settledStatus}, stderr=${stderrLines.join(' | ')})`);
+    assert.equal(settledStatus, undefined,
+      `compiler must queue instead of failing early (exit=${settledStatus}, stderr=${stderrLines.join(' | ')})`);
+    assert.equal(snapshot.waitingCount, 1, 'compiler request must wait in broker queue below required host floor');
+    assert.equal(acquires[0]?.autoHostMemoryFloorKiB, 61 * gib,
+      'client must send exact compiler-scope required host floor (25 + 36 = 61 GiB)');
+    assert.ok(!stderrLines.some(line => line.includes('HSTACK_HOST_MEMORY_FLOOR')),
+      `must not fail inside limitWorkerCompilerScope with HSTACK_HOST_MEMORY_FLOOR: ${stderrLines.join(' | ')}`);
+
+    // Once hostAvailable rises above 61 GiB, broker admits and compiler succeeds cleanly.
+    hostAvailable = 62 * gib;
+    await Promise.all([...activeRecovery.values()].map(fn => fn()));
+    assert.equal(await pending, 0, `compiler must succeed once host memory reaches 62 GiB: ${stderrLines.join(' | ')}`);
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 36 * gib * 1024);
+
+    // Tighter existing scope memory.max (10 GiB < 36 GiB) + pinned floor (25 GiB) => 35 GiB required.
+    await writeFile(limitFile, String(10 * gib * 1024));
+    hostAvailable = 34 * gib;
+    let pinnedSettled;
+    const pinnedObserved = new Promise(resolve => { onSample = resolve; });
+    const pinnedPending = runAdmissionCommand({
+      root: fixture.native.admissionRoot,
+      className: 'gate-type-coherence',
+      floorKiB: 10 * gib,
+      machine: 'fixture',
+      repoDir: fixture.root,
+      cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: workerEnv({ HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    }).then(status => { pinnedSettled = status; return status; });
+
+    await pinnedObserved;
+    assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
+    assert.equal(pinnedSettled, undefined);
+    assert.equal(acquires[1]?.autoHostMemoryFloorKiB, 35 * gib);
+    hostAvailable = 36 * gib;
+    await Promise.all([...activeRecovery.values()].map(fn => fn()));
+    assert.equal(await pinnedPending, 0);
+
+    // Non-compiler class preserves exact autoHostMemoryFloorKiB without adding class ceiling.
+    hostAvailable = 26 * gib;
+    const validationStatus = await runAdmissionCommand({
+      root: fixture.native.admissionRoot,
+      className: 'validation',
+      floorKiB: 2 * gib,
+      machine: 'fixture',
+      repoDir: fixture.root,
+      cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    });
+    assert.equal(validationStatus, 0);
+    assert.equal(acquires[2]?.autoHostMemoryFloorKiB, 25 * gib);
+  });

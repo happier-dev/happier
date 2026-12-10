@@ -4230,3 +4230,137 @@ test('a waiting head whose floor exceeds real available memory does not block fi
   for (const slot of admittedSmall) await slot.release();
   await holder.release();
 });
+
+test('a waiting compiler head whose autoHostMemoryFloorKiB fits achievable host memory holds small admissions until slots drain', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  const baseHostFreeKiB = 66 * gib;
+  const residentByPid = new Map();
+  const currentHostAvailable = () => baseHostFreeKiB - [...residentByPid.values()].reduce((sum, v) => sum + v, 0);
+  const { root } = await fixture(t, {
+    cpuCores: 128,
+    readCpuPressure: () => 0,
+    readProcesses: () => new Map([...residentByPid.entries()].map(([pid, pssKiB]) => [pid, { pid, parentPid: 1, pssKiB }])),
+    readMemory: () => {
+      const avail = currentHostAvailable();
+      return { availableMemoryKiB: avail, hostAvailableMemoryKiB: avail, totalMemoryKiB: 128 * gib };
+    },
+    admitDisk: () => ({ admitted: true }),
+  });
+
+  // 6 active small slots holding 2 GiB resident each (12 GiB total) => hostAvailable = 54 GiB, achievableHost = 66 GiB.
+  const active = [];
+  for (let i = 0; i < 6; i += 1) {
+    const pid = 20001 + i;
+    const slot = await (await acquire(root, 2 * gib, t, {
+      className: 'validation', pid, autoHostMemoryFloorKiB: 25 * gib,
+    })).admit();
+    residentByPid.set(pid, 2 * gib);
+    active.push({ pid, slot });
+  }
+  const releaseOneActive = async () => {
+    const entry = active.pop();
+    residentByPid.delete(entry.pid);
+    await entry.slot.release();
+  };
+
+  // Compiler head needs autoHostMemoryFloorKiB = 61 GiB (25 + 36). Current hostAvailable = 54 GiB, achievable = 66 GiB >= 61 GiB.
+  const compilerHead = await acquire(root, 36 * gib, t, {
+    className: 'compilation', resourceClass: 'gate-type-coherence', pid: 21000, autoHostMemoryFloorKiB: 61 * gib,
+  });
+  const waitingSample = await requestAdmissionSample(root);
+  assert.equal(waitingSample.activeCount, 6);
+  assert.equal(waitingSample.waitingCount, 1);
+  assert.equal(waitingSample.hostAvailableMemoryKiB, 54 * gib);
+  assert.equal(waitingSample.residentMemoryKiB, 12 * gib);
+  assert.equal(waitingSample.head?.minimumFloorKiB, 36 * gib,
+    'compiler head must become the reserved service head when its autoHostMemoryFloorKiB fits achievable host memory');
+  assert.equal(waitingSample.unreservedMemoryKiB, 0,
+    'waiting compiler head must hold unreserved memory against new admissions');
+
+  // Repeated small arrivals (25 GiB auto floor, 2 GiB floor) must NOT starve the compiler head.
+  for (const className of ['validation', 'focused-validation', 'package-dist']) {
+    const probe = await requestAdmissionSample(root, { kind: 'check', className, floorKiB: 2 * gib, cpuCost: 1 });
+    assert.equal(probe.kind, 'refused', `check probe for ${className} must be refused while compiler head waits`);
+    assert.equal(probe.reason, 'HSTACK_MEMORY_BUSY');
+    const noWaitSmall = await acquire(root, 2 * gib, t, {
+      className, pid: 22000, autoHostMemoryFloorKiB: 25 * gib, noWait: true,
+    });
+    assert.equal((await noWaitSmall.next()).reason, 'HSTACK_MEMORY_BUSY',
+      `noWait ${className} must not slip past waiting compiler head`);
+  }
+
+  const queuedSmall = [
+    await acquire(root, 2 * gib, t, { className: 'validation', pid: 22001, autoHostMemoryFloorKiB: 25 * gib }),
+    await acquire(root, 2 * gib, t, { className: 'focused-validation', pid: 22002, autoHostMemoryFloorKiB: 25 * gib }),
+  ];
+  const heldSample = await requestAdmissionSample(root);
+  assert.equal(heldSample.activeCount, 6, 'blocking smaller arrivals must hold while compiler head waits for host floor');
+  assert.equal(heldSample.waitingCount, 3);
+
+  // Release 3 slots (6 GiB freed => hostAvailable = 60 GiB, still < 61 GiB): hold must stay intact.
+  for (let i = 0; i < 3; i += 1) await releaseOneActive();
+  const lateNoWait = await acquire(root, 2 * gib, t, {
+    className: 'focused-validation', pid: 22003, autoHostMemoryFloorKiB: 25 * gib, noWait: true,
+  });
+  assert.equal((await lateNoWait.next()).reason, 'HSTACK_MEMORY_BUSY',
+    'partial drain (60 GiB < 61 GiB) must accumulate for compiler head instead of admitting small jobs');
+  assert.equal((await requestAdmissionSample(root)).activeCount, 3);
+
+  // Release 1 more slot (hostAvailable = 62 GiB >= 61 GiB): compiler head is granted FIRST!
+  await releaseOneActive();
+  const admittedHead = await compilerHead.admit();
+  assert.equal(admittedHead.admitted.floorKiB, 36 * gib);
+
+  await admittedHead.release();
+  for (const waiter of queuedSmall) await (await waiter.admit()).release();
+  while (active.length) await releaseOneActive();
+});
+
+test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable host memory does not block fitting small jobs', { ...linux, timeout: 10_000 }, async t => {
+  const gib = 1024 * 1024;
+  // External non-admitted pressure leaves only 58 GiB even if all broker slots drain (< 61 GiB required).
+  const baseHostFreeKiB = 58 * gib;
+  const residentByPid = new Map();
+  const currentHostAvailable = () => baseHostFreeKiB - [...residentByPid.values()].reduce((sum, v) => sum + v, 0);
+  const { root } = await fixture(t, {
+    cpuCores: 128,
+    readCpuPressure: () => 0,
+    readProcesses: () => new Map([...residentByPid.entries()].map(([pid, pssKiB]) => [pid, { pid, parentPid: 1, pssKiB }])),
+    readMemory: () => {
+      const avail = currentHostAvailable();
+      return { availableMemoryKiB: avail, hostAvailableMemoryKiB: avail, totalMemoryKiB: 128 * gib };
+    },
+    admitDisk: () => ({ admitted: true }),
+  });
+
+  const holder = await (await acquire(root, 4 * gib, t, {
+    className: 'validation', pid: 23001, autoHostMemoryFloorKiB: 25 * gib,
+  })).admit();
+  residentByPid.set(23001, 4 * gib);
+
+  // Compiler head requires 61 GiB hostAvailable, but achievable host memory is only 58 GiB (54 + 4).
+  const unachievableCompiler = await acquire(root, 36 * gib, t, {
+    className: 'compilation', resourceClass: 'gate-type-coherence', pid: 23002, autoHostMemoryFloorKiB: 61 * gib,
+  });
+  const initial = await requestAdmissionSample(root);
+  assert.equal(initial.waitingCount, 1);
+  assert.equal(initial.head, null, 'compiler head above achievable host memory must not hold head reservation');
+
+  const probe = await requestAdmissionSample(root, { kind: 'check', className: 'validation', floorKiB: 2 * gib, cpuCost: 1 });
+  assert.equal(probe.kind, 'admitted', 'unachievable compiler head must not block check probes');
+
+  const admittedSmall = [];
+  for (const [index, [className, noWait]] of [['validation', true], ['focused-validation', false], ['package-dist', false]].entries()) {
+    admittedSmall.push(await (await acquire(root, 2 * gib, t, {
+      className, pid: 23010 + index, autoHostMemoryFloorKiB: 25 * gib, noWait,
+    })).admit());
+  }
+  const after = await requestAdmissionSample(root);
+  assert.equal(after.activeCount, 4, 'fitting small jobs must still admit when compiler head exceeds achievable host memory');
+  assert.equal(after.waitingCount, 1, 'unachievable compiler head stays queued');
+
+  unachievableCompiler.socket.destroy();
+  for (const slot of admittedSmall) await slot.release();
+  residentByPid.delete(23001);
+  await holder.release();
+});

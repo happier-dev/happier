@@ -284,8 +284,10 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [], read
   const releasableResidentMemoryKiB = slots.reduce((sum, slot) =>
     sum + (slot.workingSetKiB ?? residentByRoot.get(slot.pid) ?? 0), 0);
   const achievableMemoryKiB = Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + releasableResidentMemoryKiB);
+  const achievableHostAvailableMemoryKiB = memory.hostAvailableMemoryKiB === undefined ? undefined
+    : Math.min(memory.totalMemoryKiB, memory.hostAvailableMemoryKiB + releasableResidentMemoryKiB);
   return { ...memory, slotRssKiB, reservedMemoryKiB, residentMemoryKiB, creditedResidentMemoryKiB, waitingResidentMemoryKiB,
-    achievableMemoryKiB,
+    achievableMemoryKiB, ...(achievableHostAvailableMemoryKiB !== undefined ? { achievableHostAvailableMemoryKiB } : {}),
     unreservedMemoryKiB: Math.max(0, memory.availableMemoryKiB + creditedResidentMemoryKiB - reservedMemoryKiB) };
 }
 
@@ -625,19 +627,29 @@ export function createAdmissionBroker({ root,
     // available memory and it waits on memory, hold capacity up to its floor so
     // smaller classes cannot slip past and starve it.
     const floorKiB = head ? minimumFloor(head) : 0;
-    const waitingForMemory = Boolean(head && (unreservedMemoryKiB === undefined ? head.waitingForMemory !== false : floorKiB > unreservedMemoryKiB));
+    const hostFloorWaiting = Boolean(head && !hostMemoryFloorFits(head));
+    const waitingForMemory = Boolean(head && (hostFloorWaiting
+      || (unreservedMemoryKiB === undefined ? head.waitingForMemory !== false : floorKiB > unreservedMemoryKiB)));
     const active = Boolean(head && (waitingForMemory || head.headPriority > 0 || Date.now() - head.arrivedAt >= HEAD_RESERVATION_DELAY_MS));
     const pledged = active && headPledge?.item === head;
     return {
       active,
       memoryKiB: !active ? 0
-        : (waitingForMemory || head.headPriority >= PRODUCER_RANK) ? floorKiB
-          : pledged ? Math.min(floorKiB, headPledge.memoryKiB) : 0,
+        : hostFloorWaiting && unreservedMemoryKiB !== undefined ? Math.max(floorKiB, unreservedMemoryKiB)
+          : (waitingForMemory || head.headPriority >= PRODUCER_RANK) ? floorKiB
+            : pledged ? Math.min(floorKiB, headPledge.memoryKiB) : 0,
       cpuCores: pledged ? Math.min(minimumCpuCores(head), headPledge.cpuCores) : 0,
     };
   }
   function hostMemoryFloorFits(item) {
     return (sample.hostAvailableMemoryKiB ?? 0) >= (item.autoHostMemoryFloorKiB ?? 0);
+  }
+  function hostMemoryFloorAchievable(item) {
+    const required = item.autoHostMemoryFloorKiB ?? 0;
+    if (!(required > 0)) return true;
+    const achievable = sample.achievableHostAvailableMemoryKiB
+      ?? Math.min(sample.totalMemoryKiB, (sample.hostAvailableMemoryKiB ?? 0) + (sample.residentMemoryKiB ?? 0));
+    return achievable >= required;
   }
   function hasCommitEntry() {
     return [...slots.values()].some(isCommitEntry);
@@ -653,7 +665,7 @@ export function createAdmissionBroker({ root,
     const capacityKiB = sample.achievableMemoryKiB ?? sample.availableMemoryKiB;
     // Keep the waiter's age and earned pledge while its floor cannot fit in
     // time. Non-admitted pressure cannot be recovered by releasing broker slots.
-    return !item.slot && !item.blocked && !item.socket.destroyed && hostMemoryFloorFits(item)
+    return !item.slot && !item.blocked && !item.socket.destroyed && hostMemoryFloorAchievable(item)
       && !isCommitEntry(item) && minimumFloorKiB <= capacityKiB
       && (!aged || minimumFloorKiB <= memoryWithinBoundKiB) && minimumCpuCores(item) <= totalCpuCores - pressure;
   }
@@ -1186,7 +1198,8 @@ export function createAdmissionBroker({ root,
       && (pressureHead.floorOptions?.at(-1).floorKiB ?? pressureHead.floorKiB) <= availableMemoryKiB
       && minimumCpuCores(pressureHead) > availableCpuCores;
     const pledgingHead = selectServiceHead(budget.memoryWithinBoundKiB, now);
-    const headWaitingForMemory = Boolean(pledgingHead && minimumFloor(pledgingHead) > availableMemoryKiB);
+    const headWaitingForMemory = Boolean(pledgingHead
+      && (minimumFloor(pledgingHead) > availableMemoryKiB || !hostMemoryFloorFits(pledgingHead)));
     const serviceOrder = pledgingHead && waiting[0] !== pledgingHead
       ? [pledgingHead, ...waiting.filter(item => item !== pledgingHead)] : [...waiting];
     // Keep a small share for one memory-ready commit entry load while it
@@ -1238,6 +1251,18 @@ export function createAdmissionBroker({ root,
         item.waitingForMemory = true;
         item.waitingForCpu = false;
         if (item.noWait) refuse(item, 'HSTACK_MEMORY_BUSY');
+        else if (!backfillBlockedBy) {
+          if (item.locks.length) send(item.socket, { kind: 'capacity-wait' });
+          const resources = readResources(item);
+          if (!resources) continue;
+          if (resources.publicationBlocked) {
+            item.blocked = true;
+            item.resourceSnapshot = resources.snapshot;
+          } else if (!head && canReserveHead(item, budget.memoryWithinBoundKiB, now)) {
+            assignHead(item);
+            backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
+          }
+        }
         continue;
       }
       if (backfillBlockedBy) {

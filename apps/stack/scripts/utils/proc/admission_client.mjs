@@ -133,18 +133,23 @@ export function assertPinnedHostMemoryFloor(floorKiB, { machine, availableMemory
     `host below memory floor${host} (${observed}, ${floor} KiB required), retry or pick another host`);
 }
 
-async function limitWorkerCompilerScope(className, { env, machine, signal }) {
+function resolveWorkerCompilerScopeBudget(className, env) {
   const scope = readOwnJobScopeMemoryMax();
-  if (!scope) {
-    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'worker compiler requires a dedicated user-systemd jobs scope with memory.max');
-  }
   // Use the measured cold envelope. Learned working-set history sizes broker
   // reservations, but lowering memory.max to that history can kill a valid run.
   const ceiling = HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB * 1024;
-  const bytes = Math.min(scope.bytes, ceiling);
+  const bytes = scope ? Math.min(scope.bytes, ceiling) : ceiling;
   const hostFloorKiB = Math.max(Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB || 0),
     Number(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB || 0));
-  assertPinnedHostMemoryFloor(hostFloorKiB + Math.ceil(bytes / 1024), { machine });
+  return { scope, bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024) };
+}
+
+async function limitWorkerCompilerScope(className, { env, machine, signal }) {
+  const { scope, bytes, requiredHostMemoryFloorKiB } = resolveWorkerCompilerScopeBudget(className, env);
+  if (!scope) {
+    throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'worker compiler requires a dedicated user-systemd jobs scope with memory.max');
+  }
+  assertPinnedHostMemoryFloor(requiredHostMemoryFloorKiB, { machine });
   if (scope.bytes > bytes) {
     try {
       const { buildSystemdUserRuntimePropertiesArgs } = await import('../../../../../packages/cli-common/src/service/systemd.ts');
@@ -310,7 +315,12 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const gateArrival = className?.startsWith('gate-') ? Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT) : NaN;
     const arrivedAt = Number.isSafeInteger(gateArrival) && gateArrival > 0
       ? Math.min(now, gateArrival) : now;
-    const autoHostMemoryFloorKiB = Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
+    const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
+    const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
+    const isWorkerCompiler = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass);
+    const autoHostMemoryFloorKiB = isWorkerCompiler
+      ? resolveWorkerCompilerScopeBudget(resourceClass, env).requiredHostMemoryFloorKiB
+      : Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
     const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
     const request = { kind: 'acquire', className: resolveAdmissionDiskClass(className), resourceClass, floorKiB,
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
@@ -447,9 +457,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             // closes. The broker combines it with its in-flight observations.
             const report = line => Promise.all([...slotConnections].map(socket =>
               new Promise(done => socket.write(JSON.stringify(line) + '\n', () => done()))));
-            const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
-            const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
-            const compilerScope = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
+            const compilerScope = isWorkerCompiler
               ? await limitWorkerCompilerScope(resourceClass, { env: acquiredEnv, machine, signal: cancellation.signal })
               : null;
             if (ownsWorkerScope) {
