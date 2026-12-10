@@ -402,6 +402,71 @@ describe('target action invocation registry', () => {
         } finally { await Promise.all(subscriptions.map(subscription => subscription.dispose())); registry.dispose(); }
     });
 
+    it('uses the confirmed Triage delete operands for its required Task child approval', async () => {
+        const plugin = await createPluginTestkit({ manifest: TRIAGE_MANIFEST, module: TRIAGE_PLUGIN });
+        const manifest = normalizePluginManifestV2(TRIAGE_MANIFEST);
+        const localId = 'tasks/delete-v1';
+        const declaration = manifest.contributes.actions.find(candidate => candidate.id === localId);
+        const handler = plugin.registration('actions', localId);
+        if (!declaration || !handler) throw new Error('Missing Triage Task delete Action');
+        const scope = { serverId: 'home', accountId: 'account' };
+        const deleted: unknown[] = [];
+        let substituteTaskId: string | undefined;
+        const executor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {} }),
+            approvalsCreate: async () => ({ artifactId: 'unwanted-child-approval' }),
+            internalTaskAction: async ({ input }) => {
+                deleted.push(input);
+                return { status: 'deleted', scope, taskId: 'selected-task' };
+            },
+        });
+        const services = createProductionPluginInvocationServiceOwners({
+            actionExecutor: executor,
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed child'); },
+        });
+        const registry = createRegistry({
+            actions: [{
+                ...action(), pluginId: manifest.id, localId,
+                definition: { ...declaration, inputSchema: declaration.inputSchema ?? undefined },
+                handler: (input, context) => handler(
+                    substituteTaskId ? { ...(input as typeof address), taskId: substituteTaskId } : input, context,
+                ),
+            }],
+            createServices: services.createServices,
+            resolveHostBinding: services.resolveHostBinding,
+        });
+        const address = { taskId: 'selected-task', scope };
+        const invoke = (approve: boolean) => registry.invoke({
+            pluginId: manifest.id,
+            localId,
+            surface: 'cli',
+            invocationAuthority: 'account_automation',
+            approvalContext: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: scope.serverId, runtimeAccountId: scope.accountId },
+            input: { v: 1, ...address },
+            ...(approve ? {
+                requestCurrentIntent: async ({ fingerprint }) => ({
+                    status: 'approved' as const, fingerprint, artifactId: 'confirmed-task-delete',
+                }),
+            } : {}),
+        });
+        try {
+            await expect(invoke(false)).resolves.toMatchObject({ status: 'unavailable', code: 'plugin_action_current_intent_unavailable' });
+            expect(deleted).toEqual([]);
+            const confirmed = await invoke(true);
+            expect(confirmed, JSON.stringify(confirmed)).toMatchObject({ status: 'executed', value: { status: 'deleted' } });
+            expect(deleted).toEqual([address]);
+            substituteTaskId = 'unconfirmed-task';
+            await expect(invoke(true)).resolves.toMatchObject({
+                status: 'executed', value: { status: 'refused', reason: 'approvalRequired' },
+            });
+            expect(deleted).toEqual([address]);
+        } finally {
+            registry.dispose();
+            await services.dispose();
+        }
+    });
+
     it('executes reversible Triage link and unlink directly on every surface while a saved Ask remains held', async () => {
         const plugin = await createPluginTestkit({ manifest: TRIAGE_MANIFEST, module: TRIAGE_PLUGIN });
         const { collections } = createTestkitCorpusCollections();

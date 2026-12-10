@@ -601,6 +601,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         correlationId: string,
         lifetime: PluginInvocationLifetime,
         sharedSaveAdmission?: PluginSharedSaveAdmission,
+        currentIntentAdmitted?: true,
     ): Promise<TargetActionInvocationResult> {
         const { registration } = indexed;
         const admittedContext = invocation.approvalContext;
@@ -738,6 +739,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(managedWorkloads ? { managedWorkloads } : {}),
                     ...(readDataRole ? { readDataRole } : {}),
                     ...(reviewedParent ? { reviewedParent } : {}),
+                    ...(currentIntentAdmitted && context?.surface === 'cli'
+                        ? { currentIntentParent: createHostReviewedChildPortV1({
+                            actionId: 'action.invoke',
+                            input: { action: { pluginId: registration.pluginId, localId: registration.localId }, input },
+                            context, reviewAdmitted: true,
+                        }).parent } : {}),
                     ...(reviewedParentByPress ? { reviewedParentByPress: true as const } : {}),
                     ...(ownUiPress ? { presentUserIntent: 'confirmed' as const } : {}),
                     ...(operationAcceptance && operationOwnerUpdate ? { finiteOperation: Object.freeze({
@@ -1487,6 +1494,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         // action.invoke) admitted these operands instead of a current-intent round.
                         sharedSaveAdmission ?? (args.reviewedChild
                             ? readReviewedSharedSaveAdmission(preparedInput.input, assertSharedSaveCurrent) : undefined),
+                        args.currentIntentAdmitted,
                     );
                 },
                 ...(params.redactDiagnosticText

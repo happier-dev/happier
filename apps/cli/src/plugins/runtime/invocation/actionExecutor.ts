@@ -318,6 +318,7 @@ export function createTargetActionExecutor(deps: Readonly<{
     recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
     /** The gate admitted these exact operands as a host-reviewed child. */
     reviewedChild?: true;
+    currentIntentAdmitted?: true;
   }>, serviceBinding: PluginInvocationServiceBinding) => Promise<TargetActionExecutionResult>;
   /** Projects failures and, with `purpose: 'result'`, successful values. */
   redactFailureText?: (action: ResolvedTargetAction, value: string, purpose?: 'result') => string;
@@ -356,6 +357,7 @@ export function createTargetActionExecutor(deps: Readonly<{
   >> => {
       let action: ResolvedTargetAction | null = null;
       let approvalArtifactId: string | undefined;
+      let currentIntentAdmitted = false;
       let actor: ActionActorV1 | null | undefined;
       let automationNotices: ActionExecuteResult['automationNotices'];
       let settleExecution: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['settleExecution'];
@@ -501,6 +503,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               });
               automationNotices = intent.automationNotices;
               if (intent.status === 'approved' && intent.fingerprint === request.fingerprint) {
+                currentIntentAdmitted = true;
                 approvalArtifactId = intent.artifactId;
                 actor = intent.actor;
                 settleExecution = intent.settleExecution;
@@ -558,6 +561,7 @@ export function createTargetActionExecutor(deps: Readonly<{
               ...(args.signal ? { signal: args.signal } : {}),
               ...(settleExecution ? { recordOperationCredentialUse } : {}),
               ...(admission.reviewedChild ? { reviewedChild: true as const } : {}),
+              ...(currentIntentAdmitted ? { currentIntentAdmitted: true as const } : {}),
             }, serviceBinding);
           } catch (error) {
             result = failed('plugin_action_execution_failed', error);

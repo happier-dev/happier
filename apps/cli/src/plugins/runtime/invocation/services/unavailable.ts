@@ -878,6 +878,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                     ...(seed.requesterAccount ? { requesterAccount: seed.requesterAccount } : {}),
                     ...(seed.reviewedParent ? { reviewedParent: seed.reviewedParent } : {}),
                     ...(seed.reviewedParentByPress ? { reviewedParentByPress: seed.reviewedParentByPress } : {}),
+                    ...(seed.currentIntentParent ? { currentIntentParent: seed.currentIntentParent } : {}),
                     ...(seed.presentUserIntent ? { presentUserIntent: seed.presentUserIntent } : {}),
                     ...(seed.finiteOperation ? { finiteOperation: seed.finiteOperation } : {}),
                     ...(seed.workflowActionContext ? { workflowActionContext: seed.workflowActionContext } : {}),

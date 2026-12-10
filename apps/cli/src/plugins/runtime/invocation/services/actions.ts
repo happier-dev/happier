@@ -17,6 +17,8 @@ import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionE
 import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import type {
     AdmittedTargetedOperationExecutionOptions,
     AdmittedTargetedOperationExecutionWithOriginOptions,
@@ -95,6 +97,7 @@ export type PluginActionsServiceSeed = Readonly<{
     /** The canonical admitted parent, projected once by the target invocation owner. */
     reviewedParent?: import('@happier-dev/protocol/actions/actionExecutor').HostReviewedParentV1;
     reviewedParentByPress?: PluginInvocationServicesSeed['reviewedParentByPress'];
+    currentIntentParent?: PluginInvocationServicesSeed['currentIntentParent'];
     presentUserIntent?: PluginInvocationServicesSeed['presentUserIntent'];
     finiteOperation?: PluginInvocationServicesSeed['finiteOperation'];
     /** Host-only finite invocation cause; never a fallback for an active-turn reader. */
@@ -986,15 +989,28 @@ export function createPluginInvocationActionsService(params: Readonly<{
             && contributionRef.localId === GITHUB_EVENT_SETUP_ACTIONS_V1.repository
             && isJsonObject(parentOperands) && typeof parentOperands.repository === 'string'
             && sameStrictJsonValue(input, { repository: parentOperands.repository, credentialRef: selected.data });
-        const issueReviewedChild = params.seed.reviewedParent
-            && (!(params.seed.reviewedParentByPress && actionId === ACTION_INVOKE_ACTION_ID_V1) || isDeploymentRepositoryLookup);
+        const confirmedParent = params.seed.currentIntentParent;
+        const confirmedInput = confirmedParent?.input;
+        const confirmedOperands = isJsonObject(confirmedInput) ? confirmedInput.input : undefined;
+        const confirmedTaskDelete = actionId === 'tasks.internal.delete'
+            && params.seed.plugin.id === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+            && params.seed.contribution?.id === 'tasks/delete-v1'
+            && isJsonObject(confirmedOperands) && confirmedOperands.v === 1;
+        const reviewedDelete = confirmedTaskDelete
+            ? InternalTaskDeleteInputSchema.safeParse(Object.fromEntries(
+                Object.entries(confirmedOperands).filter(([key]) => key !== 'v'),
+            )) : null;
+        const reviewedParent = reviewedDelete?.success && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
+            ? confirmedParent
+            : (!(params.seed.reviewedParentByPress && actionId === ACTION_INVOKE_ACTION_ID_V1) || isDeploymentRepositoryLookup)
+                ? params.seed.reviewedParent : undefined;
         // An exact service read on the Action's installed Machine uses its captured
         // service owner. Relaying it would spend the root proof on a different RPC effect.
         const executeLocalServiceDetail = executionMachineId && spec.bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL
             && isJsonObject(parsedPluginInput.data as JsonValue | undefined) && (parsedPluginInput.data as Readonly<Record<string, JsonValue>>).machineId === executionMachineId
             ? source?.executeHostReviewedChildAction : undefined;
-        const execute = () => params.seed.reviewedParent && issueReviewedChild ? invokeHostReviewedChildV1({
-            parent: params.seed.reviewedParent,
+        const execute = () => reviewedParent ? invokeHostReviewedChildV1({
+            parent: reviewedParent,
             context: executionContext,
             requesterCustodySource: source,
             // Contribution refs already have their canonical action.invoke
