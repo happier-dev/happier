@@ -36,7 +36,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   resolveCapabilitySelectionForDescriptor?: (descriptor: RuntimeDescriptorV1) => Promise<CapabilityApplyTimingInputV1['agent']>;
 }>): (() => void) & Readonly<{
   observeRuntimeEvent: RuntimeTurnMessageHandler;
-  waitForProviderSessionIdPublication(providerSessionId: string, signal: AbortSignal): Promise<void>;
+  waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void>;
 }> {
   let lastPublishedNativeIdentity: string | null = null;
   let nativeIdentityPublication: Readonly<{
@@ -220,7 +220,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   };
   return Object.assign(unsubscribe, {
     observeRuntimeEvent,
-    async waitForProviderSessionIdPublication(providerSessionId: string, signal: AbortSignal): Promise<void> {
+    async waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void> {
       signal.throwIfAborted();
       const unavailable = () => Object.assign(new Error('Native Session identity publication is unavailable'), {
         code: 'native_agent_identity_publication_unavailable',

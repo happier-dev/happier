@@ -6271,8 +6271,16 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 assertGenerationCurrent();
                 assertNativeAgentSessionModeAvailable(openInputs.configuration, publications);
                 nativeGoals = resolveNativeAgentSessionGoals(session, sessionCapabilities, sessions.goals);
-                await attestOpenOutcome('commit');
-                recordOpenPhase('open_attestation');
+                const commitOpen = async () => {
+                    assertGenerationCurrent();
+                    await attestOpenOutcome('commit');
+                    recordOpenPhase('open_attestation');
+                };
+                if (openRequest.kind === 'fork' && params.attestSessionOpen && hostRuntimeParams.deferNativeForkOpenAttestation) {
+                    hostRuntimeParams.deferNativeForkOpenAttestation(commitOpen);
+                } else {
+                    await commitOpen();
+                }
                 cancellation = resolveNativeAgentSessionCancellation(
                     identity.agentId,
                     sessionCapabilities,

@@ -587,6 +587,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   /** Actual host protocol selected while the admitted Agent opens its Session. */
   onToolNormalizationSource?: (source: ToolNormalizationSourceV3) => void;
   deferNativeStartupFailureAttestation?: (report: () => Promise<void>) => void;
+  deferNativeForkOpenAttestation?: (commit: () => Promise<void>) => void;
   /** Verified invocation placement, never reconstructed from persisted Session metadata. */
   currentTerminalMetadata?: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>>;
   machineId: string;
@@ -3257,7 +3258,9 @@ async function runHostedSessionRuntime(
     readOperationContext: readSessionOpenAccountOperation,
   });
   let runtimePublicationMetadata: ReturnType<typeof subscribeSessionRuntimePublicationToMetadata> | null = null;
+  let commitNativeForkOpen: (() => Promise<void>) | undefined;
   const sessionRuntimeParams: HostSessionRuntimeFactoryParams = {
+    deferNativeForkOpenAttestation: commit => { commitNativeForkOpen = commit; },
     prepareNativeGoalOwner: async signal => {
       const credentials = sessionOpenContext.credentials;
       if (!credentials) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
@@ -4384,6 +4387,14 @@ async function runHostedSessionRuntime(
       hookRuntime,
       terminalRemoteModeLoop: initialTerminalRemoteModeLoop,
       prepareStartupPresentation: async () => {
+        if (commitNativeForkOpen) {
+          // The lifecycle has subscribed to native events. The Fork result must
+          // wait for the existing metadata owner to commit the child identity.
+          await unsubscribeRuntimePublication.waitForProviderSessionIdPublication(
+            runtime.readSessionIdentity().sessionId, startupRegistrationLifetime.signal,
+          );
+          await commitNativeForkOpen();
+        }
         const presentation = await createdRuntime.prepareStartupPresentation?.();
         recordStartupPhase('startup_presentation');
         return presentation ?? {

@@ -10863,6 +10863,9 @@ describe('native Agent session host adapter', () => {
     });
 
     it('verifies a declared fork continuation before passing the canonical child source to native sessions.open', async () => {
+        let durableChildIdentity: string | null = null;
+        const committedOpenIdentities: Array<string | null> = [];
+        const deferredOpen: { complete?: () => Promise<void> } = {};
         const verify = vi.fn<AgentSessionContinuationControl['verify']>(async () => ({
             status: 'reachable' as const,
         }));
@@ -10899,6 +10902,9 @@ describe('native Agent session host adapter', () => {
             backend: contributions.backend,
             agent: forkAgent,
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            attestSessionOpen: async ({ phase }) => {
+                if (phase === 'commit') committedOpenIdentities.push(durableChildIdentity);
+            },
             sessionInput: buildPluginSessionBindingInput({
                 credentials,
                 directory: '/tmp/acme-native-fork-agent',
@@ -10926,6 +10932,9 @@ describe('native Agent session host adapter', () => {
             getPermissionMode: () => 'default',
             setThinking: () => undefined,
             memoryRecallGuidanceEnabled: false,
+            deferNativeForkOpenAttestation: (complete: () => Promise<void>) => {
+                deferredOpen.complete = complete;
+            },
         } as never);
 
         expect(open).toHaveBeenCalledWith(expect.objectContaining({
@@ -10953,6 +10962,10 @@ describe('native Agent session host adapter', () => {
                 providerSessionId: 'provider-parent',
             },
         });
+        expect(committedOpenIdentities).toEqual([]);
+        durableChildIdentity = 'provider-child';
+        await deferredOpen.complete?.();
+        expect(committedOpenIdentities).toEqual(['provider-child']);
         await created.operations.resetOrDisposeRuntime();
     });
 
