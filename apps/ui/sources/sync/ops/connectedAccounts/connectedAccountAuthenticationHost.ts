@@ -1,9 +1,8 @@
 import { buildConnectedAccountListDescriptionCommand } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
-import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedAccountFailure } from '@happier-dev/cli-common/connectedAccounts';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { BROWSER_SIGN_IN_MACHINE_UNAVAILABLE, readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
+import { readConnectedAccountBrowserSignInMachineSupport, readConnectedAccountModePlacement } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
 import { readUiAccountConnectedServiceDeclarations, type AccountConnectedServiceDeclaration } from '@/sync/domains/connectedServices/accountDeclarations';
 import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -92,13 +91,7 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
         operation: 'authentication' | 'testConnection' = 'authentication') => {
         const modes = authentication?.account ? authentication.modes : [];
         const browser = modes.length > 0 && await readRuntimeFetchHost(account.endpointUrl) === 'browser';
-        const machineRequiredModeIds = modes.filter(mode => resolveConnectedAccountAuthenticationModeMachineRequirement(mode, browser, operation)).map(mode => mode.id);
-        const browserRequiredModeIds = modes.filter(mode => resolveConnectedAccountAuthenticationModeMachineRequirement(mode, browser, operation) === 'browser_unreachable').map(mode => mode.id);
-        return { status: 'available' as const,
-            ...(browserRequiredModeIds.length ? { browserRequiredModeIds: Object.freeze(browserRequiredModeIds) } : {}),
-            modeIds: Object.freeze(modes.filter(mode => !machineRequiredModeIds.includes(mode.id)).map(mode => mode.id)),
-            ...(machineRequiredModeIds.length ? { machineRequiredModeIds: Object.freeze(machineRequiredModeIds),
-                machineUnavailableCode: browserRequiredModeIds.length ? BROWSER_SIGN_IN_MACHINE_UNAVAILABLE : 'connected_account_authentication_mode_unavailable' } : {}) };
+        return readConnectedAccountModePlacement(modes, browser, operation);
     };
     const readAccountAuthenticationModes = async (service: Service): Promise<UiConnectedAccountAuthenticationModes> => {
         try {

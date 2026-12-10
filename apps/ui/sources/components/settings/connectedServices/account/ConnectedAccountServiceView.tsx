@@ -37,6 +37,7 @@ import {
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { MachineAdministrationTargetSelector, type MachineAdministrationTargetSelectorProps } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
+import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { isMachineAdministrationCandidateSelectable, machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -1914,6 +1915,8 @@ const ConnectedAccountServiceController = React.memo(
             diagnosticDetail={errorRequestId ?? attemptId}
         />
     ) : null;
+    const editsFromFooter = !!panelCancel && !!errorCode && !holdsCombinedDraft && !manualFormShown
+        && setupErrorRecovery === 'edit' && attempt?.status !== 'outcomeUnknown';
     const renderFlow = (embedded: boolean) => (
         <>
             {setupStep && activeMode ? <ConnectedAccountSetupStepCue step={setupStep} signInLabel={resolveConnectedAccountModeTitle(activeMode, localizeServiceText)} /> : null}
@@ -2092,8 +2095,20 @@ const ConnectedAccountServiceController = React.memo(
 
             {errorCode && !holdsCombinedDraft && !manualFormShown ? (
                 <ConnectedAccountFormSection embedded={embedded}>
-                    {renderSetupError(recoverSetupError)}
+                    {/* A refused key is fixed by editing it: the sheet's footer carries that one way on, so the line doesn't repeat it (REREVIEW-H P2-3). */}
+                    {renderSetupError(editsFromFooter ? null : recoverSetupError)}
                 </ConnectedAccountFormSection>
+            ) : null}
+            {editsFromFooter ? (
+                <ConnectedServiceSetupFlowActions
+                    onCancel={panelCancel}
+                    primary={{
+                        testID: 'connected-account:error:primary',
+                        label: t('common.edit'),
+                        disabled: busy || retryingDescription,
+                        onPress: recoverSetupError,
+                    }}
+                />
             ) : null}
 
             {/* A setup panel cancels locally, from the flow's own footer (`panelCancel`). */}
@@ -2170,7 +2185,11 @@ const ConnectedAccountServiceController = React.memo(
         const machineFieldMode = descriptorModes.find(mode => mode.id === selectedAuthenticationModeId);
         const machineFieldLabel = machineFieldMode?.kind === 'manual' && machineFieldMode.credentialOrigin === 'native_import'
             ? t('connectedServicesSetup.importFrom') : t('connectedServicesSetup.signInOn');
-        const machineField = machineFieldHost && (machineRequired || machineInstallationPending) ? {
+        // This Account has no Machine at all, so a chooser or a second method would offer nothing: the one notice and
+        // "Add a machine" are the whole step.
+        const addMachineOffered = browserMachineUnavailableCode !== undefined && !hasOnlineBrowserMachine;
+        const noMachineToSignInOn = addMachineOffered && !hasPortableAuthenticationModes && targetSelection.pickerRows.length === 0;
+        const machineField = machineFieldHost && (machineRequired || machineInstallationPending) && !noMachineToSignInOn ? {
             label: machineFieldLabel,
             control: (
                 <MachineAdministrationTargetSelector
@@ -2194,7 +2213,15 @@ const ConnectedAccountServiceController = React.memo(
                 onReady={configurationValues => setCompletedInstallation({ scope: installationScope, configuration: configurationValues })} />
         ) : null;
         // What the body shows for the chosen method; its first step is only the footer's start action before it runs.
-        const panelFlow = installation ?? (browserMachineUnavailableCode ? machineRequirement : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration ? machineRequirement : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart);
+        const machineRequirementStep = addMachineOffered ? (
+            <>
+                {machineRequirement}
+                <ConnectedServiceSetupFlowActions onCancel={panelCancel}
+                    primary={{ testID: 'connected-account-add-machine', label: t('settings.addMachine'),
+                        onPress: () => presentMachineAddSheet({ serverId, purpose: 'machine', onUseMachine: () => {} }) }} />
+            </>
+        ) : machineRequirement;
+        const panelFlow = installation ?? (browserMachineUnavailableCode ? machineRequirementStep : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration ? machineRequirement : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart);
         return (
             <>
             <ConnectedAccountActionApprovalNotice execution={actionExecution} testID="connected-account-approval-pending" />
@@ -2204,7 +2231,7 @@ const ConnectedAccountServiceController = React.memo(
                 state={waitingForReconnectMethods || browserMachineInventoryLoading && !installation ? 'preparing'
                     : installation || browserMachineUnavailableCode || choosingMethod || offersFreshOAuth || flowActive || awaitsMachineChoice
                     || hasAccountDirectSetup && !machineId ? 'ready' : description === null && !errorCode ? 'preparing' : 'ready'}
-                methods={ranked.map((entry, index) => {
+                methods={noMachineToSignInOn ? [] : ranked.map((entry, index) => {
                     const description = resolveConnectedAccountSetupMethodDescription(entry.mode, brand);
                     const switchLabel = switchLabels[index];
                     return {

@@ -856,6 +856,9 @@ it('explains the typed Cloudflare web placement refusal after describing a fresh
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-browser-machine-unavailable'), screen.getTextContent()).not.toBeNull());
         expect(fixture.paths).toContain('/v4/connect/qualified/accounts');
         expect(screen.getTextContent()).toContain(t('connectedServices.errors.browserSignInMachineUnavailable'));
+        // REREVIEW-H P1-1: with no Machine online and no method that runs without one, the notice and "Add a machine" are the whole step.
+        expect(screen.findHostByTestId('connected-account-add-machine')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('settings.addMachine'));
         const { runConnectedAccountAuthenticationAction } = await import('@/sync/ops/connectedAccounts/connectedAccountDaemon');
         const refused = await runConnectedAccountAuthenticationAction({ serverId: fixture.serverId,
             expectedAccountId: 'portable-controller', command: { operation: 'beginConnect', service: cloudflare, modeId: 'oauth' } });
