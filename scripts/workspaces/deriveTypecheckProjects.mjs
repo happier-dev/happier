@@ -499,12 +499,14 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   // Explicit maintenance shares the same membership producer; public checks
   // only refresh the ignored compiler projections below.
   if (writeAuthored && !check) {
-    for (let index = 0; index < names.length; index++) {
-      await writeJsonAtomic(resolve(packageDir, `tsconfig.${names[index]}.json`), results[index]);
+    const authoredWrites = names.map((name, index) =>
+      writeJsonAtomic(resolve(packageDir, `tsconfig.${name}.json`), results[index]));
+    if (!names.includes(testProject)) {
+      authoredWrites.push(writeJsonAtomic(resolve(packageDir, `tsconfig.${testProject}.json`), {
+        ...testConfig.config, files: [...testRoots, ...shared].filter(file => !missingFiles.has(file)).map(path).sort(), include: [], exclude: [],
+      }));
     }
-    if (!names.includes(testProject)) await writeJsonAtomic(resolve(packageDir, `tsconfig.${testProject}.json`), {
-      ...testConfig.config, files: [...testRoots, ...shared].filter(file => !missingFiles.has(file)).map(path).sort(), include: [], exclude: [],
-    });
+    await Promise.all(authoredWrites);
   }
   const changed = [];
   const { cacheSuffix } = resolveTypeScriptCliInvocation({
@@ -512,6 +514,7 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   });
   const outputDir = resolveTypecheckCacheDirectory(packageDir, cacheSuffix);
   const targets = names.map(name => resolve(outputDir, `tsconfig.${name}.json`));
+  const pendingWrites = [];
   for (let index = 0; index < names.length; index++) {
     const target = targets[index];
     // Inherit authored options at their original path so relative aliases,
@@ -536,10 +539,11 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
     const text = JSON.stringify(config, null, 2) + '\n';
     if (existsSync(target) && readFileSync(target, 'utf8') === text) continue;
     changed.push(names[index]);
-    if (!check) {
-      mkdirSync(outputDir, { recursive: true });
-      await writeJsonAtomic(target, config);
-    }
+    if (!check) pendingWrites.push({ target, config });
+  }
+  if (pendingWrites.length > 0) {
+    mkdirSync(outputDir, { recursive: true });
+    await Promise.all(pendingWrites.map(({ target, config }) => writeJsonAtomic(target, config)));
   }
   if (check && changed.length) throw new Error(`TypeScript compiler partitions need regeneration: ${changed.join(', ')}`);
   const inventory = results.map((config, index) => ({ project: names[index], files: config.files.length, configPath: targets[index] }));

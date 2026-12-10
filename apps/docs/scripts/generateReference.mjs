@@ -54,15 +54,24 @@ export const GENERATORS = [
  * legitimate way to build this site, and an unbuildable sibling is not evidence
  * that the committed page is wrong.
  */
+async function renderGeneratorResult(generator) {
+  try {
+    return { status: 'ok', generator, rendered: await generator.render() };
+  } catch (error) {
+    if (error && (error.code === 'ERR_MODULE_NOT_FOUND' || error.code === 'ENOENT')) {
+      return { status: 'skipped', generator };
+    }
+    return { status: 'error', generator, error };
+  }
+}
+
 export async function checkGeneratedPages({ generators = GENERATORS } = {}) {
+  const results = await Promise.all(generators.map(renderGeneratorResult));
   const problems = [];
-  for (const generator of generators) {
-    let rendered;
-    try {
-      rendered = await generator.render();
-    } catch (error) {
-      // A missing source means this workspace simply is not checked out — skip.
-      if (error && (error.code === 'ERR_MODULE_NOT_FOUND' || error.code === 'ENOENT')) continue;
+  for (const outcome of results) {
+    const { generator } = outcome;
+    if (outcome.status === 'skipped') continue;
+    if (outcome.status === 'error') {
       // A source that exists but no longer has the shape the generator expects
       // is a real problem, and the generator is right to refuse rather than
       // publish a guess. But it is *this* generator's problem: reporting it and
@@ -71,7 +80,7 @@ export async function checkGeneratedPages({ generators = GENERATORS } = {}) {
       // rewiring for the tree it now finds itself in.
       problems.push({
         at: relative(process.cwd(), generator.outputPath),
-        reason: `${generator.name}: generator could not run here — ${error?.message ?? error}`,
+        reason: `${generator.name}: generator could not run here — ${outcome.error?.message ?? outcome.error}`,
       });
       continue;
     }
@@ -79,7 +88,7 @@ export async function checkGeneratedPages({ generators = GENERATORS } = {}) {
       problems.push({ at: generator.outputPath, reason: `${generator.name}: generated page is missing` });
       continue;
     }
-    if (readFileSync(generator.outputPath, 'utf8') !== rendered) {
+    if (readFileSync(generator.outputPath, 'utf8') !== outcome.rendered) {
       problems.push({
         at: relative(process.cwd(), generator.outputPath),
         reason: `${generator.name}: published page is stale — run \`pnpm --dir apps/docs run generate:reference\``,
@@ -97,22 +106,24 @@ export async function writeGeneratedPages({ generators = GENERATORS, repoRoot = 
     // every *later* generator from regenerating — and the writer disagreeing with
     // the checker is the worst version of that, because the build then reports the
     // pages as stale with no way to refresh them.
+    const results = await Promise.all(generators.map(renderGeneratorResult));
     let failed = 0;
-    for (const generator of generators) {
-      let rendered;
-      try {
-        rendered = await generator.render();
-      } catch (error) {
-        if (error && (error.code === 'ERR_MODULE_NOT_FOUND' || error.code === 'ENOENT')) {
-          console.log(`skipped ${generator.name} — its source is not built in this checkout`);
-          continue;
-        }
-        console.error(`FAILED  ${generator.name}: ${error?.message ?? error}`);
+    const toWrite = [];
+    for (const outcome of results) {
+      const { generator } = outcome;
+      if (outcome.status === 'skipped') {
+        console.log(`skipped ${generator.name} — its source is not built in this checkout`);
+        continue;
+      }
+      if (outcome.status === 'error') {
+        console.error(`FAILED  ${generator.name}: ${outcome.error?.message ?? outcome.error}`);
         failed += 1;
         continue;
       }
-      if (existsSync(generator.outputPath) && readFileSync(generator.outputPath, 'utf8') === rendered) continue;
-      const staged = `${generator.outputPath}.${randomUUID()}.tmp`;
+      if (existsSync(generator.outputPath) && readFileSync(generator.outputPath, 'utf8') === outcome.rendered) continue;
+      toWrite.push({ generator, rendered: outcome.rendered, staged: `${generator.outputPath}.${randomUUID()}.tmp` });
+    }
+    await Promise.all(toWrite.map(async ({ generator, rendered, staged }) => {
       try {
         await writeFile(staged, rendered, 'utf8');
         assertOwned();
@@ -120,6 +131,8 @@ export async function writeGeneratedPages({ generators = GENERATORS, repoRoot = 
       } finally {
         await rm(staged, { force: true });
       }
+    }));
+    for (const { generator } of toWrite) {
       console.log(`wrote ${relative(process.cwd(), generator.outputPath)}  (${generator.name})`);
     }
     return failed;

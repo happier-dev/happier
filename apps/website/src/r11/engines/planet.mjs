@@ -142,38 +142,92 @@ function samplePlanetDot(px, py, dx, dy, sample) {
 }
 
 /** The sampler's colour for a cell, lit or not (a mark slot keeps its colour while a level lights it). */
-export function shadePlanetDot(px, py, dx, dy, { palette, light, reveal, breath, spin, glow, reach, gamma = 1, fleck: fleckShare = 0.06 /* lab: */, detail: detailK = 1 /* lab: */, full = 0 /* lab: */, surface = null /* lab: [start, slope, tilt] of the colour ramp over the disc */, fleckDot = false /* lab: */, bandGain = 1 /* lab: */ }) {
+function gradientInto(stops, position, out) {
+  const t = clamp(position);
+  for (let index = 1; index < stops.length; index += 1) {
+    const entry = stops[index];
+    const end = entry[0];
+    if (t <= end) {
+      const prev = stops[index - 1];
+      const start = prev[0];
+      const from = prev[1];
+      const to = entry[1];
+      const u = (t - start) / (end - start);
+      out[0] = from[0] + (to[0] - from[0]) * u;
+      out[1] = from[1] + (to[1] - from[1]) * u;
+      out[2] = from[2] + (to[2] - from[2]) * u;
+      return out;
+    }
+  }
+  const last = stops[stops.length - 1][1];
+  out[0] = last[0];
+  out[1] = last[1];
+  out[2] = last[2];
+  return out;
+}
+
+const _dotGrad = [0, 0, 0];
+function shadePlanetDotCore(px, py, dx, dy, palette, light, reveal, breath, spin, glow, reach,
+  gamma, fleckShare, detailK, full, surface, fleckDot, bandGain, outRgb, skipUnlit) {
   const distanceSquared = px * px + py * py;
-  const threshold = BAYER[(dy & 3) * 4 + (dx & 3)];
+  const threshold = BAYER[((dy & 3) << 2) | (dx & 3)];
+  const bg = palette.background;
   if (distanceSquared >= 1) {
     const r = Math.sqrt(distanceSquared);
     const altitude = r - 1;
     const facing = clamp(((px * light[0] + py * light[1]) / r) * 0.8 + 0.35);
     const density = glow * facing * Math.exp(-altitude * reach) * 0.9 * clamp(reveal * 1.4);
-    const colour = gradient(palette.halo, clamp((py + 1) / 2 - px * 0.2));
-    return { rgb: mixRgb(palette.background, colour, 0.45 + 0.55 * Math.exp(-altitude * 5)), lit: density > threshold + 0.02 };
+    const isLit = density > threshold + 0.02;
+    if (skipUnlit && !isLit) return false;
+    const c = gradientInto(palette.halo, clamp((py + 1) / 2 - px * 0.2), _dotGrad);
+    const t = 0.45 + 0.55 * Math.exp(-altitude * 5);
+    outRgb[0] = bg[0] + (c[0] - bg[0]) * t;
+    outRgb[1] = bg[1] + (c[1] - bg[1]) * t;
+    outRgb[2] = bg[2] + (c[2] - bg[2]) * t;
+    return isLit;
   }
   const pz = Math.sqrt(1 - distanceSquared);
-  const lambert = px * light[0] + py * light[1] + pz * light[2];
+  const lx = light[0], ly = light[1], lz = light[2];
+  const lambert = px * lx + py * ly + pz * lz;
   const day0 = smooth((lambert + 0.42) / 1.05);
   const day = full ? mix(day0, 0.6 + 0.4 * day0, full) : day0; // lab: fullness lifts the night side to a soft terminator shade
-  const rimFacing = clamp(((px * light[0] + py * light[1]) / Math.max(0.2, Math.sqrt(distanceSquared))) * 1.2 + 0.1);
+  const rimFacing = clamp(((px * lx + py * ly) / Math.max(0.2, Math.sqrt(distanceSquared))) * 1.2 + 0.1);
   const rim = (1 - pz) ** 2.6 * rimFacing * (0.6 + 0.4 * reveal);
   const qy = py * COS_TILT - px * SIN_TILT;
   const qx = px * COS_TILT + py * SIN_TILT;
   const longitude = Math.atan2(qx, pz) + spin;
   const latitude = Math.asin(clamp(qy, -1, 1));
-  const bands = Math.sin(latitude * 7 + Math.sin(longitude * 2 + latitude * 3) * 0.9) * 0.5 + 0.5;
   const grain = hash(Math.floor((longitude / (Math.PI * 2)) * 180 + 1000), Math.floor(latitude * 40 + 100));
-  const detail = 1 + ((bands - 0.5) * 0.07 * bandGain + (grain - 0.5) * 0.12) * detailK;
-  let colour = gradient(palette.body, clamp(surface ? surface[0] + py * surface[1] - px * surface[2] : 0.44 + py * 0.6 - px * 0.12));
-  colour = mixRgb(colour, palette.rose, clamp(-px * 0.35) * (1 - Math.abs(py)));
-  colour = mixRgb(palette.background, colour, clamp(day * detail * (1 + 0.08 * breath)) ** gamma);
-  colour = mixRgb(colour, palette.rim, clamp(rim * 1.1));
   // lab: beyond the product's sizes a surface cell spans several dots, so flecks would cluster; there each fleck is ONE
   // lattice dot, scattered, at the share the product shows at 160 px (a fleck cell drops about half of its dots)
   const fleck = fleckDot ? (hash(dx * 7 + 3, dy * 13 + 5) < fleckShare * 0.5 ? 1 : 0) : (grain < fleckShare ? 0.5 : 0);
-  return { rgb: colour, lit: !(clamp(day * 1.25 + rim * 2 + full * 0.3) - fleck < threshold) };
+  const isLit = !(clamp(day * 1.25 + rim * 2 + full * 0.3) - fleck < threshold);
+  if (skipUnlit && !isLit) return false;
+  const bands = Math.sin(latitude * 7 + Math.sin(longitude * 2 + latitude * 3) * 0.9) * 0.5 + 0.5;
+  const detail = 1 + ((bands - 0.5) * 0.07 * bandGain + (grain - 0.5) * 0.12) * detailK;
+  const c = gradientInto(palette.body, clamp(surface ? surface[0] + py * surface[1] - px * surface[2] : 0.44 + py * 0.6 - px * 0.12), _dotGrad);
+  const rose = palette.rose;
+  const roseT = clamp(-px * 0.35) * (1 - Math.abs(py));
+  let cr = c[0] + (rose[0] - c[0]) * roseT;
+  let cg = c[1] + (rose[1] - c[1]) * roseT;
+  let cb = c[2] + (rose[2] - c[2]) * roseT;
+  const bgT = clamp(day * detail * (1 + 0.08 * breath)) ** gamma;
+  cr = bg[0] + (cr - bg[0]) * bgT;
+  cg = bg[1] + (cg - bg[1]) * bgT;
+  cb = bg[2] + (cb - bg[2]) * bgT;
+  const rimC = palette.rim;
+  const rimT = clamp(rim * 1.1);
+  outRgb[0] = cr + (rimC[0] - cr) * rimT;
+  outRgb[1] = cg + (rimC[1] - cg) * rimT;
+  outRgb[2] = cb + (rimC[2] - cb) * rimT;
+  return isLit;
+}
+
+export function shadePlanetDot(px, py, dx, dy, { palette, light, reveal, breath, spin, glow, reach, gamma = 1, fleck: fleckShare = 0.06 /* lab: */, detail: detailK = 1 /* lab: */, full = 0 /* lab: */, surface = null /* lab: [start, slope, tilt] of the colour ramp over the disc */, fleckDot = false /* lab: */, bandGain = 1 /* lab: */ }) {
+  const rgb = [0, 0, 0];
+  const lit = shadePlanetDotCore(px, py, dx, dy, palette, light, reveal, breath, spin, glow, reach,
+    gamma, fleckShare, detailK, full, surface, fleckDot, bandGain, rgb, false);
+  return { rgb, lit };
 }
 
 export function createPlanetFrame(options = {}) {
@@ -193,38 +247,52 @@ export function createPlanetFrame(options = {}) {
   const radius = 0.74 * (0.965 + 0.035 * breath) * (Math.min(width, height) / 2);
   const glow = 1 + 0.5 * breath;
   const reach = 7 - 2 * breath;
-  const sample = { palette, light, reveal, breath, spin, glow, reach };
+  const bg = palette.background;
+  const bg0 = bg[0], bg1 = bg[1], bg2 = bg[2];
+  const halfW = width / 2;
+  const halfH = height / 2;
+  const dotRgb = [0, 0, 0];
 
-  const dotColumns = columns * 2;
-  const dotRows = rows * 4;
-  const lit = new Array(dotColumns * dotRows).fill(null);
-
-  for (let dy = 0; dy < dotRows; dy += 1) {
-    for (let dx = 0; dx < dotColumns; dx += 1) {
-      const px = ((dx + 0.5) * DOT_WIDTH - width / 2) / radius;
-      const py = ((dy + 0.5) * DOT_HEIGHT - height / 2) / radius;
-      lit[dy * dotColumns + dx] = samplePlanetDot(px, py, dx, dy, sample);
-    }
-  }
-
-  return Array.from({ length: rows }, (_, row) => Array.from({ length: columns }, (_, column) => {
-    let bits = 0;
-    let count = 0;
-    const sum = [0, 0, 0];
-    for (let y = 0; y < 4; y += 1) {
-      for (let x = 0; x < 2; x += 1) {
-        const colour = lit[(row * 4 + y) * dotColumns + column * 2 + x];
-        if (!colour) continue;
-        bits |= BRAILLE_BITS[y][x];
-        count += 1;
-        sum[0] += colour[0]; sum[1] += colour[1]; sum[2] += colour[2];
+  const grid = new Array(rows);
+  for (let row = 0; row < rows; row += 1) {
+    const line = new Array(columns);
+    const baseDy = row * 4;
+    for (let column = 0; column < columns; column += 1) {
+      let bits = 0;
+      let count = 0;
+      let sum0 = 0, sum1 = 0, sum2 = 0;
+      const baseDx = column * 2;
+      for (let y = 0; y < 4; y += 1) {
+        const dy = baseDy + y;
+        const py = ((dy + 0.5) * DOT_HEIGHT - halfH) / radius;
+        const bitRow = BRAILLE_BITS[y];
+        for (let x = 0; x < 2; x += 1) {
+          const dx = baseDx + x;
+          const px = ((dx + 0.5) * DOT_WIDTH - halfW) / radius;
+          if (!shadePlanetDotCore(px, py, dx, dy, palette, light, reveal, breath, spin, glow, reach,
+            1, 0.06, 1, 0, null, false, 1, dotRgb, true)) continue;
+          bits |= bitRow[x];
+          count += 1;
+          sum0 += dotRgb[0];
+          sum1 += dotRgb[1];
+          sum2 += dotRgb[2];
+        }
       }
+      if (bits === 0) {
+        line[column] = null;
+        continue;
+      }
+      const r0 = bg0 + (sum0 / count - bg0) * opacity;
+      const g0 = bg1 + (sum1 / count - bg1) * opacity;
+      const b0 = bg2 + (sum2 / count - bg2) * opacity;
+      line[column] = {
+        ch: String.fromCharCode(0x2800 + bits),
+        rgb: [Math.round(clamp(r0, 0, 255)), Math.round(clamp(g0, 0, 255)), Math.round(clamp(b0, 0, 255))],
+      };
     }
-    if (bits === 0) return null;
-    const rgb = mixRgb(palette.background, [sum[0] / count, sum[1] / count, sum[2] / count], opacity)
-      .map((channel) => Math.round(clamp(channel, 0, 255)));
-    return { ch: String.fromCharCode(0x2800 + bits), rgb };
-  }));
+    grid[row] = line;
+  }
+  return grid;
 }
 
 // Approved voice-lab masks, sampled once here rather than rebuilt in each renderer.

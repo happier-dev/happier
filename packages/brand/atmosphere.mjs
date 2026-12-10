@@ -288,10 +288,14 @@ const lumc = (c) => luma(c[0], c[1], c[2]);
 const ramp = (stops, t, o) => {
   t = clamp(t);
   let i = 1;
-  while (i < stops.length - 1 && stops[i][0] < t) i++;
-  const [t0, a] = stops[i - 1],
-    [t1, b] = stops[i],
-    u = clamp((t - t0) / (t1 - t0));
+  const last = stops.length - 1;
+  while (i < last && stops[i][0] < t) i++;
+  const prev = stops[i - 1],
+    next = stops[i],
+    t0 = prev[0],
+    a = prev[1],
+    b = next[1],
+    u = clamp((t - t0) / (next[0] - t0));
   o[0] = a[0] + (b[0] - a[0]) * u;
   o[1] = a[1] + (b[1] - a[1]) * u;
   o[2] = a[2] + (b[2] - a[2]) * u;
@@ -359,37 +363,58 @@ function plateGrade(px, W, H, g, vy) {
     hi = Math.max(hi, lo + 0.1);
   }
   const M = [0, 0, 0],
-    D = [0, 0, 0];
+    D = [0, 0, 0],
+    gain0 = gain[0],
+    gain1 = gain[1],
+    gain2 = gain[2],
+    glow0 = glow[0],
+    glow1 = glow[1],
+    glow2 = glow[2],
+    warm0 = WARM[0],
+    warm1 = WARM[1],
+    warm2 = WARM[2],
+    range = hi - lo;
   for (let y = 0; y < H; y++) {
     const v = vy(y),
+      dv = v - hz,
       w =
         0.34 *
         dist *
         base *
-        Math.exp(-Math.pow((v - hz) / (v < hz ? 0.2 : 0.07), 2));
+        Math.exp(-Math.pow(dv / (v < hz ? 0.2 : 0.07), 2)),
+      hasW = w > 0.002;
+    let d0 = 0, d1 = 0, d2 = 0;
     if (dusk > 0) {
       if (v < hz) ramp(DUSK_SKY, v / hz, D);
       else ramp(DUSK_SEA, (v - hz) / (1 - hz), D);
+      d0 = D[0];
+      d1 = D[1];
+      d2 = D[2];
     }
+    const near = dark > 0 ? Math.exp(-Math.pow(dv / 0.08, 2)) : 0,
+      near0 = 12 * near,
+      near1 = 20 * near,
+      near2 = 34 * near,
+      glintExp = dark > 0 ? Math.exp(-Math.pow(dv / 0.07, 2)) : 0;
     for (let x = 0, q = y * W * 4; x < W; x++, q += 4) {
       const r0 = px[q],
         g0 = px[q + 1],
         b0 = px[q + 2],
-        L0 = luma(r0, g0, b0),
-        Ls = clamp((L0 - lo) / (hi - lo)),
+        L0 = (0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0) / 255,
+        Ls = clamp((L0 - lo) / range),
         Lh = L0 * 255 + 1;
       let r = r0,
         gg = g0,
         b = b0;
       if (base > 0) {
-        let br = r0 * gain[0],
-          bg = g0 * gain[1],
-          bb = b0 * gain[2];
-        if (w > 0.002) {
-          const L = Math.sqrt(luma(br, bg, bb)) + 0.25;
-          br += (glow[0] * L - br) * w;
-          bg += (glow[1] * L - bg) * w;
-          bb += (glow[2] * L - bb) * w;
+        let br = r0 * gain0,
+          bg = g0 * gain1,
+          bb = b0 * gain2;
+        if (hasW) {
+          const L = Math.sqrt((0.2126 * br + 0.7152 * bg + 0.0722 * bb) / 255) + 0.25;
+          br += (glow0 * L - br) * w;
+          bg += (glow1 * L - bg) * w;
+          bb += (glow2 * L - bb) * w;
         }
         r = r0 + (br - r0) * base;
         gg = g0 + (bg - g0) * base;
@@ -397,9 +422,9 @@ function plateGrade(px, W, H, g, vy) {
       }
       if (dusk > 0) {
         const k = 0.22 + 0.98 * Math.pow(Ls, 1.35),
-          tr = D[0] * k,
-          tg = D[1] * k,
-          tb = D[2] * k,
+          tr = d0 * k,
+          tg = d1 * k,
+          tb = d2 * k,
           Lt = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
         r += (tr + ((r0 / Lh) * Lt - tr) * 0.16 - r) * dusk;
         gg += (tg + ((g0 / Lh) * Lt - tg) * 0.16 - gg) * dusk;
@@ -409,21 +434,19 @@ function plateGrade(px, W, H, g, vy) {
         ramp(MOON, Math.pow(Ls, 1.8) * 0.97, M);
         // a lighter band of air along the horizon, and a warm glint where the picture's own light is (a sun on the
         // water, a lit window): its brightest tones near the horizon
-        const near = Math.exp(-Math.pow((v - hz) / 0.08, 2)),
-          glint =
-            0.75 * sstep(0.88, 1, Ls) * Math.exp(-Math.pow((v - hz) / 0.07, 2));
-        M[0] += 12 * near;
-        M[1] += 20 * near;
-        M[2] += 34 * near;
+        let m0 = M[0] + near0,
+          m1 = M[1] + near1,
+          m2 = M[2] + near2;
+        const glint = 0.75 * sstep(0.88, 1, Ls) * glintExp;
         if (glint > 0) {
-          M[0] += (WARM[0] - M[0]) * glint;
-          M[1] += (WARM[1] - M[1]) * glint;
-          M[2] += (WARM[2] - M[2]) * glint;
+          m0 += (warm0 - m0) * glint;
+          m1 += (warm1 - m1) * glint;
+          m2 += (warm2 - m2) * glint;
         }
-        const Lt = 0.2126 * M[0] + 0.7152 * M[1] + 0.0722 * M[2];
-        r += (M[0] + ((r0 / Lh) * Lt - M[0]) * 0.14 - r) * dark;
-        gg += (M[1] + ((g0 / Lh) * Lt - M[1]) * 0.14 - gg) * dark;
-        b += (M[2] + ((b0 / Lh) * Lt - M[2]) * 0.14 - b) * dark;
+        const Lt = 0.2126 * m0 + 0.7152 * m1 + 0.0722 * m2;
+        r += (m0 + ((r0 / Lh) * Lt - m0) * 0.14 - r) * dark;
+        gg += (m1 + ((g0 / Lh) * Lt - m1) * 0.14 - gg) * dark;
+        b += (m2 + ((b0 / Lh) * Lt - m2) * 0.14 - b) * dark;
       }
       px[q] = r;
       px[q + 1] = gg;
@@ -456,13 +479,14 @@ function adjust(px, a) {
 }
 
 /* ═══════════════ pixel helpers (RGBA Uint8ClampedArray, W × H device px) ═══════════════ */
+const _fpSample = new Uint8ClampedArray(4);
+const _fpWord = new Uint32Array(_fpSample.buffer);
 function fillPage(out, page) {
-  for (let k = 0; k < out.length; k += 4) {
-    out[k] = page[0];
-    out[k + 1] = page[1];
-    out[k + 2] = page[2];
-    out[k + 3] = 255;
-  }
+  _fpSample[0] = page[0];
+  _fpSample[1] = page[1];
+  _fpSample[2] = page[2];
+  _fpSample[3] = 255;
+  new Uint32Array(out.buffer, out.byteOffset, out.byteLength >>> 2).fill(_fpWord[0]);
 }
 function fillRect(c, x0, y0, x1, y1, r, g, b) {
   const { out, W, H } = c;
@@ -586,25 +610,42 @@ function grid(src, W, H, cw, ch) {
 function resample(s, w, h, W, H) {
   const o = new Uint8ClampedArray(W * H * 4),
     fx = w / W,
-    fy = h / H;
+    fy = h / H,
+    wMax = w - 1,
+    hMax = h - 1,
+    x0s = new Int32Array(W),
+    x1s = new Int32Array(W),
+    txs = new Float64Array(W);
+  for (let x = 0; x < W; x++) {
+    const sx = clamp((x + 0.5) * fx - 0.5, 0, wMax),
+      x0 = sx | 0;
+    x0s[x] = x0 * 4;
+    x1s[x] = (x0 < wMax ? x0 + 1 : wMax) * 4;
+    txs[x] = sx - x0;
+  }
+  const srcStride = w * 4;
   for (let y = 0; y < H; y++) {
-    const sy = clamp((y + 0.5) * fy - 0.5, 0, h - 1),
+    const sy = clamp((y + 0.5) * fy - 0.5, 0, hMax),
       y0 = sy | 0,
-      y1 = Math.min(h - 1, y0 + 1),
-      ty = sy - y0;
-    for (let x = 0; x < W; x++) {
-      const sx = clamp((x + 0.5) * fx - 0.5, 0, w - 1),
-        x0 = sx | 0,
-        x1 = Math.min(w - 1, x0 + 1),
-        tx = sx - x0,
-        k = (y * W + x) * 4;
-      for (let ch = 0; ch < 3; ch++) {
-        const a = s[(y0 * w + x0) * 4 + ch],
-          b = s[(y0 * w + x1) * 4 + ch],
-          cc = s[(y1 * w + x0) * 4 + ch],
-          d = s[(y1 * w + x1) * 4 + ch];
-        o[k + ch] = (a + (b - a) * tx) * (1 - ty) + (cc + (d - cc) * tx) * ty;
-      }
+      y1 = y0 < hMax ? y0 + 1 : hMax,
+      ty = sy - y0,
+      oneMinusTy = 1 - ty,
+      r0Base = y0 * srcStride,
+      r1Base = y1 * srcStride;
+    for (let x = 0, k = y * W * 4; x < W; x++, k += 4) {
+      const xo0 = x0s[x],
+        xo1 = x1s[x],
+        tx = txs[x],
+        i00 = r0Base + xo0,
+        i01 = r0Base + xo1,
+        i10 = r1Base + xo0,
+        i11 = r1Base + xo1;
+      const a0 = s[i00], c0 = s[i10];
+      o[k] = (a0 + (s[i01] - a0) * tx) * oneMinusTy + (c0 + (s[i11] - c0) * tx) * ty;
+      const a1 = s[i00 + 1], c1 = s[i10 + 1];
+      o[k + 1] = (a1 + (s[i01 + 1] - a1) * tx) * oneMinusTy + (c1 + (s[i11 + 1] - c1) * tx) * ty;
+      const a2 = s[i00 + 2], c2 = s[i10 + 2];
+      o[k + 2] = (a2 + (s[i01 + 2] - a2) * tx) * oneMinusTy + (c2 + (s[i11 + 2] - c2) * tx) * ty;
       o[k + 3] = 255;
     }
   }
@@ -643,39 +684,63 @@ function wideBlur(src, W, H, r) {
   return resample(boxBlur(resample(src, W, H, w, h), w, h, r / f), w, h, W, H);
 }
 function hpass(s, d, W, H, r) {
-  const win = 2 * r + 1;
+  const win = 2 * r + 1,
+    wMax = W - 1;
   for (let y = 0; y < H; y++) {
     const row = y * W * 4;
-    for (let ch = 0; ch < 3; ch++) {
-      let acc = 0;
-      for (let x = -r; x <= r; x++)
-        acc += s[row + Math.min(W - 1, Math.max(0, x)) * 4 + ch];
-      for (let x = 0; x < W; x++) {
-        d[row + x * 4 + ch] = acc / win;
-        acc +=
-          s[row + Math.min(W - 1, x + r + 1) * 4 + ch] -
-          s[row + Math.max(0, x - r) * 4 + ch];
-      }
+    let ar = 0, ag = 0, ab = 0;
+    for (let x = -r; x <= r; x++) {
+      const idx = row + (x < 0 ? 0 : x > wMax ? wMax : x) * 4;
+      ar += s[idx];
+      ag += s[idx + 1];
+      ab += s[idx + 2];
     }
-    for (let x = 0; x < W; x++) d[row + x * 4 + 3] = 255;
+    for (let x = 0, outIdx = row; x < W; x++, outIdx += 4) {
+      d[outIdx] = ar / win;
+      d[outIdx + 1] = ag / win;
+      d[outIdx + 2] = ab / win;
+      d[outIdx + 3] = 255;
+      const xr = x + r + 1,
+        xl = x - r,
+        addIdx = row + (xr > wMax ? wMax : xr) * 4,
+        subIdx = row + (xl < 0 ? 0 : xl) * 4;
+      ar += s[addIdx] - s[subIdx];
+      ag += s[addIdx + 1] - s[subIdx + 1];
+      ab += s[addIdx + 2] - s[subIdx + 2];
+    }
   }
 }
 function vpass(s, d, W, H, r) {
   const win = 2 * r + 1,
-    st = W * 4;
-  for (let x = 0; x < W; x++)
-    for (let ch = 0; ch < 3; ch++) {
-      const col = x * 4 + ch;
-      let acc = 0;
-      for (let y = -r; y <= r; y++)
-        acc += s[Math.min(H - 1, Math.max(0, y)) * st + col];
-      for (let y = 0; y < H; y++) {
-        d[y * st + col] = acc / win;
-        acc +=
-          s[Math.min(H - 1, y + r + 1) * st + col] -
-          s[Math.max(0, y - r) * st + col];
-      }
+    st = W * 4,
+    hMax = H - 1,
+    acc = new Int32Array(W * 3);
+  for (let y = -r; y <= r; y++) {
+    const row = (y < 0 ? 0 : y > hMax ? hMax : y) * st;
+    for (let x = 0, k = row, a = 0; x < W; x++, k += 4, a += 3) {
+      acc[a] += s[k];
+      acc[a + 1] += s[k + 1];
+      acc[a + 2] += s[k + 2];
     }
+  }
+  for (let y = 0; y < H; y++) {
+    const outRow = y * st,
+      yr = y + r + 1,
+      yl = y - r,
+      addRow = (yr > hMax ? hMax : yr) * st,
+      subRow = (yl < 0 ? 0 : yl) * st;
+    for (let x = 0, k = 0, a = 0; x < W; x++, k += 4, a += 3) {
+      const ar = acc[a], ag = acc[a + 1], ab = acc[a + 2];
+      const o = outRow + k;
+      d[o] = ar / win;
+      d[o + 1] = ag / win;
+      d[o + 2] = ab / win;
+      const ai = addRow + k, si = subRow + k;
+      acc[a] = ar + s[ai] - s[si];
+      acc[a + 1] = ag + s[ai + 1] - s[si + 1];
+      acc[a + 2] = ab + s[ai + 2] - s[si + 2];
+    }
+  }
 }
 /* weighted Kuwahara on an RGBA buffer: four overlapping quadrants weighted by 1/variance^q, so flat regions become
    strokes of paint and edges stay. Integral images keep it O(N) whatever the radius. */
@@ -710,28 +775,46 @@ function kuwahara(s, w, h, R, sharp, sat) {
       Sq[o] = Sq[u] + aq;
     }
   }
-  const box = (S, x0, y0, x1, y1) =>
-    S[y1 * W1 + x1] - S[y0 * W1 + x1] - S[y1 * W1 + x0] + S[y0 * W1 + x0];
   const o = new Uint8ClampedArray(w * h * 4),
     q = sharp / 2;
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
+  for (let y = 0; y < h; y++) {
+    const ya0 = y > R ? y - R : 0,
+      ya1 = y + 1,
+      yb0 = y,
+      yb1 = y + R + 1 < h ? y + R + 1 : h,
+      ra0 = ya0 * W1,
+      ra1 = ya1 * W1,
+      rb0 = yb0 * W1,
+      rb1 = yb1 * W1,
+      ha = ya1 - ya0,
+      hb = yb1 - yb0;
+    for (let x = 0, k = y * w * 4; x < w; x++, k += 4) {
+      const xa0 = x > R ? x - R : 0,
+        xa1 = x + 1,
+        xb0 = x,
+        xb1 = x + R + 1 < w ? x + R + 1 : w,
+        wa = xa1 - xa0,
+        wb = xb1 - xb0;
       let tr = 0,
         tg = 0,
         tb = 0,
         tw = 0;
       for (let qd = 0; qd < 4; qd++) {
-        const x0 = Math.max(0, qd & 1 ? x : x - R),
-          x1 = Math.min(w, (qd & 1 ? x + R : x) + 1),
-          y0 = Math.max(0, qd & 2 ? y : y - R),
-          y1 = Math.min(h, (qd & 2 ? y + R : y) + 1),
-          N = (x1 - x0) * (y1 - y0);
-        const ml = box(Sl, x0, y0, x1, y1) / N,
-          vr = Math.max(0, box(Sq, x0, y0, x1, y1) / N - ml * ml),
+        const x0 = qd & 1 ? xb0 : xa0,
+          x1 = qd & 1 ? xb1 : xa1,
+          r0 = qd & 2 ? rb0 : ra0,
+          r1 = qd & 2 ? rb1 : ra1,
+          N = (qd & 1 ? wb : wa) * (qd & 2 ? hb : ha),
+          i11 = r1 + x1,
+          i01 = r0 + x1,
+          i10 = r1 + x0,
+          i00 = r0 + x0;
+        const ml = (Sl[i11] - Sl[i01] - Sl[i10] + Sl[i00]) / N,
+          vr = Math.max(0, (Sq[i11] - Sq[i01] - Sq[i10] + Sq[i00]) / N - ml * ml),
           wt = 1 / Math.pow(vr * 400 + 1e-4, q);
-        tr += (box(Sr, x0, y0, x1, y1) / N) * wt;
-        tg += (box(Sg, x0, y0, x1, y1) / N) * wt;
-        tb += (box(Sb, x0, y0, x1, y1) / N) * wt;
+        tr += ((Sr[i11] - Sr[i01] - Sr[i10] + Sr[i00]) / N) * wt;
+        tg += ((Sg[i11] - Sg[i01] - Sg[i10] + Sg[i00]) / N) * wt;
+        tb += ((Sb[i11] - Sb[i01] - Sb[i10] + Sb[i00]) / N) * wt;
         tw += wt;
       }
       let r = tr / tw,
@@ -741,12 +824,12 @@ function kuwahara(s, w, h, R, sharp, sat) {
       r = L + (r - L) * sat;
       g = L + (g - L) * sat;
       b = L + (b - L) * sat;
-      const k = (y * w + x) * 4;
       o[k] = r;
       o[k + 1] = g;
       o[k + 2] = b;
       o[k + 3] = 255;
     }
+  }
   return o;
 }
 

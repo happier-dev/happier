@@ -4,7 +4,6 @@
 
 import { mkdir } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
-import * as tar from 'tar';
 
 import { extractFirstPartyReleaseArchiveToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
 
@@ -54,6 +53,7 @@ export async function createNodeArchive({ sourcePath, sourceName, artifactPath }
   const resolvedSourcePath = resolve(sourcePath);
   const resolvedArtifactPath = resolve(artifactPath);
   await mkdir(dirname(resolvedArtifactPath), { recursive: true });
+  const tar = await import('tar');
   await tar.c(
     {
       cwd: resolvedSourcePath,

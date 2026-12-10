@@ -22,10 +22,13 @@ export async function stageCliTargetRuntimeDependencies({ repoRoot, payloadDir, 
   if (reason) throw new Error(reason);
   const packages = new Map<string, { name: string; version: string; paths: string[] }>();
   async function visit(directory: string): Promise<void> {
-    const manifest = await readFile(join(directory, 'package.json'), 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    const [manifest, dirEntries] = await Promise.all([
+      readFile(join(directory, 'package.json'), 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      }),
+      readdir(directory, { withFileTypes: true }),
+    ]);
     if (manifest) {
       const data: unknown = JSON.parse(manifest);
       if (data && typeof data === 'object' && 'name' in data && typeof data.name === 'string'
@@ -37,9 +40,11 @@ export async function stageCliTargetRuntimeDependencies({ repoRoot, payloadDir, 
         packages.set(key, entry);
       }
     }
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (entry.isDirectory()) await visit(join(directory, entry.name));
-    }
+    await Promise.all(
+      dirEntries
+        .filter(entry => entry.isDirectory())
+        .map(entry => visit(join(directory, entry.name))),
+    );
   }
   await visit(join(payloadDir, 'node_modules'));
   const scratchRoot = join(repoRoot, '.project', 'tmp');

@@ -18,19 +18,18 @@ export const UI_WEB_TARGET = Object.freeze({ os: 'web', arch: 'any' });
 async function copyDirContents(sourceDir, destDir) {
   await mkdir(destDir, { recursive: true });
   const entries = await readdir(sourceDir, { withFileTypes: true });
-  for (const entry of entries) {
+  await Promise.all(entries.map(async (entry) => {
     const sourcePath = join(sourceDir, entry.name);
     const destPath = join(destDir, entry.name);
     if (entry.isDirectory()) {
       await copyDirContents(sourcePath, destPath);
-      continue;
+      return;
     }
     if (entry.isFile()) {
-      await mkdir(dirname(destPath), { recursive: true });
       await copyFile(sourcePath, destPath);
       await chmod(destPath, 0o644).catch(() => {});
     }
-  }
+  }));
 }
 
 async function assertUiWebDistValid(distDir) {

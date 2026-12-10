@@ -1,7 +1,52 @@
-import semver from 'semver';
+// Canonical SemVer 2.0.0 without leading "v"/whitespace or build metadata (matches semver.valid(v) === v).
+const CANONICAL_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?$/;
+const NUMERIC_IDENT_RE = /^(?:0|[1-9]\d*)$/;
+
+function parseCanonicalSemver(value) {
+  if (typeof value !== 'string' || value.length > 256) return null;
+  const match = CANONICAL_SEMVER_RE.exec(value);
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null;
+  const prerelease = match[4]
+    ? match[4].split('.').map((ident) => (NUMERIC_IDENT_RE.test(ident) ? Number(ident) : ident))
+    : [];
+  for (const ident of prerelease) {
+    if (typeof ident === 'number' && !Number.isSafeInteger(ident)) return null;
+  }
+  return { major, minor, patch, prerelease };
+}
+
+function compareCanonicalSemver(leftRaw, rightRaw) {
+  const left = parseCanonicalSemver(leftRaw);
+  const right = parseCanonicalSemver(rightRaw);
+  if (!left || !right) throw new TypeError(`Invalid canonical semver comparison: ${leftRaw} vs ${rightRaw}`);
+  if (left.major !== right.major) return left.major < right.major ? -1 : 1;
+  if (left.minor !== right.minor) return left.minor < right.minor ? -1 : 1;
+  if (left.patch !== right.patch) return left.patch < right.patch ? -1 : 1;
+  const lp = left.prerelease;
+  const rp = right.prerelease;
+  if (lp.length === 0 && rp.length === 0) return 0;
+  if (lp.length === 0) return 1;
+  if (rp.length === 0) return -1;
+  const limit = Math.min(lp.length, rp.length);
+  for (let i = 0; i < limit; i += 1) {
+    const a = lp[i];
+    const b = rp[i];
+    if (a === b) continue;
+    const aNum = typeof a === 'number';
+    const bNum = typeof b === 'number';
+    if (aNum && !bNum) return -1;
+    if (!aNum && bNum) return 1;
+    return a < b ? -1 : 1;
+  }
+  return lp.length === rp.length ? 0 : lp.length < rp.length ? -1 : 1;
+}
 
 export function isExactCanonicalPublishedVersion(value) {
-  return typeof value === 'string' && semver.valid(value) === value;
+  return parseCanonicalSemver(value) !== null;
 }
 
 function fail(createError, diagnostic) {
@@ -43,7 +88,7 @@ export function projectPublishedInventoryProvenance({
       if (!isExactCanonicalPublishedVersion(symbol.since)) {
         fail(createError, `previous published inventory symbol ${symbolKey(symbol)} has invalid @since ${symbol.since}`);
       }
-      if (!semver.lte(symbol.since, publishedVersion)) {
+      if (compareCanonicalSemver(symbol.since, publishedVersion) > 0) {
         fail(
           createError,
           `previous published inventory symbol ${symbolKey(symbol)} has @since ${symbol.since} after publishedVersion ${publishedVersion}`,

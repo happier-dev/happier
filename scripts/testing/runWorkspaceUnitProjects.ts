@@ -49,8 +49,12 @@ async function createProject(rootDir: string, workspace: WorkspaceManifest): Pro
 /** Combine the per-project Vitest JSON reports into the single report CI consumes. */
 async function mergeJsonReports(parts: readonly string[], output: string): Promise<void> {
   const merged: Record<string, unknown> & { testResults: unknown[]; success: boolean } = { testResults: [], success: true };
-  for (const part of parts) {
+  const reports = await Promise.all(parts.map(async (part) => {
     const report = JSON.parse(await readFile(part, 'utf8')) as Record<string, unknown>;
+    await rm(part, { force: true });
+    return report;
+  }));
+  for (const report of reports) {
     for (const [key, value] of Object.entries(report)) {
       if (key === 'testResults' && Array.isArray(value)) merged.testResults.push(...value);
       else if (key === 'success') merged.success &&= value === true;
@@ -58,7 +62,6 @@ async function mergeJsonReports(parts: readonly string[], output: string): Promi
       else if (typeof value === 'number') merged[key] = (typeof merged[key] === 'number' ? merged[key] : 0) + value;
       else if (!(key in merged)) merged[key] = value;
     }
-    await rm(part, { force: true });
   }
   await writeFile(output, JSON.stringify(merged));
 }

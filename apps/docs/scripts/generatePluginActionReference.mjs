@@ -6,7 +6,10 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { access } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..');
@@ -40,7 +43,7 @@ export async function renderPluginActionReferenceMarkdown({ rendererPath = RENDE
   }
   // Use the authored workspace graph in a fresh process so earlier generators
   // cannot supply stale Action specs from their module cache.
-  return execFileSync(process.execPath, [
+  const { stdout } = await execFileAsync(process.execPath, [
     '--conditions=happier-source',
     '--import', pathToFileURL(SOURCE_RUNTIME).href,
     '--input-type=module',
@@ -49,8 +52,8 @@ export async function renderPluginActionReferenceMarkdown({ rendererPath = RENDE
     pathToFileURL(rendererPath).href,
   ], {
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'inherit'],
     // The reference grows with the canonical catalog, not a subprocess buffer cap.
     maxBuffer: Infinity,
   });
+  return stdout;
 }

@@ -16,7 +16,7 @@
  *
  * Regenerate with `pnpm --dir apps/docs run generate:reference`.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,10 +31,9 @@ export const REFERENCE_START = '{/* server-config-reference:start — generated 
 export const REFERENCE_END = '{/* server-config-reference:end */}';
 
 let cachedRegistry = null;
+let cachedRegistryPromise = null;
 
-/** The composed registry as `{ entries: [{ key, type, default?, bounds?, ..., origin }] }`. */
-export function loadServerConfigRegistry() {
-  if (cachedRegistry) return cachedRegistry;
+function resolveServerConfigPrinterPaths() {
   const runner = join(SERVER, 'scripts', 'runTsx.mjs');
   const script = join(SERVER, 'scripts', 'serverConfig', 'printServerConfigRegistry.ts');
   if (!existsSync(runner) || !existsSync(script)) {
@@ -42,6 +41,13 @@ export function loadServerConfigRegistry() {
     error.code = 'ENOENT';
     throw error;
   }
+  return { runner, script };
+}
+
+/** The composed registry as `{ entries: [{ key, type, default?, bounds?, ..., origin }] }`. */
+export function loadServerConfigRegistry() {
+  if (cachedRegistry) return cachedRegistry;
+  const { runner, script } = resolveServerConfigPrinterPaths();
   const result = spawnSync(process.execPath, [runner, '--tsconfig', join(SERVER, 'tsconfig.json'), script], {
     cwd: SERVER,
     encoding: 'utf8',
@@ -53,6 +59,44 @@ export function loadServerConfigRegistry() {
   const lastLine = result.stdout.trim().split('\n').pop() ?? '';
   cachedRegistry = JSON.parse(lastLine);
   return cachedRegistry;
+}
+
+export function loadServerConfigRegistryAsync() {
+  if (cachedRegistry) return Promise.resolve(cachedRegistry);
+  if (cachedRegistryPromise) return cachedRegistryPromise;
+  const { runner, script } = resolveServerConfigPrinterPaths();
+  cachedRegistryPromise = new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [runner, '--tsconfig', join(SERVER, 'tsconfig.json'), script], {
+      cwd: SERVER,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    child.on('error', (error) => {
+      cachedRegistryPromise = null;
+      rejectPromise(error);
+    });
+    child.on('close', (status) => {
+      if (status !== 0) {
+        cachedRegistryPromise = null;
+        const stderr = Buffer.concat(stderrChunks).toString('utf8');
+        rejectPromise(new Error(`printServerConfigRegistry failed (${status}): ${stderr.trim().slice(-2000)}`));
+        return;
+      }
+      try {
+        const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+        const lastLine = stdout.trim().split('\n').pop() ?? '';
+        cachedRegistry = JSON.parse(lastLine);
+        resolvePromise(cachedRegistry);
+      } catch (error) {
+        cachedRegistryPromise = null;
+        rejectPromise(error);
+      }
+    });
+  });
+  return cachedRegistryPromise;
 }
 
 const SECTION_TITLES = {
@@ -190,12 +234,14 @@ export function spliceReferenceSection(current, section) {
   return `${current.replace(/\s*$/, '')}\n\n${section}\n`;
 }
 
-export async function renderEnvReferenceMarkdown({ registry = loadServerConfigRegistry(), currentPath = ENV_OUTPUT_PATH } = {}) {
-  return spliceReferenceSection(readFileSync(currentPath, 'utf8'), renderServerConfigReferenceSection(registry));
+export async function renderEnvReferenceMarkdown({ registry, currentPath = ENV_OUTPUT_PATH } = {}) {
+  const resolved = registry ?? await loadServerConfigRegistryAsync();
+  return spliceReferenceSection(readFileSync(currentPath, 'utf8'), renderServerConfigReferenceSection(resolved));
 }
 
-export async function renderFeatureEnvReferenceMarkdown({ registry = loadServerConfigRegistry() } = {}) {
-  const features = registry.entries.filter((entry) => entry.origin === 'features');
+export async function renderFeatureEnvReferenceMarkdown({ registry } = {}) {
+  const resolved = registry ?? await loadServerConfigRegistryAsync();
+  const features = resolved.entries.filter((entry) => entry.origin === 'features');
   const switches = features.filter((entry) => entry.key.endsWith('__ENABLED')).length;
   const homeEditable = features.filter((entry) => entry.editable === 'home').length;
   const families = [...new Set(features.map((entry) => entry.family ?? 'other'))].sort();

@@ -54,26 +54,31 @@ async function directories(path: string): Promise<string[]> {
 }
 
 async function readPackages(payload: string): Promise<Package[]> {
-  const installed: Package[] = [];
-  async function visitPackage(path: string, name: string) {
-    installed.push(await readPackage(path, name));
-    await visitModules(join(path, 'node_modules'));
+  async function visitPackage(path: string, name: string): Promise<Package[]> {
+    const [pkg, nested] = await Promise.all([
+      readPackage(path, name),
+      visitModules(join(path, 'node_modules')),
+    ]);
+    return [pkg, ...nested];
   }
-  async function visitModules(path: string) {
-    for (const name of await directories(path)) {
+  async function visitModules(path: string): Promise<Package[]> {
+    const names = await directories(path);
+    const groups = await Promise.all(names.map(async (name): Promise<Package[]> => {
       const entry = join(path, name);
       if (name.startsWith('@')) {
-        for (const child of await directories(entry)) {
-          if (child === 'node_modules') await visitModules(join(entry, child));
-          else await visitPackage(join(entry, child), `${name}/${child}`);
-        }
-      } else {
-        await visitPackage(entry, name);
+        const children = await directories(entry);
+        const scoped = await Promise.all(children.map((child) =>
+          child === 'node_modules'
+            ? visitModules(join(entry, child))
+            : visitPackage(join(entry, child), `${name}/${child}`),
+        ));
+        return scoped.flat();
       }
-    }
+      return visitPackage(entry, name);
+    }));
+    return groups.flat();
   }
-  await visitModules(join(payload, 'node_modules'));
-  return installed;
+  return visitModules(join(payload, 'node_modules'));
 }
 
 async function equivalent(left: string, right: string): Promise<boolean> {
@@ -90,10 +95,10 @@ async function equivalent(left: string, right: string): Promise<boolean> {
   rightEntries.sort();
   if (leftEntries.length !== rightEntries.length
     || leftEntries.some((entry, index) => entry !== rightEntries[index])) return false;
-  for (const entry of leftEntries) {
-    if (!await equivalent(join(left, entry), join(right, entry))) return false;
-  }
-  return true;
+  const results = await Promise.all(
+    leftEntries.map((entry) => equivalent(join(left, entry), join(right, entry))),
+  );
+  return results.every(Boolean);
 }
 
 /** Work on the private staged payload. Preserve Node's nearest package and the

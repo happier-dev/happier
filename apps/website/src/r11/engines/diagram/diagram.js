@@ -160,11 +160,12 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
     lastStateKey = stateKey;
     const st = stateAt(i, t); let changed = false;
     const focus = lit || (isMini ? null : step.focus);
-    for (const a of Object.values(actors)) {
+    for (const a of actorList) {
       const s = st[a.id]; const vis = (a.from || 0) <= i; const on = !focus || focus.includes(a.id);
       const chip = isMini ? '' : (narrow && s.chipN) || s.chip || '';
       const key = `${vis}|${on}|${s.mood || ''}|${chip}|${s.tone || ''}`; if (shown[a.id] === key) continue; shown[a.id] = key;
-      a.el.classList.toggle('is-in', vis); a.el.classList.toggle('is-dim', vis && !on); a.on = on;
+      const dim = vis && !on;
+      a.el.classList.toggle('is-in', vis); a.el.classList.toggle('is-dim', dim); a.vis = vis; a.dim = dim; a.on = on;
       a.el.dataset.tone = isMini ? '' : s.tone || ''; a.el.dataset.mood = s.mood || '';
       if (chip) { a.chip.textContent = chip; a.chip.hidden = false; } else a.chip.hidden = true;
       a.tone = isMini ? '' : s.tone || '';
@@ -216,11 +217,11 @@ export function createDiagram(root, model, { cast, variant = 'stage', mode = (mo
     }
     ctx.globalAlpha = 1;
     // State rings: a dotted ring in the state's colour around an actor that needs attention or has failed.
-    for (const a of Object.values(actors)) {
-      if (!a.el.classList.contains('is-in') || !a.tone || a.tone === 'ok' || a.tone === 'info') continue;
+    for (const a of actorList) {
+      if (!a.vis || !a.tone || a.tone === 'ok' || a.tone === 'info') continue;
       const [x, y] = pos(a); const R = figSize(a) / 2 + 8; const n = Math.round(6.2832 * R / 6);
       ctx.beginPath(); for (let k = 0; k < n; k++) { const q = k / n * 6.2832; dot(x + Math.cos(q) * R, y + Math.sin(q) * R, narrow ? 1.4 : 1.8); }
-      ctx.fillStyle = a.tone === 'fail' ? colours.ember : colours.gold; ctx.globalAlpha = a.el.classList.contains('is-dim') ? 0.35 : 1; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.fillStyle = a.tone === 'fail' ? colours.ember : colours.gold; ctx.globalAlpha = a.dim ? 0.35 : 1; ctx.fill(); ctx.globalAlpha = 1;
     }
     // Packets: a short stream of fixed glyphs travelling along the link; a soft ring where it lands.
     const fs = narrow ? 12 : 15, gap = narrow ? 9 : 11.5;

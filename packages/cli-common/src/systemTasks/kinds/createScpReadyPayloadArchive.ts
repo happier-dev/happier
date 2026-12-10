@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { link, lstat, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { create } from 'tar';
 import { createHappierTempDir, getHappierTempRoot, removeHappierTempDirAsync } from '../../tempDirs/createHappierTempDir.js';
 
 // Keep finalized payloads for this process only. The temp-dir owner can reclaim
@@ -55,25 +54,28 @@ async function publishCachedArchive(entry: string, stagedArchive: string, sha256
 
 // Name materialized entries without staging their bytes. A full installed CLI
 // plus its compressed archive exceeded the managed guest's temporary quota.
-async function listPayloadEntries(sourcePath: string, archivePath: string, entries: string[], seen: Set<string>): Promise<void> {
+async function listPayloadEntries(sourcePath: string, archivePath: string, seen: ReadonlySet<string>): Promise<string[]> {
   const info = await lstat(sourcePath);
   if (info.isSymbolicLink()) {
     const linkTarget = await readlink(sourcePath);
     let target: string;
     try { target = await realpath(resolve(dirname(sourcePath), linkTarget)); }
-    catch { return; }
-    if (seen.has(target)) return;
-    seen.add(target);
-    try { await listPayloadEntries(target, archivePath, entries, seen); }
-    finally { seen.delete(target); }
-    return;
+    catch { return []; }
+    if (seen.has(target)) return [];
+    const nextSeen = new Set(seen);
+    nextSeen.add(target);
+    return await listPayloadEntries(target, archivePath, nextSeen);
   }
-  entries.push(archivePath);
-  if (info.isDirectory()) {
-    for (const name of await readdir(sourcePath)) {
-      await listPayloadEntries(join(sourcePath, name), join(archivePath, name), entries, seen);
-    }
+  if (!info.isDirectory()) return [archivePath];
+  const names = await readdir(sourcePath);
+  const childLists = await Promise.all(
+    names.map((name) => listPayloadEntries(join(sourcePath, name), join(archivePath, name), seen)),
+  );
+  const entries = [archivePath];
+  for (const list of childLists) {
+    for (const entry of list) entries.push(entry);
   }
+  return entries;
 }
 
 export async function createScpReadyPayloadArchive(payloadRoot: string, identity?: string): Promise<Readonly<{
@@ -93,8 +95,10 @@ export async function createScpReadyPayloadArchive(payloadRoot: string, identity
     let sha256 = cacheEntry ? await restoreCachedArchive(cacheEntry, stagedArchive) : undefined;
     if (!sha256) {
       const cwd = dirname(payloadRoot);
-      const entries: string[] = [];
-      await listPayloadEntries(payloadRoot, relative(cwd, payloadRoot), entries, new Set());
+      const [entries, { create }] = await Promise.all([
+        listPayloadEntries(payloadRoot, relative(cwd, payloadRoot), new Set()),
+        import('tar'),
+      ]);
       await create({ cwd, file: stagedArchive, gzip: true, portable: true, follow: true, noDirRecurse: true, strict: true }, entries);
       sha256 = await archiveDigest(stagedArchive);
       if (cacheEntry) await publishCachedArchive(cacheEntry, stagedArchive, sha256).catch(() => undefined);

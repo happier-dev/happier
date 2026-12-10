@@ -37,19 +37,20 @@ const defaultOutDir = path.resolve(here, '..', 'out');
 const STAGING = path.join('llms.mdx', 'docs');
 
 async function walk(dir) {
-    const found = [];
     let entries;
     try {
         entries = await readdir(dir, { withFileTypes: true });
     } catch {
-        return found;
+        return [];
     }
-    for (const entry of entries) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) found.push(...(await walk(full)));
-        else if (entry.name.endsWith('.mdx')) found.push(full);
-    }
-    return found;
+    const nested = await Promise.all(
+        entries.map((entry) => {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) return walk(full);
+            return entry.name.endsWith('.mdx') ? [full] : [];
+        }),
+    );
+    return nested.flat();
 }
 
 export async function relocateMdxSources({ outDir = defaultOutDir } = {}) {
@@ -67,11 +68,13 @@ export async function relocateMdxSources({ outDir = defaultOutDir } = {}) {
         );
     }
 
-    for (const source of sources) {
-        const target = path.join(outDir, path.relative(staging, source));
-        await mkdir(path.dirname(target), { recursive: true });
-        await rename(source, target);
-    }
+    const moves = sources.map((source) => ({
+        source,
+        target: path.join(outDir, path.relative(staging, source)),
+    }));
+    const targetDirs = [...new Set(moves.map(({ target }) => path.dirname(target)))];
+    await Promise.all(targetDirs.map((dir) => mkdir(dir, { recursive: true })));
+    await Promise.all(moves.map(({ source, target }) => rename(source, target)));
 
     // The staging tree is an implementation detail of the export. Leaving it
     // behind would publish every source twice, at two different URLs.
