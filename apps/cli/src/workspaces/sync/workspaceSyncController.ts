@@ -491,6 +491,15 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     return admitted ? admitted.workspaceRefs.find(ref => ref.id === id) ?? null : this.resolveRef(id, operationId);
   }
 
+  private requireRelationshipRootFence(relationshipId: string) {
+    const custody = this.fences.get(relationshipId);
+    if (custody) return custody;
+    if (this.ownershipLost.has(relationshipId)) {
+      throw Object.assign(new Error('Workspace root ownership was lost'), { code: 'workspace_root_ownership_lost' });
+    }
+    throw Object.assign(new Error('Workspace sync relationship has no root custody yet'), { code: 'relationship_not_ready' });
+  }
+
   private async resolveLocalSourceAccess(
     definition: WorkspaceSyncRelationshipV1,
     endpointRole: 'alpha' | 'beta',
@@ -511,12 +520,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (isManagedWorkspaceRefV2(source) || executionMachineId(source).trim() !== this.localMachineId.trim()) return null;
     this.assertLocalSourcePlacement(source);
     const canonicalRoot = await this.resolvePrivateRoot?.(source.rootPath) ?? await realpath(source.rootPath).catch(() => source.rootPath);
-    const custody = this.fences.get(definition.relationshipId);
-    const sourceHandle = custody?.handles.find((handle) => (
+    const custody = this.requireRelationshipRootFence(definition.relationshipId);
+    const sourceHandle = custody.handles.find((handle) => (
       getPathRemainderWithinBase(handle.owner.canonicalRoot, canonicalRoot) === ''
       && getPathRemainderWithinBase(canonicalRoot, handle.owner.canonicalRoot) === ''
     ));
-    if (!custody || !sourceHandle) {
+    if (!sourceHandle) {
       throw Object.assign(new Error('Workspace sync source root is not retained by the relationship'), {
         code: 'workspace_root_ownership_lost',
       });
@@ -545,12 +554,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     if (!ref || isManagedWorkspaceRefV2(ref) || executionMachineId(ref).trim() !== this.localMachineId.trim()) return null;
     this.assertLocalSourcePlacement(ref);
     const canonicalRoot = await this.resolvePrivateRoot?.(ref.rootPath) ?? await realpath(ref.rootPath).catch(() => ref.rootPath);
-    const custody = this.fences.get(relationshipId);
-    const handle = custody?.handles.find((candidate) => (
+    const custody = this.requireRelationshipRootFence(relationshipId);
+    const handle = custody.handles.find((candidate) => (
       getPathRemainderWithinBase(candidate.owner.canonicalRoot, canonicalRoot) === ''
       && getPathRemainderWithinBase(canonicalRoot, candidate.owner.canonicalRoot) === ''
     ));
-    if (!custody || !handle) {
+    if (!handle) {
       throw Object.assign(new Error('Workspace sync resolution root is not retained by the relationship'), { code: 'workspace_root_ownership_lost' });
     }
     return {
@@ -1567,12 +1576,12 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   }); }
   async resume(id: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1> { return this.enqueue(id, signal, async () => {
     await this.admitTransfer(id, signal);
-    if (this.ownershipLost.has(id)) {
-      const definition = this.definitions.get(id) ?? await this.resolveDefinition(id);
-      if (!definition || !definition.enabled) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
-      return await this.ensureWithinQueue(validateWorkspaceSyncRelationship(definition), signal);
-    }
     const definition = this.definitions.get(id);
+    if (this.ownershipLost.has(id) || (definition && !this.fences.has(id))) {
+      const recoverable = definition ?? await this.resolveDefinition(id);
+      if (!recoverable || !recoverable.enabled) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
+      return await this.ensureWithinQueue(validateWorkspaceSyncRelationship(recoverable), signal);
+    }
     if (definition && !definition.enabled) throw Object.assign(new Error('Workspace sync relationship is not ready'), { code: 'relationship_not_ready' });
     if (definition) await this.recoverConflictResolutionForRelationship(definition, signal);
     await this.lifecycle.start();

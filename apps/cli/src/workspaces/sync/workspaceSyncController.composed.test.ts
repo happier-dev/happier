@@ -4247,6 +4247,51 @@ describe('WorkspaceSyncController', () => {
     }
   });
 
+  it('reports an unfenced error-state relationship as recoverable and reacquires custody on resume', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-controller-unfenced-recovery-'));
+    const sourceRoot = join(fixture, 'source');
+    await mkdir(sourceRoot);
+    await writeFile(join(sourceRoot, 'source.txt'), 'source bytes');
+    let targetAvailable = false;
+    const controller: WorkspaceSyncController = new WorkspaceSyncController({
+      adapter: completeAdapter(),
+      lifecycle: lifecycle(),
+      rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') }),
+      localMachineId: 'm1',
+      resolveWorkspaceRef: (id) => id === 'a'
+        ? { machineId: 'm1', rootPath: sourceRoot }
+        : { machineId: 'm2', rootPath: '/remote/b' },
+      prepareRelationshipTarget: async () => {
+        if (!targetAvailable) throw new RpcError('Target unavailable', 'peer_unavailable');
+      },
+      recoverConflictResolutionAtTarget: async ({ relationshipId, targetWorkspaceRefId }) => {
+        if (targetWorkspaceRefId === 'a') {
+          const endpoint = await controller.resolveLocalResolutionEndpoint(relationshipId, targetWorkspaceRefId);
+          if (!endpoint) throw new Error('Missing local recovery endpoint');
+          await endpoint.assertCurrentAuthority();
+        }
+        return { status: 'settled' };
+      },
+    });
+    const readSource = () => controller.readFile({
+      relationshipId: 'r1', side: 'alpha', path: 'source.txt', maxBytes: 1024,
+    });
+    try {
+      await expect(controller.rehydrateFromSettings([definition])).resolves.toEqual([
+        expect.objectContaining({ relationshipId: 'r1', state: 'error', errorCode: 'peer_unavailable' }),
+      ]);
+      await expect(readSource()).rejects.toMatchObject({ code: 'relationship_not_ready' });
+      await expect(controller.resolveLocalResolutionEndpoint('r1', 'a')).rejects.toMatchObject({ code: 'relationship_not_ready' });
+
+      targetAvailable = true;
+      await expect(controller.resume('r1')).resolves.toMatchObject({ state: 'watching' });
+      await expect(readSource()).resolves.toMatchObject({ status: 'text', text: 'source bytes' });
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('fails a local source preview closed when the fenced root object is replaced before access', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-controller-source-preview-fence-'));
     const sourceRoot = join(fixture, 'source');
