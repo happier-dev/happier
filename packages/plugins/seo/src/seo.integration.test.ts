@@ -1008,7 +1008,9 @@ describe('SEO backend with SQLite and HTTP', () => {
         await expect(runCrawl({ siteId: site.id }, { ...context, chosenMachine: { ...placement.chosenMachine, machineId: 'elsewhere' } }, () => {}))
             .rejects.toMatchObject({ code: 'seo_history_machine_unavailable' });
         const invalidate = vi.fn();
-        const first = await runCrawl({ siteId: site.id, deploymentId: 'one', receiptRevision: 1 }, context, invalidate);
+        const update = vi.fn<NonNullable<PluginInvocationContext['operation']>['update']>();
+        const first = await runCrawl({ siteId: site.id, deploymentId: 'one', receiptRevision: 1 }, { ...context, operation: { update } }, invalidate);
+        expect(update.mock.calls).toEqual([[{ phase: 'crawling', label: expect.any(String) }]]);
         expect(first.commitSha).toBe('commit-sha');
         expect(await listPages({ siteId: site.id, crawlId: first.crawlId }, sqlite.db, signal)).toMatchObject({
             items: expect.arrayContaining([expect.objectContaining({ h1: 'Ready & searchable', ogTitle: 'Share this',

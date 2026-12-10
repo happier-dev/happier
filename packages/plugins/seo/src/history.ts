@@ -71,8 +71,8 @@ export async function runCrawl(
         receiptRevision: input.receiptRevision ?? null, deploymentObservedAt, commitSha,
         servingUrl: site.baseUrl, startedAt, finishedAt: null,
     };
-    const result = await crawlSite(site, undefined, signal, context.operation
-        && (current => context.operation?.update({ phase: 'crawling', current })));
+    context.operation?.update({ phase: 'crawling', label: 'Crawling site' });
+    const result = await crawlSite(site, undefined, signal);
     await writeSiteHistory(site.id, context, () => persistMachineCrawl(db, site.id,
         createCrawlRecord(crawlId, { ...header, finishedAt: Date.now() }, result), signal));
     publish(site.id);
