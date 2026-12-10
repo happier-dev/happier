@@ -1044,6 +1044,53 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionFork).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { status: 404, code: 'agent_session_fork_unavailable' },
+    { status: 503, code: 'opencode_server_request_failed' },
+  ])('preserves the historical source lookup outcome before a fork effect (HTTP $status)', async ({ status, code }) => {
+    const request = vi.fn(async () => ({
+      ok: false,
+      status,
+      headers: {},
+      text: async () => '',
+      json: async () => null,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }));
+    const client = createOpenCodeServerClient({
+      dialect: 'v2',
+      transport: {
+        fetch: async () => { throw new Error('SSE is outside the fork operation'); },
+        request,
+      },
+    });
+    const runtime = createOpenCodeServerRuntime({
+      ctx: createContextFixture().ctx,
+      directory: '/repo',
+      happierSessionId: 'happy-child',
+      baseUrl: 'http://127.0.0.1:49196',
+      client,
+      mcpRegistration: readyMcpRegistration,
+      mcpProjection: emptyMcpProjection,
+    });
+
+    await expect(runtime.openSession({
+      kind: 'fork',
+      source: {
+        providerSessionId: 'ses-parent',
+        providerCheckpoint: {
+          kind: 'opencode_incoming_message_id',
+          messageId: 'msg-user-selected',
+        },
+      },
+    })).rejects.toMatchObject({ code });
+
+    expect(request.mock.calls).toEqual([[expect.objectContaining({
+      method: 'GET',
+      url: '/api/session/ses-parent/message?order=asc',
+    })]]);
+    expect(runtime.readSessionIdentity()).toEqual({ sessionId: null });
+  });
+
   it('resumes the exact provider session without creating or forking another identity', async () => {
     const client = createClientFixture();
     const runtime = createOpenCodeServerRuntime({

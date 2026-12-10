@@ -2412,37 +2412,40 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             code: 'agent_session_fork_unavailable',
           });
         }
-        let messageId = checkpoint?.messageId;
-        if (checkpoint?.kind === 'opencode_incoming_message_id') {
-          // OpenCode forks before a message. The next user message is the
-          // exclusive boundary that retains the selected user turn and its reply.
-          const messages = await client.sessionMessages({
-            sessionId: parentProviderSessionId,
-            directory: params.directory,
-          });
-          const userMessages = messages.map(classifyOpenCodeMessageForProjection)
-            .filter(message => message.kind === 'user_transcript' && message.messageId);
-          const selected = userMessages.findIndex(message => message.messageId === checkpoint.messageId);
-          messageId = selected < 0 ? undefined : userMessages[selected + 1]?.messageId;
-          if (!messageId) {
-            // A whole-session fork could include input accepted after this timeline read.
-            throw Object.assign(new Error('OpenCode has no exact exclusive boundary for this historical fork'), {
-              code: 'agent_session_fork_unavailable',
+        let forked: Awaited<ReturnType<OpenCodeServerClient['sessionFork']>>;
+        try {
+          let messageId = checkpoint?.messageId;
+          if (checkpoint?.kind === 'opencode_incoming_message_id') {
+            // OpenCode forks before a message. The next user message is the
+            // exclusive boundary that retains the selected user turn and its reply.
+            const messages = await client.sessionMessages({
+              sessionId: parentProviderSessionId,
+              directory: params.directory,
             });
+            const userMessages = messages.map(classifyOpenCodeMessageForProjection)
+              .filter(message => message.kind === 'user_transcript' && message.messageId);
+            const selected = userMessages.findIndex(message => message.messageId === checkpoint.messageId);
+            messageId = selected < 0 ? undefined : userMessages[selected + 1]?.messageId;
+            if (!messageId) {
+              // A whole-session fork could include input accepted after this timeline read.
+              throw Object.assign(new Error('OpenCode has no exact exclusive boundary for this historical fork'), {
+                code: 'agent_session_fork_unavailable',
+              });
+            }
           }
-        }
-        const forked = await client.sessionFork({
-          sessionId: parentProviderSessionId,
-          ...(messageId ? { messageId } : {}),
-        }).catch((error: unknown) => {
-          // Only a missing source or fork route proves the request stopped before creating a child.
+          forked = await client.sessionFork({
+            sessionId: parentProviderSessionId,
+            ...(messageId ? { messageId } : {}),
+          });
+        } catch (error) {
+          // A 404 during source lookup or fork admission stops before creating a child.
           if (error instanceof OpenCodeServerHttpError && error.status === 404) {
             throw Object.assign(new Error('OpenCode session fork is unavailable', { cause: error }), {
               code: 'agent_session_fork_unavailable',
             });
           }
           throw error;
-        });
+        }
         const childProviderSessionId = readDistinctNativeForkChildSessionId(forked.id, parentProviderSessionId);
         if (!childProviderSessionId) {
           throw new PluginError({
