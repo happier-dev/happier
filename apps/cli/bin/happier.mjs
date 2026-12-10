@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'url';
 import { join, dirname } from 'path';
 import { createRequire } from 'module';
@@ -17,6 +18,18 @@ function buildRuntimeInvocationEnv() {
     ...(invokedPath ? { HAPPIER_CLI_INVOKED_PATH: invokedPath } : {}),
     ...(invokerName ? { HAPPIER_CLI_INVOKER_NAME: invokerName } : {}),
   };
+}
+
+function hasBuiltDistManifest(projectRoot) {
+  return existsSync(join(projectRoot, 'dist', '.build-manifest.json'))
+    || existsSync(join(projectRoot, 'package-dist', '.build-manifest.json'));
+}
+
+function isModuleResolutionFailure(error) {
+  if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  return error.code === 'MODULE_NOT_FOUND'
+    || error.code === 'ERR_MODULE_NOT_FOUND'
+    || error.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED';
 }
 
 function preflightRequiredDependencies() {
@@ -65,12 +78,19 @@ function preflightRequiredDependencies() {
 }
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-preflightRequiredDependencies();
+const shouldRunEagerPreflight = process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE === '1'
+  || !hasBuiltDistManifest(projectRoot);
+if (shouldRunEagerPreflight) {
+  preflightRequiredDependencies();
+}
 Object.assign(process.env, buildRuntimeInvocationEnv());
 
 try {
   await importPreparedRuntimeEntrypoint(projectRoot, 'index.mjs');
 } catch (error) {
+  if (!shouldRunEagerPreflight && isModuleResolutionFailure(error)) {
+    preflightRequiredDependencies();
+  }
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 }

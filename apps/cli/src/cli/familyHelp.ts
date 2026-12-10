@@ -3,9 +3,6 @@ import { ensureWindowsUtf8CodePage } from '@/utils/platform/windows/ensureWindow
 import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
 import { takeCliApiTokenEnvironmentFrom } from '@/auth/cliApiTokenEnvironmentCore';
 import { argvBeforeOptionTerminator, isFamilyHelpRequest } from './processArgs';
-import { BUNDLED_ACTION_CLI_COMMAND_ROOTS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
-import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
-import { printJsonEnvelope, wantsJson } from './output/jsonEnvelope';
 
 async function prepareBundledAgentHelp(
   args: readonly string[],
@@ -46,14 +43,34 @@ async function prepareBundledAgentHelp(
   };
 }
 
+function prepareHelpTerminalEnvironment(): void {
+  ensureWindowsUtf8CodePage();
+  if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) installConsoleWriteErrorGuards();
+  takeCliApiTokenEnvironmentFrom(process.env);
+}
+
 /** Help references live beside the command registration, never in an alternate registry. */
 export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boolean> {
   if (!isFamilyHelpRequest(args)) return false;
-  const descriptor = staticCommandDescriptors[args[0] ?? ''];
-  const help = descriptor?.help;
   const root = args[0] ?? '';
-  const actionRoute = Object.hasOwn(BUNDLED_ACTION_CLI_COMMAND_ROOTS, root) ? BUNDLED_ACTION_CLI_COMMAND_ROOTS[root] : undefined;
+  const descriptor = staticCommandDescriptors[root];
+  const help = descriptor?.help;
   const controls = argvBeforeOptionTerminator(args);
+
+  // Direct root help for a static family (e.g. `plugins --help`, `daemon --help`) never collides
+  // with a root-level Action command; skip loading the bundled plugin manifest table altogether.
+  if (
+    help
+    && controls.length === 2
+    && (controls[1] === '--help' || controls[1] === '-h' || (controls[1] === 'help' && descriptor?.helpSubcommand === true))
+  ) {
+    prepareHelpTerminalEnvironment();
+    await help({ args: [...args], rawArgv: ['happier', ...args], terminalRuntime: null });
+    return true;
+  }
+
+  const { BUNDLED_ACTION_CLI_COMMAND_ROOTS } = await import('@/plugins/projection/registry/sources/generatedBundledPluginManifests');
+  const actionRoute = Object.hasOwn(BUNDLED_ACTION_CLI_COMMAND_ROOTS, root) ? BUNDLED_ACTION_CLI_COMMAND_ROOTS[root] : undefined;
   if (controls[1] === 'help' && !controls.some((arg) => arg === '--help' || arg === '-h')) {
     // Positional roots (send, resume, attach, …) never acquired a `help`
     // subcommand. Only a registered family or an Action namespace owns it.
@@ -65,8 +82,11 @@ export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boole
   let agentHelp: (() => void) | null = null;
   let pluginHelp: string | null = null;
   if (!help && !actionRoute) {
+    const [{ resolveCliHappyHomeDir }, { resolveReadOnlyHelpDeclarations }] = await Promise.all([
+      import('@/configuration/resolveCliHappyHomeDir'),
+      import('./rootHelp'),
+    ]);
     const happyHomeDir = resolveCliHappyHomeDir(process.env);
-    const { resolveReadOnlyHelpDeclarations } = await import('./rootHelp');
     const declarations = await resolveReadOnlyHelpDeclarations(happyHomeDir);
     if (declarations.agents.some((entry) => entry.cliSubcommand === root)) {
       agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations);
@@ -78,14 +98,13 @@ export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boole
     }
     if (!agentHelp && pluginHelp === null) return false;
   }
-  ensureWindowsUtf8CodePage();
-  if (shouldInstallConsoleWriteErrorGuards({ processVersions: process.versions })) installConsoleWriteErrorGuards();
-  takeCliApiTokenEnvironmentFrom(process.env);
+  prepareHelpTerminalEnvironment();
   if (agentHelp) {
     agentHelp();
     return true;
   }
   if (pluginHelp !== null) {
+    const { printJsonEnvelope, wantsJson } = await import('./output/jsonEnvelope');
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind: 'plugin_command_help', data: { root: args[0], text: pluginHelp } });
     else console.log(pluginHelp);
     return true;

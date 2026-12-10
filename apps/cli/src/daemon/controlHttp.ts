@@ -1,11 +1,5 @@
-import { deriveConnectedServiceRunMaterializeToken } from './connectedServices/runs/capabilityToken';
-import { classifyActionTransportFailure, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
-import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
-import { sanitizeConnectedServiceDiagnosticString } from './connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import { loadUndici } from '@/utils/loadUndici';
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
 export const DAEMON_CONTROL_TOKEN_HEADER = 'x-happier-daemon-token';
 
@@ -34,7 +28,10 @@ export async function readDaemonControlHttpResponse(params: Readonly<{
   onJsonLine?: (value: unknown) => void;
 }>): Promise<Readonly<{ ok: boolean; status: number; body: string }>> {
   params.signal?.throwIfAborted();
-  const { Agent, fetch: fetchWithDispatcher } = await loadUndici();
+  const [{ Agent, fetch: fetchWithDispatcher }, { fetchWithCredentialRedirectRefusal }] = await Promise.all([
+    loadUndici(),
+    import('@happier-dev/cli-common/homeTarget'),
+  ]);
   params.signal?.throwIfAborted();
   const dispatcher = new Agent({ connect: { timeout: 0 }, headersTimeout: 0, bodyTimeout: 0 });
   try {
@@ -128,7 +125,10 @@ async function resolveTimeout(path: string, options: DaemonControlRequestOptions
 }
 
 async function logControlError(message: string): Promise<void> {
-  const { logger } = await import('@/ui/logger');
+  const [{ logger }, { sanitizeConnectedServiceDiagnosticString }] = await Promise.all([
+    import('@/ui/logger'),
+    import('./connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString'),
+  ]);
   logger.debug(`[CONTROL CLIENT] ${sanitizeConnectedServiceDiagnosticString(message)}`);
 }
 
@@ -146,20 +146,25 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
   try {
     const timeout = await resolveTimeout(path, options);
     const authToken = options.authTokenOverride ?? (options.authScope === 'connected-service-run-materialize'
-      ? deriveConnectedServiceRunMaterializeToken(state.controlToken) : state.controlToken);
+      ? (await import('./connectedServices/runs/capabilityToken')).deriveConnectedServiceRunMaterializeToken(state.controlToken)
+      : state.controlToken);
     // Native Node timers cannot represent delays beyond signed-32 milliseconds.
     // Chunk the timer through the shared owner without shortening the deadline.
     const longDeadline = timeout !== null && timeout > 2_147_483_647 ? new AbortController() : null;
     if (longDeadline && timeout !== null) {
+      const { armDeadlineTimer } = await import('@happier-dev/protocol/common/deadlineTimer');
       cancelDeadline = armDeadlineTimer(Date.now() + timeout, () => longDeadline.abort(new DOMException('Timed out', 'TimeoutError')), { unref: true });
     }
     const timeoutSignal = longDeadline?.signal ?? (timeout === null ? null : AbortSignal.timeout(timeout));
     const signal = options.signal && timeoutSignal ? AbortSignal.any([options.signal, timeoutSignal]) : options.signal ?? timeoutSignal ?? undefined;
     signal?.throwIfAborted();
+    const authorityHeaders: Record<string, string> = options.authorityCeiling
+      ? { [(await import('@happier-dev/protocol/actions/invocationAuthority')).AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling }
+      : {};
     requestIssued = true;
     const response = await readDaemonControlHttpResponse({ httpPort: state.httpPort, path, body: body || {}, headers: {
         ...buildDaemonControlHttpHeaders(authToken),
-        ...(options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}),
+        ...authorityHeaders,
         ...(options.onJsonLine ? { Accept: 'application/x-ndjson' } : {}),
       },
       ...(signal ? { signal } : {}),
@@ -184,11 +189,17 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     await logControlError(error);
     return { error, errorCode, response: parsed, ...diagnostic };
   } catch (cause) {
+    const { CredentialRequestRedirectError } = await import('@happier-dev/cli-common/homeTarget');
     if (cause instanceof CredentialRequestRedirectError) {
       return { error: cause.message, errorCode: cause.code, retryable: cause.retryable, status: cause.status };
     }
     const error = `Request failed: ${path}, ${cause instanceof Error ? cause.message : 'Unknown error'}`;
     await logControlError(error);
+    const {
+      classifyActionTransportFailure,
+      isNetworkConnectionErrorCode,
+      readNormalizedConnectionErrorCode,
+    } = await import('@/api/client/classifyServerEndpointError');
     const failure = classifyActionTransportFailure(cause, {
       mutation: options.mutation === true, requestIssued,
       cancelled: options.signal?.aborted === true,

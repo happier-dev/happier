@@ -1,0 +1,636 @@
+/**
+ * Minimal daemon lifecycle, presence, status, stop, and restart control client.
+ *
+ * Kept free of heavy protocol/Zod, plugin, skill-store, and session-domain graphs
+ * so lightweight daemon status/list/ping/stop commands stay fast on cold Node startup.
+ */
+
+import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import {
+  isPidPresent,
+  isPidProvablyAbsent,
+  parseDaemonLockSnapshot,
+  probeProcessLiveness,
+  type DaemonLockSnapshot,
+} from '@happier-dev/cli-common/process';
+import type { readDaemonState as readDaemonStateFn } from '@/persistence';
+import { daemonPost, type DaemonControlRequestOptions } from './controlHttp';
+import { inspectPublishedDaemonPresence } from './controlLiveness';
+
+export type { DaemonControlRequestOptions } from './controlHttp';
+
+const DEFAULT_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS = 12_000;
+const DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_ENV_KEY = 'HAPPIER_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS';
+
+function resolvePositiveIntValue(
+  raw: string | number | undefined,
+  fallback: number,
+  bounds: { min: number; max: number },
+): number {
+  if (raw === undefined) return fallback;
+  const parsed =
+    typeof raw === 'number'
+      ? raw
+      : raw.trim().length > 0
+        ? Number.parseInt(raw, 10)
+        : Number.NaN;
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(bounds.max, Math.max(bounds.min, Math.trunc(parsed)));
+}
+
+function resolveDaemonStopWaitForDeathTimeoutMs(): number | null {
+  const rawExplicit = process.env[DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_ENV_KEY];
+  if (rawExplicit !== undefined && String(rawExplicit).trim().length > 0) {
+    return resolvePositiveIntValue(rawExplicit, DEFAULT_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS, {
+      min: 0,
+      max: 300_000,
+    });
+  }
+
+  // Accepted shutdown owns draining and final lock release. Elapsed time does not
+  // prove exit; only an explicit caller deadline bounds this observation.
+  return null;
+}
+
+function readDaemonLockSnapshotStrict(lockPath: string): DaemonLockSnapshot | null {
+  let raw: string;
+  try {
+    raw = readFileSync(lockPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+    throw error;
+  }
+  return parseDaemonLockSnapshot(raw);
+}
+
+export type DaemonRunningInspection =
+  | { status: 'not-running' }
+  | { status: 'starting'; pid: number }
+  | { status: 'starting'; state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>> }
+  | {
+    status: 'running';
+    state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>;
+    machineControlReady?: boolean;
+  };
+
+async function inspectDaemonLockStartupProgress(): Promise<{ status: 'starting'; pid: number } | null> {
+  const { inspectDaemonLockOwner } = await import('@/persistence');
+  const owner = await inspectDaemonLockOwner();
+  if (owner.status === 'starting') {
+    const { logger } = await import('@/ui/logger');
+    if (owner.evidence === 'live-unclassified') {
+      logger.debug('[DAEMON RUN] Daemon lock is held by a live process whose incarnation cannot be classified safely, treating startup as in progress');
+    } else {
+      logger.debug('[DAEMON RUN] Daemon lock is held by a live daemon before state was written, treating startup as in progress');
+    }
+    return { status: 'starting', pid: owner.pid };
+  }
+  return null;
+}
+
+export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<DaemonRunningInspection> {
+  const {
+    readDaemonLockSnapshot,
+    readDaemonState,
+    reclaimDeadDaemonPublication,
+  } = await import('@/persistence');
+  const state = await readDaemonState();
+  if (!state) {
+    const lockStartup = await inspectDaemonLockStartupProgress();
+    if (lockStartup) return lockStartup;
+    return { status: 'not-running' };
+  }
+
+  if (state.controlToken && (!state.httpPort || typeof state.httpPort !== 'number')) {
+    const { logger } = await import('@/ui/logger');
+    logger.debug('[DAEMON RUN] Daemon state missing httpPort, cleaning up state');
+    await cleanupDaemonState();
+    return { status: 'not-running' };
+  }
+
+  const observedLock = readDaemonLockSnapshot();
+  const presence = await inspectPublishedDaemonPresence(state);
+  if (presence.status === 'running') {
+    return state.httpPort === 0
+      ? { status: 'starting', state }
+      : { status: 'running', state, machineControlReady: presence.machineControlReady };
+  }
+  if (presence.status === 'unverified') return { status: 'starting', state };
+  // A different successor may own the lock before publishing. The stale PID's
+  // own lock cannot override the presence owner's foreign-endpoint evidence.
+  const startup = await inspectDaemonLockStartupProgress();
+  if (startup && startup.pid !== state.pid) return startup;
+  await reclaimDeadDaemonPublication({ expectedState: state, expectedLockRaw: observedLock?.raw ?? null });
+  return { status: 'not-running' };
+}
+
+export async function restartDaemonHttp(): Promise<{ status: 'restarting' | 'already_restarting' }> {
+  const result = await daemonPost('/restart', {});
+  if (result?.error) {
+    throw new Error(String(result.error));
+  }
+  if (
+    result &&
+    typeof result === 'object' &&
+    ((result as { status?: unknown }).status === 'restarting'
+      || (result as { status?: unknown }).status === 'already_restarting')
+  ) {
+    return { status: (result as { status: 'restarting' | 'already_restarting' }).status };
+  }
+  throw new Error('Invalid daemon restart response');
+}
+
+export async function stopDaemonHttp(params: {
+  logout?: boolean;
+  stopSessions?: boolean;
+  signal?: AbortSignal;
+} = {}): Promise<void> {
+  const result = await daemonPost('/stop', {
+    ...(params.logout === true ? { logout: true } : {}),
+    ...(params.stopSessions === true ? { stopSessions: true } : {}),
+  }, { signal: params.signal });
+  if (result?.error) {
+    throw new Error(result.error);
+  }
+}
+
+/**
+ * Best-effort health check for a running daemon.
+ * Returns false for busy/unknown daemons, rejected control tokens, or stale dead-PID state.
+ * Client health checks must not remove daemon-owned state while the recorded PID is alive.
+ */
+export async function checkIfDaemonRunningAndCleanupStaleState(): Promise<boolean> {
+  const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
+  return inspection.status === 'running';
+}
+
+export async function cleanupDaemonState(): Promise<void> {
+  const [{ clearReplaceableDaemonLock }, { logger }] = await Promise.all([
+    import('@/persistence'),
+    import('@/ui/logger'),
+  ]);
+  try {
+    await clearReplaceableDaemonLock();
+    logger.debug('[DAEMON RUN] Replaceable daemon lock removed');
+  } catch (error) {
+    logger.debug('[DAEMON RUN] Error cleaning up daemon lock metadata', error);
+  }
+}
+
+export type DaemonStopResult = Readonly<
+  | { status: 'not_running' }
+  | { status: 'stopped'; method: 'graceful' | 'force' }
+>;
+
+export type DaemonStopIncompleteReason =
+  | 'startup_in_progress'
+  | 'process_identity_unavailable'
+  | 'process_identity_unverified'
+  | 'graceful_stop_unconfirmed'
+  | 'force_kill_unconfirmed'
+  | 'control_client_failure';
+
+/** A daemon may still hold process-local custody, so callers must surface this result. */
+export class DaemonStopIncompleteError extends Error {
+  readonly code = 'daemon_stop_incomplete';
+  readonly reason: DaemonStopIncompleteReason;
+  readonly pid: number | undefined;
+
+  constructor(input: Readonly<{ reason: DaemonStopIncompleteReason; pid?: number }>) {
+    super(
+      input.pid === undefined
+        ? `Daemon stop is incomplete (${input.reason})`
+        : `Daemon stop is incomplete for PID ${input.pid} (${input.reason})`,
+    );
+    this.name = 'DaemonStopIncompleteError';
+    this.reason = input.reason;
+    this.pid = input.pid;
+  }
+}
+
+export function isDaemonStopIncompleteError(error: unknown): error is DaemonStopIncompleteError {
+  return (
+    error instanceof DaemonStopIncompleteError
+    || (
+      typeof error === 'object'
+      && error !== null
+      && (error as { code?: unknown }).code === 'daemon_stop_incomplete'
+    )
+  );
+}
+
+function isProcessNotFound(error: unknown): boolean {
+  const errno = error as NodeJS.ErrnoException | undefined;
+  return errno?.code === 'ESRCH' || /\bESRCH\b/u.test(errno?.message ?? '');
+}
+
+async function confirmedForceStop(pid: number, observation?: PublishedDaemonOwnerObservation): Promise<DaemonStopResult> {
+  if (observation) await observation.reclaimIfDead();
+  else {
+    const { readDaemonState, reclaimDeadDaemonPublication } = await import('@/persistence');
+    const state = await readDaemonState();
+    if (!state || state.pid === pid) await reclaimDeadDaemonPublication({ expectedState: state, expectedPid: pid });
+  }
+  const { logger } = await import('@/ui/logger');
+  logger.debug('Force killed daemon (SIGTERM/SIGKILL)');
+  return { status: 'stopped', method: 'force' };
+}
+
+async function readForceStopProcessIdentity(
+  pid: number,
+): Promise<NonNullable<Awaited<ReturnType<typeof import('@/daemon/processIdentity').readProcessIdentityByPid>>>> {
+  try {
+    const { readProcessIdentityByPid } = await import('@/daemon/processIdentity');
+    const processIdentity = await readProcessIdentityByPid(pid);
+    if (processIdentity) return processIdentity;
+  } catch (error) {
+    const { logger } = await import('@/ui/logger');
+    logger.debug('[CONTROL CLIENT] Could not read process identity before force stop', error);
+  }
+  throw new DaemonStopIncompleteError({ reason: 'process_identity_unavailable', pid });
+}
+
+async function assertForceStopIdentity(
+  pid: number,
+  expectedState?: Awaited<ReturnType<typeof readDaemonStateFn>>,
+): Promise<NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>> {
+  const [
+    {
+      daemonStateMatchesOwner,
+      readDaemonLockOwnerIdentity,
+      readDaemonState,
+    },
+    { logger },
+  ] = await Promise.all([
+    import('@/persistence'),
+    import('@/ui/logger'),
+  ]);
+
+  let recordedState: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>;
+  let lockIdentity: NonNullable<ReturnType<typeof readDaemonLockOwnerIdentity>>;
+  try {
+    const state = expectedState ?? await readDaemonState();
+    if (!state || state.pid !== pid) {
+      throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
+    }
+    const currentState = await readDaemonState();
+    if (!currentState || !daemonStateMatchesOwner(currentState, state)) {
+      throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
+    }
+    const currentLockIdentity = readDaemonLockOwnerIdentity();
+    if (!currentLockIdentity || currentLockIdentity.pid !== pid) {
+      throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
+    }
+    recordedState = state;
+    lockIdentity = currentLockIdentity;
+  } catch (error) {
+    if (isDaemonStopIncompleteError(error)) throw error;
+    logger.debug('[CONTROL CLIENT] Could not read daemon lifecycle identity before force stop', error);
+    throw new DaemonStopIncompleteError({ reason: 'process_identity_unavailable', pid });
+  }
+
+  let proc: Awaited<ReturnType<typeof import('@/daemon/doctor').findHappyProcessByPid>>;
+  try {
+    const { findHappyProcessByPid } = await import('@/daemon/doctor');
+    proc = await findHappyProcessByPid(pid);
+  } catch (error) {
+    logger.debug('[CONTROL CLIENT] Could not verify daemon process identity before force stop', error);
+    throw new DaemonStopIncompleteError({ reason: 'process_identity_unavailable', pid });
+  }
+  const [
+    { projectPath, projectPathFromModuleUrl },
+    {
+      daemonProcessMatchesCurrentScope,
+      isDaemonCommandForCurrentRuntimeRoot,
+      isDaemonProcessForCurrentRuntimeRoot,
+    },
+    {
+      processGenerationMatches,
+      readProcessInstanceFingerprintSync,
+    },
+  ] = await Promise.all([
+    import('@/projectPath'),
+    import('@/daemon/ownership/daemonProcessScopeIdentity'),
+    import('@happier-dev/cli-common/processInstance'),
+  ]);
+  const isDaemonProcess = proc?.type === 'daemon' || proc?.type === 'dev-daemon';
+  // Stop follows the published owner across CLI upgrades and immutable runner
+  // snapshots. The caller's runtime root is not the daemon's process identity.
+  // Scope, lifecycle lock and OS birth checks below remain mandatory.
+  const ownerRuntimeRoot = recordedState.startedWithRuntimeEntrypoint
+    ? projectPathFromModuleUrl(pathToFileURL(recordedState.startedWithRuntimeEntrypoint).href)
+    : projectPath();
+  const matchesRecordedScope = !!proc
+    && daemonProcessMatchesCurrentScope(proc, { requireRecordedScopeFacts: true });
+  // Windows' supported CIM inventory provides an exact PID, command and
+  // creation time but cannot read a process environment. State + structured
+  // lifecycle lock + the exact process birth below establish the current
+  // lifecycle owner there; the long-lived recorded-runtime command excludes
+  // arbitrary Happy processes and transient wrappers without inventing a
+  // parallel process registry.
+  const matchesWindowsExactRuntime = !!proc
+    && process.platform === 'win32'
+    // A present record remains authoritative: Windows may compensate only for
+    // its inventory's documented inability to read any process environment,
+    // never for a recorded mismatch or missing required scope fact.
+    && !proc.daemonOwnershipEnvironmentVariables
+    && isDaemonProcessForCurrentRuntimeRoot(proc, ownerRuntimeRoot);
+  if (
+    !proc
+    || proc.pid !== pid
+    || !isDaemonProcess
+    || (!matchesRecordedScope && !matchesWindowsExactRuntime)
+  ) {
+    logger.warn(`[CONTROL CLIENT] Refusing to force-kill PID ${pid} (daemon identity does not match the active lifecycle owner)`);
+    throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
+  }
+
+  const processIdentity = await readForceStopProcessIdentity(pid);
+  const processStartedAtMs = processIdentity.processStartTimeMs;
+  const lockFingerprint = lockIdentity.processInstanceFingerprint;
+  const currentFingerprint = lockFingerprint
+    ? readProcessInstanceFingerprintSync(pid, { expectedFingerprint: lockFingerprint })
+    : null;
+  if (
+    processIdentity.pid !== pid
+    || typeof processStartedAtMs !== 'number'
+    || !Number.isSafeInteger(processStartedAtMs)
+    || processStartedAtMs < 0
+    || !isDaemonCommandForCurrentRuntimeRoot(processIdentity.command, ownerRuntimeRoot)
+    || !processGenerationMatches(lockIdentity.processStartedAtMs, processStartedAtMs)
+    || (lockFingerprint !== undefined && currentFingerprint !== lockFingerprint)
+  ) {
+    throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
+  }
+
+  try {
+    const settledState = await readDaemonState();
+    const settledLockIdentity = readDaemonLockOwnerIdentity();
+    if (
+      !settledState
+      || !daemonStateMatchesOwner(settledState, recordedState)
+      || !settledLockIdentity
+      || settledLockIdentity.pid !== lockIdentity.pid
+      || settledLockIdentity.processStartedAtMs !== lockIdentity.processStartedAtMs
+      || settledLockIdentity.processInstanceFingerprint !== lockIdentity.processInstanceFingerprint
+    ) {
+      throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
+    }
+  } catch (error) {
+    if (isDaemonStopIncompleteError(error)) throw error;
+    logger.debug('[CONTROL CLIENT] Daemon lifecycle identity changed before force stop', error);
+    throw new DaemonStopIncompleteError({ reason: 'process_identity_unavailable', pid });
+  }
+
+  // Keep the exact process-identity recheck as the final awaited boundary
+  // before a signal. It binds the current daemon command/type and birth to
+  // one live observation, rather than combining an earlier inventory command
+  // with a later, unrelated PID observation.
+  const recheckedProcessIdentity = await readForceStopProcessIdentity(pid);
+  if (
+    recheckedProcessIdentity.pid !== pid
+    || recheckedProcessIdentity.processStartTimeMs !== processStartedAtMs
+    || !isDaemonCommandForCurrentRuntimeRoot(recheckedProcessIdentity.command, ownerRuntimeRoot)
+  ) {
+    throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
+  }
+  return recordedState;
+}
+
+async function forceKillKnownDaemonPid(
+  pid: number,
+  expectedState?: Awaited<ReturnType<typeof readDaemonStateFn>>,
+  observation?: PublishedDaemonOwnerObservation,
+): Promise<DaemonStopResult> {
+  if (observation && !isPidPresent(pid)) {
+    if (await observation.isPresent()) throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
+    await observation.reclaimIfDead();
+    return { status: 'stopped', method: 'graceful' };
+  }
+  // A recorded lifecycle owner that is PROVABLY gone is a completed stop, not an identity
+  // mismatch: there is no process left to signal and nothing left to protect. The identity gate
+  // below reads a process inventory, and an inventory that finds nothing cannot tell "the pid
+  // exited" apart from "the pid is not ours" or "the inventory failed" — so it refused all three
+  // and left `happier daemon restart` reporting a failed stop for a daemon it had already
+  // stopped. Only proven absence short-circuits here: `isPidProvablyAbsent` requires ESRCH, so
+  // access-denied and unreadable-inventory verdicts stay inconclusive and still refuse below.
+  // Departed-publication cleanup is exact-owner guarded, so a replacement state or lock survives.
+  if (isPidProvablyAbsent(pid)) {
+    const { logger } = await import('@/ui/logger');
+    logger.debug(`[CONTROL CLIENT] Daemon PID ${pid} has already exited; recording the stop as complete`);
+    return await confirmedForceStop(pid, observation);
+  }
+
+  const forceState = await assertForceStopIdentity(pid, expectedState);
+  const { logger } = await import('@/ui/logger');
+
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch (error) {
+    if (isProcessNotFound(error)) {
+      return await confirmedForceStop(pid, observation);
+    }
+    logger.debug('[CONTROL CLIENT] SIGTERM could not stop daemon', error);
+    throw new DaemonStopIncompleteError({ reason: 'force_kill_unconfirmed', pid });
+  }
+
+  try {
+    await waitForProcessDeath(pid, 2000);
+    return await confirmedForceStop(pid, observation);
+  } catch (error) {
+    logger.debug('[CONTROL CLIENT] Daemon remained live after SIGTERM; escalating to SIGKILL', error);
+  }
+
+  // SIGTERM may still be draining when the death wait expires; a daemon that exits in that gap is
+  // stopped, and re-asserting identity against a vanished process would report the same false
+  // refusal this function opens by rejecting.
+  if (isPidProvablyAbsent(pid)) {
+    logger.debug(`[CONTROL CLIENT] Daemon PID ${pid} exited after SIGTERM; recording the stop as complete`);
+    return await confirmedForceStop(pid, observation);
+  }
+
+  await assertForceStopIdentity(pid, forceState);
+
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch (error) {
+    if (isProcessNotFound(error)) {
+      return await confirmedForceStop(pid, observation);
+    }
+    logger.debug('[CONTROL CLIENT] SIGKILL could not stop daemon', error);
+    throw new DaemonStopIncompleteError({ reason: 'force_kill_unconfirmed', pid });
+  }
+
+  try {
+    await waitForProcessDeath(pid, 2000);
+    return await confirmedForceStop(pid, observation);
+  } catch (error) {
+    logger.debug('[CONTROL CLIENT] Daemon remained live after SIGKILL', error);
+    throw new DaemonStopIncompleteError({ reason: 'force_kill_unconfirmed', pid });
+  }
+}
+
+export async function forceStopKnownDaemonPid(pid: number): Promise<DaemonStopResult> {
+  return await forceKillKnownDaemonPid(pid);
+}
+
+export async function stopDaemon(params: {
+  logout?: boolean;
+  stopSessions?: boolean;
+  signal?: AbortSignal;
+} = {}): Promise<DaemonStopResult> {
+  const [{ readDaemonLockPid, readDaemonState }, { configuration }, { logger }] = await Promise.all([
+    import('@/persistence'),
+    import('@/configuration'),
+    import('@/ui/logger'),
+  ]);
+  try {
+    params.signal?.throwIfAborted();
+    const state = await readDaemonState();
+    if (!state) {
+      const lockStartup = await inspectDaemonLockStartupProgress();
+      if (lockStartup) {
+        logger.debug('[CONTROL CLIENT] Daemon is still starting without state; refusing to stop startup lock PID');
+        throw new DaemonStopIncompleteError({ reason: 'startup_in_progress', pid: lockStartup.pid });
+      }
+
+      const lockPid = readDaemonLockPid();
+      if (!lockPid) {
+        logger.debug('No daemon state found');
+        return { status: 'not_running' };
+      }
+
+      logger.debug(`No daemon state found; falling back to daemon lock PID ${lockPid}`);
+      return await forceKillKnownDaemonPid(lockPid);
+    }
+
+    const observation = createPublishedDaemonOwnerObservation(state, configuration.daemonLockFile);
+    if (!await observation.isPresent()) {
+      await observation.reclaimIfDead();
+      return { status: 'not_running' };
+    }
+    logger.debug(`Stopping daemon with PID ${state.pid}`);
+
+    // Try HTTP graceful stop
+    try {
+      await stopDaemonHttp({
+        logout: params.logout,
+        stopSessions: params.stopSessions === true,
+        signal: params.signal,
+      });
+
+      observation.acknowledgeStop();
+      // Wait for daemon to die
+      await waitForProcessDeath(state.pid, resolveDaemonStopWaitForDeathTimeoutMs(), observation, params.signal);
+      await observation.reclaimIfDead();
+      logger.debug('Daemon stopped gracefully via HTTP');
+      return { status: 'stopped', method: 'graceful' };
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      logger.debug('HTTP stop failed, will force kill', error);
+    }
+
+    return await forceKillKnownDaemonPid(state.pid, state, observation);
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    if (isDaemonStopIncompleteError(error)) throw error;
+    logger.debug('Error stopping daemon', error);
+    throw new DaemonStopIncompleteError({ reason: 'control_client_failure' });
+  }
+}
+
+export type PublishedDaemonOwnerObservation = Readonly<{
+  isPresent: () => Promise<boolean>;
+  hasHiddenPid: () => boolean;
+  acknowledgeStop: () => void;
+  reclaimIfDead: () => Promise<void>;
+}>;
+
+/** Stop captures exact publication ownership before requesting shutdown. */
+export function createPublishedDaemonOwnerObservation(
+  state: Readonly<{ pid: number; httpPort: number; startedAt?: number; controlToken?: string }>,
+  lockFile: string,
+  options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {},
+): PublishedDaemonOwnerObservation {
+  let observedLock: DaemonLockSnapshot | null = null;
+  let observedLockRaw: string | null | undefined;
+  let hiddenPid = false;
+  let unobservablePid = false;
+  let shutdownAcknowledged = false;
+  try {
+    const snapshot = readDaemonLockSnapshotStrict(lockFile);
+    observedLockRaw = snapshot?.raw ?? null;
+    if (snapshot?.pid === state.pid) observedLock = snapshot;
+  } catch {
+    // No readable matching lifecycle lock means hidden-process exit cannot be confirmed.
+  }
+  return {
+    hasHiddenPid: () => hiddenPid,
+    acknowledgeStop: () => {
+      shutdownAcknowledged = true;
+      if (unobservablePid) hiddenPid = true;
+    },
+    async reclaimIfDead() {
+      if (hiddenPid || observedLockRaw === undefined || options.unobservablePidIsUnverified) return;
+      const { reclaimDeadDaemonPublication } = await import('@/persistence');
+      await reclaimDeadDaemonPublication({
+        stateFile: lockFile.slice(0, -'.lock'.length),
+        expectedState: state,
+        expectedLockRaw: observedLockRaw,
+      });
+    },
+    async isPresent() {
+      const inspection = await inspectPublishedDaemonPresence(state);
+      if (inspection.status === 'running') {
+        if (inspection.hiddenPid) hiddenPid = true;
+        return true;
+      }
+      if (inspection.status === 'unverified') {
+        unobservablePid = true;
+        return true;
+      }
+      // Ordinary dead publications remain absent. Stricter cleanup proof applies
+      // after authenticated control accepted shutdown, including a visible PID.
+      if (!hiddenPid && !shutdownAcknowledged) return options.unobservablePidIsUnverified === true;
+      if (!hiddenPid && isPidProvablyAbsent(state.pid)) return false;
+      if (!observedLock) return true;
+      // Control closes before final cleanup. Only release of the observed owner lock
+      // proves that the existing shutdown sequence reached its final exit phase.
+      try {
+        const snapshot = readDaemonLockSnapshotStrict(lockFile);
+        return snapshot !== null && (snapshot.pid === null || snapshot.raw === observedLock.raw);
+      } catch {
+        return true;
+      }
+    },
+  };
+}
+
+async function waitForProcessDeath(
+  pid: number,
+  timeout: number | null,
+  observation?: PublishedDaemonOwnerObservation,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (observation) {
+    const started = Date.now();
+    while (timeout === null || Date.now() - started < timeout) {
+      signal?.throwIfAborted();
+      if (!await observation.isPresent()) return;
+      await delay(100, undefined, { signal });
+    }
+    if (!await observation.isPresent()) return;
+    throw new Error('Daemon lifecycle did not finish within timeout');
+  }
+  const start = Date.now();
+  while (timeout === null || Date.now() - start < timeout) {
+    const liveness = probeProcessLiveness(pid);
+    if (liveness === 'absent') return;
+    // A pid we may not signal cannot be watched to its death here; fail as before rather than wait.
+    if (liveness === 'access_denied') throw new Error(`Process ${pid} cannot be observed by this user`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('Process did not die within timeout');
+}

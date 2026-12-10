@@ -1,9 +1,9 @@
 import { renderHelpPage } from '@happier-dev/cli-common/output';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
-import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 
 export async function printPluginSettingsHelp(args: readonly string[]): Promise<void> {
   const help = renderPluginSettingsHelp();
+  const { printJsonEnvelope, wantsJson } = await import('@/cli/output/jsonEnvelope');
   if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind: 'plugins.settings', data: { help } });
   else console.log(help);
 }
@@ -36,4 +36,3 @@ export function renderPluginSettingsHelp(): string {
     ],
   });
 }
-

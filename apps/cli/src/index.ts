@@ -156,30 +156,33 @@ if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs())) 
     if (!isCliDistIntegrityProbe) await runCliBootstrap(import.meta.url);
   });
   const dispatch = async () => {
-    const { ORGANIZATION_POLICY_CLI_ROOT } = await import('@happier-dev/protocol/actions/specs/organizationPolicyActionIdsV1');
     if (isCliDistIntegrityProbe) return runBootstrap();
 
     const args = readCliProcessArgs();
-    if (args[0] === ORGANIZATION_POLICY_CLI_ROOT) {
+    const { enableCliCompileCache } = await import('./cli/compileCache');
+    enableCliCompileCache({ quiet: true });
+
+    if (isTopLevelHelpRequest(args)) {
+      const { printRootHelp } = await import('./cli/rootHelp');
+      return printRootHelp();
+    }
+    // Keep fast help and non-policy commands off `@happier-dev/protocol` before dispatch;
+    // exact parity with `ORGANIZATION_POLICY_CLI_ROOT` is enforced by `w82CliColdStartTrim.cost.test.ts`.
+    if (args[0] === 'policy') {
       try {
-        const { enableCliCompileCache } = await import('./cli/compileCache');
-        enableCliCompileCache({ quiet: true });
-        const { runOrganizationPolicyCli } = await import('./cli/actions/adapters/organizationPolicy');
-        await runOrganizationPolicyCli(args);
+        const { ORGANIZATION_POLICY_CLI_ROOT } = await import('@happier-dev/protocol/actions/specs/organizationPolicyActionIdsV1');
+        if (args[0] === ORGANIZATION_POLICY_CLI_ROOT) {
+          const { runOrganizationPolicyCli } = await import('./cli/actions/adapters/organizationPolicy');
+          await runOrganizationPolicyCli(args);
+          return;
+        }
       } catch {
         process.stderr.write('organization_policy_command_failed\n');
         process.exitCode = 1;
+        return;
       }
-      return;
     }
-    const isTopLevelHelp = isTopLevelHelpRequest(args);
-    if (isTopLevelHelp || isFamilyHelpRequest(args)) {
-      const { enableCliCompileCache } = await import('./cli/compileCache');
-      enableCliCompileCache({ quiet: true });
-      if (isTopLevelHelp) {
-        const { printRootHelp } = await import('./cli/rootHelp');
-        return printRootHelp();
-      }
+    if (isFamilyHelpRequest(args)) {
       const { tryPrintFamilyHelp } = await import('./cli/familyHelp');
       if (await tryPrintFamilyHelp(args)) return;
     }

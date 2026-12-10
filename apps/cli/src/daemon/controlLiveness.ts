@@ -1,6 +1,4 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
-import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { classifyDaemonLifecycleProcessByPid } from './processInspection';
 import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonPingTimeoutMs } from './controlHttp';
 
 export type DaemonControlLivenessProbeResult =
@@ -15,6 +13,7 @@ async function pingAuthenticatedControl(input: Readonly<{
   controlToken: string;
   timeoutMs: number;
 }>): Promise<DaemonControlLivenessProbeResult> {
+  const { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } = await import('@happier-dev/cli-common/homeTarget');
   try {
     const response = await fetchWithCredentialRedirectRefusal(`http://127.0.0.1:${input.httpPort}/ping`, {
       method: 'POST',
@@ -95,6 +94,7 @@ export async function inspectDaemonPublicationPresence(input: Readonly<{
 
   // A reused PID is not the published daemon. Keep platform identity discovery
   // at this owner so status, start and stop consume the same evidence.
+  const { classifyDaemonLifecycleProcessByPid } = await import('./processInspection');
   const owner = await classifyDaemonLifecycleProcessByPid(input.pid).catch(() => ({ kind: 'unknown' as const }));
   if (owner.kind === 'not_daemon') return { status: 'not_running' };
   if (owner.kind === 'daemon') {

@@ -1,41 +1,18 @@
-import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
-import { RpcError } from '@happier-dev/protocol/rpc/errors';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 /**
  * HTTP client helpers for daemon communication
  * Used by CLI commands to interact with running daemon
  */
 
-import { isPidPresent, isPidProvablyAbsent, probeProcessLiveness } from '@happier-dev/cli-common/process';
-import type { SessionFollowOccurrenceNotification } from './sessions/sessionActivityChangedContract';
-import { SessionActivityChangedResponseSchema, type SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
+import type {
+  SessionActivityChangedResult,
+  SessionFollowOccurrenceNotification,
+} from './sessions/sessionActivityChangedContract';
 import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
 export type { SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
-import {
-  processGenerationMatches,
-  readProcessInstanceFingerprintSync,
-} from '@happier-dev/cli-common/processInstance';
-import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
-import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { logger } from '@/ui/logger';
+import type { ActionExecuteResult } from '@happier-dev/protocol';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import {
-  clearReplaceableDaemonLock,
-  daemonStateMatchesOwner,
-  inspectDaemonLockOwner,
-  readDaemonLockOwnerIdentity,
-  readDaemonLockPid,
-  readDaemonLockSnapshot,
-  readDaemonState,
-  reclaimDeadDaemonPublication,
-} from '@/persistence';
-import {
-  daemonProcessMatchesCurrentScope,
-  isDaemonCommandForCurrentRuntimeRoot,
-  isDaemonProcessForCurrentRuntimeRoot,
-} from '@/daemon/ownership/daemonProcessScopeIdentity';
-import { readProcessIdentityByPid } from '@/daemon/processIdentity';
-import { Metadata, type SessionCreationOutcome } from '@/api/types';
+import type { Metadata, SessionCreationOutcome } from '@/api/types';
 import { projectPath, projectPathFromModuleUrl } from '@/projectPath';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -44,103 +21,125 @@ import { readFileSync } from 'fs';
 import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
-import {
-  FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
-  FOREGROUND_AGENT_RUNTIME_CLAIM_PATH,
-  FOREGROUND_AGENT_RUNTIME_RELEASE_PATH,
-  FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH,
-  ForegroundAgentRuntimeAdmissionRequestV1Schema,
-  ForegroundAgentRuntimeAdmissionResponseV1Schema,
-  ForegroundAgentRuntimeClaimRequestV1Schema,
-  ForegroundAgentRuntimeClaimResponseV1Schema,
-  ForegroundAgentRuntimeReleaseRequestV1Schema,
-  ForegroundAgentRuntimeReleaseResponseV1Schema,
-  ForegroundAgentRuntimeSessionOptionsRequestV1Schema,
-  ForegroundAgentRuntimeSessionOptionsResponseV1Schema,
-  type ForegroundAgentRuntimeAdmissionRequestV1,
-  type ForegroundAgentRuntimeAdmissionResponseV1,
-  type ForegroundAgentRuntimeClaimRequestV1,
-  type ForegroundAgentRuntimeClaimResponseV1,
-  type ForegroundAgentRuntimeReleaseRequestV1,
-  type ForegroundAgentRuntimeSessionOptionsRequestV1,
-  type ForegroundAgentRuntimeSessionOptionsResponseV1,
+import type {
+  ForegroundAgentRuntimeAdmissionRequestV1,
+  ForegroundAgentRuntimeAdmissionResponseV1,
+  ForegroundAgentRuntimeClaimRequestV1,
+  ForegroundAgentRuntimeClaimResponseV1,
+  ForegroundAgentRuntimeReleaseRequestV1,
+  ForegroundAgentRuntimeSessionOptionsRequestV1,
+  ForegroundAgentRuntimeSessionOptionsResponseV1,
 } from './agentRuntime/foregroundAdmissionContract';
-import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
-import { RestartAllSessionRunnersRequestV1Schema, RestartAllSessionRunnersResultV1Schema, RestartSessionRunnerRequestV1Schema, RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
-import { RestartSessionRunnerRequestV2Schema, RestartSessionRunnerConfirmedBackgroundRequestSchema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
-import type { ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceId, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, RestartAllSessionRunnersRequestV1, RestartAllSessionRunnersResultV1, RestartSessionRunnerRequestV1, RestartSessionRunnerRequestV2, RestartSessionRunnerResultV1, SessionRunnerRestartModeV1, SessionMetadataPublisherPreconditionV1, SshTunnelEnsureRequest, SshTunnelEnsureResponse, SshTunnelListResponse, SshTunnelMutationResponse, SshTunnelProbeResponse, SessionUsageLimitRecoveryResumePromptModeV1, SpawnSessionNonceResolution } from '@happier-dev/protocol';
-import {
-  StopSessionResultSchema,
-  type StopSessionResult,
-} from './sessions/stopSessionContract';
-import type {
-  ProviderAccountUsageAdoptionV1,
-} from './connectedServices/accountUsage/adoption';
-import type {
-  ConnectedServiceDaemonAuthBridgeRefreshResult,
-} from './connectedServices/daemonAuthBridgeTypes';
+import type { ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, RestartAllSessionRunnersRequestV1, RestartAllSessionRunnersResultV1, RestartSessionRunnerRequestV1, RestartSessionRunnerRequestV2, RestartSessionRunnerResultV1, SessionRunnerRestartModeV1, SessionMetadataPublisherPreconditionV1, SshTunnelEnsureRequest, SshTunnelEnsureResponse, SshTunnelListResponse, SshTunnelMutationResponse, SshTunnelProbeResponse, SessionUsageLimitRecoveryResumePromptModeV1, SpawnSessionNonceResolution } from '@happier-dev/protocol';
+import type { StopSessionResult } from './sessions/stopSessionContract';
+import type { ProviderAccountUsageAdoptionV1 } from './connectedServices/accountUsage/adoption';
+import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from './connectedServices/daemonAuthBridgeTypes';
 import type {
   ConnectedServiceTurnLifecycleRequestBody,
   ConnectedServiceTurnLifecycleResult,
 } from './connectedServices/connectedServiceTurnLifecycleContract';
-import {
-  CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH,
-  ConnectedServiceAppliedParentSelectionResultSchema,
-  type ConnectedServiceAppliedParentSelectionRequest,
-  type ConnectedServiceAppliedParentSelectionResult,
-  CONNECTED_SERVICE_RUN_MATERIALIZE_PATH,
-  CONNECTED_SERVICE_RUN_GENERATION_CURRENT_PATH,
-  CONNECTED_SERVICE_RUN_RELEASE_PATH,
-  CONNECTED_SERVICE_RUN_REJECTED_START_PATH,
-  CONNECTED_SERVICE_RUN_REFRESH_RUNTIME_AUTH_PATH,
-  CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH,
-  CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH,
-  ConnectedServiceRunRuntimeTurnCompletedResultSchema,
-  ConnectedServiceRunRuntimeFailureRecoveryResultSchema,
-  ConnectedServiceRunRuntimeFailureRecoveryFrameSchema,
-  type ConnectedServiceRunRuntimeFailureRecoveryRequest,
-  type ConnectedServiceRunRuntimeFailureRecoveryResult,
-  ConnectedServiceRunRuntimeAuthRefreshRequestSchema,
-  type ConnectedServiceRunRuntimeAuthRefreshRequest,
-  type ConnectedServiceRunRejectedStartRequest,
-  ConnectedServiceRunRejectedStartResultSchema,
-  type ConnectedServiceRunRejectedStartResult,
-  type ConnectedServiceRunMaterializeRequest,
-  ConnectedServiceRunMaterializeSuccessResponseSchema,
-  ConnectedServiceRunReleaseResultSchema,
-  type ConnectedServiceRunReleaseRequest,
-  type ConnectedServiceRunGenerationCurrentRequest,
-  ConnectedServiceRunGenerationCurrentResultSchema,
-  type ExecutionRunConnectedServicesRegistrationV1,
+import type {
+  ConnectedServiceAppliedParentSelectionRequest,
+  ConnectedServiceAppliedParentSelectionResult,
+  ConnectedServiceRunRuntimeFailureRecoveryRequest,
+  ConnectedServiceRunRuntimeFailureRecoveryResult,
+  ConnectedServiceRunRuntimeAuthRefreshRequest,
+  ConnectedServiceRunRejectedStartRequest,
+  ConnectedServiceRunRejectedStartResult,
+  ConnectedServiceRunMaterializeRequest,
+  ConnectedServiceRunReleaseRequest,
+  ConnectedServiceRunGenerationCurrentRequest,
+  ExecutionRunConnectedServicesRegistrationV1,
 } from './connectedServices/runs/materializeContract';
-import { resolveComparableCliVersion } from './resolveComparableCliVersion';
-import { ConnectedServiceDaemonAuthBridgeRefreshResultSchema } from './connectedServices/sessionRuntimeAuthRefresh';
 import type {
   PersistedTakeoverAdmissionPhase,
   TakeoverAdmissionMode,
 } from './spawn/persistedTakeoverAdmission';
 import { daemonPost, type DaemonControlRequestOptions } from './controlHttp';
-import { DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema } from './lifecycle/admissionDrain';
-import { sanitizeConnectedServiceDiagnosticString } from './connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 export type { DaemonControlRequestOptions } from './controlHttp';
-import { inspectPublishedDaemonPresence } from './controlLiveness';
-export { requestDaemonSignedRootActionExecution } from './externalActions/signedRootActionClient';
+import {
+  createPublishedDaemonOwnerObservation,
+  inspectDaemonRunningStateAndCleanupStaleState,
+  type PublishedDaemonOwnerObservation,
+} from './controlClientCore';
 export {
-  controlDaemonPluginDevelopment,
-  decideDaemonPluginChange,
-  listDaemonPluginChanges,
-  parseDaemonPluginChangeListResult,
-  readDaemonPluginCatalog,
-  readDaemonPluginChangeStatus,
-  requestDaemonPluginActionExecution,
-  requestDaemonPluginChange,
-} from '@/plugins/daemon/controlClient';
-import { SKILL_SESSION_DIR_PATH, SKILL_USAGE_PATH, SkillSessionStartupIdentitySchema, RecordSkillUseInputSchema,
-  RecordSkillUseResultSchema, SkillSessionDirUnavailableSchema } from '@/prompts/skills/store/controlRoutes';
-import { EnsureSkillSessionDirResultSchema, type EnsureSkillSessionDirInput, type EnsureSkillSessionDirResult } from '@/prompts/skills/store/skillStore';
+  checkIfDaemonRunningAndCleanupStaleState,
+  cleanupDaemonState,
+  DaemonStopIncompleteError,
+  forceStopKnownDaemonPid,
+  inspectDaemonRunningStateAndCleanupStaleState,
+  isDaemonStopIncompleteError,
+  restartDaemonHttp,
+  stopDaemon,
+  stopDaemonHttp,
+  type DaemonRunningInspection,
+  type DaemonStopIncompleteReason,
+  type DaemonStopResult,
+  type PublishedDaemonOwnerObservation,
+} from './controlClientCore';
+import type { EnsureSkillSessionDirInput, EnsureSkillSessionDirResult } from '@/prompts/skills/store/skillStore';
 import type { RecordSkillUseInput } from '@/prompts/skills/store/skillUsage';
 
+export async function requestDaemonSignedRootActionExecution(
+  ...args: Parameters<typeof import('./externalActions/signedRootActionClient').requestDaemonSignedRootActionExecution>
+): ReturnType<typeof import('./externalActions/signedRootActionClient').requestDaemonSignedRootActionExecution> {
+  return await (await import('./externalActions/signedRootActionClient')).requestDaemonSignedRootActionExecution(...args);
+}
+
+export async function controlDaemonPluginDevelopment(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').controlDaemonPluginDevelopment>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').controlDaemonPluginDevelopment> {
+  return await (await import('@/plugins/daemon/controlClient')).controlDaemonPluginDevelopment(...args);
+}
+
+export async function decideDaemonPluginChange(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').decideDaemonPluginChange>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').decideDaemonPluginChange> {
+  return await (await import('@/plugins/daemon/controlClient')).decideDaemonPluginChange(...args);
+}
+
+export async function listDaemonPluginChanges(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').listDaemonPluginChanges>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').listDaemonPluginChanges> {
+  return await (await import('@/plugins/daemon/controlClient')).listDaemonPluginChanges(...args);
+}
+
+export async function parseDaemonPluginChangeListResult(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').parseDaemonPluginChangeListResult>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').parseDaemonPluginChangeListResult> {
+  return await (await import('@/plugins/daemon/controlClient')).parseDaemonPluginChangeListResult(...args);
+}
+
+export async function readDaemonPluginCatalog(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').readDaemonPluginCatalog>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').readDaemonPluginCatalog> {
+  return await (await import('@/plugins/daemon/controlClient')).readDaemonPluginCatalog(...args);
+}
+
+export async function readDaemonPluginChangeStatus(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').readDaemonPluginChangeStatus>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').readDaemonPluginChangeStatus> {
+  return await (await import('@/plugins/daemon/controlClient')).readDaemonPluginChangeStatus(...args);
+}
+
+export async function requestDaemonPluginActionExecution(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').requestDaemonPluginActionExecution>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').requestDaemonPluginActionExecution> {
+  return await (await import('@/plugins/daemon/controlClient')).requestDaemonPluginActionExecution(...args);
+}
+
+export async function requestDaemonPluginChange(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').requestDaemonPluginChange>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').requestDaemonPluginChange> {
+  return await (await import('@/plugins/daemon/controlClient')).requestDaemonPluginChange(...args);
+}
+
 export async function recordDaemonSkillUse(input: RecordSkillUseInput, options: DaemonControlRequestOptions = {}): Promise<void> {
+  const {
+    SKILL_USAGE_PATH,
+    RecordSkillUseInputSchema,
+    RecordSkillUseResultSchema,
+  } = await import('@/prompts/skills/store/controlRoutes');
   const response = RecordSkillUseResultSchema.safeParse(await daemonPost(SKILL_USAGE_PATH, RecordSkillUseInputSchema.parse(input), {
     ...options, mutation: true,
   }));
@@ -149,6 +148,13 @@ export async function recordDaemonSkillUse(input: RecordSkillUseInput, options: 
 
 export async function ensureSkillSessionDirHttp(input: EnsureSkillSessionDirInput,
   options: DaemonControlRequestOptions = {}, startupIdentity?: Readonly<{ pid: number; metadata: unknown }>): Promise<EnsureSkillSessionDirResult> {
+  const [
+    { SKILL_SESSION_DIR_PATH, SkillSessionStartupIdentitySchema, SkillSessionDirUnavailableSchema },
+    { EnsureSkillSessionDirResultSchema },
+  ] = await Promise.all([
+    import('@/prompts/skills/store/controlRoutes'),
+    import('@/prompts/skills/store/skillStore'),
+  ]);
   // The store queue belongs to this request's lifetime; the caller may still supply its own deadline.
   const raw: unknown = await daemonPost(SKILL_SESSION_DIR_PATH, {
     ...input, ...(startupIdentity ? { startupIdentity: SkillSessionStartupIdentitySchema.parse(startupIdentity) } : {}),
@@ -168,14 +174,13 @@ export async function ensureSkillSessionDirHttp(input: EnsureSkillSessionDirInpu
 
 /** Ask the daemon's current admission owner; no state is copied into the Session host. */
 export async function admitDaemonExecutionRunStart(options: DaemonControlRequestOptions = {}): Promise<void> {
+  const { EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema } = await import('./lifecycle/admissionDrain');
   const response = ExecutionRunDaemonAdmissionResponseSchema.safeParse(await daemonPost(EXECUTION_RUN_ADMISSION_PATH, {}, {
     ...options, authScope: 'connected-service-run-materialize',
   }));
   if (!response.success) throw Object.assign(new Error('Daemon admission is unavailable'), { code: 'daemon_admission_unavailable' });
   if (!response.data.admitted) throw Object.assign(new Error(response.data.reason), { code: response.data.reason });
 }
-const DEFAULT_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS = 12_000;
-const DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_ENV_KEY = 'HAPPIER_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS';
 const EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_ENV_KEY = 'HAPPIER_EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_MS';
 
 function serializeSpawnDaemonSessionRequestForLocalControl(
@@ -198,22 +203,6 @@ function serializeSpawnDaemonSessionRequestForLocalControl(
   return request as unknown as Record<string, unknown>;
 }
 
-function resolvePositiveIntValue(
-  raw: string | number | undefined,
-  fallback: number,
-  bounds: { min: number; max: number },
-): number {
-  if (raw === undefined) return fallback;
-  const parsed =
-    typeof raw === 'number'
-      ? raw
-      : raw.trim().length > 0
-        ? Number.parseInt(raw, 10)
-        : Number.NaN;
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.min(bounds.max, Math.max(bounds.min, Math.trunc(parsed)));
-}
-
 export function resolveExecutionRunConnectedServiceMaterializeTimeoutMs(
   env: NodeJS.ProcessEnv = sessionProcessEnvironment(),
 ): number | null {
@@ -222,73 +211,6 @@ export function resolveExecutionRunConnectedServiceMaterializeTimeoutMs(
   const raw = env[EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_ENV_KEY]?.trim();
   const parsed = raw ? Number(raw) : Number.NaN;
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-}
-
-function resolveDaemonStopWaitForDeathTimeoutMs(): number | null {
-  const rawExplicit = process.env[DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_ENV_KEY];
-  if (rawExplicit !== undefined && String(rawExplicit).trim().length > 0) {
-    return resolvePositiveIntValue(rawExplicit, DEFAULT_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS, {
-      min: 0,
-      max: 300_000,
-    });
-  }
-
-  // Accepted shutdown owns draining and final lock release. Elapsed time does not
-  // prove exit; only an explicit caller deadline bounds this observation.
-  return null;
-}
-
-export type DaemonRunningInspection =
-  | { status: 'not-running' }
-  | { status: 'starting'; pid: number }
-  | { status: 'starting'; state: NonNullable<Awaited<ReturnType<typeof readDaemonState>>> }
-  | {
-    status: 'running';
-    state: NonNullable<Awaited<ReturnType<typeof readDaemonState>>>;
-    machineControlReady?: boolean;
-  };
-
-async function inspectDaemonLockStartupProgress(): Promise<{ status: 'starting'; pid: number } | null> {
-  const owner = await inspectDaemonLockOwner();
-  if (owner.status === 'starting') {
-    if (owner.evidence === 'live-unclassified') {
-      logger.debug('[DAEMON RUN] Daemon lock is held by a live process whose incarnation cannot be classified safely, treating startup as in progress');
-    } else {
-      logger.debug('[DAEMON RUN] Daemon lock is held by a live daemon before state was written, treating startup as in progress');
-    }
-    return { status: 'starting', pid: owner.pid };
-  }
-  return null;
-}
-
-export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<DaemonRunningInspection> {
-  const state = await readDaemonState();
-  if (!state) {
-    const lockStartup = await inspectDaemonLockStartupProgress();
-    if (lockStartup) return lockStartup;
-    return { status: 'not-running' };
-  }
-
-  if (state.controlToken && (!state.httpPort || typeof state.httpPort !== 'number')) {
-    logger.debug('[DAEMON RUN] Daemon state missing httpPort, cleaning up state');
-    await cleanupDaemonState();
-    return { status: 'not-running' };
-  }
-
-  const observedLock = readDaemonLockSnapshot();
-  const presence = await inspectPublishedDaemonPresence(state);
-  if (presence.status === 'running') {
-    return state.httpPort === 0
-      ? { status: 'starting', state }
-      : { status: 'running', state, machineControlReady: presence.machineControlReady };
-  }
-  if (presence.status === 'unverified') return { status: 'starting', state };
-  // A different successor may own the lock before publishing. The stale PID's
-  // own lock cannot override the presence owner's foreign-endpoint evidence.
-  const startup = await inspectDaemonLockStartupProgress();
-  if (startup && startup.pid !== state.pid) return startup;
-  await reclaimDeadDaemonPublication({ expectedState: state, expectedLockRaw: observedLock?.raw ?? null });
-  return { status: 'not-running' };
 }
 
 export async function notifyDaemonSessionStarted(
@@ -360,7 +282,13 @@ export async function continueDaemonPrivateActionInputs(
   continuation: import('@happier-dev/protocol/approvals/privateSecretContinuationV1').PrivateActionInputContinuationV1,
   options: DaemonControlRequestOptions = {},
 ): Promise<ActionExecuteResult> {
-  const { PRIVATE_ACTION_INPUT_CONTINUE_PATH } = await import('./externalActions/signedRootActionControl');
+  const [
+    { PRIVATE_ACTION_INPUT_CONTINUE_PATH },
+    { ActionExecuteResultSchema },
+  ] = await Promise.all([
+    import('./externalActions/signedRootActionControl'),
+    import('@happier-dev/protocol/actions/actionExecutionResult'),
+  ]);
   const response: unknown = await daemonPost(PRIVATE_ACTION_INPUT_CONTINUE_PATH, continuation, {
     ...options, timeoutMs: null, mutation: true, includeFailureDiagnostics: true,
   });
@@ -413,12 +341,14 @@ export async function requestDaemonSessionConnectedServiceAuthSwitch(
     timeoutMs: null,
     ...options,
   });
-  throwIfDaemonAdmissionRefused(result);
+  await throwIfDaemonAdmissionRefused(result);
   if (result?.error) {
     const message = String(result.error);
-    throw typeof result.errorCode === 'string'
-      ? new RpcError(message, result.errorCode)
-      : new Error(message);
+    if (typeof result.errorCode === 'string') {
+      const { RpcError } = await import('@happier-dev/protocol/rpc/errors');
+      throw new RpcError(message, result.errorCode);
+    }
+    throw new Error(message);
   }
   return (result as { result?: unknown } | null)?.result;
 }
@@ -448,14 +378,14 @@ export async function requestDaemonSessionConnectedServiceRuntimeAuthRefresh(
     expectedCredentialRevision: body.expectedCredentialRevision,
     ...(body.reason === undefined ? {} : { reason: body.reason }),
   }, options);
-  return normalizeDaemonRuntimeAuthRefreshResponse(result, body.refreshAttemptId);
+  return await normalizeDaemonRuntimeAuthRefreshResponse(result, body.refreshAttemptId);
 }
 
-function normalizeDaemonRuntimeAuthRefreshResponse(
+async function normalizeDaemonRuntimeAuthRefreshResponse(
   value: unknown,
   refreshAttemptId: string,
-): ConnectedServiceDaemonAuthBridgeRefreshResult {
-  throwIfDaemonAdmissionRefused(value);
+): Promise<ConnectedServiceDaemonAuthBridgeRefreshResult> {
+  await throwIfDaemonAdmissionRefused(value);
   const result = value && typeof value === 'object' ? value as Record<string, unknown> : null;
   if (result?.error || result?.errorCode) {
     if (result.errorCode === 'timeout' || (!result.errorCode && typeof result.error === 'string' && /abort|timed?\s*out|timeout/iu.test(result.error))) {
@@ -466,6 +396,7 @@ function normalizeDaemonRuntimeAuthRefreshResponse(
     }
     throw new Error(String(result.errorCode ?? result.error));
   }
+  const { ConnectedServiceDaemonAuthBridgeRefreshResultSchema } = await import('./connectedServices/sessionRuntimeAuthRefresh');
   const parsed = ConnectedServiceDaemonAuthBridgeRefreshResultSchema.safeParse(result?.result);
   if (!parsed.success) return { status: 'failed', reason: 'runtime_auth_refresh_invalid_bridge_result' };
   if (parsed.data.status === 'pending' && parsed.data.refreshAttemptId !== refreshAttemptId) {
@@ -544,6 +475,7 @@ export async function notifyDaemonSessionActivityChanged(sessionId: string | nul
   const response: unknown = await daemonPost('/session-activity-changed', { sessionId, ...(followOccurrence ? { followOccurrence } : {}),
     ...(executionRunId ? { executionRunId } : {}), ...(providerInputAdmissionReady === undefined ? {} : { providerInputAdmissionReady }),
     ...(liveWork ? { liveWork } : {}), ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}) }, requestOptions);
+  const { SessionActivityChangedResponseSchema } = await import('./sessions/sessionActivityChangedContract');
   const parsed = SessionActivityChangedResponseSchema.safeParse(response);
   if (!parsed.success || (parsed.data.personalFollow && parsed.data.personalFollow.sourceSessionId !== sessionId)) {
     throw new Error('session_activity_notification_unavailable');
@@ -625,6 +557,7 @@ export async function stopDaemonSession(
   sessionId: string,
   options: DaemonControlRequestOptions = {},
 ): Promise<StopSessionResult> {
+  const { StopSessionResultSchema } = await import('./sessions/stopSessionContract');
   const result = await daemonPost('/stop-session', { sessionId }, options);
   return StopSessionResultSchema.parse(result);
 }
@@ -664,6 +597,7 @@ export async function resolveDaemonSpawnSessionByNonce(
     ...(typeof timeoutMs === 'number' ? { timeoutMs: null } : {}),
   });
   if (result && typeof result === 'object' && typeof (result as { status?: unknown }).status === 'string') {
+    const { normalizeSpawnSessionNonceResolution } = await import('@happier-dev/protocol/sessions/spawnSessionNonce');
     return normalizeSpawnSessionNonceResolution(result);
   }
 
@@ -687,6 +621,13 @@ async function requestDaemonSessionRunnerRestartOperation(
   request: RestartSessionRunnerRequestV1 | RestartSessionRunnerRequestV2,
   options: DaemonControlRequestOptions,
 ): Promise<RestartSessionRunnerResultV1> {
+  const [
+    { RestartSessionRunnerRequestV1Schema, RestartSessionRunnerResultV1Schema },
+    { RestartSessionRunnerRequestV2Schema, RestartSessionRunnerConfirmedBackgroundRequestSchema },
+  ] = await Promise.all([
+    import('@happier-dev/protocol/sessions/control/sessionRunnerRestartV1'),
+    import('@happier-dev/protocol/sessions/control/sessionRunnerRestartV2'),
+  ]);
   const body = path === '/session-runners/restart-confirmed-background'
     ? RestartSessionRunnerConfirmedBackgroundRequestSchema.parse(request)
     : path === '/session-runners/restart-v2'
@@ -694,7 +635,7 @@ async function requestDaemonSessionRunnerRestartOperation(
       : RestartSessionRunnerRequestV1Schema.parse(request);
   // The canonical retirement and respawn lifecycle owns completion; caller cancellation remains live.
   const result = await daemonPost(path, body, { timeoutMs: null, ...options });
-  throwIfDaemonAdmissionRefused(result);
+  await throwIfDaemonAdmissionRefused(result);
   if (result?.error) throw new Error(String(result.error));
   const parsed = RestartSessionRunnerResultV1Schema.safeParse(result);
   if (!parsed.success) throw new Error('Invalid daemon session runner restart response');
@@ -726,12 +667,16 @@ export async function restartAllDaemonSessionRunners(
   request: RestartAllDaemonSessionRunnersRequest,
   options: DaemonControlRequestOptions = {},
 ): Promise<RestartAllDaemonSessionRunnersResult> {
+  const {
+    RestartAllSessionRunnersRequestV1Schema,
+    RestartAllSessionRunnersResultV1Schema,
+  } = await import('@happier-dev/protocol/sessions/control/sessionRunnerRestartV1');
   const body = RestartAllSessionRunnersRequestV1Schema.parse(request);
   const result = await daemonPost('/session-runners/restart-all', body, {
     timeoutMs: null,
     ...options,
   });
-  throwIfDaemonAdmissionRefused(result);
+  await throwIfDaemonAdmissionRefused(result);
   if (result?.error) {
     throw new Error(String(result.error));
   }
@@ -743,8 +688,9 @@ export async function restartAllDaemonSessionRunners(
 }
 
 /** Preserve daemon lifecycle refusals before parsing operation-specific responses. */
-function throwIfDaemonAdmissionRefused(result: unknown): void {
+async function throwIfDaemonAdmissionRefused(result: unknown): Promise<void> {
   if (!result || typeof result !== 'object' || !('errorCode' in result)) return;
+  const { DaemonAdmissionRefusalCodeSchema } = await import('./lifecycle/admissionDrain');
   const code = DaemonAdmissionRefusalCodeSchema.safeParse(result.errorCode);
   if (!code.success) return;
   const message = 'error' in result && typeof result.error === 'string' ? result.error : code.data;
@@ -755,17 +701,25 @@ export async function admitDaemonForegroundAgentRuntime(
   request: ForegroundAgentRuntimeAdmissionRequestV1,
   options: DaemonControlRequestOptions = {},
 ): Promise<ForegroundAgentRuntimeAdmissionResponseV1> {
+  const {
+    FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
+    ForegroundAgentRuntimeAdmissionRequestV1Schema,
+    ForegroundAgentRuntimeAdmissionResponseV1Schema,
+  } = await import('./agentRuntime/foregroundAdmissionContract');
   const body = ForegroundAgentRuntimeAdmissionRequestV1Schema.parse(request);
+  const defaultTimeout = body.sessionBirth && options.timeoutMs === undefined
+    ? { timeoutMs: (await import('@happier-dev/protocol/sessions/creation/sessionSpawnBudget')).DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS }
+    : {};
   const result = await daemonPost(
     FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
     body,
     {
       ...options,
-      ...(body.sessionBirth && options.timeoutMs === undefined ? { timeoutMs: DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } : {}),
+      ...defaultTimeout,
       includeFailureDiagnostics: true,
     },
   );
-  throwIfDaemonAdmissionRefused(result);
+  await throwIfDaemonAdmissionRefused(result);
   const parsed = ForegroundAgentRuntimeAdmissionResponseV1Schema.safeParse(
     result?.httpStatus ? result.response : result,
   );
@@ -797,6 +751,11 @@ export async function claimDaemonForegroundAgentRuntime(
   request: ForegroundAgentRuntimeClaimRequestV1,
   options: DaemonControlRequestOptions = {},
 ): Promise<ForegroundAgentRuntimeClaimResponseV1> {
+  const {
+    FOREGROUND_AGENT_RUNTIME_CLAIM_PATH,
+    ForegroundAgentRuntimeClaimRequestV1Schema,
+    ForegroundAgentRuntimeClaimResponseV1Schema,
+  } = await import('./agentRuntime/foregroundAdmissionContract');
   const body = ForegroundAgentRuntimeClaimRequestV1Schema.parse(request);
   const result = await daemonPost(
     FOREGROUND_AGENT_RUNTIME_CLAIM_PATH,
@@ -808,7 +767,7 @@ export async function claimDaemonForegroundAgentRuntime(
         options.timeoutMs === undefined ? 300_000 : options.timeoutMs,
     },
   );
-  throwIfDaemonAdmissionRefused(result);
+  await throwIfDaemonAdmissionRefused(result);
   return ForegroundAgentRuntimeClaimResponseV1Schema.parse(result);
 }
 
@@ -816,13 +775,18 @@ export async function resolveDaemonForegroundAgentRuntimeSessionOptions(
   request: ForegroundAgentRuntimeSessionOptionsRequestV1,
   options: DaemonControlRequestOptions = {},
 ): Promise<ForegroundAgentRuntimeSessionOptionsResponseV1> {
+  const {
+    FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH,
+    ForegroundAgentRuntimeSessionOptionsRequestV1Schema,
+    ForegroundAgentRuntimeSessionOptionsResponseV1Schema,
+  } = await import('./agentRuntime/foregroundAdmissionContract');
   const body = ForegroundAgentRuntimeSessionOptionsRequestV1Schema.parse(request);
   const result = await daemonPost(
     FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH,
     body,
     options,
   );
-  throwIfDaemonAdmissionRefused(result);
+  await throwIfDaemonAdmissionRefused(result);
   return ForegroundAgentRuntimeSessionOptionsResponseV1Schema.parse(result);
 }
 
@@ -830,30 +794,19 @@ export async function releaseDaemonForegroundAgentRuntime(
   request: ForegroundAgentRuntimeReleaseRequestV1,
   options: DaemonControlRequestOptions = {},
 ): Promise<void> {
+  const {
+    FOREGROUND_AGENT_RUNTIME_RELEASE_PATH,
+    ForegroundAgentRuntimeReleaseRequestV1Schema,
+    ForegroundAgentRuntimeReleaseResponseV1Schema,
+  } = await import('./agentRuntime/foregroundAdmissionContract');
   const body = ForegroundAgentRuntimeReleaseRequestV1Schema.parse(request);
   const result = await daemonPost(
     FOREGROUND_AGENT_RUNTIME_RELEASE_PATH,
     body,
     options,
   );
-  throwIfDaemonAdmissionRefused(result);
+  await throwIfDaemonAdmissionRefused(result);
   ForegroundAgentRuntimeReleaseResponseV1Schema.parse(result);
-}
-
-export async function restartDaemonHttp(): Promise<{ status: 'restarting' | 'already_restarting' }> {
-  const result = await daemonPost('/restart', {});
-  if (result?.error) {
-    throw new Error(String(result.error));
-  }
-  if (
-    result &&
-    typeof result === 'object' &&
-    ((result as { status?: unknown }).status === 'restarting'
-      || (result as { status?: unknown }).status === 'already_restarting')
-  ) {
-    return { status: (result as { status: 'restarting' | 'already_restarting' }).status };
-  }
-  throw new Error('Invalid daemon restart response');
 }
 
 export async function ensureDaemonSshTunnel(
@@ -895,6 +848,10 @@ export async function readAppliedParentConnectedServices(
   request: ConnectedServiceAppliedParentSelectionRequest,
   options: Readonly<{ signal?: AbortSignal }> = {},
 ): Promise<ConnectedServiceAppliedParentSelectionResult> {
+  const {
+    CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH,
+    ConnectedServiceAppliedParentSelectionResultSchema,
+  } = await import('./connectedServices/runs/materializeContract');
   const response = await daemonPost(CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH, request, {
     authScope: 'connected-service-run-materialize',
     signal: options.signal,
@@ -914,6 +871,18 @@ export async function requestExecutionRunConnectedServicesMaterialization(
   // Allocate the existing activation identity before dispatch, so a lost
   // successful response cannot take exact cleanup custody away from the runner.
   const activationId = randomUUID();
+  const [
+    { readDaemonState },
+    {
+      CONNECTED_SERVICE_RUN_MATERIALIZE_PATH,
+      ConnectedServiceRunMaterializeSuccessResponseSchema,
+      ConnectedServiceRunReleaseResultSchema,
+      ConnectedServiceRunRejectedStartResultSchema,
+    },
+  ] = await Promise.all([
+    import('@/persistence'),
+    import('./connectedServices/runs/materializeContract'),
+  ]);
   const state = await readDaemonState();
   if (!state?.httpPort) return { ok: false, error: 'No daemon running, no state file found' };
   const target = { pid: state.pid, httpPort: state.httpPort, controlToken: state.controlToken };
@@ -939,6 +908,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
     // Only the release owner's validated response can establish that fact.
     const errorCode = cleanup.success && !cleanup.data.ok
       ? cleanup.data.errorCode : 'connected_service_run_cleanup_unavailable';
+    const { logger } = await import('@/ui/logger');
     logger.warn('[EXECUTION RUN] Abandoned materialization cleanup did not complete', {
       runId: request.runId, activationId, errorCode,
     });
@@ -950,6 +920,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
     return { ok: false, errorCode: 'connected_service_run_activation_mismatch',
       errorMessage: 'Execution-run connected-services activation did not match its request' };
   }
+  const { sanitizeConnectedServiceDiagnosticString } = await import('./connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString');
   const failure = response && typeof response === 'object' ? response as Record<string, unknown> : null;
   // HTTP failures retain the domain body under response. The materialization
   // and rejected-start owners share this typed refusal envelope.
@@ -979,6 +950,7 @@ export async function releaseExecutionRunConnectedServices(
   request: ConnectedServiceRunReleaseRequest,
   options: Pick<DaemonControlRequestOptions, 'target'> = {},
 ): Promise<{ ok?: boolean; released?: boolean; error?: string; errorCode?: string }> {
+  const { CONNECTED_SERVICE_RUN_RELEASE_PATH } = await import('./connectedServices/runs/materializeContract');
   return await daemonPost(CONNECTED_SERVICE_RUN_RELEASE_PATH, request, {
     ...options,
     authScope: 'connected-service-run-materialize',
@@ -988,6 +960,7 @@ export async function releaseExecutionRunConnectedServices(
 export async function recoverExecutionRunConnectedServicesRejectedStart(
   request: ConnectedServiceRunRejectedStartRequest,
 ): Promise<ConnectedServiceRunRejectedStartResult | { ok?: false; error?: string; errorCode?: string; errorMessage?: string }> {
+  const { CONNECTED_SERVICE_RUN_REJECTED_START_PATH } = await import('./connectedServices/runs/materializeContract');
   return await daemonPost(CONNECTED_SERVICE_RUN_REJECTED_START_PATH, request, {
     authScope: 'connected-service-run-materialize',
     timeoutMs: resolveExecutionRunConnectedServiceMaterializeTimeoutMs(),
@@ -995,6 +968,10 @@ export async function recoverExecutionRunConnectedServicesRejectedStart(
 }
 
 export async function completeExecutionRunConnectedServiceRuntimeTurn(request: ConnectedServiceRunReleaseRequest): Promise<void> {
+  const {
+    CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH,
+    ConnectedServiceRunRuntimeTurnCompletedResultSchema,
+  } = await import('./connectedServices/runs/materializeContract');
   const response = await daemonPost(CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH, request, {
     authScope: 'connected-service-run-materialize',
   });
@@ -1006,6 +983,11 @@ export async function recoverExecutionRunConnectedServiceRuntimeFailure(
   request: ConnectedServiceRunRuntimeFailureRecoveryRequest,
   options: Readonly<{ signal: AbortSignal; onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void }>,
 ): Promise<ConnectedServiceRunRuntimeFailureRecoveryResult> {
+  const {
+    CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH,
+    ConnectedServiceRunRuntimeFailureRecoveryFrameSchema,
+    ConnectedServiceRunRuntimeFailureRecoveryResultSchema,
+  } = await import('./connectedServices/runs/materializeContract');
   const response = await daemonPost(CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH, request, {
     authScope: 'connected-service-run-materialize', timeoutMs: null, signal: options.signal,
     ...(options.onRecoveryWaiting ? { onJsonLine(value: unknown) {
@@ -1027,6 +1009,10 @@ export async function requestExecutionRunConnectedServiceRuntimeAuthRefresh(
   }>,
   options: DaemonControlRequestOptions = {},
 ): Promise<ConnectedServiceDaemonAuthBridgeRefreshResult> {
+  const {
+    CONNECTED_SERVICE_RUN_REFRESH_RUNTIME_AUTH_PATH,
+    ConnectedServiceRunRuntimeAuthRefreshRequestSchema,
+  } = await import('./connectedServices/runs/materializeContract');
   const selection = request.selection && typeof request.selection === 'object'
     ? request.selection as Record<string, unknown> : null;
   // Plugin-owned selection hints include policy/revision. Only identity crosses this closed
@@ -1043,7 +1029,7 @@ export async function requestExecutionRunConnectedServiceRuntimeAuthRefresh(
     ...options, authScope: 'connected-service-run-materialize',
   });
   try {
-    return normalizeDaemonRuntimeAuthRefreshResponse(result, parsed.data.refreshAttemptId);
+    return await normalizeDaemonRuntimeAuthRefreshResponse(result, parsed.data.refreshAttemptId);
   } catch {
     return { status: 'unavailable', reason: 'connected_service_run_refresh_unavailable' };
   }
@@ -1053,6 +1039,10 @@ export async function checkExecutionRunConnectedServicesGenerationCurrent(
   request: ConnectedServiceRunGenerationCurrentRequest,
   options: Readonly<Pick<DaemonControlRequestOptions, 'signal' | 'timeoutMs'>> = {},
 ): Promise<{ ok?: boolean; current?: boolean; error?: string; failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 }> {
+  const {
+    CONNECTED_SERVICE_RUN_GENERATION_CURRENT_PATH,
+    ConnectedServiceRunGenerationCurrentResultSchema,
+  } = await import('./connectedServices/runs/materializeContract');
   const raw: unknown = await daemonPost(CONNECTED_SERVICE_RUN_GENERATION_CURRENT_PATH, request, {
     ...options,
     authScope: 'connected-service-run-materialize',
@@ -1061,30 +1051,6 @@ export async function checkExecutionRunConnectedServicesGenerationCurrent(
   if (result.success) return result.data;
   if (raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string') return { error: raw.error };
   return { error: 'Invalid connected-service generation response' };
-}
-
-export async function stopDaemonHttp(params: {
-  logout?: boolean;
-  stopSessions?: boolean;
-  signal?: AbortSignal;
-} = {}): Promise<void> {
-  const result = await daemonPost('/stop', {
-    ...(params.logout === true ? { logout: true } : {}),
-    ...(params.stopSessions === true ? { stopSessions: true } : {}),
-  }, { signal: params.signal });
-  if (result?.error) {
-    throw new Error(result.error);
-  }
-}
-
-/**
- * Best-effort health check for a running daemon.
- * Returns false for busy/unknown daemons, rejected control tokens, or stale dead-PID state.
- * Client health checks must not remove daemon-owned state while the recorded PID is alive.
- */
-export async function checkIfDaemonRunningAndCleanupStaleState(): Promise<boolean> {
-  const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
-  return inspection.status === 'running';
 }
 
 /**
@@ -1097,6 +1063,10 @@ export async function checkIfDaemonRunningAndCleanupStaleState(): Promise<boolea
 export async function isDaemonRunningCurrentlyInstalledHappyVersion(params: Readonly<{
   expectedMachineId?: string | null;
 }> = {}): Promise<boolean> {
+  const [{ logger }, { resolveComparableCliVersion }] = await Promise.all([
+    import('@/ui/logger'),
+    import('./resolveComparableCliVersion'),
+  ]);
   logger.debug('[DAEMON CONTROL] Checking if daemon is running same version');
   const runningDaemon = await inspectDaemonRunningStateAndCleanupStaleState();
   if (runningDaemon.status === 'not-running') {
@@ -1138,344 +1108,6 @@ export async function isDaemonRunningCurrentlyInstalledHappyVersion(params: Read
   }
 }
 
-export async function cleanupDaemonState(): Promise<void> {
-  try {
-    await clearReplaceableDaemonLock();
-    logger.debug('[DAEMON RUN] Replaceable daemon lock removed');
-  } catch (error) {
-    logger.debug('[DAEMON RUN] Error cleaning up daemon lock metadata', error);
-  }
-}
-
-export type DaemonStopResult = Readonly<
-  | { status: 'not_running' }
-  | { status: 'stopped'; method: 'graceful' | 'force' }
->;
-
-export type DaemonStopIncompleteReason =
-  | 'startup_in_progress'
-  | 'process_identity_unavailable'
-  | 'process_identity_unverified'
-  | 'graceful_stop_unconfirmed'
-  | 'force_kill_unconfirmed'
-  | 'control_client_failure';
-
-/** A daemon may still hold process-local custody, so callers must surface this result. */
-export class DaemonStopIncompleteError extends Error {
-  readonly code = 'daemon_stop_incomplete';
-  readonly reason: DaemonStopIncompleteReason;
-  readonly pid: number | undefined;
-
-  constructor(input: Readonly<{ reason: DaemonStopIncompleteReason; pid?: number }>) {
-    super(
-      input.pid === undefined
-        ? `Daemon stop is incomplete (${input.reason})`
-        : `Daemon stop is incomplete for PID ${input.pid} (${input.reason})`,
-    );
-    this.name = 'DaemonStopIncompleteError';
-    this.reason = input.reason;
-    this.pid = input.pid;
-  }
-}
-
-export function isDaemonStopIncompleteError(error: unknown): error is DaemonStopIncompleteError {
-  return (
-    error instanceof DaemonStopIncompleteError
-    || (
-      typeof error === 'object'
-      && error !== null
-      && (error as { code?: unknown }).code === 'daemon_stop_incomplete'
-    )
-  );
-}
-
-function isProcessNotFound(error: unknown): boolean {
-  const errno = error as NodeJS.ErrnoException | undefined;
-  return errno?.code === 'ESRCH' || /\bESRCH\b/u.test(errno?.message ?? '');
-}
-
-async function confirmedForceStop(pid: number, observation?: PublishedDaemonOwnerObservation): Promise<DaemonStopResult> {
-  if (observation) await observation.reclaimIfDead();
-  else {
-    const state = await readDaemonState();
-    if (!state || state.pid === pid) await reclaimDeadDaemonPublication({ expectedState: state, expectedPid: pid });
-  }
-  logger.debug('Force killed daemon (SIGTERM/SIGKILL)');
-  return { status: 'stopped', method: 'force' };
-}
-
-async function readForceStopProcessIdentity(
-  pid: number,
-): Promise<NonNullable<Awaited<ReturnType<typeof readProcessIdentityByPid>>>> {
-  try {
-    const processIdentity = await readProcessIdentityByPid(pid);
-    if (processIdentity) return processIdentity;
-  } catch (error) {
-    logger.debug('[CONTROL CLIENT] Could not read process identity before force stop', error);
-  }
-  throw new DaemonStopIncompleteError({ reason: 'process_identity_unavailable', pid });
-}
-
-async function assertForceStopIdentity(
-  pid: number,
-  expectedState?: Awaited<ReturnType<typeof readDaemonState>>,
-): Promise<NonNullable<Awaited<ReturnType<typeof readDaemonState>>>> {
-  let recordedState: NonNullable<Awaited<ReturnType<typeof readDaemonState>>>;
-  let lockIdentity: NonNullable<ReturnType<typeof readDaemonLockOwnerIdentity>>;
-  try {
-    const state = expectedState ?? await readDaemonState();
-    if (!state || state.pid !== pid) {
-      throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
-    }
-    const currentState = await readDaemonState();
-    if (!currentState || !daemonStateMatchesOwner(currentState, state)) {
-      throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
-    }
-    const currentLockIdentity = readDaemonLockOwnerIdentity();
-    if (!currentLockIdentity || currentLockIdentity.pid !== pid) {
-      throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
-    }
-    recordedState = state;
-    lockIdentity = currentLockIdentity;
-  } catch (error) {
-    if (isDaemonStopIncompleteError(error)) throw error;
-    logger.debug('[CONTROL CLIENT] Could not read daemon lifecycle identity before force stop', error);
-    throw new DaemonStopIncompleteError({ reason: 'process_identity_unavailable', pid });
-  }
-
-  let proc: Awaited<ReturnType<typeof import('@/daemon/doctor').findHappyProcessByPid>>;
-  try {
-    const { findHappyProcessByPid } = await import('@/daemon/doctor');
-    proc = await findHappyProcessByPid(pid);
-  } catch (error) {
-    logger.debug('[CONTROL CLIENT] Could not verify daemon process identity before force stop', error);
-    throw new DaemonStopIncompleteError({ reason: 'process_identity_unavailable', pid });
-  }
-  const isDaemonProcess = proc?.type === 'daemon' || proc?.type === 'dev-daemon';
-  // Stop follows the published owner across CLI upgrades and immutable runner
-  // snapshots. The caller's runtime root is not the daemon's process identity.
-  // Scope, lifecycle lock and OS birth checks below remain mandatory.
-  const ownerRuntimeRoot = recordedState.startedWithRuntimeEntrypoint
-    ? projectPathFromModuleUrl(pathToFileURL(recordedState.startedWithRuntimeEntrypoint).href)
-    : projectPath();
-  const matchesRecordedScope = !!proc
-    && daemonProcessMatchesCurrentScope(proc, { requireRecordedScopeFacts: true });
-  // Windows' supported CIM inventory provides an exact PID, command and
-  // creation time but cannot read a process environment. State + structured
-  // lifecycle lock + the exact process birth below establish the current
-  // lifecycle owner there; the long-lived recorded-runtime command excludes
-  // arbitrary Happy processes and transient wrappers without inventing a
-  // parallel process registry.
-  const matchesWindowsExactRuntime = !!proc
-    && process.platform === 'win32'
-    // A present record remains authoritative: Windows may compensate only for
-    // its inventory's documented inability to read any process environment,
-    // never for a recorded mismatch or missing required scope fact.
-    && !proc.daemonOwnershipEnvironmentVariables
-    && isDaemonProcessForCurrentRuntimeRoot(proc, ownerRuntimeRoot);
-  if (
-    !proc
-    || proc.pid !== pid
-    || !isDaemonProcess
-    || (!matchesRecordedScope && !matchesWindowsExactRuntime)
-  ) {
-    logger.warn(`[CONTROL CLIENT] Refusing to force-kill PID ${pid} (daemon identity does not match the active lifecycle owner)`);
-    throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
-  }
-
-  const processIdentity = await readForceStopProcessIdentity(pid);
-  const processStartedAtMs = processIdentity.processStartTimeMs;
-  const lockFingerprint = lockIdentity.processInstanceFingerprint;
-  const currentFingerprint = lockFingerprint
-    ? readProcessInstanceFingerprintSync(pid, { expectedFingerprint: lockFingerprint })
-    : null;
-  if (
-    processIdentity.pid !== pid
-    || typeof processStartedAtMs !== 'number'
-    || !Number.isSafeInteger(processStartedAtMs)
-    || processStartedAtMs < 0
-    || !isDaemonCommandForCurrentRuntimeRoot(processIdentity.command, ownerRuntimeRoot)
-    || !processGenerationMatches(lockIdentity.processStartedAtMs, processStartedAtMs)
-    || (lockFingerprint !== undefined && currentFingerprint !== lockFingerprint)
-  ) {
-    throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
-  }
-
-  try {
-    const settledState = await readDaemonState();
-    const settledLockIdentity = readDaemonLockOwnerIdentity();
-    if (
-      !settledState
-      || !daemonStateMatchesOwner(settledState, recordedState)
-      || !settledLockIdentity
-      || settledLockIdentity.pid !== lockIdentity.pid
-      || settledLockIdentity.processStartedAtMs !== lockIdentity.processStartedAtMs
-      || settledLockIdentity.processInstanceFingerprint !== lockIdentity.processInstanceFingerprint
-    ) {
-      throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
-    }
-  } catch (error) {
-    if (isDaemonStopIncompleteError(error)) throw error;
-    logger.debug('[CONTROL CLIENT] Daemon lifecycle identity changed before force stop', error);
-    throw new DaemonStopIncompleteError({ reason: 'process_identity_unavailable', pid });
-  }
-
-  // Keep the exact process-identity recheck as the final awaited boundary
-  // before a signal. It binds the current daemon command/type and birth to
-  // one live observation, rather than combining an earlier inventory command
-  // with a later, unrelated PID observation.
-  const recheckedProcessIdentity = await readForceStopProcessIdentity(pid);
-  if (
-    recheckedProcessIdentity.pid !== pid
-    || recheckedProcessIdentity.processStartTimeMs !== processStartedAtMs
-    || !isDaemonCommandForCurrentRuntimeRoot(recheckedProcessIdentity.command, ownerRuntimeRoot)
-  ) {
-    throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
-  }
-  return recordedState;
-}
-
-async function forceKillKnownDaemonPid(
-  pid: number,
-  expectedState?: Awaited<ReturnType<typeof readDaemonState>>,
-  observation?: PublishedDaemonOwnerObservation,
-): Promise<DaemonStopResult> {
-  if (observation && !isPidPresent(pid)) {
-    if (await observation.isPresent()) throw new DaemonStopIncompleteError({ reason: 'process_identity_unverified', pid });
-    await observation.reclaimIfDead();
-    return { status: 'stopped', method: 'graceful' };
-  }
-  // A recorded lifecycle owner that is PROVABLY gone is a completed stop, not an identity
-  // mismatch: there is no process left to signal and nothing left to protect. The identity gate
-  // below reads a process inventory, and an inventory that finds nothing cannot tell "the pid
-  // exited" apart from "the pid is not ours" or "the inventory failed" — so it refused all three
-  // and left `happier daemon restart` reporting a failed stop for a daemon it had already
-  // stopped. Only proven absence short-circuits here: `isPidProvablyAbsent` requires ESRCH, so
-  // access-denied and unreadable-inventory verdicts stay inconclusive and still refuse below.
-  // Departed-publication cleanup is exact-owner guarded, so a replacement state or lock survives.
-  if (isPidProvablyAbsent(pid)) {
-    logger.debug(`[CONTROL CLIENT] Daemon PID ${pid} has already exited; recording the stop as complete`);
-    return await confirmedForceStop(pid, observation);
-  }
-
-  const forceState = await assertForceStopIdentity(pid, expectedState);
-
-  try {
-    process.kill(pid, 'SIGTERM');
-  } catch (error) {
-    if (isProcessNotFound(error)) {
-      return await confirmedForceStop(pid, observation);
-    }
-    logger.debug('[CONTROL CLIENT] SIGTERM could not stop daemon', error);
-    throw new DaemonStopIncompleteError({ reason: 'force_kill_unconfirmed', pid });
-  }
-
-  try {
-    await waitForProcessDeath(pid, 2000);
-    return await confirmedForceStop(pid, observation);
-  } catch (error) {
-    logger.debug('[CONTROL CLIENT] Daemon remained live after SIGTERM; escalating to SIGKILL', error);
-  }
-
-  // SIGTERM may still be draining when the death wait expires; a daemon that exits in that gap is
-  // stopped, and re-asserting identity against a vanished process would report the same false
-  // refusal this function opens by rejecting.
-  if (isPidProvablyAbsent(pid)) {
-    logger.debug(`[CONTROL CLIENT] Daemon PID ${pid} exited after SIGTERM; recording the stop as complete`);
-    return await confirmedForceStop(pid, observation);
-  }
-
-  await assertForceStopIdentity(pid, forceState);
-
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch (error) {
-    if (isProcessNotFound(error)) {
-      return await confirmedForceStop(pid, observation);
-    }
-    logger.debug('[CONTROL CLIENT] SIGKILL could not stop daemon', error);
-    throw new DaemonStopIncompleteError({ reason: 'force_kill_unconfirmed', pid });
-  }
-
-  try {
-    await waitForProcessDeath(pid, 2000);
-    return await confirmedForceStop(pid, observation);
-  } catch (error) {
-    logger.debug('[CONTROL CLIENT] Daemon remained live after SIGKILL', error);
-    throw new DaemonStopIncompleteError({ reason: 'force_kill_unconfirmed', pid });
-  }
-}
-
-export async function forceStopKnownDaemonPid(pid: number): Promise<DaemonStopResult> {
-  return await forceKillKnownDaemonPid(pid);
-}
-
-export async function stopDaemon(params: {
-  logout?: boolean;
-  stopSessions?: boolean;
-  signal?: AbortSignal;
-} = {}): Promise<DaemonStopResult> {
-  try {
-    params.signal?.throwIfAborted();
-    const state = await readDaemonState();
-    if (!state) {
-      const lockStartup = await inspectDaemonLockStartupProgress();
-      if (lockStartup) {
-        logger.debug('[CONTROL CLIENT] Daemon is still starting without state; refusing to stop startup lock PID');
-        throw new DaemonStopIncompleteError({ reason: 'startup_in_progress', pid: lockStartup.pid });
-      }
-
-      const lockPid = readDaemonLockPid();
-      if (!lockPid) {
-        logger.debug('No daemon state found');
-        return { status: 'not_running' };
-      }
-
-      logger.debug(`No daemon state found; falling back to daemon lock PID ${lockPid}`);
-      return await forceKillKnownDaemonPid(lockPid);
-    }
-
-    const observation = observePublishedDaemonOwner(state);
-    if (!await observation.isPresent()) {
-      await observation.reclaimIfDead();
-      return { status: 'not_running' };
-    }
-    logger.debug(`Stopping daemon with PID ${state.pid}`);
-
-    // Try HTTP graceful stop
-    try {
-      await stopDaemonHttp({
-        logout: params.logout,
-        stopSessions: params.stopSessions === true,
-        signal: params.signal,
-      });
-
-      observation.acknowledgeStop();
-      // Wait for daemon to die
-      await waitForProcessDeath(state.pid, resolveDaemonStopWaitForDeathTimeoutMs(), observation, params.signal);
-      await observation.reclaimIfDead();
-      logger.debug('Daemon stopped gracefully via HTTP');
-      return { status: 'stopped', method: 'graceful' };
-    } catch (error) {
-      params.signal?.throwIfAborted();
-      logger.debug('HTTP stop failed, will force kill', error);
-    }
-
-    return await forceKillKnownDaemonPid(state.pid, state, observation);
-  } catch (error) {
-    params.signal?.throwIfAborted();
-    if (isDaemonStopIncompleteError(error)) throw error;
-    logger.debug('Error stopping daemon', error);
-    throw new DaemonStopIncompleteError({ reason: 'control_client_failure' });
-  }
-}
-
-export type PublishedDaemonOwnerObservation = Readonly<{
-  isPresent: () => Promise<boolean>;
-  hasHiddenPid: () => boolean;
-  acknowledgeStop: () => void;
-  reclaimIfDead: () => Promise<void>;
-}>;
 
 /** Stop captures exact publication ownership before requesting shutdown. */
 export function observePublishedDaemonOwner(
@@ -1483,82 +1115,5 @@ export function observePublishedDaemonOwner(
   lockFile = configuration.daemonLockFile,
   options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {},
 ): PublishedDaemonOwnerObservation {
-  let observedLock: ReturnType<typeof readDaemonLockSnapshot> = null;
-  let observedLockRaw: string | null | undefined;
-  let hiddenPid = false;
-  let unobservablePid = false;
-  let shutdownAcknowledged = false;
-  try {
-    const snapshot = readDaemonLockSnapshot(lockFile, true);
-    observedLockRaw = snapshot?.raw ?? null;
-    if (snapshot?.pid === state.pid) observedLock = snapshot;
-  } catch {
-    // No readable matching lifecycle lock means hidden-process exit cannot be confirmed.
-  }
-  return {
-    hasHiddenPid: () => hiddenPid,
-    acknowledgeStop: () => {
-      shutdownAcknowledged = true;
-      if (unobservablePid) hiddenPid = true;
-    },
-    async reclaimIfDead() {
-      if (hiddenPid || observedLockRaw === undefined || options.unobservablePidIsUnverified) return;
-      await reclaimDeadDaemonPublication({
-        stateFile: lockFile.slice(0, -'.lock'.length),
-        expectedState: state,
-        expectedLockRaw: observedLockRaw,
-      });
-    },
-    async isPresent() {
-      const inspection = await inspectPublishedDaemonPresence(state);
-      if (inspection.status === 'running') {
-        if (inspection.hiddenPid) hiddenPid = true;
-        return true;
-      }
-      if (inspection.status === 'unverified') {
-        unobservablePid = true;
-        return true;
-      }
-      // Ordinary dead publications remain absent. Stricter cleanup proof applies
-      // after authenticated control accepted shutdown, including a visible PID.
-      if (!hiddenPid && !shutdownAcknowledged) return options.unobservablePidIsUnverified === true;
-      if (!hiddenPid && isPidProvablyAbsent(state.pid)) return false;
-      if (!observedLock) return true;
-      // Control closes before final cleanup. Only release of the observed owner lock
-      // proves that the existing shutdown sequence reached its final exit phase.
-      try {
-        const snapshot = readDaemonLockSnapshot(lockFile, true);
-        return snapshot !== null && (snapshot.pid === null || snapshot.raw === observedLock.raw);
-      } catch {
-        return true;
-      }
-    },
-  };
-}
-
-async function waitForProcessDeath(
-  pid: number,
-  timeout: number | null,
-  observation?: PublishedDaemonOwnerObservation,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (observation) {
-    const started = Date.now();
-    while (timeout === null || Date.now() - started < timeout) {
-      signal?.throwIfAborted();
-      if (!await observation.isPresent()) return;
-      await delay(100, undefined, { signal });
-    }
-    if (!await observation.isPresent()) return;
-    throw new Error('Daemon lifecycle did not finish within timeout');
-  }
-  const start = Date.now();
-  while (timeout === null || Date.now() - start < timeout) {
-    const liveness = probeProcessLiveness(pid);
-    if (liveness === 'absent') return;
-    // A pid we may not signal cannot be watched to its death here; fail as before rather than wait.
-    if (liveness === 'access_denied') throw new Error(`Process ${pid} cannot be observed by this user`);
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  throw new Error('Process did not die within timeout');
+  return createPublishedDaemonOwnerObservation(state, lockFile, options);
 }
