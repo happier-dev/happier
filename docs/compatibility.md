@@ -7191,6 +7191,14 @@ behavior. A new daemon must omit its reset operation leaf unless the cached Home
 supports revision 4 and the concrete reset owner is mounted: Machine capability
 publication is a strict complete projection, not a place to send unknown leaves.
 
+The owner-targeted `pending-changed` update can carry
+`hasPendingResetStartDemand`. Home derives it from queued primary reset rows
+at the update's exact Pending version. A daemon can skip a live wake when the
+fact is explicitly false and it has no local demand or reconciliation in
+flight. Absent facts from older Homes and other publications use the existing
+reconciliation. Reconnect discovery and release authorization use their
+existing read and mutation contracts.
+
 The inspected 0.2 predecessor uses four strict Pending action kinds. Its UI
 treats an unknown non-null action as a blocked unsupported row, never as default
 enqueue; other rows remain readable. The server holds reset rows before claim,

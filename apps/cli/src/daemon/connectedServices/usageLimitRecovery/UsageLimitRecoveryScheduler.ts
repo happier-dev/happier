@@ -315,9 +315,9 @@ export class UsageLimitRecoveryScheduler {
     this.scheduler.dispose();
   }
 
-  /** Pending owns persistence; restart and every wake re-read the exact held rows. */
-  async reconcilePendingResetStarts(sessionId: string, signal?: AbortSignal): Promise<void> {
-    await this.pendingReset.reconcile(sessionId, signal);
+  /** Reconcile exact held rows after recovery or a live wake with possible reset demand. */
+  async reconcilePendingResetStarts(sessionId: string, signal?: AbortSignal, hasPendingResetStartDemand?: boolean): Promise<void> {
+    await this.pendingReset.reconcile(sessionId, signal, hasPendingResetStartDemand);
   }
 
   async reconcilePendingResetStartsForTrackedSessions(signal?: AbortSignal): Promise<void> {

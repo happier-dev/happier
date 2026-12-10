@@ -9,6 +9,10 @@ export const queuedPrimaryPendingWhere = {
     status: 'queued', deliveryState: null, targetExecutionRunId: null,
 } satisfies Prisma.SessionPendingMessageWhereInput;
 
+export function pendingResetStartActionWhere() {
+    return jsonPathEquals(['kind'], 'reset_start');
+}
+
 /** Hold admission and detail pruning serialize on the same record. */
 export async function admitPendingResetWitness(accountId: string,
     reset: Extract<PendingRequestedActionV1, { kind: 'reset_start' }>['reset'], tx: TransactionClient): Promise<boolean> {

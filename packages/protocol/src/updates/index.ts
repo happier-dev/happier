@@ -134,6 +134,8 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     recipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
     /** The Session owner's queued Execution Run targets (owner recipient only; same as the feed hint). */
     pendingExecutionRunIds: z.optional(z.array(ExecutionRunIdSchema)),
+    /** Owner only. True when the published Pending version still contains a queued quota-reset demand. */
+    hasPendingResetStartDemand: z.optional(z.boolean()),
     changedByAccountId: z.optional(z.string()),
     meaningfulActivityAt: z.optional(TimestampMsSchema),
     pendingActivationRequestId: z.optional(z.string().check(z.trim(), z.minLength(1))),

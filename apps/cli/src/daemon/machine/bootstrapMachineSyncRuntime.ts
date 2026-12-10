@@ -2395,7 +2395,9 @@ export async function bootstrapMachineSyncRuntime(
         }).catch(error => logger.warn('[DAEMON RUN] Deployment receipt Event unavailable', error));
       }
       if (body.success && body.data.t === 'pending-changed' && !params.isShuttingDown()) {
-        void inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(body.data.sessionId ?? body.data.sid)
+        void inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(
+          body.data.sessionId ?? body.data.sid, undefined, body.data.hasPendingResetStartDemand,
+        )
           .catch(error => logger.warn('[DAEMON RUN] Pending reset live demand remains held', error));
       }
       const projectedAutomationRunStateChanged = projectAutomationRunStateChangedHostEvent(

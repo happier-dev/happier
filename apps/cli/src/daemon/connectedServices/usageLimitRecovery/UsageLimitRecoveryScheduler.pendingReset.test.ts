@@ -48,6 +48,20 @@ describe('UsageLimitRecoveryScheduler Pending reset demand', () => {
     } finally { releaseSession?.(); scheduler.dispose(); }
   });
 
+  it('only reads on Pending changes that can carry reset demand', async () => {
+    const reads: string[] = [];
+    const scheduler = new UsageLimitRecoveryScheduler({
+      nowMs: () => 0,
+      pendingResetStarts: { withSession: async sessionId => { reads.push(sessionId); } },
+    });
+    try {
+      await scheduler.reconcilePendingResetStarts('ordinary-send', undefined, false);
+      await scheduler.reconcilePendingResetStarts('reset', undefined, true);
+      await scheduler.reconcilePendingResetStarts('older-home');
+      expect(reads).toEqual(['reset', 'older-home']);
+    } finally { scheduler.dispose(); }
+  });
+
   it.each([1_000, 2_000, 3_000])('releases the original Pending hold at fresh window %s, including after a missed reset and billing renewal', async resumedAt => {
     vi.useFakeTimers(); vi.setSystemTime(500);
     const subscription = { status: 'subscribed' as const, renewal: 'on' as const,

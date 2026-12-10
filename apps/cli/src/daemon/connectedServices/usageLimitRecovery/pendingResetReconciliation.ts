@@ -34,9 +34,11 @@ export class PendingResetReconciliation {
     this.demandKeys.clear();
   }
 
-  async reconcile(sessionId: string, signal?: AbortSignal): Promise<void> {
+  async reconcile(sessionId: string, signal?: AbortSignal, hasPendingResetStartDemand?: boolean): Promise<void> {
     signal?.throwIfAborted();
     if (this.disposed || !this.deps.ports) return;
+    if (hasPendingResetStartDemand === false && !this.reconciliations.has(sessionId)
+        && ![...this.demandKeys.values()].some(key => key.sessionId === sessionId)) return;
     const existing = this.reconciliations.get(sessionId);
     if (existing) {
       // The incumbent operation belongs to another live wake; cancel only this borrow.

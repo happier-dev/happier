@@ -431,6 +431,7 @@ export function buildPendingChangedUpdate(
         recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
         /** The owner's queued Execution Run targets (the feed hint's projection); owner recipient only. */
         pendingExecutionRunIds?: readonly string[];
+        hasPendingResetStartDemand?: boolean;
         changedByAccountId?: string;
         meaningfulActivityAt?: Date | number;
         pendingActivationRequestId?: string;
@@ -454,6 +455,7 @@ export function buildPendingChangedUpdate(
     if (typeof data.pendingBlockedCount === "number") body.pendingBlockedCount = data.pendingBlockedCount;
     if (data.recipient) body.recipient = data.recipient;
     if (data.pendingExecutionRunIds?.length) body.pendingExecutionRunIds = [...data.pendingExecutionRunIds];
+    if (typeof data.hasPendingResetStartDemand === "boolean") body.hasPendingResetStartDemand = data.hasPendingResetStartDemand;
     if (typeof data.changedByAccountId === "string") body.changedByAccountId = data.changedByAccountId;
     if (typeof data.pendingActivationRequestId === "string") body.pendingActivationRequestId = data.pendingActivationRequestId;
     if (data.pendingActivationAuthorization !== undefined) {

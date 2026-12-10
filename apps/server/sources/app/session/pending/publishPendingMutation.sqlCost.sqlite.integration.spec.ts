@@ -36,6 +36,7 @@ describe('emitPendingChanged SQL & transaction cost contract (SQLite)', () => {
         const session = await db.session.create({
             data: {
                 accountId: owner.id,
+                pendingVersion: 2,
                 tag: randomUUID(),
                 metadata: '{}',
                 encryptionMode: 'plain',
@@ -88,6 +89,7 @@ describe('emitPendingChanged SQL & transaction cost contract (SQLite)', () => {
                     pendingCount: 1,
                     pendingVersion: 2,
                     pendingExecutionRunIds: ['run_target_1'],
+                    hasPendingResetStartDemand: false,
                 },
             },
         });
@@ -95,5 +97,31 @@ describe('emitPendingChanged SQL & transaction cost contract (SQLite)', () => {
         // Must not open an interactive inReadSnapshot transaction or re-read Session / SessionPendingMessage separately.
         expect(summary?.txCount).toBe(0);
         expect(summary?.ormCount).toBe(1);
+
+        await db.sessionPendingMessage.update({
+            where: { sessionId_localId: { sessionId: session.id, localId: 'run-pending-1' } },
+            data: {
+                targetExecutionRunId: null,
+                requestedAction: { v: 1, kind: 'reset_start', reset: {
+                    source: { bindingKind: 'account', ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai' }, accountId: owner.id } },
+                    recordId: 'paug_v1_abcdefgh', meterId: 'weekly',
+                    witness: { id: 'accepted-history-entry', observedAtMs: 1000 },
+                } },
+            },
+        });
+        emitted.length = 0;
+        await emitPendingChanged({
+            sessionId: session.id, changedByAccountId: owner.id, pendingCount: 1, pendingVersion: 2,
+            recipientCursors: [{ accountId: owner.id, cursor: 43 }],
+        });
+        expect(emitted[0]).toMatchObject({ payload: { body: { hasPendingResetStartDemand: true } } });
+
+        emitted.length = 0;
+        await emitPendingChanged({
+            sessionId: session.id, changedByAccountId: owner.id, pendingCount: 1, pendingVersion: 1,
+            recipientCursors: [{ accountId: owner.id, cursor: 44 }],
+        });
+        expect(emitted[0]).toMatchObject({ payload: { body: { pendingVersion: 1 } } });
+        expect(emitted[0]).not.toHaveProperty('payload.body.hasPendingResetStartDemand');
     });
 });

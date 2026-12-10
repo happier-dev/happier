@@ -5,7 +5,7 @@ import { hasProtectedSessionOwnerEnvelopeInTx } from '@/app/session/encryption/s
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
-import { admitPendingResetWitness, queuedPrimaryPendingWhere } from './pendingResetCustody';
+import { admitPendingResetWitness, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
 import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
@@ -208,7 +208,7 @@ async function readCurrentPendingResetStartTargetsInTx(tx: Tx, inputs: readonly 
 /** Session reconnect needs only IDs whose own Pending queue contains an unreleased reset. */
 export async function listOwnedPendingResetStartReceivers(accountId: string): Promise<{ sessionIds: string[] }> {
     const rows = await db.sessionPendingMessage.findMany({
-        where: { ...queuedPrimaryPendingWhere,
+        where: { ...queuedPrimaryPendingWhere, requestedAction: pendingResetStartActionWhere(),
             session: { accountId, archivedAt: null } },
         select: { sessionId: true, requestedAction: true },
     });

@@ -16,6 +16,7 @@ import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
 
 export function buildPendingActivationRequestHint(
     activationTarget: PendingActivationTarget | undefined,
@@ -113,6 +114,10 @@ export async function emitPendingChanged(params: {
             pendingActivationStatus: true,
             pendingActivationFailureCode: true,
             pendingActivationManagedTarget: true,
+            pendingVersion: true,
+            _count: { select: { pendingMessages: {
+                where: { ...queuedPrimaryPendingWhere, requestedAction: pendingResetStartActionWhere() },
+            } } },
             pendingMessages: {
                 where: { status: 'queued', targetExecutionRunId: { not: null } },
                 orderBy: [{ position: 'asc' }],
@@ -154,7 +159,10 @@ export async function emitPendingChanged(params: {
             userId: accountId,
             payload: buildPendingChangedUpdate(
                 { sessionId: params.sessionId, ...projection.value,
-                    ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}) },
+                    ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}),
+                    // The projection and reset demand must describe the same committed Pending version.
+                    ...(accountId === session.accountId && session.pendingVersion === params.pendingVersion
+                        ? { hasPendingResetStartDemand: session._count.pendingMessages > 0 } : {}) },
                 cursor,
                 randomKeyNaked(12),
             ),
