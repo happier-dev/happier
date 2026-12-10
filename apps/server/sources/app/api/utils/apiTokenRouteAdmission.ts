@@ -41,7 +41,8 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 
 export type RestrictedMachineSessionAdmission =
     | Readonly<{ kind: "birth" }>
-    | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string }>;
+    | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string }>
+    | Readonly<{ kind: "runtime-detail"; accountId: string; homeId: string; machineId: string; installationId: string; tag: string }>;
 
 type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 
@@ -49,6 +50,7 @@ type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteRequest): RestrictedMachineSessionRoute | undefined {
     const path = request.routeOptions?.url;
     if (path === "/v1/sessions" && request.method === "POST") return "birth";
+    if (path === "/v2/sessions/:sessionId" && request.method === "GET") return "runtime-detail";
     if (path === "/v1/access-keys/:sessionId/:machineId" && request.method === "GET") return "envelope";
     if (path === "/v1/sessions/:sessionId/machine-secret-grants" && request.method === "POST") return "selected_grants";
     return undefined;
@@ -106,6 +108,10 @@ export async function admitRestrictedMachineActionRoute(
     const sessionId = params.sessionId;
     if (typeof sessionId !== "string") return false;
     const encodedSessionId = encodeURIComponent(sessionId);
+    if (sessionRoute === "runtime-detail") {
+        if (request.body !== undefined || request.url !== `/v2/sessions/${encodedSessionId}`) return false;
+        return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, tag };
+    }
     if (sessionRoute === "envelope") {
         if (request.body !== undefined || params.machineId !== machineId
             || request.url !== `/v1/access-keys/${encodedSessionId}/${encodeURIComponent(machineId)}`) return false;
@@ -231,6 +237,7 @@ type AuthenticatedRouteRequest = Readonly<{
     authMachineId?: string | null;
     authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];
     restrictedMachineRunAdmission?: RestrictedMachineRunAdmission;
+    restrictedMachineSessionAdmission?: RestrictedMachineSessionAdmission;
     userId?: unknown;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
     apiTokenPrincipal?: Readonly<{ grant: ApiTokenGrantV1 }>;
@@ -275,22 +282,25 @@ function isRestrictedMachineSessionResumeRoute(request: AuthenticatedRouteReques
     return request.method === "GET" && request.routeOptions?.url === "/v2/sessions/:sessionId";
 }
 
-/** Decide exact placement in the snapshot used to read the Session detail. */
-export async function resolveRestrictedMachineSessionResumeAdmissionInTx(
+/** Decide exact placement in the same snapshot used to read the Session detail. */
+export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
     tx: Tx,
     request: AuthenticatedRouteRequest,
-): Promise<Readonly<{ accountId: string; machineEnvelope: string | null }> | undefined> {
-    if (request.authTokenKind !== "restricted_machine" || !isRestrictedMachineSessionResumeRoute(request)) return undefined;
-    const scope = resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId);
+): Promise<Readonly<{ accountId: string; machineEnvelope: string | null; signedRuntime: boolean }> | undefined> {
+    if (!isRestrictedMachineSessionResumeRoute(request)) return undefined;
+    const signed = request.restrictedMachineSessionAdmission?.kind === "runtime-detail"
+        ? request.restrictedMachineSessionAdmission : undefined;
+    const scope = signed ?? (request.authTokenKind === "restricted_machine"
+        ? resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId) : undefined);
     const sessionId = readRecord(request.params)?.sessionId;
     if (!scope || typeof sessionId !== "string") return undefined;
 
     const session = await tx.session.findUnique({
-        where: { id: sessionId },
-        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, publisherGeneration: true },
+        where: { id: sessionId, ...(signed ? { accountId: signed.accountId, tag: signed.tag } : {}) },
+        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true,
+            publisherGeneration: true, encryptionMode: true },
     });
-    // Bearer-only resume follows a registered publisher. The birth placement is for the signed launch path.
-    if (!session || session.publisherGeneration === 0n) return undefined;
+    if (!session || (!signed && session.publisherGeneration === 0n)) return undefined;
     const target = readStoredCommittedSessionInputMachineTarget(session);
     if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
         || target.installationId !== scope.installationId) return undefined;
@@ -298,7 +308,8 @@ export async function resolveRestrictedMachineSessionResumeAdmissionInTx(
     const envelope = await readSessionMachineEnvelopeInTx(tx, {
         accountId: target.accountId, machineId: scope.machineId, sessionId,
     });
-    return { accountId: target.accountId, machineEnvelope: envelope ? encodeBase64(envelope) : null };
+    if (signed && session.encryptionMode !== "plain" && !envelope) return undefined;
+    return { accountId: target.accountId, machineEnvelope: envelope ? encodeBase64(envelope) : null, signedRuntime: Boolean(signed) };
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize";

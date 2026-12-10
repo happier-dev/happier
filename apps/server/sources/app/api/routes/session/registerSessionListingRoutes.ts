@@ -72,7 +72,7 @@ import { readSessionAccessProjectionContextInTx, resolveSessionAccessForRowsInTx
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/publishPendingMutation';
-import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionResumeAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
+import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
 import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
@@ -1577,9 +1577,9 @@ export function registerSessionListingRoutes(app: Fastify) {
             accessProjectionVersion: request.query?.accessProjectionVersion,
             storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
         };
-        if (request.authTokenKind === "restricted_machine") {
+        if (request.authTokenKind === "restricted_machine" || request.restrictedMachineSessionAdmission?.kind === "runtime-detail") {
             const result = await captureReadSnapshot(async tx => {
-                const admission = await resolveRestrictedMachineSessionResumeAdmissionInTx(tx, request);
+                const admission = await resolveRestrictedMachineSessionDetailAdmissionInTx(tx, request);
                 if (!admission) return { status: 403, body: { error: "credential_scope_denied" } } as const;
 
                 // Only this admitted Session uses its owner's stored runtime projection.
@@ -1588,6 +1588,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 return { status: 200, body: parseProjectedSessionByIdResponse({
                     session: { ...detail.body.session, dataEncryptionKey: null },
                     accessKey: { machineEnvelope: admission.machineEnvelope },
+                    ...(admission.signedRuntime ? { restrictedRuntimeAdmission: { v: 1 } } : {}),
                 }) } as const;
             });
             if (result.status === 200) return reply.serializer(JSON.stringify).code(200).send(result.body);

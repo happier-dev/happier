@@ -3544,6 +3544,16 @@ describe("external Action execution authorization", () => {
                 headers: { authorization: `Bearer ${installedBearer}`, ...currentAccountStoredContentCompatibilityHeaders } });
             expect(bareDetail.statusCode).toBe(403);
             expect(bareDetail.json()).toEqual({ error: 'credential_scope_denied' });
+            const detailPath = `/v2/sessions/${sessionId}`;
+            const placed = await installed('GET', detailPath);
+            expect(placed.statusCode, placed.body).toBe(200);
+            expect(placed.json()).toMatchObject({
+                session: { id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null },
+                accessKey: { machineEnvelope: null },
+                restrictedRuntimeAdmission: { v: 1 },
+            });
+            const wrongDetailInstallation = await installed('GET', detailPath, undefined, otherBearer);
+            expect(wrongDetailInstallation.statusCode, wrongDetailInstallation.body).toBe(403);
             const replay = await installed('POST', '/v1/sessions', birth);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toMatchObject({ created: false, session: { id: sessionId } });

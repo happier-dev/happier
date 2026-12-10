@@ -4651,6 +4651,12 @@ body under the installation key. The Home checks current placement for both
 reads. The installed transport exposes neither the Account's AccessKey data
 nor grant writes. The daemon must present both authorities for all three calls.
 
+For first attach, the installed daemon signs `GET /v2/sessions/:sessionId`
+with the same spawn authorization and its installed bearer. Home binds the
+Session's creation tag, requester Account and current committed placement to
+that spawn. The response carries `restrictedRuntimeAdmission: { v: 1 }` and
+the installation envelope for an E2EE Session.
+
 An enrolled Restricted installation can read an existing Session at
 `GET /v2/sessions/:sessionId` after publisher registration when the committed
 placement matches the same Home, Machine and installation. This read uses the

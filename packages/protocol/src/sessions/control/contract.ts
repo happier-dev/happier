@@ -640,6 +640,8 @@ export const V2SessionByIdResponseSchema = lazyZodSchema(() => z.looseObject({
     session: V2SessionRecordSchema,
     /** Present on an enrolled Restricted installation's exact placed Session read. */
     accessKey: z.optional(z.strictObject({ machineEnvelope: z.nullable(z.string()) })),
+    /** Present when the signed spawn admits this exact Session's first runtime attach. */
+    restrictedRuntimeAdmission: z.optional(z.strictObject({ v: z.literal(1) })),
     /** Absent for older producers and restricted Session credentials. */
     observationCursor: z.optional(z.number().check(z.int(), z.nonnegative())),
     created: z.optional(z.boolean()),
