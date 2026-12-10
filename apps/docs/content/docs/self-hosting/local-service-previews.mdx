@@ -455,8 +455,10 @@ address for an admitted Dev server. The share dialog shows the audience before y
 - **Tailscale Serve** is offered on an eligible Machine for viewers on its tailnet. If the
   HTTPS root is occupied, the dialog shows the conflict and the existing route keeps serving.
 
-The selected connector serves the admitted application. Use the share controls to copy the
-address or stop the route. Expiry, connector exit or retirement of the preview ends the route.
+The selected connector serves the admitted application. The Home caps the requested lifetime
+at its configured public-preview maximum, or at 24 hours when that setting is unset. Use the
+share controls to copy the address or stop the route. Expiry, connector exit or retirement of
+the preview ends the route.
 Home-relayed sharing still applies its own audience, audit and rate-limit policy. A failed
 Home share keeps its reason and you can review a temporary address separately.
 

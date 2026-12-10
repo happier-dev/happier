@@ -5,6 +5,9 @@ import {
     type LocalServicePublicPolicyV1,
 } from "@happier-dev/protocol/local/services/public/v1";
 
+// Keep the full set of lifetimes offered by the share dialog when Home has no override.
+const DEFAULT_TEMPORARY_PREVIEW_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+
 export type LocalServicePublicExposureRejectionReason =
     | "public_preview_disabled"
     | "preview_not_eligible"
@@ -40,10 +43,17 @@ export type ResolveLocalServicePublicExposureDecisionInput = Readonly<{
     activeExposureCount?: number;
 }>;
 
-function normalizeRequestedTtlMs(requestedTtlMs: number, policy: LocalServicePublicPolicyV1): number {
+function normalizeRequestedTtlMs(requestedTtlMs: number, maxTtlMs: number): number {
     const requested = Number.isFinite(requestedTtlMs) ? Math.floor(requestedTtlMs) : 0;
     const positiveRequested = requested > 0 ? requested : 1;
-    return typeof policy.maxTtlMs === "number" ? Math.min(positiveRequested, policy.maxTtlMs) : positiveRequested;
+    return Math.min(positiveRequested, maxTtlMs);
+}
+
+export function resolveLocalServiceTemporaryPreviewTtlMs(
+    requestedTtlMs: number,
+    maxTtlMs = DEFAULT_TEMPORARY_PREVIEW_MAX_TTL_MS,
+): number {
+    return normalizeRequestedTtlMs(requestedTtlMs, maxTtlMs);
 }
 
 function isRateLimitProfileAllowed(policy: LocalServicePublicPolicyV1, rateLimitProfileId: string): boolean {
@@ -88,7 +98,7 @@ export function resolveLocalServicePublicExposureDecision(
         return { ok: false, reasonCode: "invalid_policy" };
     }
 
-    const ttlMs = normalizeRequestedTtlMs(input.requestedTtlMs, policy);
+    const ttlMs = normalizeRequestedTtlMs(input.requestedTtlMs, policy.maxTtlMs);
     return {
         ok: true,
         mode: input.requestedMode,

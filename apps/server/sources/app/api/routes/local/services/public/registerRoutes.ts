@@ -22,6 +22,7 @@ import {
 import { sendLocalServicePreviewHttpResponse, type LocalServicePreviewHttpReply } from '../httpResponse';
 import { encodeLocalServiceRequestPath } from "@/app/local/services/preview/requestTarget";
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
+import { resolveLocalServiceTemporaryPreviewTtlMs } from '@/app/local/services/public/policy';
 import { readLocalServicePublicStatus } from './status';
 import { LOCAL_SERVICE_APPLICATION_HTTP_METHODS } from '../hostRoutes';
 import { readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
@@ -490,8 +491,10 @@ async function handleCreateExposure(
                 sendError(reply, 403, 'public_preview_denied', 'preview_binding_mismatch');
                 return;
             }
-            reply.code?.(200).send?.(LocalServiceTemporaryPreviewAdmissionV1Schema.parse({ binding,
-                ttlMs: Math.min(createRequest.ttlMs, temporary.maxTtlMs ?? createRequest.ttlMs) }));
+            reply.code?.(200).send?.(LocalServiceTemporaryPreviewAdmissionV1Schema.parse({
+                binding,
+                ttlMs: resolveLocalServiceTemporaryPreviewTtlMs(createRequest.ttlMs, temporary.maxTtlMs),
+            }));
             return;
         }
 

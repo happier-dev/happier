@@ -330,7 +330,10 @@ describe("local service public exposure routes", () => {
         expect(foreign.send).toHaveBeenCalledWith({ error: 'public_preview_denied', reasonCode: 'preview_binding_mismatch' });
     });
 
-    it('admits a temporary public preview with the requested protocol-bounded lifetime when Home has no maximum lifetime', async () => {
+    it.each([
+        { requestedTtlMs: 120_000, admittedTtlMs: 120_000 },
+        { requestedTtlMs: 48 * 60 * 60 * 1000, admittedTtlMs: 24 * 60 * 60 * 1000 },
+    ])('admits a temporary public preview for $admittedTtlMs ms when Home has no maximum lifetime and the request is $requestedTtlMs ms', async ({ requestedTtlMs, admittedTtlMs }) => {
         const { registerLocalServicePublicRoutes } = await import('./registerRoutes');
         const app = createFakeRouteApp();
         const createExposure = vi.fn();
@@ -343,13 +346,13 @@ describe("local service public exposure routes", () => {
         });
         const request = { authAuthority: 'present_user', userId: 'user_1', body: {
             machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId,
-            mode: 'public', ttlMs: 120_000, confirmation: { acknowledged: true },
+            mode: 'public', ttlMs: requestedTtlMs, confirmation: { acknowledged: true },
             temporaryProvider: 'cloudflareQuick',
         } };
         const reply = createReplyStub();
         await getRouteHandler(app, 'POST', '/v1/local-services/public')(request, reply);
         expect(reply.statusCode).toBe(200);
-        expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 120_000,
+        expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: admittedTtlMs,
             binding: expect.objectContaining({ previewId: preview.previewId, target: preview.target }) }));
         expect(authorizeSessionAccess).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'public_exposure', userId: 'user_1' }));
         expect(createExposure).not.toHaveBeenCalled();

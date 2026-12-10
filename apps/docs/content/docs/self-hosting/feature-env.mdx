@@ -186,7 +186,7 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED` | Setting | boolean | `true` | Restart | Home settings or env | Require an isolated secure preview origin. HTTPS is required except for HTTP on localhost names, including subdomains. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | Explicit public exposure for selected local service previews. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_CONCURRENT_EXPOSURES` | Setting | int ≥ 1 | — | Restart | Home settings or env | Most public previews exposed at once. Unset leaves the protocol limit. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Longest a public preview stays exposed, in milliseconds. Unset leaves the protocol limit. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Longest a public preview stays exposed, in milliseconds. Temporary previews default to a 24-hour maximum when unset. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER` | Setting | string | — | Restart | Home settings or env | Rate-limit checker for public previews: `fixed_window`. Public previews need one. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Requests the `fixed_window` checker allows per window. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS` | Setting | list | — | Restart | Home settings or env | Rate-limit profiles public previews may use (comma or space separated). |
