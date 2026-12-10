@@ -2,6 +2,8 @@ const path = require("node:path");
 const { createArtifactAssetResponse } = require('./scripts/metroArtifactAssetResponse.cjs');
 const fs = require("node:fs");
 const { resolveLocaleAsset } = require('./scripts/metroLocaleAssets.cjs');
+const { resolveWebProductionRouterCtx, shouldExcludeWebProductionDevRoutes } = require('./scripts/metroWebRouteExclusion.cjs');
+const { resolveWebZodLocalesShim } = require('./scripts/metroWebZodLocales.cjs');
 const { selectNativeBundleResponse } = require('./scripts/metroNativeBundleResponse.cjs');
 const { isIP } = require('node:net');
 const { createHash } = require('node:crypto');
@@ -32,6 +34,7 @@ function parseBooleanEnv(name, defaultValue) {
 }
 
 const workletsBundleModeEnabled = parseBooleanEnv("HAPPIER_UI_WORKLETS_BUNDLE_MODE", false);
+const webProductionDevRoutesExcluded = shouldExcludeWebProductionDevRoutes({ platform: 'web' });
 let workletsPackageParentDir = null;
 try {
   workletsPackageParentDir = path.resolve(
@@ -150,6 +153,7 @@ config.cacheVersion = JSON.stringify([
   config.projectRoot,
   createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'babel.config.js'))).digest('hex'),
   workletsBundleModeEnabled,
+  webProductionDevRoutesExcluded,
   process.env.HAPPIER_UI_METRO_CACHE_IDENTITY ?? '',
 ]);
 
@@ -973,6 +977,10 @@ function resolvePackageNameShadowedByArtifactAssetExt(context, moduleName) {
 const defaultResolveRequest = config.resolver.resolveRequest;
 const shikiGrammarRegistryPath = require('./scripts/shikiGrammarRegistry.cjs').resolveShikiGrammarRegistry(__dirname);
 const resolveAppRequest = (context, moduleName, platform) => {
+  const webProductionRouterCtx = resolveWebProductionRouterCtx(moduleName, platform, { excluded: webProductionDevRoutesExcluded });
+  if (webProductionRouterCtx) return webProductionRouterCtx;
+  const webZodLocalesShim = resolveWebZodLocalesShim(moduleName, context?.originModulePath, platform);
+  if (webZodLocalesShim) return webZodLocalesShim;
   if (platform === 'web' && isSvgAndroidTouchSoundImport(moduleName, context?.originModulePath)) {
     return { type: 'empty' };
   }

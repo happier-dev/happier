@@ -6,7 +6,7 @@ import type { EmbeddedTerminalRendererHandle, EmbeddedTerminalRendererResource, 
 import { Terminal } from '@xterm/xterm';
 import { XtermRetainedResource } from './retainedResource';
 
-import '@xterm/xterm/css/xterm.css';
+import { ensureXtermStylesheet } from './ensureXtermStylesheet.web';
 import { XTERM_READABILITY_OPTIONS } from './readability';
 import { registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance } from './cursorAppearance';
 import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
@@ -541,6 +541,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
             if (!(resource instanceof XtermRetainedResource) || !resource.canAttach()) return false;
             const host = containerRef.current;
             if (!host) return false;
+            ensureXtermStylesheet();
             const current = resourceRef.current;
             current?.detach();
             if (!resource.attach(host, currentPropsRef.current)) return false;
@@ -559,6 +560,7 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         if (!container) {
             return;
         }
+        ensureXtermStylesheet();
         activeHostRef.current = container;
 
         const retained = props.retainedResource;
