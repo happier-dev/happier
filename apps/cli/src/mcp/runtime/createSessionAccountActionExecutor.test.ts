@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createSessionAccountActionExecutor } from './createSessionAccountActionExecutor';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -118,6 +118,25 @@ describe('Session MCP Account routing', () => {
     try {
       expect(await executor.execute(SECRET_REQUEST_ACTION_ID_V1, input, { surface: 'mcp', actionRequestId: 'secret-request' })).toEqual(pending);
       expect(daemon.actionRequestCount).toBe(1);
+    } finally { await daemon.close(); }
+  });
+
+  it('returns the credentialed daemon outcome when a native MCP caller enables Follow on a linked Session', async () => {
+    const actionId = EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID;
+    const input = { sessionId: 'linked-external-session', enabled: true };
+    const outcome = { ok: true as const, result: { ok: true, enabled: true, leaseActive: true, updatedAtMs: 1 } };
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: 'caller-session', execute: async operation => {
+      expect(operation).toMatchObject({ actionId, input, surface: 'mcp', witness: { turnId: 'host-turn' } });
+      return outcome;
+    } });
+    const executor = createSessionAccountActionExecutor({ base: createRestrictedExecutor(), client: {
+      sessionId: 'caller-session', getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+      rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {},
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId: 'caller-session', starterDepth: 0, turnDepth: 0 } }),
+    } });
+    try {
+      expect(await executor.execute(actionId, input, { surface: 'mcp' })).toEqual(outcome);
     } finally { await daemon.close(); }
   });
 
