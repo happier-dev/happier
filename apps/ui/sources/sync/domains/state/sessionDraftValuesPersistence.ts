@@ -29,8 +29,14 @@ export function saveRawSessionDraftValues(
     scope?: ServerAccountScope | null,
 ): void {
     const mmkv = getPersistenceStorage();
-    if (scope && Object.keys(values).length > 0) mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
-    mmkv.set(sessionDraftValuesStorageKey(scope), JSON.stringify(values));
+    if (scope && Object.keys(values).length > 0) {
+        const migrationKey = legacySessionDraftMigrationCompleteKey(scope);
+        if (mmkv.getString(migrationKey) !== undefined) mmkv.delete(migrationKey);
+    }
+    const key = sessionDraftValuesStorageKey(scope);
+    const serialized = JSON.stringify(values);
+    if (mmkv.getString(key) === serialized) return;
+    mmkv.set(key, serialized);
 }
 
 export function deleteRawSessionDraftValues(scope?: ServerAccountScope | null): void {

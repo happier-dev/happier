@@ -40,7 +40,11 @@ export function loadAccountProfile(scope: ServerAccountScope): Profile {
 }
 
 export function saveAccountProfile(scope: ServerAccountScope, profile: Profile): void {
-    getPersistenceStorage().set(scopedKey(ACCOUNT_PROFILE_KEY_PREFIX, scope), JSON.stringify(profile));
+    const storage = getPersistenceStorage();
+    const key = scopedKey(ACCOUNT_PROFILE_KEY_PREFIX, scope);
+    const serialized = JSON.stringify(profile);
+    if (storage.getString(key) === serialized) return;
+    storage.set(key, serialized);
 }
 
 export function prepareAccountProfileScopeForActivation(

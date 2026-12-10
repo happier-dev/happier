@@ -53,5 +53,9 @@ export function saveAuthoringMemoryProjection(scope: AccountSettingsScope, value
         lastEngineSelectionsByScopeV1: values.lastEngineSelectionsByScopeV1,
         ...(values.workflowProjectTargetsByDefinitionId === undefined ? {} : { workflowProjectTargetsByDefinitionId: values.workflowProjectTargetsByDefinitionId }),
     });
-    getPersistenceStorage().set(projectionKey(scope), JSON.stringify(projection));
+    const storage = getPersistenceStorage();
+    const key = projectionKey(scope);
+    const serialized = JSON.stringify(projection);
+    if (storage.getString(key) === serialized) return;
+    storage.set(key, serialized);
 }

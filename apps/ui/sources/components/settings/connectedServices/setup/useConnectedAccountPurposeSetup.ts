@@ -31,7 +31,7 @@ export function useConnectedAccountPurposeSetup(input: Readonly<{
     const requested = input.request;
     const pluginId = requested?.purpose.consumer.pluginId;
     const accountReader = usePluginAccountAvailabilityReader(requested?.scope, pluginId,
-        { enabled: Boolean(requested) });
+        { enabled: Boolean(requested), exact: pluginId !== undefined });
     const accountSelection = pluginId ? accountReader?.readCurrentAccountExecution(pluginId) : null;
     const placement = React.useMemo(() => resolveConnectedAccountPurposeSetupPlacement(requested, accountSelection),
         [requested, accountSelection]);

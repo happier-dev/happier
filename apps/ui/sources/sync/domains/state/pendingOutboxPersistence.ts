@@ -234,12 +234,15 @@ function writePendingOutbox(
     scope: ServerAccountScope,
 ): void {
     const storage = getPersistenceStorage();
+    const key = pendingOutboxKey(scope);
     const nonEmpty = Object.fromEntries(Object.entries(outbox).filter(([, rows]) => rows.length > 0));
     if (Object.keys(nonEmpty).length === 0) {
-        storage.delete(pendingOutboxKey(scope));
+        if (storage.getString(key) !== undefined) storage.delete(key);
         return;
     }
-    storage.set(pendingOutboxKey(scope), JSON.stringify(nonEmpty));
+    const serialized = JSON.stringify(nonEmpty);
+    if (storage.getString(key) === serialized) return;
+    storage.set(key, serialized);
 }
 
 export async function savePendingOutboxMessage(

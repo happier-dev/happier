@@ -13,7 +13,7 @@ export async function initializeDiscussionRoundOutcomeInTx(tx: Tx, input: Readon
     await tx.discussion.update({ where: { id: input.discussionId }, data: {
         roundOutcomeV1: DiscussionRoundOutcomeV1Schema.parse({ runId: input.runId, pattern: input.pattern,
             answerCount: 0, synthesized: false, settled: false }),
-    } });
+    }, select: { id: true } });
     await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId });
 }
 
@@ -28,6 +28,6 @@ export async function updateDiscussionRoundOutcomeInTx(tx: Tx, input: Readonly<{
     const next = DiscussionRoundOutcomeV1Schema.parse({ runId: current.data.runId, pattern: current.data.pattern,
         answerCount: input.answerCount, synthesized: input.synthesized, settled: input.settled });
     if (isDeepStrictEqual(current.data, next)) return;
-    await tx.discussion.update({ where: { id: input.discussionId }, data: { roundOutcomeV1: next } });
+    await tx.discussion.update({ where: { id: input.discussionId }, data: { roundOutcomeV1: next }, select: { id: true } });
     await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId });
 }

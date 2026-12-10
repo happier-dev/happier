@@ -1660,6 +1660,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
         await input.tx.pluginCollectionRow.update({
             where: { id: pending.sourceRow.id },
             data: { revision },
+            select: { id: true },
         });
         const projectionRevisionUpdate = await input.tx.pluginCollectionProjection.updateMany({
             where: { rowDbId: pending.sourceRow.id },
@@ -2116,6 +2117,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
                 deletedAt: new Date(),
                 contentEnvelope: getActivePrismaRuntime().JsonNull,
             },
+            select: { id: true },
         });
     } else if (rowsToUpdateDelete.length > 1) {
         const idCol = identifier!("id");

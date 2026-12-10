@@ -19,5 +19,7 @@ export function loadProfile(): Profile {
 
 export function saveProfile(profile: Profile) {
     const mmkv = getPersistenceStorage();
-    mmkv.set('profile', JSON.stringify(profile));
+    const serialized = JSON.stringify(profile);
+    if (mmkv.getString('profile') === serialized) return;
+    mmkv.set('profile', serialized);
 }

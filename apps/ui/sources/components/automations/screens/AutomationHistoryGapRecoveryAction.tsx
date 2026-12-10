@@ -11,7 +11,7 @@ import {
 } from '@/sync/domains/plugins/availability/projection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
-import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
+import { MOUNTED_PLUGIN_UI_SECTIONS, PLUGIN_EVENT_AUTOMATION_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -32,6 +32,8 @@ import { readHistoryGapRecoveryPresentation } from './historyGapRecoveryPresenta
  * catalog and generic Action controller; it never reads source config or
  * checkpoint data, and it does not create another Automation status store.
  */
+const AUTOMATION_HISTORY_GAP_RECOVERY_SECTIONS = [...MOUNTED_PLUGIN_UI_SECTIONS, 'automationEligibleEvents'] as const;
+
 export function AutomationHistoryGapRecoveryAction(props: Readonly<{
     automation: AutomationDefinition;
     triggerId: string;
@@ -40,12 +42,15 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const availabilityReader = useActivePluginAccountAvailabilityReader();
+    const status = readAutomationHistoryGapRecoveryStatus(props.automation, props.triggerId);
+    const watcherPluginId = status?.eventRef.pluginId ?? '';
+    const availabilityReader = useActivePluginAccountAvailabilityReader(
+        watcherPluginId || undefined,
+        { enabled: status !== null, exact: watcherPluginId.length > 0 },
+    );
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const automationRef = React.useRef(props.automation);
     automationRef.current = props.automation;
-    const status = readAutomationHistoryGapRecoveryStatus(props.automation, props.triggerId);
-    const watcherPluginId = status?.eventRef.pluginId ?? '';
     const readWatcherFacts = React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(watcherPluginId), [watcherPluginId]);
     const subscribeWatcherFacts = React.useCallback((listener: () => void) => watcherPluginId
         ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener) : () => {}, [watcherPluginId]);
@@ -62,13 +67,17 @@ export function AutomationHistoryGapRecoveryAction(props: Readonly<{
         });
     }, [availabilityReader, classifyRelease, props.triggerId, readWatcherFacts]);
     const origin = resolveExecutionOrigin();
+    const projectionSections = React.useMemo(
+        () => watcherPluginId ? slicePluginSections(AUTOMATION_HISTORY_GAP_RECOVERY_SECTIONS, watcherPluginId) : PLUGIN_EVENT_AUTOMATION_SECTIONS,
+        [watcherPluginId],
+    );
     const projection = useDaemonMergedProjectionInputs({
         machineId: status?.reporterMaterializationRef.machineId ?? null,
         serverId: accountLifetime?.scope.serverId ?? null,
         enabled: status !== null && accountLifetime !== null,
         staleMs: 0,
         // The reporting watcher supplies native origins too; load its cold facts before execution admission.
-        sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
+        sections: projectionSections,
     });
     const eligibleEvent = React.useMemo(() => (
         projection.phase === 'ready'

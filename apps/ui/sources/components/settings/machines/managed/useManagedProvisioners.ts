@@ -68,7 +68,7 @@ function useManagedProvisionerCatalogSource(serverId: string, contributionKey: s
     // Account declarations arrive through sync independently of this mounted
     // catalog. Consume their publication so a cold read recovers without Retry.
     const accountReader = usePluginAccountAvailabilityReader(includeAccount ? binding?.scope ?? null : null, contribution?.pluginId,
-        { enabled: enabled && includeAccount });
+        { enabled: enabled && includeAccount, exact: contribution?.pluginId !== undefined });
     return { binding, resolution, homeId, contribution, accountReader };
 }
 

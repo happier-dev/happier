@@ -987,7 +987,11 @@ export function loadSessionMaterializedMaxSeqById(scope?: ServerAccountScope | n
 
 export function saveSessionMaterializedMaxSeqById(data: Record<string, number>, scope?: ServerAccountScope | null) {
     try {
-        getPersistenceStorage().set(sessionMaterializedMaxSeqKey(scope), JSON.stringify(data));
+        const storage = getPersistenceStorage();
+        const key = sessionMaterializedMaxSeqKey(scope);
+        const serialized = JSON.stringify(data);
+        if (storage.getString(key) === serialized) return;
+        storage.set(key, serialized);
     } catch {
         // Sync owns the live cursor. A cold restart can refetch messages from an older/missing
         // cursor; persistence of this projection must never interrupt message delivery or scope retirement.
@@ -1287,7 +1291,7 @@ export function saveChangesCursor(cursor: string, scopeRaw?: ChangesCursorScope 
             : unscopedChangesCursorKey(accountId);
     const trimmed = typeof cursor === 'string' ? cursor.trim() : '';
     if (!trimmed) {
-        mmkv.delete(key);
+        if (mmkv.getString(key) !== undefined) mmkv.delete(key);
         if (!scope.serverScope && !scope.instanceId) {
             const legacy = loadLastChangesCursorByAccountId();
             if (Object.prototype.hasOwnProperty.call(legacy, accountId)) {
@@ -1300,8 +1304,9 @@ export function saveChangesCursor(cursor: string, scopeRaw?: ChangesCursorScope 
 
     // Store cursor as-is to support future BigInt/string cursors.
     if (scope.serverScope && scope.instanceId) {
-        mmkv.set(key, JSON.stringify({ cursor: trimmed, lastWriteMs: scope.nowMs ?? Date.now() }));
-    } else {
+        const serialized = JSON.stringify({ cursor: trimmed, lastWriteMs: scope.nowMs ?? Date.now() });
+        if (mmkv.getString(key) !== serialized) mmkv.set(key, serialized);
+    } else if (mmkv.getString(key) !== trimmed) {
         mmkv.set(key, trimmed);
     }
 
@@ -1309,9 +1314,12 @@ export function saveChangesCursor(cursor: string, scopeRaw?: ChangesCursorScope 
     if (!scope.serverScope && !scope.instanceId) {
         const asNumber = Number(trimmed);
         if (Number.isFinite(asNumber) && asNumber >= 0) {
+            const nextLegacyCursor = Math.floor(asNumber);
             const legacy = loadLastChangesCursorByAccountId();
-            legacy[accountId] = Math.floor(asNumber);
-            saveLastChangesCursorByAccountId(legacy);
+            if (legacy[accountId] !== nextLegacyCursor) {
+                legacy[accountId] = nextLegacyCursor;
+                saveLastChangesCursorByAccountId(legacy);
+            }
         }
     }
 }
@@ -1350,9 +1358,10 @@ export function saveExternalSessionTailCursor(
     const key = externalSessionTailCursorKey(accountId, sessionId, scope.serverScope, scope.instanceId);
     const cursor = ExternalSessionRefreshCursorV1Schema.safeParse(cursorRaw);
     if (!cursor.success) {
-        mmkv.delete(key);
+        if (mmkv.getString(key) !== undefined) mmkv.delete(key);
         return;
     }
+    if (mmkv.getString(key) === cursor.data) return;
     mmkv.set(key, cursor.data);
 }
 
@@ -1383,5 +1392,8 @@ export function loadLastChangesCursorByAccountId(): Record<string, number> {
 
 export function saveLastChangesCursorByAccountId(data: Record<string, number>) {
     const mmkv = getPersistenceStorage();
-    mmkv.set(lastChangesCursorByAccountIdKey(), JSON.stringify(data));
+    const key = lastChangesCursorByAccountIdKey();
+    const serialized = JSON.stringify(data);
+    if (mmkv.getString(key) === serialized) return;
+    mmkv.set(key, serialized);
 }

@@ -4,6 +4,8 @@ import type { MemorySearchScope } from '@happier-dev/protocol/memory/memorySearc
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import type { MemoryDocumentRevision } from '@/sync/ops/promptLibrary/memoryDocuments';
 
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 
 export async function fetchDaemonMemoryStatus(args: Readonly<{
@@ -23,12 +25,17 @@ export async function fetchDaemonMemoryStatus(args: Readonly<{
   const accountId = typeof args.accountId === 'string' ? args.accountId.trim() : '';
   if (!serverId || !machineId || (args.accountId !== undefined && !accountId)) return null;
 
+  const payload = args.scope ? { scope: args.scope } : {};
   const raw = await machineRpcWithServerScope<unknown, unknown>({
     machineId,
     serverId,
     ...(accountId ? { accountId, preferScoped: true } : {}),
     method: RPC_METHODS.DAEMON_MEMORY_STATUS,
-    payload: args.scope ? { scope: args.scope } : {},
+    payload,
+    readAdmission: createMachineRpcReadAdmission([
+      RPC_METHODS.DAEMON_MEMORY_STATUS,
+      stableJsonStringify(payload),
+    ]),
     // Scoped status performs the same fresh admission as search, under the caller's lifetime.
     ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : { operationTimeoutMs: null }),
     ...(args.signal ? { signal: args.signal } : {}),

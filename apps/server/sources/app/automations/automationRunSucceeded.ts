@@ -121,6 +121,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
                         replyHandoffDueAt,
                         updatedAt: params.now,
                     },
+                    select: { id: true },
                 });
                 run = {
                     ...run,
@@ -136,6 +137,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
                         replyHandoffDueAt: null,
                         updatedAt: params.now,
                     },
+                    select: { id: true },
                 });
                 run = {
                     ...run,

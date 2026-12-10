@@ -6,6 +6,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { storage } from '@/sync/domains/state/storage';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
+import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import { readMachineControlTargetForSession } from './sessionMachineTarget';
@@ -138,11 +139,17 @@ async function listSkillCatalog(
 async function listInactiveVendorPluginCatalog(sessionId: string, signal: AbortSignal | undefined): Promise<unknown> {
     const target = readMachineControlTargetForSession(sessionId);
     if (!target) return undefined;
+    const payload = { sessionId, cwd: target.basePath };
     return await machineRpcWithServerScope<unknown, { sessionId: string; cwd?: string }>({
         machineId: target.machineId,
         serverId: resolvePreferredServerIdForSessionId(sessionId),
         method: RPC_METHODS.DAEMON_SESSION_VENDOR_PLUGIN_CATALOG_LIST,
-        payload: { sessionId, cwd: target.basePath },
+        payload,
+        readAdmission: createMachineRpcReadAdmission([
+            RPC_METHODS.DAEMON_SESSION_VENDOR_PLUGIN_CATALOG_LIST,
+            sessionId,
+            target.basePath ?? null,
+        ]),
         signal,
     });
 }
@@ -150,11 +157,17 @@ async function listInactiveVendorPluginCatalog(sessionId: string, signal: AbortS
 async function listInactiveSkillCatalog(sessionId: string, signal: AbortSignal | undefined): Promise<unknown> {
     const target = readMachineControlTargetForSession(sessionId);
     if (!target) return undefined;
+    const payload = { sessionId, cwd: target.basePath };
     return await machineRpcWithServerScope<unknown, { sessionId: string; cwd?: string }>({
         machineId: target.machineId,
         serverId: resolvePreferredServerIdForSessionId(sessionId),
         method: RPC_METHODS.DAEMON_SESSION_SKILL_CATALOG_LIST,
-        payload: { sessionId, cwd: target.basePath },
+        payload,
+        readAdmission: createMachineRpcReadAdmission([
+            RPC_METHODS.DAEMON_SESSION_SKILL_CATALOG_LIST,
+            sessionId,
+            target.basePath ?? null,
+        ]),
         signal,
     });
 }

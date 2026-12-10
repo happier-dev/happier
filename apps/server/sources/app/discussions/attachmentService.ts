@@ -69,7 +69,10 @@ export async function discardDiscussionAttachmentCandidate(prepared: Pick<Prepar
 }
 
 export async function cleanupRejectedDiscussionAttachmentUploads(accountId: string): Promise<void> {
-    const candidates = await db.uploadedFile.findMany({ where: { accountId, reuseKey: { startsWith: discussionAttachmentRejectedUploadPrefix } } });
+    const candidates = await db.uploadedFile.findMany({
+        where: { accountId, reuseKey: { startsWith: discussionAttachmentRejectedUploadPrefix } },
+        select: { id: true, path: true, reuseKey: true },
+    });
     await deleteAccountPrivateFileUploads(candidates.map(candidate => ({
         id: candidate.id, accountId, path: candidate.path, reuseKey: candidate.reuseKey,
     })));

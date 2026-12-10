@@ -58,7 +58,7 @@ export async function reserveCloudGrowthOccurrenceUsage(
         const { ownerKind, ownerId, period } = reservation.bucket;
         await tx.automationRun.update({ where: { id: attempt.runId }, data: {
             cloudGrowthUsageReservation: { ownerKind, ownerId, period, ...(target ? { reservedPages: target.maxPages, usedPages: 0 } : {}) },
-        } });
+        }, select: { id: true } });
         return { ok: true as const };
     }, { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
 }
@@ -71,7 +71,7 @@ export async function recordCloudSeoCrawlPageProgress(attempt: CloudGrowthAttemp
         const reservation = crawlReservation.parse(run.cloudGrowthUsageReservation);
         if (total <= reservation.usedPages) return true;
         const progress = crawlReservation.parse({ ...reservation, usedPages: total });
-        await tx.automationRun.update({ where: { id: attempt.runId }, data: { cloudGrowthUsageReservation: progress } });
+        await tx.automationRun.update({ where: { id: attempt.runId }, data: { cloudGrowthUsageReservation: progress }, select: { id: true } });
         return true;
     }, { isolationLevel: 'ReadCommitted', signal, transactionClass: 'hosted-growth-usage' });
 }
@@ -101,10 +101,10 @@ export async function reconcileStoppedCloudSeoCrawlPages(attempt: CloudGrowthAtt
             metric: 'growth_crawl_pages', units: delta })) return false;
         await tx.automationRun.update({ where: { id: attempt.runId }, data: {
             cloudGrowthUsageReservation: { ...reservation, usedPages: observedPages },
-        } });
+        }, select: { id: true } });
         await tx.automationRunEvent.update({ where: { id: event.id }, data: {
             payload: { pagesVisited: observedPages },
-        } });
+        }, select: { id: true } });
         return true;
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
 }

@@ -88,7 +88,7 @@ async function withCurrentClaimedActivation<T>(
     return result === null ? null : result.value;
 }
 
-function verifyProgressUpdateForRow(row: ActivationRow, update: unknown): RunnerActivationProgressUpdateV1 | null {
+function verifyProgressUpdateForRow(row: Pick<ActivationRow, "id" | "sessionId" | "machineId" | "creatorTokenEpoch" | "activationSigningPublicKey" | "claim">, update: unknown): RunnerActivationProgressUpdateV1 | null {
     const claim = RunnerClaimV1Schema.safeParse(row.claim);
     if (!claim.success) return null;
     const parsed = RunnerActivationProgressUpdateV1Schema.safeParse(update);
@@ -114,7 +114,10 @@ export async function storeRunnerActivationPhase(params: Readonly<{
     activationId: string;
     update: unknown;
 }>): Promise<StoreRunnerActivationProgressResult<RunnerActivationProgressPhaseV1>> {
-    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+    const preflight = await db.ephemeralRunnerActivation.findUnique({
+        where: { id: params.activationId },
+        select: { id: true, sessionId: true, machineId: true, creatorTokenEpoch: true, activationSigningPublicKey: true, claim: true, state: true },
+    });
     if (!preflight || preflight.claim === null || preflight.state === "pending"
         || preflight.state === "closed" || preflight.state === "materialized") return { status: "unavailable" };
     if (!verifyProgressUpdateForRow(preflight, params.update)) return { status: "invalid_proof" };
@@ -132,6 +135,7 @@ export async function storeRunnerActivationPhase(params: Readonly<{
         await tx.ephemeralRunnerActivation.update({
             where: { id: row.id },
             data: { progressPhase: update.payload.phase },
+            select: { id: true },
         });
         await publishRunnerActivationChangedInTx(tx, { creatorAccountId: row.creatorAccountId });
         return { status: "stored", value: update.payload.phase } as const;
@@ -192,7 +196,7 @@ export async function storeRunnerActivationReview(params: Readonly<{
                 expectedAccountSigningPublicKey: row.activationSigningPublicKey,
             })) return { status: "invalid_proof" } as const;
         }
-        await tx.ephemeralRunnerActivation.update({ where: { id: row.id }, data: { review: params.review } });
+        await tx.ephemeralRunnerActivation.update({ where: { id: row.id }, data: { review: params.review }, select: { id: true } });
         return { status: "stored", value: params.review } as const;
     });
     return result ?? { status: "unavailable" };
@@ -233,6 +237,7 @@ export async function storeRunnerActivationConsent(params: Readonly<{
         await tx.ephemeralRunnerActivation.update({
             where: { id: row.id },
             data: { state: "consented", consent },
+            select: { id: true },
         });
         await publishRunnerActivationChangedInTx(tx, { creatorAccountId: row.creatorAccountId });
         return { status: "stored", value: consent } as const;
@@ -269,7 +274,7 @@ export async function storeRunnerActivationReadiness(params: Readonly<{
                 ? { status: "stored", value: readiness } as const
                 : { status: "conflict" } as const;
         }
-        await tx.ephemeralRunnerActivation.update({ where: { id: row.id }, data: { readiness } });
+        await tx.ephemeralRunnerActivation.update({ where: { id: row.id }, data: { readiness }, select: { id: true } });
         await publishRunnerActivationChangedInTx(tx, { creatorAccountId: row.creatorAccountId });
         return { status: "stored", value: readiness } as const;
     });

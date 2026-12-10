@@ -8,6 +8,7 @@ import { MachineAdministrationTargetSelector } from '@/components/settings/machi
 import { PluginDiagnosticsSnapshotSection } from '../PluginMarketplaceSections';
 import { PluginAccountDataEraseRecoverySection } from '../PluginAccountDataEraseRecoverySection';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
+import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 
@@ -20,7 +21,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
  */
 export const PluginDiagnosticsScreen = React.memo(function PluginDiagnosticsScreen() {
     const isFocused = useIsFocused();
-    const state = usePluginSettingsScreenState({ focused: isFocused });
+    const state = usePluginSettingsScreenState({ focused: isFocused, projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS });
 
     return (
         <ItemList style={{ paddingTop: 0 }}>

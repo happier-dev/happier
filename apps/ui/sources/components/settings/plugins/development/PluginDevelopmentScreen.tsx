@@ -17,6 +17,7 @@ import { MachineAdministrationTargetSelector } from '@/components/settings/machi
 import { DevelopmentPluginsSection } from '../PluginMarketplaceSections';
 import { resolveDevelopmentStartUnavailableReason } from './developmentStartAvailability';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
+import { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 import {
     createPluginScaffoldUiModeOptions,
@@ -97,7 +98,7 @@ export const PluginDevelopmentScreen = React.memo(function PluginDevelopmentScre
     const router = useRouter();
     const isFocused = useIsFocused();
     const shouldContinue = useMountedShouldContinue();
-    const state = usePluginSettingsScreenState({ focused: isFocused });
+    const state = usePluginSettingsScreenState({ focused: isFocused, projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS });
     const openPluginAuthoringSession = usePluginAuthoringSession({
         serverId: state.executionServerId,
         machineId: state.executionMachineId,

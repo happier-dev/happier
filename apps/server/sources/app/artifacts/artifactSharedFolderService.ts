@@ -340,7 +340,7 @@ export async function moveArtifactToSharedFolderInTx(tx: Tx, input: FolderActor 
     let prepare: KeyPreparation[] = [];
     if (before.sharedFolderId !== after.sharedFolderId) {
         await acquireArtifactPublicationLocksInTx(tx, input.artifactId, resolveResourceGrantAudienceFromFacts(artifactGrantFacts(after)));
-        await tx.artifact.update({ where: { id: input.artifactId }, data: { sharedFolderId: input.folderId } });
+        await tx.artifact.update({ where: { id: input.artifactId }, data: { sharedFolderId: input.folderId }, select: { id: true } });
         prepare = await publishArtifactFolderAudienceChangeInTx(tx, { ...input, before: [before], after: [after] });
     }
     return { ok: true as const, value: { ...projectPlacement(after, input.actorAccountId), prepare } };

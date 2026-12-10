@@ -574,7 +574,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         } }) : await tx.deploymentDomain.create({ data: { id: input.domainId, environmentId: loaded.row.id,
             targetLinkId: link.id, state: 'pending', createdByAccountId: actorAccountId,
             ...deploymentContentReference(input), capturedPlacements } });
-        await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } } });
+        await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } }, select: { id: true } });
         await saveRepeatKey(tx, repeatKey, digest, defaultRepeatKeyExpiresAt(now));
         await publishDeploymentDomainChangesInTx(tx, 'admission' in loaded ? loaded.admission : loaded, loaded.row.id, loaded.row.revision + 1,
             await readChangedDomainOriginCollectorAudiencesInTx(tx, loaded.row, previous?.state, row.state), undefined, link.activeDeploymentId);
@@ -668,7 +668,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     } }) : await tx.deploymentDomain.create({ data: { id: input.domainId, environmentId: loaded.row.id,
         targetLinkId: input.targetLinkId, state: 'pending', createdByAccountId: actorAccountId,
         ...deploymentContentReference(input), capturedPlacements } });
-    await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } } });
+    await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } }, select: { id: true } });
     await saveRepeatKey(tx, repeatKey, digest, defaultRepeatKeyExpiresAt(now));
     await publishDeploymentDomainChangesInTx(tx, 'admission' in loaded ? loaded.admission : loaded, loaded.row.id, loaded.row.revision + 1,
         await readChangedDomainOriginCollectorAudiencesInTx(tx, loaded.row, previous?.state, row.state), undefined, link.activeDeploymentId);
@@ -848,7 +848,7 @@ export async function removeDeploymentDomainInTx(tx: Tx, actorAccountId: string,
                     machineId: controller.id, installationId: controller.installationId },
                     actionOperationId: input.actionOperationId, requestId: input.requestId },
                 ...(executionBinding?.requestEnvelopeDigest ? { requestEnvelopeDigest: executionBinding.requestEnvelopeDigest } : {}) } } });
-        await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } } });
+        await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } }, select: { id: true } });
         await saveRepeatKey(tx, repeatKey, digest, defaultRepeatKeyExpiresAt(now));
         await publishDeploymentDomainChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1,
             await readChangedDomainOriginCollectorAudiencesInTx(tx, loaded.row, row.state, changed.state), undefined,
@@ -867,7 +867,7 @@ export async function removeDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         && !await hasRetainedTunnelDomain(tx, loaded.row.id, { id: row.id });
     const changed = await markDeploymentDomainRemovingInTx(tx, row, jobs[0]!.captures, { actorAccountId,
         actionOperationId: input.actionOperationId, requestId: input.requestId, retireSharedTunnel, binding: executionBinding });
-    await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } } });
+    await tx.deploymentEnvironment.update({ where: { id: loaded.row.id }, data: { revision: { increment: 1 } }, select: { id: true } });
     await saveRepeatKey(tx, repeatKey, digest, defaultRepeatKeyExpiresAt(now));
     await publishDeploymentDomainChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1,
         await readChangedDomainOriginCollectorAudiencesInTx(tx, loaded.row, row.state, changed.state), undefined,

@@ -40,7 +40,7 @@ export async function setDiscussionSettings(input: SettingsActor & Readonly<{ se
         const row = await tx.discussion.findUnique({ where: { id: input.discussionId }, select: { settingsV1: true } });
         if (!row) return discussionFailure('discussion_not_found');
         if (!isDeepStrictEqual(row.settingsV1 ?? {}, parsed.data)) {
-            await tx.discussion.update({ where: { id: input.discussionId }, data: { settingsV1: parsed.data } });
+            await tx.discussion.update({ where: { id: input.discussionId }, data: { settingsV1: parsed.data }, select: { id: true } });
             await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId, settingsChanged: true });
         }
         return discussionSuccess({ discussionId: input.discussionId, settings: parsed.data });

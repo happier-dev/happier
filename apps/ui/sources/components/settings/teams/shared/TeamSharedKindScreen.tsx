@@ -240,7 +240,7 @@ function TeamSharedKindList(
 type ListProps = Readonly<{ context: TeamSectionContext; icon: IconName }>;
 
 function CollectionList({ context, icon, collection }: ListProps & Readonly<{ collection: TeamSharedResourceCollectionRefV1 }>) {
-  const reader = usePluginAccountAvailabilityReader(context.scope, collection.pluginId);
+  const reader = usePluginAccountAvailabilityReader(context.scope, collection.pluginId, { exact: true });
   const contract = reader?.readCurrentCollectionContract(collection);
   if (contract?.kind === 'available') {
     return <CollectionRows context={context} icon={icon} collectionRef={contract.ref} sharedRowDestination={contract.sharedRowDestination} />;

@@ -31,6 +31,7 @@ import { AllDeploymentsGroups } from './AllDeploymentsGroups';
 import { deploymentEnvironmentColumns, SERVICES_APPS_COLLECTION_ID, ServicesPageSheetAfterContext, type DeploymentEnvironmentColumnsBinding } from './DeploymentEnvironmentRows';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
+import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useAppShellPluginUiDeclarationProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useActiveDeploymentAccountLifetime, useServicesDeploymentInventory } from './useDeploymentProject';
@@ -242,7 +243,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const appsMenuColumns = React.useMemo(() => collectionColumnsMenuColumns(
     { id: 'title', title: t('projects.deployments.services.columnEnvironment') }, deploymentEnvironmentColumns(false, columnProjection, localizeColumn)), [columnProjection, localizeColumn]);
   const columnsMenu = view === 'apps' && !phone ? <>
-    {props.lifetime && props.presented !== false ? <PluginSurfaceProjectionDemand accountScope={props.lifetime.scope} /> : null}
+    {props.lifetime && props.presented !== false ? <PluginSurfaceProjectionDemand accountScope={props.lifetime.scope} sections={LIST_EXTENSION_PROJECTION_SECTIONS} /> : null}
     <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
       fittedIds={fittedColumnIds === null ? NO_FITTED_COLUMNS : fittedColumnIds ?? null} testID="all-deployments.columns" />
   </> : null;

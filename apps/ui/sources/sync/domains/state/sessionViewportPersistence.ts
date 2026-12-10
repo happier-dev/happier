@@ -270,9 +270,12 @@ export function upsertPersistedSessionViewport(
     if (!sanitized) return;
     const storage = getPersistenceStorage();
     const key = sessionViewportRecordStorageKey(sessionId, scope);
+    const existingRaw = storage.getString(key);
+    const serialized = JSON.stringify(sanitized);
+    if (existingRaw === serialized) return;
     const refreshesExistingRecord =
-        parseStoredSessionViewportRecord(storage.getString(key))?.kind === 'viewport';
-    storage.set(key, JSON.stringify(sanitized));
+        parseStoredSessionViewportRecord(existingRaw)?.kind === 'viewport';
+    storage.set(key, serialized);
     // Scroll observations refresh the active session at frame cadence. The
     // record count cannot grow on that path, so global enumeration/sorting is
     // reserved for the first canonical write of a session.
@@ -288,10 +291,17 @@ export function deletePersistedSessionViewport(
     if (!sessionId.trim()) return;
     const storage = getPersistenceStorage();
     const key = sessionViewportRecordStorageKey(sessionId, scope);
+    const hasLegacyMap = storage.getString(sessionViewportStorageKey(scope)) !== undefined;
+    if (!hasLegacyMap) {
+        if (storage.getString(key) !== undefined) storage.delete(key);
+        return;
+    }
     const legacy = loadLegacyPersistedSessionViewports(scope);
     if (sessionId in legacy) {
-        storage.set(key, DELETED_SESSION_VIEWPORT_RECORD);
-    } else {
+        if (storage.getString(key) !== DELETED_SESSION_VIEWPORT_RECORD) {
+            storage.set(key, DELETED_SESSION_VIEWPORT_RECORD);
+        }
+    } else if (storage.getString(key) !== undefined) {
         storage.delete(key);
     }
     retireLegacyMapIfFullyShadowed(scope);

@@ -67,10 +67,21 @@ export function loadSessionDrafts(scope?: ServerAccountScope | null): Record<str
     return {};
 }
 
-export function saveSessionDrafts(drafts: Record<string, string>, scope?: ServerAccountScope | null) {
+function writeStringIfChanged(key: string, serialized: string): void {
     const mmkv = getPersistenceStorage();
-    if (scope && Object.keys(drafts).length > 0) mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
-    mmkv.set(sessionDraftsKey(scope), JSON.stringify(drafts));
+    if (mmkv.getString(key) === serialized) return;
+    mmkv.set(key, serialized);
+}
+
+function deleteIfPresent(key: string): void {
+    const mmkv = getPersistenceStorage();
+    if (mmkv.getString(key) === undefined) return;
+    mmkv.delete(key);
+}
+
+export function saveSessionDrafts(drafts: Record<string, string>, scope?: ServerAccountScope | null) {
+    if (scope && Object.keys(drafts).length > 0) deleteIfPresent(legacySessionDraftMigrationCompleteKey(scope));
+    writeStringIfChanged(sessionDraftsKey(scope), JSON.stringify(drafts));
 }
 
 export type SessionReviewCommentDraftsBySessionId = Record<string, z.infer<typeof ReviewCommentDraftSchema>[]>;
@@ -110,13 +121,12 @@ export function saveSessionReviewCommentsDrafts(
     drafts: SessionReviewCommentDraftsBySessionId,
     scope?: ServerAccountScope | null,
 ): void {
-    const mmkv = getPersistenceStorage();
     const key = sessionReviewCommentsDraftsKey(scope);
     if (!drafts || typeof drafts !== 'object' || Object.keys(drafts).length === 0) {
-        mmkv.delete(key);
+        deleteIfPresent(key);
         return;
     }
-    mmkv.set(key, JSON.stringify(drafts));
+    writeStringIfChanged(key, JSON.stringify(drafts));
 }
 
 export function loadWorkspaceReviewCommentsDrafts(scope?: ServerAccountScope | null): WorkspaceReviewCommentDraftsByWorkspaceCacheKey {
@@ -151,13 +161,12 @@ export function saveWorkspaceReviewCommentsDrafts(
     drafts: WorkspaceReviewCommentDraftsByWorkspaceCacheKey,
     scope?: ServerAccountScope | null,
 ): void {
-    const mmkv = getPersistenceStorage();
     const key = workspaceReviewCommentsDraftsKey(scope);
     if (!drafts || typeof drafts !== 'object' || Object.keys(drafts).length === 0) {
-        mmkv.delete(key);
+        deleteIfPresent(key);
         return;
     }
-    mmkv.set(key, JSON.stringify(drafts));
+    writeStringIfChanged(key, JSON.stringify(drafts));
 }
 
 export type SessionActionDraftsByAddressKey = Record<string, z.infer<typeof SessionActionDraftSchema>[]>;
@@ -270,8 +279,7 @@ export function loadSessionPermissionModes(scope?: ServerAccountScope | null): R
 }
 
 export function saveSessionPermissionModes(modes: Record<string, PermissionMode>, scope?: ServerAccountScope | null) {
-    const mmkv = getPersistenceStorage();
-    mmkv.set(sessionPermissionModesKey(scope), JSON.stringify(modes));
+    writeStringIfChanged(sessionPermissionModesKey(scope), JSON.stringify(modes));
 }
 
 export function loadSessionPermissionModeUpdatedAts(scope?: ServerAccountScope | null): Record<string, number> {
@@ -303,8 +311,7 @@ export function saveSessionPermissionModeUpdatedAts(
     updatedAts: Record<string, number>,
     scope?: ServerAccountScope | null,
 ) {
-    const mmkv = getPersistenceStorage();
-    mmkv.set(sessionPermissionModeUpdatedAtsKey(scope), JSON.stringify(updatedAts));
+    writeStringIfChanged(sessionPermissionModeUpdatedAtsKey(scope), JSON.stringify(updatedAts));
 }
 
 export function loadSessionLastViewed(scope?: ServerAccountScope | null): Record<string, number> {
@@ -333,8 +340,7 @@ export function loadSessionLastViewed(scope?: ServerAccountScope | null): Record
 }
 
 export function saveSessionLastViewed(data: Record<string, number>, scope?: ServerAccountScope | null) {
-    const mmkv = getPersistenceStorage();
-    mmkv.set(sessionLastViewedKey(scope), JSON.stringify(data));
+    writeStringIfChanged(sessionLastViewedKey(scope), JSON.stringify(data));
 }
 
 export function loadSessionModelModes(scope?: ServerAccountScope | null): Record<string, ModelMode> {
@@ -364,8 +370,7 @@ export function loadSessionModelModes(scope?: ServerAccountScope | null): Record
 }
 
 export function saveSessionModelModes(modes: Record<string, ModelMode>, scope?: ServerAccountScope | null) {
-    const mmkv = getPersistenceStorage();
-    mmkv.set(sessionModelModesKey(scope), JSON.stringify(modes));
+    writeStringIfChanged(sessionModelModesKey(scope), JSON.stringify(modes));
 }
 
 export function loadSessionModelModeUpdatedAts(scope?: ServerAccountScope | null): Record<string, number> {
@@ -394,8 +399,7 @@ export function loadSessionModelModeUpdatedAts(scope?: ServerAccountScope | null
 }
 
 export function saveSessionModelModeUpdatedAts(data: Record<string, number>, scope?: ServerAccountScope | null) {
-    const mmkv = getPersistenceStorage();
-    mmkv.set(sessionModelModeUpdatedAtsKey(scope), JSON.stringify(data));
+    writeStringIfChanged(sessionModelModeUpdatedAtsKey(scope), JSON.stringify(data));
 }
 
 export function prepareSessionPersistenceScopeForActivation(scope: ServerAccountScope): void {

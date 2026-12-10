@@ -13,6 +13,7 @@ import {
     type MountedPluginActionControl,
     type PluginSurfaceActionControls,
 } from './pluginSurfaceActionControls';
+import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { PluginSurfaceProjectionDemand } from './PluginSurfaceProjectionDemand';
 
 const DISPLAY = { primary: 'default', secondary: 'secondary', plain: 'inverted', destructive: 'destructive' } as const satisfies Record<string, RoundButtonDisplay>;
@@ -46,7 +47,8 @@ function PluginActionControlButton({ controls, id, contributedPluginId, contribu
     return <>
         {/* Targeted mounts can render this control before its callee's Action slice has been read. */}
         {controls.projectionScope && contributedPluginId
-            ? <PluginSurfaceProjectionDemand pluginId={contributedPluginId} accountScope={controls.projectionScope} /> : null}
+            ? <PluginSurfaceProjectionDemand pluginId={contributedPluginId} accountScope={controls.projectionScope}
+                sections={mountedPluginUiSections(contributedPluginId)} /> : null}
         {presentation.description !== undefined
             ? <Item title={presentation.title} subtitle={presentation.description} subtitleLines={0}
                 accessibilityLabel={presentation.accessibilityLabel}
