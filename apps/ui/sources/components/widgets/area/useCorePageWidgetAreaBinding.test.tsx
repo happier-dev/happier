@@ -77,6 +77,8 @@ const { useOptionalCurrentUiContextReader } = await import('@/components/appShel
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { t } = await import('@/text');
 const { ModalProvider } = await import('@/modal/ModalProvider');
+// Resolve the real review renderer before the timed confirmation journeys.
+await import('@/components/approvals/ActionConfirmationReview');
 function setActionPolicy(policy: ReturnType<typeof normalizeActionsSettingsV1>) {
     actionPolicy = policy;
     storage.setState({ settingsScope: { serverId: runtime.serverId, accountId: 'account-a' },
