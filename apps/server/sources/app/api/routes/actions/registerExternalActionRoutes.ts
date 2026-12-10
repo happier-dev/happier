@@ -413,9 +413,7 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     try { nativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope: body.envelope }); }
     catch { return refuseRootRelay('proof_shape'); }
     const { readCurrentDeploymentRootEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentRootEnvironmentAdmission');
-    const ceiling = request.authTokenKind === 'terminal' && request.externalActionExecutionAuthorized !== true
-        ? narrowCredentialAuthority('present_user', request.headers[AUTHORITY_CEILING_HEADER_V1]) : request.authAuthority;
-    const principal = projectExternalActionBoundPrincipal(root, current, ceiling);
+    const principal = projectExternalActionBoundPrincipal(root, current, request.authAuthority);
     if (!principal) return refuseRootRelay('principal');
     const deployment = await readCurrentDeploymentRootEnvironmentAdmissionInTx(db, root, nativeAdmission, current.authenticationEvidence, principal.authority);
     if (!deployment.ok) return deployment.code && deployment.code !== 'credential_scope_denied'

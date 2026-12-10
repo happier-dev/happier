@@ -38,11 +38,16 @@ import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects
 import { createSavedSecretResourceInTx, setSavedSecretResourceGrantsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { auth } from '@/app/auth/auth';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
     signExternalActionMachineRequestV1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions';
-import { projectDeploymentReadAdmissionV1, projectDeploymentPreparationAdmissionV1, projectDeploymentNativeAdmissionV1, DeploymentPreparationAdmissionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
+    projectDeploymentReadAdmissionV1, projectDeploymentPreparationAdmissionV1, projectDeploymentNativeAdmissionV1,
+    DeploymentPreparationAdmissionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectRegistryAppUpdateAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx, updateDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
@@ -1498,6 +1503,90 @@ describe('private installed Environment secret launch transport', () => {
             await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: machine.accountId } });
             const custodian = await app.inject(await access(f.owner.id, f.owner.tokenEpoch));
             expect(custodian.statusCode, custodian.body).toBe(401);
+        }, { authentication: 'real' });
+    });
+
+    it('signs terminal person authority only for an unceiled current terminal with an exact database target', async () => {
+        const f = await admittedTeamDelivery('plain', false, 'postgres');
+        const row = await db.deploymentEnvironment.update({ where: { id: f.payload.environmentId },
+            data: { dataEditorMode: 'managers', dataAgentAccess: 'read' } });
+        const deploymentId = f.receipt.deploymentId;
+        const { targetLinkId, machineId, installationId } = f.payload;
+        await db.deployment.update({ where: { id: deploymentId }, data: { state: 'succeeded' } });
+        await db.deploymentTargetLink.update({ where: { id: targetLinkId }, data: { activeDeploymentId: deploymentId,
+            machines: { updateMany: { where: { machineId, installationId }, data: { state: 'active' } } } } });
+        await db.machine.update({ where: { id: machineId }, data: { accountId: f.owner.id, active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        const target = { kind: 'machine' as const, machineId };
+        const environment = { serverId, projectSourceId: row.projectSourceId, environmentId: row.id };
+        const databaseTarget = { kind: 'deployment_service' as const, environment, deploymentId,
+            targetLinkId, serviceId: 'postgres', database: 'postgres' };
+        const action = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+        const listAction = parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        if (!action || !listAction) throw new Error('Expected the canonical database Action identities');
+        const statement = { action, input: { operation: 'statement.run', mode: 'read', target: databaseTarget,
+            statement: { sql: 'SELECT 1', parameters: [] } } };
+        const list = { action: listAction, input: { scope: { kind: 'environment', environment } } };
+        const terminal = await auth.createToken(f.owner.id, undefined, { signIn: { none: 'readiness' },
+            kind: 'terminal', authority: 'account_automation' });
+        const account = await auth.createToken(f.owner.id, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const predecessor = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
+        const legacyTerminal = await predecessor.new({ user: f.owner.id, extras: { session: 'paired-request' } });
+        expect(await auth.verifyTokenForRoute(legacyTerminal)).toMatchObject({
+            userId: f.owner.id, authTokenKind: 'terminal', legacy: true });
+
+        const dispatch = vi.fn(async () => { throw new Error('Minting must not execute a database Action'); });
+        await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, { dispatch }), async app => {
+            const mint = (token: string, input: typeof statement | typeof list = statement,
+                ceiling?: 'present_user' | 'account_automation') => app.inject({
+                method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+                headers: { authorization: `Bearer ${token}`, ...(ceiling ? { [AUTHORITY_CEILING_HEADER_V1]: ceiling } : {}) },
+                payload: { v: 1, machineId, envelope: { v: 1, requestId: crypto.randomUUID(), target, input } },
+            });
+            const readSignedBinding = async (result: Awaited<ReturnType<typeof mint>>, scenario: string) => {
+                expect(result.statusCode, result.statusCode === 200 ? scenario : `${scenario} (${result.json().error})`).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(result.json());
+                const signed = await auth.verifyExternalActionExecutionAuthorization(authorization.token);
+                expect(signed, scenario).toEqual(authorization.binding);
+                return authorization.binding;
+            };
+
+            const person = await readSignedBinding(await mint(terminal), 'current terminal, exact target');
+            expect(person).toMatchObject({ authentication: { kind: 'terminal' }, terminalDatabasePerson: true,
+                deploymentReadAdmission: { databaseTarget },
+                deploymentDatabaseAccess: { summary: { canRead: true, canWrite: true } } });
+            expect(readExternalActionBindingAuthority(person)).toBe('present_user');
+
+            for (const ceiling of ['present_user', 'account_automation'] as const) {
+                const limited = await readSignedBinding(await mint(terminal, statement, ceiling), ceiling);
+                expect(limited).not.toHaveProperty('terminalDatabasePerson');
+                expect(limited).toMatchObject({ authentication: { kind: 'terminal' },
+                    deploymentReadAdmission: { databaseTarget }, deploymentDatabaseAccess: {
+                        summary: { canRead: true, canWrite: false, reason: 'database_agent_access_read_only' } } });
+                expect(readExternalActionBindingAuthority(limited)).toBe('account_automation');
+            }
+
+            const accountPerson = await readSignedBinding(await mint(account), 'current account, exact target');
+            expect(accountPerson).not.toHaveProperty('terminalDatabasePerson');
+            expect(accountPerson).toMatchObject({ authentication: { kind: 'account' },
+                deploymentReadAdmission: { databaseTarget }, deploymentDatabaseAccess: { summary: { canRead: true, canWrite: true } } });
+
+            const listing = await readSignedBinding(await mint(terminal, list), 'current terminal, Environment list');
+            expect(listing).not.toHaveProperty('terminalDatabasePerson');
+            expect(listing).toMatchObject({ authentication: { kind: 'terminal' }, deploymentReadAdmission: { databaseEnvironment: environment } });
+            expect(listing.deploymentReadAdmission).not.toHaveProperty('databaseTarget');
+            expect(readExternalActionBindingAuthority(listing)).toBe('account_automation');
+
+            const mismatchedSource = await mint(terminal, { ...statement, input: { ...statement.input,
+                target: { ...databaseTarget, environment: { ...environment, projectSourceId: crypto.randomUUID() } } } });
+            expect(mismatchedSource.statusCode).toBe(403);
+            expect(mismatchedSource.json()).toMatchObject({ error: 'credential_scope_denied' });
+            const legacy = await mint(legacyTerminal);
+            expect(legacy.statusCode).toBe(403);
+            expect(legacy.json()).toMatchObject({ error: 'credential_scope_denied' });
+            expect(dispatch).not.toHaveBeenCalled();
         }, { authentication: 'real' });
     });
 
