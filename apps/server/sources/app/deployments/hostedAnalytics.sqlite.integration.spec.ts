@@ -80,6 +80,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let rows: Map<string, Row>;
     let writes: Row[][];
     let failInsert: boolean;
+    let loseInsertResponse: boolean;
     let failClear: boolean;
     let onClear: ((signal: AbortSignal) => Response) | undefined;
     let terminalInsertIds: Set<string>;
@@ -98,6 +99,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         rows = new Map();
         writes = [];
         failInsert = false;
+        loseInsertResponse = false;
         failClear = false;
         onClear = undefined;
         terminalInsertIds = new Set();
@@ -134,6 +136,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     const key = JSON.stringify([row.partition, row.id]);
                     if (!rows.has(key)) rows.set(key, row);
                 }
+                if (loseInsertResponse) throw new Error('connection lost after ClickHouse stored the batch');
                 return new Response('', { headers: { 'X-ClickHouse-Summary': JSON.stringify({ written_rows: batch.length }) } });
             }
             if (sql.includes('DELETE WHERE startsWith(partition')) {
@@ -575,7 +578,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         await start();
         const f = await fixture();
         failInsert = true;
-        onInsert = async () => { expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 }); };
+        onInsert = async () => {
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+            terminalInsertIds.add(lastInsertId);
+        };
         const two = [{ name: 'one', actorId }, { name: 'two', actorId }];
         const failed = await ingest(f, { origin }, two);
         expect(failed.statusCode).toBe(503);
@@ -589,6 +595,25 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         };
         expect((await ingest(f, { origin }, two)).statusCode).toBe(200);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+    });
+
+    it('retains the charge for an accepted event when ClickHouse loses its response', async () => {
+        await start();
+        const f = await fixture();
+        const events = [{ id: 'lost-insert-response', name: 'purchase', actorId }];
+        loseInsertResponse = true;
+        const original = await ingest(f, { origin }, events);
+        expect(original.statusCode).toBe(503);
+        expect(writes).toHaveLength(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+
+        terminalInsertIds.add(lastInsertId);
+        loseInsertResponse = false;
+        const retry = await ingest(f, { origin }, events);
+        expect(retry.statusCode, retry.body).toBe(200);
+        expect(retry.json()).toMatchObject({ ok: true, accepted: 0 });
+        expect(writes).toHaveLength(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
     });
 
     it('deduplicates retried batches durably across fresh service instances without double-charging HostedUsageBucket', async () => {

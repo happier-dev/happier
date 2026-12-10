@@ -373,7 +373,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             });
             if (charged) return charged;
 
-            const refund = async (chargeKeys: string[], uncertain: boolean) => {
+            const refund = async (chargeKeys: string[]) => {
                 if (!chargeKeys.length) return;
                 await inTx(async tx => {
                     await lockDeploymentEnvironmentInTx(tx, environmentId);
@@ -385,37 +385,32 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                     }
                     if (!releasedCount) return;
                     await releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta: releasedCount, now });
-                    if (uncertain) {
-                        await tx.simpleCache.create({ data: { key: `${prefix}${queryId}`, value: submission } });
-                    }
                 }, usageTx);
             };
 
-            let accepted: number;
+            let accepted: number | undefined;
             try {
                 ({ accepted } = await clickhouse.ingest(partition, fresh.map(claim => claim.event), queryId, writeBefore));
             } catch {
-                try {
-                    await refund(newChargeKeys, true);
-                } catch {
-                    log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
-                }
-                return storeUnavailable;
+                // Retain the submitted claims until a retry or the store can prove the outcome.
             }
             if (accepted === delta) {
                 cleanup.push({ key: { in: freshKeys }, value: submission });
             } else {
                 try {
-                    // A partial acknowledgement cannot say which charges to refund.
+                    // A failed or partial acknowledgement cannot identify which rows reached storage.
+                    if (accepted === undefined && !await clickhouse.hasQuiescentInserts([submittedInsert(submission)])) {
+                        return storeUnavailable;
+                    }
                     const written = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
                     cleanup.push({ key: { in: fresh.filter(claim => written.has(claim.event.id)).map(claim => claim.key) },
                         value: submission });
-                    await refund(newCharges.filter(claim => !written.has(claim.event.id)).map(claim => claim.key), false);
+                    await refund(newCharges.filter(claim => !written.has(claim.event.id)).map(claim => claim.key));
                 } catch {
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
                 }
             }
-            return { status: 200, body: { ok: true, accepted } };
+            return accepted === undefined ? storeUnavailable : { status: 200, body: { ok: true, accepted } };
         } finally {
             try {
                 const cleanupClauses: Array<Readonly<{ keys: readonly string[]; value: string }>> = [];
