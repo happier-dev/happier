@@ -1,3 +1,4 @@
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -9436,10 +9437,10 @@ export const zhHans: TranslationStructure = {
 	    },
 	    rollback: {
 	      latestTurnA11y: '回退最新一轮',
+	      rewind: sessionRewindTranslations['zh-Hans'],
 	      beforeUserMessageA11y: '回退到这条消息之前',
 
 	      checkpointCode: {
-	        title: '回退选项',
 	        conversationUnavailable: '此会话不支持回退对话。',
 	        codeOnlyConfirmation: '我了解对话内容将保持不变。',
 	        showAdvanced: '显示高级仅代码选项',

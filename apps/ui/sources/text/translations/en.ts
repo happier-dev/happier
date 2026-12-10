@@ -1,3 +1,4 @@
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -10722,10 +10723,10 @@ const enSession = {
   },
   rollback: {
     latestTurnA11y: 'Roll back the latest turn',
+    rewind: sessionRewindTranslations['en'],
     beforeUserMessageA11y: 'Roll back to before this message',
 
     checkpointCode: {
-      title: 'Rollback options',
       conversationUnavailable:
         'Conversation rollback is unavailable for this session.',
       codeOnlyConfirmation:

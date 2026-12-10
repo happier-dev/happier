@@ -15,8 +15,10 @@ import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/
 import {
     evaluateAgentSessionCapabilitySupport,
     evaluateAgentSessionCompactionAvailability,
+    readPublishedAgentSessionRollbackModes,
     type AgentSessionCapabilityKey,
 } from '@happier-dev/agents';
+import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 
 export type CurrentProjectedAgentSessionOpenOperation = NonNullable<
     PluginAgentCapabilitiesV2['sessions']
@@ -199,6 +201,16 @@ export function readAgentSessionCompactionAvailability(
         metadata: agentId ? query.metadata : null,
         ...(current ? { declaredCapability: current.capabilities.sessions?.compaction ?? null } : {}),
     });
+}
+
+/**
+ * The rewind scopes the Session's live runtime published (conversation, files, or both). Null when it published none,
+ * so a legacy Agent keeps its declared conversation rewind; the scopes, not the Agent id, decide what a rewind offers.
+ */
+export function readAgentSessionRollbackModes(
+    query: Pick<AgentLifecycleCapabilityQuery, 'agentId' | 'metadata'>,
+): readonly SessionRollbackMode[] | null {
+    return readLifecycleAgentId(query) ? readPublishedAgentSessionRollbackModes(query.metadata ?? null) : null;
 }
 
 function readPublishedLocalControlSupport(metadata: unknown): boolean | null {

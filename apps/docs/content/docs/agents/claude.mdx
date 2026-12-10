@@ -261,7 +261,7 @@ When **Experimental: local permission bridge** is enabled:
 
 In unreleased 0.3 development builds, Claude Code keeps its own `/rewind` command in the local TUI or an attached [unified terminal](/sessions/claude-unified-terminal).
 
-New Agent SDK sessions with Claude Code 2.1.216 or later can use the existing session rewind with the **Workspace only** scope. Choose the turn whose tracked file changes you want to undo. Claude restores the workspace to before that turn and keeps the conversation in the same session, so you can send another message there. This uses Claude's checkpoints for changes made with its file tools. For a different point in the conversation, use [fork from a turn](/sessions/session-forking#branch-and-edit-semantics).
+New Agent SDK sessions with Claude Code 2.1.216 or later can use the existing session rewind with the **Workspace only** scope. Choose the turn whose tracked file changes you want to undo. In the app, the rewind button on that message asks you to confirm putting the files back. Claude restores the workspace to before that turn and keeps the conversation in the same session, so you can send another message there. This uses Claude's checkpoints for changes made with its file tools. For a different point in the conversation, use [fork from a turn](/sessions/session-forking#branch-and-edit-semantics).
 
 In stable 0.2, enabling **File checkpointing + /rewind** in the remote Agent SDK runner captures checkpoint IDs and exposes a rewind command:
 

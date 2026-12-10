@@ -21,7 +21,6 @@ let renderedMessageViewWithCommonProps: any[] = [];
 let messageById: Record<string, any> = {};
 let renderedToolCallsGroupRowProps: any[] = [];
 let renderedToolCallsGroupRowWithCommonProps: any[] = [];
-let renderedRollbackButtonProps: any[] = [];
 
 function wrapTurn(element: React.ReactElement) {
   return wrapWithSessionTranscriptSource(element, createTestSessionTranscriptSource({ messages: Object.values(messageById) }));
@@ -90,13 +89,6 @@ vi.mock('@/components/sessions/transcript/toolCalls/ToolCallsGroupRow', () => ({
   },
 }));
 
-vi.mock('@/components/sessions/transcript/TranscriptRollbackActionButton', () => ({
-  TranscriptRollbackActionButton: (props: any) => {
-    renderedRollbackButtonProps.push(props);
-    return React.createElement('TranscriptRollbackActionButton', props);
-  },
-}));
-
 function getRenderedMessageViewProps() {
   return [...renderedMessageViewProps, ...renderedMessageViewWithCommonProps];
 }
@@ -116,7 +108,6 @@ describe('TurnView (thinking expansion controlled)', () => {
     messageById = {};
     renderedToolCallsGroupRowProps = [];
     renderedToolCallsGroupRowWithCommonProps = [];
-    renderedRollbackButtonProps = [];
   });
 
   it('forwards parent-provided transcript session common to nested message and tool rows', async () => {
@@ -519,7 +510,6 @@ describe('TurnView (thinking expansion controlled)', () => {
               : null,
         }));
 
-    expect(renderedRollbackButtonProps).toHaveLength(0);
     expect(getRenderedMessageViewProps()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

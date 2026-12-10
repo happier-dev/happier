@@ -1,3 +1,4 @@
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -9978,10 +9979,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
 	    },
 	    rollback: {
 	      latestTurnA11y: "Ripristina l'ultimo turno",
+	      rewind: sessionRewindTranslations['it'],
 	      beforeUserMessageA11y: 'Ripristina fino a prima di questo messaggio',
 
 	      checkpointCode: {
-	        title: 'Opzioni di rollback',
 	        conversationUnavailable: 'Il rollback della conversazione non e disponibile per questa sessione.',
 	        codeOnlyConfirmation: 'Capisco che la conversazione rimarra invariata.',
 	        showAdvanced: 'Mostra opzioni avanzate solo codice',

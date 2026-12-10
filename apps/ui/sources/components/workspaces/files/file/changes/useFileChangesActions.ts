@@ -42,7 +42,7 @@ export function useFileChangesActions(input: Omit<DiscardChangeParams, 'entry'> 
     onReplacedUnsavedEdits: () => void;
     confirmUnsaved: Readonly<{ title: string; message?: string; confirmText?: string; cancelText?: string }>;
     restoreBeforeTurnTitle?: string;
-    /** Offers the existing CheckpointCodeRollbackDialog; never executes rollback itself. */
+    /** Offers the transcript rewind sheet; never executes rollback itself. */
     offerWholeTurnRollback?: (turnId: string) => void;
 }>) {
     const [result, setResult] = React.useState<DiscardChangeResult | null>(null);

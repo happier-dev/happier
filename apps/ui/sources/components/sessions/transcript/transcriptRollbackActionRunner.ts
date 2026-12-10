@@ -2,14 +2,19 @@ import { Modal } from '@/modal';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
-import type { SessionRollbackCodeMode} from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
-import type { SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
-import type { CheckpointCodeRollbackDialogConfirmValue } from './CheckpointCodeRollbackDialog';
-import { showCheckpointCodeRollbackDialog } from './CheckpointCodeRollbackDialog';
+import type { SessionRollbackMode, SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { storage } from '@/sync/domains/state/storage';
 import { hydrateComposerDraftReferencesFromMessage } from '@/components/sessions/composer/composerScopeAdapters';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import {
+    resolveRewindScopePlan,
+    rewindSelectionRestoresConversation,
+    type RewindScopeSelection,
+} from '@/sync/domains/sessionRollback/rewindScopeChoices';
+import { showTranscriptRewindSheet } from './TranscriptRewindSheet';
 
 type TranscriptRollbackExecutor = Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
 
@@ -21,142 +26,173 @@ export type CheckpointCodeRollbackEvidence = Readonly<{
     expectedFinalRef: string;
 }>;
 
-function readInnerOkError(value: unknown): { ok: boolean; errorMessage?: string } | null {
-    if (!value || typeof value !== 'object') return null;
-    if (!('ok' in value)) return null;
-    const ok = (value as { ok?: unknown }).ok;
-    if (typeof ok !== 'boolean') return null;
-    const errorMessage = (value as { errorMessage?: unknown }).errorMessage;
-    return {
-        ok,
-        ...(typeof errorMessage === 'string' ? { errorMessage } : null),
-    };
-}
+/** How one rewind ended. A refusal carries the owner's message unchanged; a failure is the Action's typed failure. */
+export type TranscriptRewindOutcome =
+    | Readonly<{ kind: 'done' }>
+    | Readonly<{ kind: 'approval' }>
+    | Readonly<{ kind: 'refused'; message: string }>
+    | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure }>
+    /** The conversation went back; the files did not, for the owner's reason. */
+    | Readonly<{ kind: 'partial'; message: string | null }>;
 
-function isApprovalRequestCreated(value: unknown): boolean {
-    return !!value
-        && typeof value === 'object'
-        && (value as { kind?: unknown }).kind === 'approval_request_created';
-}
-
-function readCheckpointRollbackFailure(value: unknown): string | null {
-    if (!value || typeof value !== 'object') return null;
-    const status = (value as { status?: unknown }).status;
-    if (status === 'applied' || status === 'conversation_only') return null;
-    if (status !== 'conflict' && status !== 'aborted' && status !== 'unavailable') return null;
-    const diagnostics = (value as { diagnostics?: unknown }).diagnostics;
-    if (Array.isArray(diagnostics)) {
-        const message = diagnostics.find((entry) => typeof entry === 'string' && entry.trim().length > 0);
-        if (message) return message;
-    }
-    return t('errors.unknownError');
-}
-
-function toCodeOnlyCheckpointRollbackMode(mode: SessionRollbackCodeMode): 'code_only_with_stash' | 'code_only_without_stash' | null {
-    if (mode === 'code_only_with_stash' || mode === 'conversation_and_code_with_stash') return 'code_only_with_stash';
-    if (mode === 'code_only_without_stash' || mode === 'conversation_and_code_without_stash') return 'code_only_without_stash';
-    return null;
-}
-
-export async function executeTranscriptRollbackAction(params: Readonly<{
-    checkpointChoice?: CheckpointCodeRollbackDialogConfirmValue | null;
+type TranscriptRewindRequest = Readonly<{
     checkpointCodeRollback?: CheckpointCodeRollbackEvidence;
     executor: TranscriptRollbackExecutor;
     restoredDraftText?: string | null;
     sessionId: string;
     target?: SessionRollbackTarget;
-}>): Promise<void> {
-    const target = params.target;
+}>;
+
+function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
+}
+
+function isApprovalRequestCreated(value: unknown): boolean {
+    return asRecord(value)?.kind === 'approval_request_created';
+}
+
+/** The owner's message for a workspace scope it could not restore, when it reported one. */
+function readFailedWorkspaceMessage(result: Readonly<Record<string, unknown>>): string | null | undefined {
+    const failedScopes = asRecord(result.effects)?.failedScopes;
+    if (!Array.isArray(failedScopes)) return undefined;
+    const workspace = failedScopes.map(asRecord).find((scope) => scope?.scope === 'workspace');
+    if (!workspace) return undefined;
+    return typeof workspace.message === 'string' && workspace.message.trim().length > 0 ? workspace.message : null;
+}
+
+function readCheckpointRollbackFailure(value: unknown): string | null {
+    const record = asRecord(value);
+    const status = record?.status;
+    if (status !== 'conflict' && status !== 'aborted' && status !== 'unavailable') return null;
+    const diagnostics = record?.diagnostics;
+    const message = Array.isArray(diagnostics)
+        ? diagnostics.find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+        : undefined;
+    return message ?? t('errors.unknownError');
+}
+
+function toCodeOnlyCheckpointRollbackMode(mode: string): 'code_only_with_stash' | 'code_only_without_stash' | null {
+    if (mode === 'code_only_with_stash' || mode === 'conversation_and_code_with_stash') return 'code_only_with_stash';
+    if (mode === 'code_only_without_stash' || mode === 'conversation_and_code_without_stash') return 'code_only_without_stash';
+    return null;
+}
+
+function restoreDraft(request: TranscriptRewindRequest): void {
+    const target = request.target;
     const source = target?.type === 'before_user_message'
-        ? Object.values(storage.getState().sessionMessages[params.sessionId]?.messagesById ?? {})
+        ? Object.values(storage.getState().sessionMessages[request.sessionId]?.messagesById ?? {})
             .find(message => message.kind === 'user-text' && message.seq === target.userMessageSeq)
         : null;
-    const restored = typeof params.restoredDraftText === 'string'
-        ? hydrateComposerDraftReferencesFromMessage({ text: params.restoredDraftText,
+    const restored = typeof request.restoredDraftText === 'string'
+        ? hydrateComposerDraftReferencesFromMessage({ text: request.restoredDraftText,
             meta: source?.kind === 'user-text' ? source.meta : undefined }) : null;
-    const checkpoint = params.checkpointCodeRollback;
-    const checkpointChoice = checkpoint
-        ? params.checkpointChoice ?? await showCheckpointCodeRollbackDialog({
-            conversationRollbackSupported: checkpoint.conversationRollbackSupported,
-        })
-        : null;
-    if (checkpoint && !checkpointChoice) return;
+    if (!restored || restored.text.trim().length === 0) return;
+    const scope = getActiveServerAccountScope();
+    if (!scope) return;
+    writeExistingSessionDraft({
+        scope,
+        sessionId: request.sessionId,
+        patch: { text: restored.text,
+            mentions: restored.mentions.map(mention => StrictJsonValueSchema.parse(mention)),
+            attachments: restored.attachments },
+        materializationIntent: 'seeded',
+    });
+}
 
-    const shouldRollbackConversation = !checkpoint
-        || checkpointChoice?.mode === 'conversation_only'
-        || checkpointChoice?.mode.startsWith('conversation_and_code_') === true;
-    if (shouldRollbackConversation) {
-        const target = params.target ?? { type: 'latest_turn' };
-        const result = await params.executor.execute('session.rollback', {
-            sessionId: params.sessionId,
-            target,
-        }, {
-            defaultSessionId: params.sessionId,
-            surface: 'ui',
-        });
-
-        if (result.ok !== true) {
-            Modal.alert(t('common.error'), result.error ?? t('errors.unknownError'));
-            return;
-        }
-
-        if (isApprovalRequestCreated(result.result)) {
-            return;
-        }
-
-        const inner = readInnerOkError(result.result);
-        if (!inner) {
-            Modal.alert(t('common.error'), t('errors.unknownError'));
-            return;
-        }
-        if (inner && inner.ok !== true) {
-            Modal.alert(t('common.error'), inner.errorMessage ?? t('errors.unknownError'));
-            return;
-        }
+async function rewindThroughSession(
+    request: TranscriptRewindRequest,
+    mode: SessionRollbackMode | undefined,
+): Promise<TranscriptRewindOutcome> {
+    const result = await request.executor.execute('session.rollback', {
+        sessionId: request.sessionId,
+        target: request.target ?? { type: 'latest_turn' },
+        ...(mode ? { mode } : {}),
+    }, {
+        defaultSessionId: request.sessionId,
+        surface: 'ui',
+    });
+    if (result.ok !== true) return { kind: 'failed', failure: result };
+    if (isApprovalRequestCreated(result.result)) return { kind: 'approval' };
+    const inner = asRecord(result.result);
+    if (!inner || typeof inner.ok !== 'boolean') return { kind: 'refused', message: t('errors.unknownError') };
+    if (inner.ok !== true) {
+        return { kind: 'refused', message: typeof inner.errorMessage === 'string' ? inner.errorMessage : t('errors.unknownError') };
     }
+    const workspaceFailure = readFailedWorkspaceMessage(inner);
+    return workspaceFailure === undefined ? { kind: 'done' } : { kind: 'partial', message: workspaceFailure };
+}
 
-    if (checkpoint && checkpointChoice && checkpointChoice.mode !== 'conversation_only') {
-        const selectedCheckpointChoice = checkpointChoice;
-        const codeMode = toCodeOnlyCheckpointRollbackMode(selectedCheckpointChoice.mode);
-        if (!codeMode) return;
-        const request = {
+/**
+ * Runs one rewind in the chosen scope: the Agent's own rewind in a published mode, or the conversation rewind
+ * followed by Happier's Git checkpoint. A rewound conversation hands the selected prompt back to the composer.
+ */
+export async function runTranscriptRewind(
+    request: TranscriptRewindRequest & Readonly<{ selection?: RewindScopeSelection }>,
+): Promise<TranscriptRewindOutcome> {
+    const selection = request.selection;
+    const rewindsConversation = rewindSelectionRestoresConversation(selection);
+    let outcome: TranscriptRewindOutcome = { kind: 'done' };
+    if (selection?.kind === 'native' || rewindsConversation) {
+        outcome = await rewindThroughSession(request, selection?.kind === 'native' ? selection.mode : undefined);
+        if (outcome.kind !== 'done' && outcome.kind !== 'partial') return outcome;
+    }
+    const checkpoint = request.checkpointCodeRollback;
+    const codeMode = selection?.kind === 'checkpoint' ? toCodeOnlyCheckpointRollbackMode(selection.mode) : null;
+    if (selection?.kind === 'checkpoint' && checkpoint && codeMode) {
+        const result = await request.executor.execute('session.checkpoint_code_rollback', {
             v: 1,
-            sessionId: params.sessionId,
+            sessionId: request.sessionId,
             turnId: checkpoint.turnId,
             cwd: checkpoint.cwd,
             codeMode,
-            backupMode: selectedCheckpointChoice.backupMode,
+            backupMode: selection.backupMode,
             expectedStartRef: checkpoint.expectedStartRef,
             expectedFinalRef: checkpoint.expectedFinalRef,
             codeOnlyTranscriptDivergenceConfirmed: true,
-        } as const;
-        const result = await params.executor.execute('session.checkpoint_code_rollback', request, {
-            defaultSessionId: params.sessionId,
+        } as const, {
+            defaultSessionId: request.sessionId,
             surface: 'ui',
         });
-        if (result.ok !== true) {
-            Modal.alert(t('common.error'), result.error ?? t('errors.unknownError'));
-            return;
-        }
-        const rollbackFailure = readCheckpointRollbackFailure(result.result);
-        if (rollbackFailure) {
-            Modal.alert(t('common.error'), rollbackFailure);
-        }
+        const failure = result.ok !== true ? null : readCheckpointRollbackFailure(result.result);
+        const codeOutcome: TranscriptRewindOutcome = result.ok !== true ? { kind: 'failed', failure: result }
+            : failure ? (rewindsConversation ? { kind: 'partial', message: failure } : { kind: 'refused', message: failure })
+                : { kind: 'done' };
+        if (!rewindsConversation) return codeOutcome;
+        // The conversation already went back: a code failure leaves it there and says the files did not follow.
+        if (codeOutcome.kind !== 'done') outcome = { kind: 'partial', message: 'message' in codeOutcome ? codeOutcome.message : null };
+    }
+    if (rewindsConversation) restoreDraft(request);
+    return outcome;
+}
+
+/** The outcome of a rewind that ran without the sheet, said the way the sheet would say it. */
+function presentDirectRewindOutcome(outcome: TranscriptRewindOutcome): void {
+    if (outcome.kind === 'failed') alertActionExecutionFailure(outcome.failure);
+    else if (outcome.kind === 'refused') Modal.alert(t('common.error'), outcome.message);
+    else if (outcome.kind === 'partial') {
+        Modal.alert(t('session.rollback.rewind.partialTitle'), outcome.message ?? t('session.rollback.rewind.partialFallback'));
+    }
+}
+
+/**
+ * The transcript rewind entry. What it offers comes from the Session's published rewind scopes (and exact Git
+ * checkpoint evidence): a single conversation scope runs at once; anything touching files opens the shared rewind
+ * sheet, which runs the choice and keeps its outcome in view.
+ */
+export async function executeTranscriptRollbackAction(params: TranscriptRewindRequest & Readonly<{
+    rollbackModes?: readonly SessionRollbackMode[];
+}>): Promise<void> {
+    const plan = resolveRewindScopePlan({ rollbackModes: params.rollbackModes, checkpoint: params.checkpointCodeRollback });
+    if (plan.kind === 'direct') {
+        presentDirectRewindOutcome(await runTranscriptRewind({
+            ...params,
+            ...(plan.mode ? { selection: { kind: 'native', mode: plan.mode } } : {}),
+        }));
         return;
     }
-
-    const restoredDraftText = restored?.text ?? null;
-    if (restoredDraftText && restoredDraftText.trim().length > 0) {
-        const scope = getActiveServerAccountScope();
-        if (scope) {
-            writeExistingSessionDraft({
-                scope,
-                sessionId: params.sessionId,
-                patch: { text: restoredDraftText,
-                    mentions: restored?.mentions.map(mention => StrictJsonValueSchema.parse(mention)) ?? [],
-                    attachments: restored?.attachments ?? [] },
-                materializationIntent: 'seeded',
-            });
-        }
-    }
+    await showTranscriptRewindSheet({
+        choices: plan.choices,
+        targetKind: params.target?.type ?? 'latest_turn',
+        run: (selection) => runTranscriptRewind({ ...params, selection }),
+    });
 }

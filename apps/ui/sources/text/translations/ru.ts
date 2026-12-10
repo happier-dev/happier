@@ -1,3 +1,4 @@
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -10215,10 +10216,10 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
 	    },
 	    rollback: {
 	      latestTurnA11y: 'Откатить последний ход',
+	      rewind: sessionRewindTranslations['ru'],
 	      beforeUserMessageA11y: 'Откатить к состоянию до этого сообщения',
 
 	      checkpointCode: {
-	        title: 'Варианты отката',
 	        conversationUnavailable: 'Откат разговора недоступен для этой сессии.',
 	        codeOnlyConfirmation: 'Я понимаю, что разговор останется без изменений.',
 	        showAdvanced: 'Показать расширенные параметры только для кода',

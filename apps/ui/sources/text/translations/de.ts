@@ -1,3 +1,4 @@
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -9790,10 +9791,10 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         rollback: {
             latestTurnA11y: 'Den letzten Turn zurücknehmen',
+            rewind: sessionRewindTranslations['de'],
             beforeUserMessageA11y: 'Auf den Stand vor dieser Nachricht zurückgehen',
 
             checkpointCode: {
-                title: 'Optionen zum Zurücknehmen',
                 conversationUnavailable: 'Für diese Session lässt sich das Gespräch nicht zurücknehmen.',
                 codeOnlyConfirmation: 'Mir ist klar, dass das Gespräch unverändert bleibt.',
                 showAdvanced: 'Erweiterte Optionen nur für Code zeigen',

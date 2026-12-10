@@ -3,9 +3,10 @@ import type { Message } from "@happier-dev/session-core/messages";
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
-import type { SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
+import type { SessionRollbackMode, SessionRollbackTarget } from '@happier-dev/protocol/sessions/rollback';
 import type { TurnChangeSet } from '@happier-dev/protocol/sessions/changes/types';
 import {
+    readAgentSessionRollbackModes,
     supportsAgentLifecycleCapability,
     type CurrentProjectedAgentCapabilities,
 } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -14,6 +15,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 export type TranscriptRollbackAction = Readonly<{
     target: SessionRollbackTarget;
     restoredDraftText: string | null;
+    /** The rewind scopes the Session's runtime published; absent for an Agent that publishes none. */
+    rollbackModes?: readonly SessionRollbackMode[];
     /** Exact declaration rechecked by the execution boundary for external Agents. */
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
     checkpointCodeRollback?: Readonly<{
@@ -60,6 +63,13 @@ function hasConversationRollbackCapability(
         sessionActive: session.active === true,
         currentAgentCapabilities,
     });
+}
+
+function readPublishedRollbackModes(session: Session | null | undefined): readonly SessionRollbackMode[] | null {
+    if (!session || session.access?.capabilities.submitAgentInput !== true) return null;
+    const metadata = readSessionOwnerMetadataView(session);
+    const modes = readAgentSessionRollbackModes({ agentId: resolveAgentIdFromSessionMetadata(metadata), metadata });
+    return modes && modes.length > 0 ? modes : null;
 }
 
 export function resolveConversationRollbackSupport(params: Readonly<{
@@ -199,7 +209,8 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
     const conversationRollbackSupported = support.supportsRollbackToPoint
         || support.supportsLatestTurnRollback
         || capabilitySupportsConversationRollback;
-    if (capabilitySupportsConversationRollback) {
+    const rollbackModes = readPublishedRollbackModes(params.session);
+    if (capabilitySupportsConversationRollback || rollbackModes) {
         const trustedTurnStartSeqs = listTrustedRuntimeTurnStartSeqs(params.session);
         if (trustedTurnStartSeqs.size === 0) return EMPTY_TRANSCRIPT_ROLLBACK_ACTIONS;
         const actions: Record<string, TranscriptRollbackAction> = {};
@@ -212,6 +223,7 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
             const action = {
                 target: { type: 'before_user_message', userMessageSeq: seq },
                 restoredDraftText: readMessageDisplayText(message),
+                ...(rollbackModes ? { rollbackModes } : {}),
                 ...(params.currentAgentCapabilities
                     ? { currentAgentCapabilities: params.currentAgentCapabilities }
                     : {}),

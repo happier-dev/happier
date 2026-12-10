@@ -1,3 +1,4 @@
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -9589,10 +9590,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
 	    },
 	    rollback: {
 	      latestTurnA11y: 'Cofnij ostatnia ture',
+	      rewind: sessionRewindTranslations['pl'],
 	      beforeUserMessageA11y: 'Cofnij do chwili przed ta wiadomoscia',
 
 	      checkpointCode: {
-	        title: 'Opcje cofania',
 	        conversationUnavailable: 'Cofanie rozmowy nie jest dostepne dla tej sesji.',
 	        codeOnlyConfirmation: 'Rozumiem, ze rozmowa pozostanie bez zmian.',
 	        showAdvanced: 'Pokaz zaawansowane opcje tylko kodu',

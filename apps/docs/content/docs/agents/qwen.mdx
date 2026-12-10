@@ -85,7 +85,9 @@ In 0.3 development builds with stable Qwen Code 0.27.4 or newer, the
 `session.rollback` Action can rewind a Qwen conversation to a recorded user turn.
 Pass `conversation_and_workspace` to also restore files from the Qwen checkpoint.
 The result reports which scopes were restored, including when the conversation
-rewound and some files could not be restored. Qwen publishes the exact rewind
+rewound and some files could not be restored. In the app, the rewind button on a
+message asks whether to rewind the conversation and files or the conversation only.
+Qwen publishes the exact rewind
 point through its ACP extension. [Qwen Code serve protocol](https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/)
 
 ## Inspect session hooks

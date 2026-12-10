@@ -339,6 +339,31 @@ describe('resolveTranscriptRollbackActions', () => {
         });
     });
 
+    it('offers the published rewind scopes of the Agent, including a files-only Agent', () => {
+        const messagesById: Record<string, Message> = { u1: userTextMessage('u1', 1, 'tidy the parser') };
+        const project = (flavor: string, rollbackModes: readonly string[]) => resolveTranscriptRollbackActions({
+            session: {
+                ...createActiveSession({ path: '/workspace', host: 'localhost', flavor,
+                    agentRuntimeCapabilitiesV1: { rollbackModes } } as Metadata),
+                rollbackEligibleTurnStarts: [1],
+            },
+            messageIdsOldestFirst: ['u1'],
+            messagesById,
+            rollbackRanges: [],
+        });
+
+        expect(project('claude', ['workspace_only'])).toEqual({
+            u1: {
+                target: { type: 'before_user_message', userMessageSeq: 1 },
+                restoredDraftText: 'tidy the parser',
+                rollbackModes: ['workspace_only'],
+            },
+        });
+        expect(project('opencode', ['conversation_only', 'conversation_and_workspace']).u1?.rollbackModes)
+            .toEqual(['conversation_only', 'conversation_and_workspace']);
+        expect(project('opencode', [])).toEqual({});
+    });
+
     it('projects checkpoint code rollback without conversation action when conversation rollback is unsupported', () => {
         const session = createActiveSession({
             path: '/workspace',

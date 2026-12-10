@@ -226,7 +226,7 @@ describe('MessageView (rollback button)', () => {
         expect(rollbackButtons).toHaveLength(1);
     });
 
-    it('opens the checkpoint choice when the rollback row action has checkpoint evidence', async () => {
+    it('opens the rewind sheet with the checkpoint scopes when the rollback row action has checkpoint evidence', async () => {
         const { MessageView } = await import('./MessageView');
         const { renderWithSessionTranscriptSource: renderScreen } = await import('@/dev/testkit/sessionTranscriptSource');
 
@@ -251,23 +251,27 @@ describe('MessageView (rollback button)', () => {
             />,
         );
 
-        messageViewRollbackTestState.modalMock?.spies.show.mockImplementationOnce(({ props }: any) => props.onCancel());
+        let offered: string[] = [];
+        messageViewRollbackTestState.modalMock?.spies.show.mockImplementationOnce(({ props }: any) => {
+            offered = props.choices.map((choice: any) => choice.id);
+            props.onFinish();
+            return 'modal-1';
+        });
         await screen.pressByTestIdAsync('transcript-message-rollback:a1');
-        expect(messageViewRollbackTestState.modalMock?.spies.show).toHaveBeenCalledWith(expect.objectContaining({
-            props: expect.objectContaining({ conversationRollbackSupported: true }),
-        }));
+        expect(offered).toContain('conversation_and_code_without_stash');
         expect(executeSpy).not.toHaveBeenCalled();
     });
 
-    it('routes native context-menu rollback through the checkpoint dialog/action path when checkpoint evidence is present', async () => {
+    it('routes native context-menu rollback through the rewind sheet when checkpoint evidence is present', async () => {
         messageViewRollbackTestState.platformOS = 'ios';
         executeSpy
             .mockResolvedValueOnce({ ok: true, result: { ok: true } })
             .mockResolvedValueOnce({ ok: true, result: { status: 'applied' } });
-        messageViewRollbackTestState.modalMock?.spies.show?.mockImplementationOnce(({ props }: any) => props?.onConfirm?.({
-            mode: 'conversation_and_code_without_stash',
-            backupMode: 'happier_checkpoint_only',
-        }));
+        messageViewRollbackTestState.modalMock?.spies.show?.mockImplementationOnce(({ props }: any) => {
+            const choice = props.choices.find((candidate: any) => candidate.id === 'conversation_and_code_without_stash');
+            void props.run(choice.selection).then(() => props.onFinish());
+            return 'modal-1';
+        });
 
         const { MessageView } = await import('./MessageView');
         const { renderWithSessionTranscriptSource: renderScreen, createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');

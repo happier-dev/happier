@@ -1,0 +1,426 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { standardCleanup } from '@/dev/testkit';
+import { createReducer } from '@happier-dev/session-core/reducer';
+import {
+  MessageMetaSchema,
+  type UserTextMessage,
+} from '@happier-dev/session-core/messages';
+import type { StorageState } from '@/sync/store/types';
+import {
+  getTranscriptModalMockRef,
+  installTranscriptCommonModuleMocks,
+  resetTranscriptCommonModuleMockState,
+} from './transcriptTestHelpers';
+
+const executeSpy = vi.fn();
+const writeExistingSessionDraftSpy = vi.fn();
+const rollbackStorageState = vi.hoisted(() => ({
+  value: {} as Partial<StorageState>,
+}));
+
+installTranscriptCommonModuleMocks({
+  storage: async (importOriginal) => {
+    const { createStorageModuleMock, createLiveStorageStoreMock } =
+      await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleMock({
+      importOriginal,
+      overrides: {
+        storage: createLiveStorageStoreMock(() => rollbackStorageState.value),
+      },
+    });
+  },
+});
+resetTranscriptCommonModuleMockState();
+
+vi.mock('@/sync/domains/scope/activeServerAccountScope', () => ({
+  getActiveServerAccountScope: () => ({
+    serverId: 'server-explicit',
+    accountId: 'account-test',
+  }),
+  captureActiveServerAccountScopeLifetime: () => ({
+    scope: { serverId: 'server-explicit', accountId: 'account-test' },
+    isCurrent: () => true,
+    onRetire: () => ({ dispose() {} }),
+  }),
+}));
+
+vi.mock('@/sync/ops/sessionDrafts/sessionDraftRepository', () => ({
+  writeExistingSessionDraft: (input: unknown) =>
+    writeExistingSessionDraftSpy(input),
+}));
+
+// Cold production imports belong to collection; they also install the modal mock the tests read.
+await import('./transcriptRollbackActionRunner');
+
+const executor = {
+  execute: (actionId: unknown, input: unknown, ctx: unknown) =>
+    executeSpy(actionId, input, ctx),
+} as any;
+const UI = { defaultSessionId: 'session-1', surface: 'ui' };
+const CHECKPOINT = {
+  turnId: 'turn-1',
+  cwd: '/repo',
+  expectedStartRef: 'refs/happier/checkpoints/c2Vzc2lvbi0x/turn-start/turn-1',
+  expectedFinalRef: 'refs/happier/checkpoints/c2Vzc2lvbi0x/turn-final/turn-1',
+};
+
+function modal() {
+  return getTranscriptModalMockRef().current!.spies;
+}
+
+/** The person picks `id` in the rewind sheet and presses its primary; the sheet then reports what it showed. */
+function pickInSheet(
+  id: string,
+  seen: { choices?: string[]; outcome?: unknown } = {},
+) {
+  modal().show.mockImplementationOnce((config: any) => {
+    const { choices, run, onFinish } = config.props;
+    seen.choices = choices.map((choice: any) => choice.id);
+    const choice = choices.find((candidate: any) => candidate.id === id);
+    void run(choice.selection).then((outcome: unknown) => {
+      seen.outcome = outcome;
+      onFinish();
+    });
+    return 'modal-1';
+  });
+  return seen;
+}
+
+async function run(params: Record<string, unknown>) {
+  const { executeTranscriptRollbackAction } =
+    await import('./transcriptRollbackActionRunner');
+  await executeTranscriptRollbackAction({
+    executor,
+    sessionId: 'session-1',
+    ...params,
+  } as any);
+}
+
+describe('executeTranscriptRollbackAction', () => {
+  beforeEach(() => {
+    executeSpy.mockReset();
+    writeExistingSessionDraftSpy.mockReset();
+    rollbackStorageState.value = {};
+    modal().alert.mockReset();
+    modal().show.mockClear();
+  });
+  afterEach(() => standardCleanup());
+
+  it('runs a legacy conversation rewind at once, without a scope', async () => {
+    executeSpy.mockResolvedValueOnce({ ok: true, result: { ok: true } });
+    await run({});
+    expect(executeSpy).toHaveBeenCalledWith(
+      'session.rollback',
+      { sessionId: 'session-1', target: { type: 'latest_turn' } },
+      UI,
+    );
+    expect(modal().show).not.toHaveBeenCalled();
+    expect(modal().alert).not.toHaveBeenCalled();
+  });
+
+  it('carries the published mode of a single conversation scope', async () => {
+    executeSpy.mockResolvedValueOnce({ ok: true, result: { ok: true } });
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 3 },
+      rollbackModes: ['conversation_only'],
+    });
+    expect(executeSpy).toHaveBeenCalledWith(
+      'session.rollback',
+      {
+        sessionId: 'session-1',
+        target: { type: 'before_user_message', userMessageSeq: 3 },
+        mode: 'conversation_only',
+      },
+      UI,
+    );
+  });
+
+  it('sends the native scope the person chose and keeps the draft only when the conversation went back', async () => {
+    executeSpy.mockResolvedValue({
+      ok: true,
+      result: {
+        ok: true,
+        target: { type: 'before_user_message', userMessageSeq: 7 },
+        effects: { restoredScopes: ['conversation', 'workspace'] },
+      },
+    });
+    const seen = pickInSheet('conversation_and_workspace');
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 7 },
+      restoredDraftText: 'tidy the parser',
+      rollbackModes: ['conversation_only', 'conversation_and_workspace'],
+      checkpointCodeRollback: {
+        conversationRollbackSupported: true,
+        ...CHECKPOINT,
+      },
+    });
+
+    expect(seen.choices).toEqual([
+      'conversation_and_workspace',
+      'conversation_only',
+    ]);
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(executeSpy).toHaveBeenCalledWith(
+      'session.rollback',
+      {
+        sessionId: 'session-1',
+        target: { type: 'before_user_message', userMessageSeq: 7 },
+        mode: 'conversation_and_workspace',
+      },
+      UI,
+    );
+    expect(writeExistingSessionDraftSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        patch: expect.objectContaining({ text: 'tidy the parser' }),
+      }),
+    );
+    expect(seen.outcome).toEqual({ kind: 'done' });
+  });
+
+  it('confirms a files-only rewind and leaves the composer alone', async () => {
+    executeSpy.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, effects: { restoredScopes: ['workspace'] } },
+    });
+    const seen = pickInSheet('workspace_only');
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 7 },
+      restoredDraftText: 'tidy the parser',
+      rollbackModes: ['workspace_only'],
+    });
+
+    expect(seen.choices).toEqual(['workspace_only']);
+    expect(executeSpy).toHaveBeenCalledWith(
+      'session.rollback',
+      expect.objectContaining({ mode: 'workspace_only' }),
+      UI,
+    );
+    expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
+  });
+
+  it('hands the owner refusal back unchanged', async () => {
+    executeSpy.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: false,
+        errorCode: 'native_conversation_rollback_mode_unsupported',
+        errorMessage: 'This Agent does not support the requested rewind mode.',
+      },
+    });
+    const seen = pickInSheet('workspace_only');
+    await run({
+      rollbackModes: ['workspace_only'],
+      restoredDraftText: 'keep me',
+    });
+    expect(seen.outcome).toEqual({
+      kind: 'refused',
+      message: 'This Agent does not support the requested rewind mode.',
+    });
+    expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
+  });
+
+  it('reports files the owner could not restore after the conversation went back', async () => {
+    executeSpy.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: true,
+        effects: {
+          restoredScopes: ['conversation'],
+          failedScopes: [
+            {
+              scope: 'workspace',
+              code: 'snapshot_missing',
+              message: 'OpenCode kept no snapshot for that turn.',
+            },
+          ],
+        },
+      },
+    });
+    const seen = pickInSheet('conversation_and_workspace');
+    await run({
+      rollbackModes: ['conversation_only', 'conversation_and_workspace'],
+    });
+    expect(seen.outcome).toEqual({
+      kind: 'partial',
+      message: 'OpenCode kept no snapshot for that turn.',
+    });
+  });
+
+  it('keeps the Action failure typed for the sheet when the Machine is unreachable', async () => {
+    executeSpy.mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'target_unavailable',
+      error: 'target_unavailable',
+    });
+    const seen = pickInSheet('conversation_only');
+    await run({
+      rollbackModes: ['conversation_only', 'conversation_and_workspace'],
+    });
+    expect(seen.outcome).toEqual({
+      kind: 'failed',
+      failure: {
+        ok: false,
+        errorCode: 'target_unavailable',
+        error: 'target_unavailable',
+      },
+    });
+  });
+
+  it('alerts the owner refusal for a rewind that ran without the sheet', async () => {
+    executeSpy.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: false, errorMessage: 'nope' },
+    });
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 7 },
+      restoredDraftText: 'do not restore',
+    });
+    expect(modal().alert).toHaveBeenCalledWith('common.error', 'nope');
+    expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not prefill the draft when rollback is only routed to an approval request', async () => {
+    executeSpy.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        kind: 'approval_request_created',
+        artifactId: 'artifact-1',
+        actionId: 'session.rollback',
+      },
+    });
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 7 },
+      restoredDraftText: 'edit this prompt',
+    });
+    expect(writeExistingSessionDraftSpy).not.toHaveBeenCalled();
+    expect(modal().alert).not.toHaveBeenCalled();
+  });
+
+  it('prefills the session draft with its references after rollback-to-point succeeds', async () => {
+    executeSpy.mockResolvedValueOnce({ ok: true, result: { ok: true } });
+    const token = '[Auth fix](happier-ref:session:auth)';
+    const message: UserTextMessage = {
+      kind: 'user-text',
+      id: 'source',
+      localId: null,
+      createdAt: 1,
+      seq: 7,
+      text: `${token} please`,
+      meta: MessageMetaSchema.parse({
+        happierStructuredInputV1: {
+          v: 1,
+          mentions: [
+            {
+              kind: 'happier.session',
+              ref: 'session:auth',
+              token,
+              label: 'Auth fix',
+            },
+          ],
+        },
+      }),
+    };
+    const messagesById = { source: message };
+    rollbackStorageState.value = {
+      sessionMessages: {
+        'session-1': {
+          messagesById,
+          messagesMap: messagesById,
+          messageIdsOldestFirst: ['source'],
+          messagesVersion: 1,
+          reducerState: createReducer(),
+          latestThinkingMessageId: null,
+          latestThinkingMessageActivityAtMs: null,
+          isLoaded: true,
+        },
+      },
+    };
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 7 },
+      restoredDraftText: message.text,
+    });
+    expect(writeExistingSessionDraftSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'session-1',
+        patch: expect.objectContaining({
+          text: message.text,
+          mentions: [
+            expect.objectContaining({
+              ref: 'session:auth',
+              start: 0,
+              end: token.length,
+            }),
+          ],
+        }),
+      }),
+    );
+  });
+
+  it('runs a code-only Git checkpoint rewind through its own Action', async () => {
+    executeSpy.mockResolvedValueOnce({
+      ok: true,
+      result: { status: 'applied' },
+    });
+    const seen = pickInSheet('code_only_without_stash');
+    await run({
+      checkpointCodeRollback: {
+        conversationRollbackSupported: false,
+        ...CHECKPOINT,
+      },
+    });
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(executeSpy).toHaveBeenCalledWith(
+      'session.checkpoint_code_rollback',
+      {
+        v: 1,
+        sessionId: 'session-1',
+        ...CHECKPOINT,
+        codeMode: 'code_only_without_stash',
+        backupMode: 'happier_checkpoint_only',
+        codeOnlyTranscriptDivergenceConfirmed: true,
+      },
+      UI,
+    );
+    expect(seen.outcome).toEqual({ kind: 'done' });
+  });
+
+  it('rewinds the conversation before the Git checkpoint, and reports a code conflict beside it', async () => {
+    executeSpy
+      .mockResolvedValueOnce({ ok: true, result: { ok: true } })
+      .mockResolvedValueOnce({
+        ok: true,
+        result: {
+          status: 'conflict',
+          diagnostics: ['reverse patch did not apply cleanly'],
+        },
+      });
+    const seen = pickInSheet('conversation_and_code_without_stash');
+    await run({
+      target: { type: 'before_user_message', userMessageSeq: 7 },
+      checkpointCodeRollback: {
+        conversationRollbackSupported: true,
+        ...CHECKPOINT,
+      },
+    });
+    expect(executeSpy).toHaveBeenNthCalledWith(
+      1,
+      'session.rollback',
+      {
+        sessionId: 'session-1',
+        target: { type: 'before_user_message', userMessageSeq: 7 },
+      },
+      UI,
+    );
+    expect(executeSpy).toHaveBeenNthCalledWith(
+      2,
+      'session.checkpoint_code_rollback',
+      expect.objectContaining({ codeMode: 'code_only_without_stash' }),
+      UI,
+    );
+    expect(seen.outcome).toEqual({
+      kind: 'partial',
+      message: 'reverse patch did not apply cleanly',
+    });
+  });
+});

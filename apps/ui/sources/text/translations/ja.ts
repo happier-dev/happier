@@ -1,3 +1,4 @@
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -10058,10 +10059,10 @@ localTailscale: {
 	    },
 	    rollback: {
 	      latestTurnA11y: '最新のターンをロールバック',
+	      rewind: sessionRewindTranslations['ja'],
 	      beforeUserMessageA11y: 'このメッセージの前までロールバック',
 
 	      checkpointCode: {
-	        title: 'ロールバックの選択',
 	        conversationUnavailable: 'このセッションでは会話のロールバックを利用できません。',
 	        codeOnlyConfirmation: '会話は変更されないことを理解しました。',
 	        showAdvanced: 'コードのみの詳細オプションを表示',

@@ -195,7 +195,7 @@ Browsing external OpenCode sessions works with both Happier-started and user-sta
 
 In unreleased 0.3 development, both OpenCode server versions can [fork through a saved, completed turn](/sessions/session-forking#branch-and-edit-semantics). Older saved checkpoints identify the following OpenCode user message. New checkpoints identify the selected turn directly.
 
-OpenCode V2 can rewind a session to before a saved turn and continue in that session. The `session.rollback` action defaults to conversation only. Choose `conversation_and_workspace` to ask OpenCode to restore its tracked file changes as well. If OpenCode lacks a workspace snapshot, Happier reports the conversation rewind and the failed workspace restore. OpenCode V1 and ACP sessions do not expose this action.
+OpenCode V2 can rewind a session to before a saved turn and continue in that session. The `session.rollback` action defaults to conversation only. Choose `conversation_and_workspace` to ask OpenCode to restore its tracked file changes as well. If OpenCode lacks a workspace snapshot, Happier reports the conversation rewind and the failed workspace restore. OpenCode V1 and ACP sessions do not expose this action. In the app, the rewind button on a message asks what should go back: the conversation and files, or the conversation only.
 
 ## Provider model readback (unreleased 0.3 development)
 

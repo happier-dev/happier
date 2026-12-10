@@ -1,3 +1,4 @@
+import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
@@ -9855,10 +9856,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
 	    },
 	    rollback: {
 	      latestTurnA11y: 'Reverter o ultimo turno',
+	      rewind: sessionRewindTranslations['pt'],
 	      beforeUserMessageA11y: 'Reverter para antes desta mensagem',
 
 	      checkpointCode: {
-	        title: 'Opções de reversão',
 	        conversationUnavailable: 'A reversão da conversa não está disponível para esta sessão.',
 	        codeOnlyConfirmation: 'Entendo que a conversa permanecerá inalterada.',
 	        showAdvanced: 'Mostrar opções avançadas somente de código',

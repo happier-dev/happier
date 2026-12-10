@@ -59,10 +59,6 @@ vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
     useReducedMotionPreference: () => false,
 }));
 
-vi.mock('@/components/sessions/transcript/TranscriptRollbackActionButton', () => ({
-    TranscriptRollbackActionButton: (props: any) => React.createElement('TranscriptRollbackActionButton', props),
-}));
-
 vi.mock('@/components/sessions/keyboardAvoidance', async () => {
     const ReactMod = await import('react');
     type KeyboardAvoidanceProps = { children?: React.ReactNode };
