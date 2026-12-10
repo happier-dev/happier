@@ -116,20 +116,34 @@ function uniqueColumn(columns: DatabaseStatementResultV1['columns'], name: strin
 
 export function projectAnalyticsViewSeries({ queryRef, mapping, range, observedAtMs = range.to, result }: ProjectSeriesInput): AnalyticsViewSeriesResult {
     const provenance = { queryRef, completeness: result.completeness };
-    const periodIndex = uniqueColumn(result.columns, mapping.periodColumn);
-    const measureIndex = uniqueColumn(result.columns, mapping.measureColumn);
-    if (periodIndex < 0 || measureIndex < 0 || periodIndex === measureIndex) {
-        return { unavailable: 'mapped_columns_missing', provenance } as const;
-    }
-
-    const duration = durationByGranularity[mapping.granularity];
-    const epoch = mapping.granularity === 'week' ? mondayAtEpoch : 0;
-    const floor = (instant: number) => epoch + Math.floor((instant - epoch) / duration) * duration;
+    const alignment = mappedPeriodAlignment(mapping.granularity);
+    const { duration, floor } = alignment;
     const start = range.from === floor(range.from) ? range.from : floor(range.from) + duration;
     const end = Math.min(range.to, observedAtMs);
     const completeEnd = floor(end);
+    const projection = readMappedDatabasePeriods(result, mapping, alignment, start, completeEnd);
+    if ('unavailable' in projection) return { ...projection, provenance };
+    return completeSeries({ periods: projection.periods, provenance, start, end, completeEnd, duration, range });
+}
 
-    const periods: Array<{ period: Period; value: number }> = [];
+function mappedPeriodAlignment(granularity: AnalyticsViewSeriesMappingV1['granularity']) {
+    const duration = durationByGranularity[granularity];
+    const epoch = granularity === 'week' ? mondayAtEpoch : 0;
+    const floor = (instant: number) => epoch + Math.floor((instant - epoch) / duration) * duration;
+    return { duration, floor };
+}
+
+function readMappedDatabasePeriods(
+    result: DatabaseStatementResultV1, mapping: AnalyticsViewSeriesMappingV1,
+    { duration, floor }: ReturnType<typeof mappedPeriodAlignment>, start: number, end: number,
+): { periods: MetricPoint[] } | { unavailable: 'mapped_columns_missing' | 'period_start_unaligned' | 'measure_not_numeric' } {
+    const periodIndex = uniqueColumn(result.columns, mapping.periodColumn);
+    const measureIndex = uniqueColumn(result.columns, mapping.measureColumn);
+    if (periodIndex < 0 || measureIndex < 0 || periodIndex === measureIndex) {
+        return { unavailable: 'mapped_columns_missing' } as const;
+    }
+
+    const periods: MetricPoint[] = [];
     let lastFrom = -Infinity;
     let ordered = true;
     let seen: Set<number> | null = null;
@@ -137,29 +151,48 @@ export function projectAnalyticsViewSeries({ queryRef, mapping, range, observedA
         const cells = result.rows[i]!.cells;
         const from = readAlignedTimestamp(cells[periodIndex]);
         if (!Number.isFinite(from) || from !== floor(from)) {
-            return { unavailable: 'period_start_unaligned', provenance } as const;
+            return { unavailable: 'period_start_unaligned' } as const;
         }
-        if (from < start || from >= completeEnd) continue;
+        if (from < start || from >= end) continue;
         if (ordered) {
-            if (from === lastFrom) return { unavailable: 'period_start_unaligned', provenance } as const;
+            if (from === lastFrom) return { unavailable: 'period_start_unaligned' } as const;
             if (from < lastFrom) {
                 ordered = false;
                 seen = new Set<number>();
                 for (let j = 0; j < periods.length; j += 1) seen.add(periods[j]!.period.from);
-                if (seen.has(from)) return { unavailable: 'period_start_unaligned', provenance } as const;
+                if (seen.has(from)) return { unavailable: 'period_start_unaligned' } as const;
             }
         } else if (seen!.has(from)) {
-            return { unavailable: 'period_start_unaligned', provenance } as const;
+            return { unavailable: 'period_start_unaligned' } as const;
         }
         const value = readMeasure(cells[measureIndex]);
-        if (!Number.isFinite(value)) return { unavailable: 'measure_not_numeric', provenance } as const;
+        if (!Number.isFinite(value)) return { unavailable: 'measure_not_numeric' } as const;
         if (ordered) lastFrom = from;
         else seen!.add(from);
         periods.push({ period: { from, to: from + duration }, value });
     }
 
     if (!ordered) periods.sort((left, right) => left.period.from - right.period.from);
-    return completeSeries({ periods, provenance, start, end, completeEnd, duration, range });
+    return { periods };
+}
+
+export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, result }: Readonly<{
+    mapping: AnalyticsViewSeriesMappingV1;
+    range?: Period | undefined;
+    observedAtMs: number;
+    result: DatabaseStatementResultV1;
+}>) {
+    const from = range?.from ?? -Infinity;
+    const to = Math.min(range?.to ?? Infinity, observedAtMs);
+    const alignment = mappedPeriodAlignment(mapping.granularity);
+    const projection = readMappedDatabasePeriods(result, mapping, alignment, alignment.floor(from), to);
+    if ('unavailable' in projection) return projection;
+    const rows = (to <= from ? [] : projection.periods).map(({ period, value }) => {
+        const partial = period.from < from || period.to > to;
+        const key = new Date(period.from).toISOString();
+        return { key: partial ? `${key} (to date)` : key, value, partial };
+    });
+    return { rows };
 }
 
 type MetricPoint = Readonly<{ period: Period; value: number }>;

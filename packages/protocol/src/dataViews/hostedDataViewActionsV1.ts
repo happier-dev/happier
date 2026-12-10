@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
+import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 const id = z.string().check(z.minLength(1));
 const positiveInt = z.number().check(z.int(), z.positive());
@@ -12,6 +13,7 @@ export const HostedDataViewDeliveryBindingV1Schema = z.strictObject({
   credentialResourceId: id,
   credentialRevision: positiveInt,
 });
+export const HostedDataViewDeliveryBindingV1ProtocolSchema = projectZodProtocolSchema(HostedDataViewDeliveryBindingV1Schema);
 export type HostedDataViewDeliveryBindingV1 = z.infer<typeof HostedDataViewDeliveryBindingV1Schema>;
 
 export const HOSTED_DATA_VIEW_PUBLISH_PATH_V1 = '/v3/data-views/hosted' as const;

@@ -95,6 +95,70 @@ describe('hosted view edits through the Artifact transaction', () => {
 });
 
 describe('analytics view through declared Actions and the WorkBoard owner', () => {
+    it('saves a database chart and displays its current period through the authorized source', async () => {
+        const plugin = registeredPlugin;
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+        const workbench = await createRegisteredWorkbenchFixture([savedQuery], {
+            queryViewers: ['chart-viewer', 'refused'],
+            connectionViewers: ['chart-viewer'],
+        }, true);
+        const resource = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
+        if (!resource) throw new Error('The saved-view document is unavailable');
+        let saved: { header: Record<string, unknown>; body: string } | undefined;
+        function bindRequester(accountId: string) {
+            const execute = async (action: string | PluginContributionRef, input: JsonValue) => {
+                if (typeof action === 'object') return workbench.invoke(action, input, accountId);
+                if (action === 'artifact.create') {
+                    saved = input as typeof saved;
+                    return { artifactId, revision };
+                }
+                if (action === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({
+                    artifact: saved && {
+                        ...saved, artifactId, revision, ownerAccountId: surface.accountId, access: 'view',
+                        publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+                    },
+                });
+                throw new Error(`Unexpected fixture Action ${action}`);
+            };
+            const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+            return { requesterAccount: { accountId },
+                services: { actions: {
+                    execute: execute as ActionsService['execute'],
+                    observe: unavailable,
+                    executeAdmittedTargetedOperation: unavailable,
+                    observeAdmittedTargetedOperation: unavailable,
+                    executeWithExecutionOrigin: unavailable,
+                    executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+                } satisfies ActionsService } };
+        }
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-10T12:00:00Z'));
+        try {
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
+                title: 'Recent orders', source,
+                presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } },
+            }, bindRequester(surface.accountId))).resolves.toMatchObject({ artifactId });
+            const document = JSON.parse(String(await resource.read(createTestResourceInvocationContext({
+                context: { kind: 'surface', mountInstanceKey: 'board-orders-chart', launchInput: { artifactId } },
+                readAction: async (ref, input) => ({
+                    ok: true, result: await kit.invokeAction(ref.localId, input, bindRequester('chart-viewer')),
+                }),
+            }))));
+            expect(document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
+                kind: 'chart', style: 'line', data: { kind: 'value', value: { rows: [
+                    { key: '2026-12-09T00:00:00.000Z', value: 4, partial: false },
+                    { key: '2026-12-10T00:00:00.000Z (to date)', value: 2, partial: true },
+                ] } },
+            })]));
+            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId }, bindRequester('refused')))
+                .rejects.toMatchObject({ code: sourceRefusalCode });
+            expect(workbench.readSecretsFor).toEqual(['chart-viewer']);
+        } finally {
+            clock.mockRestore();
+            try { await kit.dispose(); }
+            finally { await workbench.dispose(); }
+        }
+    });
+
     it('chooses the owned Saved View for a Board and reads it under the viewer’s identity', async () => {
         const boardBoundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: surface.owner.boardId, name: 'Product' })]);
         const boardStore = createWorkBoardArtifactPortV1({ ...boardBoundary.transport, ...boardBoundary.forAccount(surface.accountId) });

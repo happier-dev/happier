@@ -119,7 +119,9 @@ async function createConsentFixture(options: {
             const request = HostedDataViewPublishInputV1Schema.parse(input);
             publishRequests.push(request);
             effectOrder.push('publish');
-            if (request.deliveryIntent) return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
+            if (request.deliveryIntent && !request.consent.deliveryBinding) {
+                return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
+            }
             if (options.termsRequired && !request.termsAcceptance) return { ok: false, code: 'terms_acceptance_required' };
             if (options.loseFirstReply && publishRequests.length === 1) throw new PluginError({ code: 'transport_unavailable' });
             return { ok: true, id: request.id, revision: request.viewRevision };
@@ -149,6 +151,23 @@ async function createConsentFixture(options: {
 }
 
 describe('hosted consent through the declared analytics view Action', () => {
+    it('binds native alert publication to the selected Channels destination and reuses the View on retry', async () => {
+        const fixture = await createConsentFixture({ analyticsSource: nativeSource, loseFirstReply: true });
+        const deliveryBinding = { connectionId: 'selected-connection', connectionRevision: 3,
+            destinationDigest: 'a'.repeat(64), credentialResourceId: 'telegram-login', credentialRevision: 2 };
+        const input = { deliveryIntent: 'alert', consent: { ...sourceConsent, deliveryBinding } } as const;
+        try {
+            await expect(fixture.consent(input)).rejects.toMatchObject({ code: 'transport_unavailable' });
+            await expect(fixture.consent(input)).resolves.toMatchObject({ revision: 2 });
+            expect(fixture.effectOrder).toEqual(['write', 'publish', 'publish']);
+            expect(fixture.publishRequests[0]).toMatchObject({ viewArtifactId: artifactId,
+                viewRevision: 2, deliveryIntent: 'alert', consent: { ...sourceConsent, deliveryBinding } });
+            expect(fixture.publishRequests[1]).toEqual(fixture.publishRequests[0]);
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it('accepts a view revision with explicit source consent and rejects caller-supplied publication facts', () => {
         const input = {
             viewRef: { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } },

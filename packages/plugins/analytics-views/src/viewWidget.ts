@@ -11,7 +11,8 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { AnalyticsViewWidgetInputV1Schema } from './viewActions.js';
-import { productAnalyticsChartNodes } from './viewProductAnalytics.js';
+import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
+import { projectDatabaseViewChartRows } from './viewSeries.js';
 
 const columnKey = (index: number) => `c${index}`;
 const readAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
@@ -33,6 +34,57 @@ function displayCell(cell: DatabaseCellV1): string {
     return String(cell.value);
 }
 
+function widgetDocument(children: PluginUiDeclarativeNodeV2[]) {
+    return { version: 1 as const, root: { kind: 'stack' as const, gap: 'medium' as const, children } };
+}
+
+function documentBudget(document: ReturnType<typeof widgetDocument>) {
+    let values = 0;
+    const framing = JSON.stringify(document, (_key, value: unknown) => {
+        values++;
+        return value;
+    });
+    const bytesRemaining = MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1 - Buffer.byteLength(framing);
+    const valuesRemaining = MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1 - values;
+    if (bytesRemaining < 0 || valuesRemaining < 0) {
+        throw new PluginError({ code: 'analytics_view_widget_document_limit' });
+    }
+    return { bytesRemaining, valuesRemaining };
+}
+
+type AnalyticsViewChart = Readonly<{
+    style: 'line' | 'bar';
+    rows: Array<{ key: string; value: number; partial: boolean }>;
+    hasMore: boolean;
+}>;
+
+function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart) {
+    const rows: AnalyticsViewChart['rows'] = [];
+    const partial = chart.rows.some(row => row.partial);
+    // Reserve room for the source coverage and partial-period labels before filling rows.
+    const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: chart.hasMore
+        ? 'More results are available from the source.' : 'Some results are unavailable.' };
+    if (partial) children.push({ kind: 'text', text: `${label} (to date)` });
+    children.push(more, {
+        kind: 'chart', label, style: chart.style,
+        data: { kind: 'value', value: { rows } }, rows: ['rows'],
+        x: { path: ['key'], type: 'string' }, y: { path: ['value'], type: 'number' },
+        ...(partial ? { partial: { field: { path: ['partial'], type: 'boolean' as const }, label: '(to date)' } } : {}),
+    });
+    const document = widgetDocument(children);
+    let { bytesRemaining, valuesRemaining } = documentBudget(document);
+    for (const point of chart.rows) {
+        const values = 4;
+        const bytes = Buffer.byteLength(JSON.stringify(point)) + Number(rows.length !== 0);
+        if (values > valuesRemaining || bytes > bytesRemaining) break;
+        rows.push(point);
+        valuesRemaining -= values;
+        bytesRemaining -= bytes;
+    }
+    if (!chart.hasMore && rows.length === chart.rows.length) children.splice(children.indexOf(more), 1);
+    return JSON.stringify(definePluginDeclarativeDocumentV1(document));
+}
+
 const runtime: PluginDynamicResourceRuntime = {
     async read({ context, readAction: read, signal }) {
         const input = AnalyticsViewWidgetInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
@@ -52,11 +104,11 @@ const runtime: PluginDynamicResourceRuntime = {
             throw new PluginError({ code: failure.code, details: failure });
         }
         if (value && typeof value === 'object' && 'chart' in value && 'title' in value && typeof value.title === 'string') {
-            const children: PluginUiDeclarativeNodeV2[] = [
+            const { chart, measure } = value as { chart: AnalyticsViewChart; measure: 'events' | 'uniqueActors' };
+            return renderChart([
                 { kind: 'text', text: value.title },
-                ...productAnalyticsChartNodes(value as Parameters<typeof productAnalyticsChartNodes>[0]),
-            ];
-            return JSON.stringify(definePluginDeclarativeDocumentV1({ version: 1, root: { kind: 'stack', gap: 'medium', children } }));
+                { kind: 'text', text: 'Source: Product Analytics' },
+            ], measure === 'events' ? 'Events' : 'Unique visitors', chart);
         }
         if (!value || typeof value !== 'object' || !('result' in value) || !('title' in value) || typeof value.title !== 'string') {
             throw new PluginError({ code: 'analytics_view_invalid_source_result' });
@@ -76,6 +128,18 @@ const runtime: PluginDynamicResourceRuntime = {
         }
         if (!result.ok) throw new PluginError({ code: result.code, details: result });
         if (result.completeness?.complete === false) children.push({ kind: 'text', text: 'Some results are unavailable.' });
+        if ('chartSeries' in value && 'observedAtMs' in value && typeof value.observedAtMs === 'number') {
+            const [statement, other] = result.results.filter(item => item.columns.length > 0);
+            if (!statement || other) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
+            const mapping = value.chartSeries as AnalyticsViewSeriesMappingV1;
+            const points = projectDatabaseViewChartRows({ mapping, range: input.range, observedAtMs: value.observedAtMs, result: statement });
+            if ('unavailable' in points) {
+                throw new PluginError({ code: 'analytics_view_invalid_source_result', details: { reason: points.unavailable } });
+            }
+            return renderChart(children, mapping.measureColumn, {
+                style: 'line', rows: points.rows, hasMore: !statement.completeness.complete && result.completeness?.complete !== false,
+            });
+        }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
         for (const statement of result.results) {
             if (statement.columns.length === 0) continue;
@@ -93,17 +157,8 @@ const runtime: PluginDynamicResourceRuntime = {
             displayed.push({ table, rows, statement });
             children.push(table);
         }
-        const document = { version: 1 as const, root: { kind: 'stack' as const, gap: 'medium' as const, children } };
-        let values = 0;
-        const framing = JSON.stringify(document, (_key, value: unknown) => {
-            values++;
-            return value;
-        });
-        let bytesRemaining = MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1 - Buffer.byteLength(framing);
-        let valuesRemaining = MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1 - values;
-        if (bytesRemaining < 0 || valuesRemaining < 0) {
-            throw new PluginError({ code: 'analytics_view_widget_document_limit' });
-        }
+        const document = widgetDocument(children);
+        let { bytesRemaining, valuesRemaining } = documentBudget(document);
         for (const { table, rows, statement } of displayed) {
             const keys = Array.from({ length: statement.columns.length }, (_, index) => columnKey(index));
             for (const row of statement.rows) {

@@ -2749,6 +2749,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "providers": {
     "hasRootCommand": false,
     "secondWords": [
+      "batch",
       "gateways",
       "connections",
       "models",

@@ -8,11 +8,10 @@ import {
     TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
 } from '@happier-dev/plugin-sdk/database';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import type { PluginUiDeclarativeNodeV2 } from '@happier-dev/plugin-sdk/ui';
 
 import type { AnalyticsViewSeriesInputV1, SavedAnalyticsViewV1 } from './viewContract.js';
 
-type ProductView = Extract<SavedAnalyticsViewV1, { presentation: { kind: 'chart' } }>;
+type ProductView = Extract<SavedAnalyticsViewV1, { source: { kind: 'product-analytics' } }>;
 type ProductReadContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
     services: { actions: Pick<ActionsService, 'execute'> };
 };
@@ -23,10 +22,6 @@ const collectorActions = {
     trend: parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)!,
     breakdown: parseQualifiedPluginActionId(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)!,
 };
-
-export function isProductAnalyticsView(view: SavedAnalyticsViewV1): view is ProductView {
-    return view.presentation.kind === 'chart';
-}
 
 export async function readProductAnalyticsChart(view: ProductView, context: ProductReadContext, range?: AnalyticsViewSeriesInputV1['range']) {
     const { collectorMachineId, query: savedQuery } = view.source;
@@ -78,22 +73,4 @@ function chartBreakdown(result: BreakdownResult, measure: ProductView['presentat
         }),
         hasMore: result.hasMore,
     };
-}
-
-type ChartRead = Extract<Awaited<ReturnType<typeof readProductAnalyticsChart>>, { chart: unknown }>;
-
-export function productAnalyticsChartNodes({ measure, chart }: ChartRead): PluginUiDeclarativeNodeV2[] {
-    const label = measure === 'events' ? 'Events' : 'Unique visitors';
-    const partial = chart.rows.some(row => row.partial);
-    return [
-        { kind: 'text', text: 'Source: Product Analytics' },
-        ...(partial ? [{ kind: 'text' as const, text: `${label} (to date)` }] : []),
-        ...(chart.hasMore ? [{ kind: 'text' as const, text: 'More results are available from the source.' }] : []),
-        {
-            kind: 'chart', label, style: chart.style,
-            data: { kind: 'value', value: { rows: chart.rows } }, rows: ['rows'],
-            x: { path: ['key'], type: 'string' }, y: { path: ['value'], type: 'number' },
-            ...(partial ? { partial: { field: { path: ['partial'], type: 'boolean' as const }, label: '(to date)' } } : {}),
-        },
-    ];
 }

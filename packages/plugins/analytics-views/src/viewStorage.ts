@@ -18,6 +18,7 @@ import {
 } from './viewArtifact.js';
 import {
     ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1,
+    isDatabaseQueryAnalyticsViewV1,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewHostedConsentInputV1, type AnalyticsViewHostedTrustRefusalV1,
     type AnalyticsViewUpdateInputV1, type AnalyticsViewUpdateResultV1,
 } from './viewContract.js';
@@ -106,15 +107,20 @@ export async function consentToHostedAnalyticsView(
     if (source.kind === 'database_query' && !consent.cloudMayReadDatabaseLogin) {
         throw new PluginError({ code: 'data_view_consent_required' });
     }
-    const series = deliveryIntent === 'alert' && current.presentation.kind === 'table' ? current.presentation.series : undefined;
+    const databaseView = isDatabaseQueryAnalyticsViewV1(current);
+    const series = deliveryIntent === 'alert' && databaseView ? current.presentation.series : undefined;
     const publication = source.kind === 'database_query'
         ? { source: await readHostedDatabaseQuerySource(context, source.savedQuery, current.parameters ?? [],
             queryReadAction, connectionReadAction, series), consent }
-        : { source, consent: { cloudMayReadSource: true } };
+        : { source: deliveryIntent === 'alert' && source.definition.operation === 'trend' && !databaseView
+            ? { ...source, definition: { ...source.definition, measure: current.presentation.measure } } : source,
+            consent: { cloudMayReadSource: true,
+                ...(consent.deliveryBinding === undefined ? {} : { deliveryBinding: consent.deliveryBinding }) } };
 
     const hostedDataViewId = current.hostedDataViewId ?? crypto.randomUUID();
-    // Delivery requests go to Home's existing refusal before any View link is written.
-    const viewRef = current.hostedDataViewId === undefined && deliveryIntent === undefined
+    const isBoundPublication = deliveryIntent === (consent.deliveryBinding === undefined ? undefined : 'alert');
+    // Keep the publication identity stable if Home accepts the View and its response is lost.
+    const viewRef = current.hostedDataViewId === undefined && isBoundPublication
         ? await writeAnalyticsView(context, artifactId, revision, { ...current, hostedDataViewId })
         : input.viewRef;
     const result = await context.services.actions.execute('dataViews.hosted.publish', {

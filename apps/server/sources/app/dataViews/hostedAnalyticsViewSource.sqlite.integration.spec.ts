@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1,
 } from '@happier-dev/protocol';
@@ -198,6 +203,72 @@ describe('hosted analytics Data View source', () => {
             for (const spy of logSpies) spy.mockRestore();
             vi.unstubAllGlobals();
             harness.resetEnv(env);
+        }
+    });
+
+    it('evaluates a published alert using the saved chart measure', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+        const { environment } = await createSource(owner.id);
+        const id = randomUUID();
+        const bucketMs = 60_000;
+        const scheduledFor = Math.floor(Date.now() / bucketMs) * bucketMs;
+        const from = scheduledFor - 2 * bucketMs;
+        const authored = encodeAnalyticsViewArtifact({ title: 'Audience', hostedDataViewId: id,
+            source: { kind: 'product-analytics', query: { operation: 'trend', input: {
+                serverId, environmentId: environment.id, since: from - bucketMs, until: scheduledFor - bucketMs, bucketMs,
+            } } }, presentation: { kind: 'chart', measure: 'uniqueActors' } });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, headerVersion: 1, bodyVersion: 1,
+            header: decodeBase64(encodePlainArtifactStoredContent(authored.header)),
+            body: decodeBase64(encodePlainArtifactStoredContent(authored.body)),
+            dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const revision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
+        const kit = await createPluginTestkit({ manifest: analyticsViewsPlugin.manifest, module: analyticsViewsPlugin });
+        const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
+        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            const sql = String(url.searchParams.get('query') ?? init.body).trim();
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            if (sql.includes('grouping(bucket)')) return new Response([
+                { isTotal: 1, bucket: 0, events: 100, actors: 27 },
+                { isTotal: 0, bucket: from, events: 40, actors: 12 },
+                { isTotal: 0, bucket: from + bucketMs, events: 60, actors: 15 },
+            ].map(row => JSON.stringify(row)).join('\n'));
+            throw new Error('Unexpected ClickHouse query');
+        });
+        try {
+            await withAuthenticatedTestApp(automationRoutes, async app => {
+                const execute = async (action: string, input: unknown): Promise<unknown> => {
+                    if (action === 'artifact.get') return { artifact: { ...authored, artifactId: artifact.id,
+                        revision, ownerAccountId: owner.id, access: 'owner', publicAudience: 'none', seq: artifact.seq,
+                        createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime() } };
+                    if (action !== 'dataViews.hosted.publish') return unavailable();
+                    const response = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1,
+                        headers: { 'x-test-user-id': owner.id }, payload: input as object });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                };
+                await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, {
+                    viewRef: { artifactId: artifact.id, revision }, deliveryIntent: 'alert', consent: {
+                        cloudMayReadSource: true, deliveryBinding: { connectionId: 'approved-telegram', connectionRevision: 1,
+                            destinationDigest: 'a'.repeat(64), credentialResourceId: 'approved-login', credentialRevision: 1 },
+                    },
+                }, { requesterAccount: { accountId: owner.id }, authority: 'present_user', surface: 'ui', services: { actions: {
+                    execute: execute as ActionsService['execute'], observe: unavailable,
+                    executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
+                    executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
+                } } })).resolves.toEqual({ id, revision: artifact.bodyVersion });
+            });
+            const view = await db.dataView.findUniqueOrThrow({ where: { id } });
+            const outcome = await runHostedAnalyticsViewSource({ view, expectedRevision: artifact.bodyVersion,
+                requesterAccountId: owner.id, env: process.env, signal: new AbortController().signal,
+                leaseExpiresAt: new Date(Date.now() + 20_000), alertSeries: { scheduledFor, seasonality: 'none' } });
+            expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: {
+                periods: [{ period: { from, to: from + bucketMs }, value: 12 },
+                    { period: { from: from + bucketMs, to: scheduledFor }, value: 15 }],
+            } } });
+        } finally {
+            vi.unstubAllGlobals();
+            await kit.dispose();
         }
     });
 

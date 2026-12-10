@@ -18,11 +18,12 @@ import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_WI
 import {
     AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema, AnalyticsViewParametersV1Schema, AnalyticsViewRangeV1Schema,
     AnalyticsViewSeriesInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
+    isDatabaseQueryAnalyticsViewV1,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
-import { isProductAnalyticsView, readProductAnalyticsChart } from './viewProductAnalytics.js';
+import { readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { observeAnalyticsView } from './viewObservation.js';
 import {
     consentToHostedAnalyticsView, createAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
@@ -87,7 +88,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
             },
             async run({ artifactId, parameters, range, includeTrust }: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, context: ActionContext) {
                 const view = await readAnalyticsView(context, artifactId);
-                if (isProductAnalyticsView(view)) {
+                if (!isDatabaseQueryAnalyticsViewV1(view)) {
                     if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
                     return projectNativeJsonValueForTransport(await readProductAnalyticsChart(view, context, range));
                 }
@@ -105,6 +106,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 const trustStatus = includeTrust ? result.provenance?.status : undefined;
                 return projectNativeJsonValueForTransport({
                     title: view.title, source: view.source, observedAtMs: context.invokedAtMs, result,
+                    ...(view.presentation.kind === 'chart' ? { chartSeries: view.presentation.series } : {}),
                     ...(trustStatus === undefined ? {} : { trustStatus }),
                 });
             },

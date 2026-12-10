@@ -12234,6 +12234,13 @@ return `needs_machine_or_cloud_delivery_consent`. Source-only requests omit both
 delivery fields. Use matching Protocol and Home builds for the new binding because
 older strict request readers reject it.
 
+In unreleased 0.3, the contributed Analytics View consent Action can forward
+the same binding for an exact native Analytics or verified database View
+revision. It keeps the publication id stable across a lost reply. Earlier
+strict Action inputs accept continued source-only publication but reject
+the new optional binding. Scheduling an alert still needs the matching
+hosted Channels arm on the Automation.
+
 The unreleased scheduled Channels arm adds a `scheduledChannelsDelivery`
 subject inside the existing Home escrow grant on the Automation definition.
 Issuance requires an exact matching hosted View consent. The subject pins the
@@ -12285,9 +12292,15 @@ cut. Existing schedule records keep their formats.
 The unreleased 0.3 Analytics View Artifact also accepts the closed
 `product-analytics` source with a trend or breakdown query and chart
 presentation. Reads use the existing Product Analytics Action under the
-viewer’s identity. Saved-query Views retain their existing Artifact grammar.
+viewer’s identity. A saved-query View can use a chart when it names the query’s period column,
+numeric measure column and granularity. Existing table definitions remain
+readable.
 Matching plugin, Protocol and UI hosts are required for native chart Views
 and their optional declarative partial-point marker.
+
+Hosted trend alert publication pins the chart’s saved measure with the consented
+View revision. The hosted evaluator reads the measure from the existing source
+definition. Older hosted publications without it use the existing renewal path.
 
 In unreleased 0.3, the Account-scoped V3 Automation Run detail can include the
 exact `hostedDataViewArtifactId` from a hosted Run's publication pin. It lets

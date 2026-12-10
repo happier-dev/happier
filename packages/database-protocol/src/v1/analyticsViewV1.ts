@@ -2,7 +2,7 @@ import { DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
-    HAPPIER_CLOUD_TERMS_VERSION, type ProtocolComposableSchema, type ProtocolSchemaOutput,
+    HAPPIER_CLOUD_TERMS_VERSION, HostedDataViewDeliveryBindingV1ProtocolSchema, type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -46,9 +46,13 @@ export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
 }, closed);
 export type AnalyticsViewSeriesMappingV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesMappingV1Schema>;
 
-const AnalyticsViewPresentationV1Schema = defineProtocolObject({
+const DatabaseTablePresentationV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('table'),
     series: AnalyticsViewSeriesMappingV1Schema.optional(),
+}, closed);
+const DatabaseChartPresentationV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('chart'),
+    series: AnalyticsViewSeriesMappingV1Schema,
 }, closed);
 export const AnalyticsViewParametersV1Schema = defineProtocolArray(DatabaseValueV1Schema);
 const AnalyticsViewTitleV1Schema = defineProtocolString({ minLength: 1 });
@@ -62,7 +66,9 @@ function analyticsViewSchema<const Fields extends Record<string, ProtocolComposa
     return defineProtocolObject({
         ...fields,
         source: DataViewRefV1Schema,
-        presentation: defineProtocolUnion([AnalyticsViewPresentationV1Schema, ProductAnalyticsPresentationV1Schema]),
+        presentation: defineProtocolUnion([
+            DatabaseTablePresentationV1Schema, DatabaseChartPresentationV1Schema, ProductAnalyticsPresentationV1Schema,
+        ]),
         parameters: AnalyticsViewParametersV1Schema.optional(),
     }, closed);
 }
@@ -77,8 +83,8 @@ type ArtifactFacts = Omit<OpenedArtifact, 'header' | 'body'>;
 type ViewDefinition = Pick<AnalyticsViewDefinitionInputV1, 'source' | 'presentation' | 'parameters'>;
 
 function resolveViewDefinition({ source, presentation, parameters }: ViewDefinition) {
-    if (source.kind === 'database-query' && presentation.kind === 'table') return { source, presentation, parameters };
-    if (source.kind === 'product-analytics' && presentation.kind === 'chart' && parameters === undefined) {
+    if (source.kind === 'database-query' && !('measure' in presentation)) return { source, presentation, parameters };
+    if (source.kind === 'product-analytics' && 'measure' in presentation && parameters === undefined) {
         return { source, presentation };
     }
     throw new PluginError({ code: 'analytics_view_invalid' });
@@ -89,6 +95,12 @@ export type SavedAnalyticsViewV1 = Readonly<ReturnType<typeof resolveViewDefinit
     title: string;
     hostedDataViewId?: string | undefined;
 }>;
+
+export function isDatabaseQueryAnalyticsViewV1(view: SavedAnalyticsViewV1): view is Extract<SavedAnalyticsViewV1, {
+    source: { kind: 'database-query' };
+}> {
+    return view.source.kind === 'database-query';
+}
 
 const ViewArtifactBodyV1Schema = analyticsViewSchema({
     v: defineProtocolLiteral(1),
@@ -148,7 +160,11 @@ const consentFlag = defineProtocolUnion([defineProtocolLiteral(true), defineProt
 /** A person's consent for this View revision. The source and login come from their owners. */
 export const AnalyticsViewHostedConsentInputV1Schema = defineProtocolObject({
     viewRef,
-    consent: defineProtocolObject({ cloudMayReadSource: consentFlag, cloudMayReadDatabaseLogin: consentFlag.optional() }, closed),
+    consent: defineProtocolObject({
+        cloudMayReadSource: consentFlag,
+        cloudMayReadDatabaseLogin: consentFlag.optional(),
+        deliveryBinding: HostedDataViewDeliveryBindingV1ProtocolSchema.optional(),
+    }, closed),
     termsAcceptance: defineProtocolObject({ version: defineProtocolLiteral(HAPPIER_CLOUD_TERMS_VERSION) }, closed).optional(),
     deliveryIntent: defineProtocolUnion([defineProtocolLiteral('alert'), defineProtocolLiteral('digest')]).optional(),
 }, closed);

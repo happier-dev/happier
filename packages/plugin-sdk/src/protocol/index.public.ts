@@ -4,6 +4,7 @@
  * Cross-plugin contribution authoring lives on the sibling `/contributions`
  * entrypoint so the two public owners remain disjoint.
  */
+export { HostedDataViewDeliveryBindingV1ProtocolSchema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 export {
     GITHUB_CHANNEL_ACTION_IDS,
     GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,

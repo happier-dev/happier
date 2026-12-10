@@ -5,7 +5,7 @@ import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
-import type { AnalyticsViewSeriesInputV1 } from './viewContract.js';
+import { isDatabaseQueryAnalyticsViewV1, type AnalyticsViewSeriesInputV1 } from './viewContract.js';
 import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
 import { readAnalyticsView } from './viewStorage.js';
 
@@ -16,7 +16,7 @@ export async function readAnalyticsViewSeriesDefinition(
     if (!pluginJsonValuesEqual(view.revision, viewRef.revision)) {
         throw new PluginError({ code: 'version_mismatch' });
     }
-    if (view.source.kind !== 'database-query' || view.presentation.kind !== 'table') {
+    if (!isDatabaseQueryAnalyticsViewV1(view)) {
         throw new PluginError({ code: 'analytics_view_invalid' });
     }
     return { queryRef: view.source.savedQuery, mapping: view.presentation.series, parameters: view.parameters };
