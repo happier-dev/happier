@@ -114,4 +114,42 @@ describe('owner Economics period read on SQLite', () => {
             expect(await db.homeAdministrationEvent.count({ where: { action: 'economics.rates.apply' } })).toBe(1);
         } finally { await app.close(); }
     });
+
+    it('lets the Home owner enter and correct fixed and acquisition costs in the period and CSV', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'owner' } });
+        const admin = await db.account.create({ data: { publicKey: randomUUID(), homeRole: 'admin' } });
+        const app = createAuthenticatedTestApp();
+        registerHomeEconomicsRoutes(app, { HAPPIER_PLANS__CONFIG: 'cloud' });
+        const request = (operation: string, payload: object, accountId = owner.id) => app.inject({
+            method: 'POST', url: `/v1/home/economics/${operation}`,
+            headers: { 'x-test-user-id': accountId }, payload,
+        });
+        const monthKey = '2027-07';
+        const cost = { id: randomUUID(), monthKey, category: 'Infrastructure', currency: 'usd', amountCents: 5000 };
+        const acquisition = { ...cost, id: randomUUID(), category: 'Acquisition', amountCents: 2500 };
+        const save = (entry: typeof cost, accountId?: string) =>
+            request('fixed-costs/apply', { operation: 'set', entry }, accountId);
+        const period = { fromDay: '2027-07-01', toDay: '2027-08-01' };
+        try {
+            expect((await save(cost, admin.id)).statusCode).toBe(403);
+            expect((await save({ ...cost, monthKey: '2027-13' })).statusCode).toBe(400);
+            expect((await save(cost)).statusCode).toBe(200);
+            expect((await save(acquisition)).statusCode).toBe(200);
+            expect((await save(acquisition)).statusCode).toBe(200);
+            const revised = { ...acquisition, amountCents: 1250 };
+            expect((await save(revised)).statusCode).toBe(200);
+            const editable = await request('fixed-costs/read', { monthKey });
+            expect(editable.statusCode).toBe(200);
+            expect(editable.json().entries).toEqual(expect.arrayContaining([cost, revised]));
+            expect(editable.json().entries).toHaveLength(2);
+            expect((await request('overview', period)).json().fixedCosts).toEqual(expect.arrayContaining([
+                { monthKey, category: cost.category, currency: 'usd', amountCents: 5000 },
+                { monthKey, category: revised.category, currency: 'usd', amountCents: 1250 },
+            ]));
+            const csv = (await request('csv', period)).json().csv;
+            expect(csv).toContain(`${monthKey},Acquisition,1250`);
+            expect((await request('fixed-costs/apply', { operation: 'remove', id: revised.id })).statusCode).toBe(200);
+            expect((await request('overview', period)).json().fixedCosts).toHaveLength(1);
+        } finally { await app.close(); }
+    });
 });

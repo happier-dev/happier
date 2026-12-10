@@ -38,6 +38,24 @@ export const HomeEconomicsOverviewV1Schema = z.strictObject({
 
 export const HomeEconomicsCsvV1Schema = z.strictObject({ fileName: z.string(), csv: z.string() });
 
+const costMonth = z.string().check(z.regex(/^\d{4}-(0[1-9]|1[0-2])$/));
+// OperatorFixedCostEntry uses provider String and Int columns.
+const costText = z.string().check(z.trim(), z.minLength(1), z.maxLength(191));
+const fixedCostEntry = z.strictObject({
+    id: costText,
+    monthKey: costMonth,
+    category: costText,
+    amountCents: z.int32().check(z.minimum(0)),
+    currency: z.string().check(z.regex(/^[a-z]{3}$/)),
+});
+export const HomeEconomicsFixedCostsReadInputV1Schema = z.strictObject({ monthKey: costMonth });
+export const HomeEconomicsFixedCostsV1Schema = z.strictObject({ entries: z.array(fixedCostEntry) });
+export const HomeEconomicsFixedCostsApplyInputV1Schema = z.discriminatedUnion('operation', [
+    z.strictObject({ operation: z.literal('set'), entry: fixedCostEntry }),
+    z.strictObject({ operation: z.literal('remove'), id: costText }),
+]);
+export const HomeEconomicsFixedCostsApplyResultV1Schema = z.strictObject({ changed: z.boolean() });
+
 const rate = z.number().check(z.minimum(0));
 const rateVersion = z.number().check(z.int(), z.minimum(1));
 export const HomeEconomicsRateCardV1Schema = z.strictObject({
@@ -67,3 +85,4 @@ export type HomeEconomicsCsvV1 = z.infer<typeof HomeEconomicsCsvV1Schema>;
 export type HomeEconomicsRateCardV1 = z.infer<typeof HomeEconomicsRateCardV1Schema>;
 export type HomeEconomicsRatesV1 = z.infer<typeof HomeEconomicsRatesV1Schema>;
 export type HomeEconomicsRatesApplyInputV1 = z.infer<typeof HomeEconomicsRatesApplyInputV1Schema>;
+export type HomeEconomicsFixedCostsApplyInputV1 = z.infer<typeof HomeEconomicsFixedCostsApplyInputV1Schema>;

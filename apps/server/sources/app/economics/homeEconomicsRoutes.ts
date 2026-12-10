@@ -1,7 +1,14 @@
-import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
+import {
+    HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1,
+    HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
+    HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1,
+    HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1,
+} from '@happier-dev/protocol/home/governance';
 import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
     HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
-    HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema } from '@happier-dev/protocol/home/economics';
+    HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema, HomeEconomicsFixedCostsReadInputV1Schema,
+    HomeEconomicsFixedCostsV1Schema, HomeEconomicsFixedCostsApplyInputV1Schema,
+    HomeEconomicsFixedCostsApplyResultV1Schema } from '@happier-dev/protocol/home/economics';
 import { z } from 'zod/mini';
 
 import type { Fastify } from '@/app/api/types';
@@ -15,6 +22,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
 import { applyOperatorCostRates, readOperatorCostRateHistory } from './operatorCosts';
 import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
+import { applyOperatorFixedCost, readOperatorFixedCosts } from './operatorFixedCosts';
 
 const errorSchema = z.object({ error: z.string() });
 
@@ -94,5 +102,27 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (outcome.status === 'forbidden') return await reply.code(403).send({ error: 'home_governance_forbidden' });
         if (outcome.status === 'conflict') return await reply.code(409).send({ error: 'operator_cost_rate_version_conflict' });
         return await reply.send(outcome.result);
+    });
+    app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, 'POST'), {
+        preHandler: [app.authenticate], attachValidation: true,
+        schema: { body: HomeEconomicsFixedCostsReadInputV1Schema, response: { 200: HomeEconomicsFixedCostsV1Schema, ...responses } },
+        config: { ...config, allowAdmittedRemoteMcpAction: true },
+    }, async (request, reply) => {
+        if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
+        const access = await readAuthorizedEnv(request);
+        if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
+        return await reply.send(await readOperatorFixedCosts(request.body.monthKey));
+    });
+    app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1, 'POST'), {
+        preHandler: [app.authenticate], attachValidation: true,
+        schema: { body: HomeEconomicsFixedCostsApplyInputV1Schema,
+            response: { 200: HomeEconomicsFixedCostsApplyResultV1Schema, ...responses } }, config,
+    }, async (request, reply) => {
+        if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
+        const effectiveEnv = await readHomeEffectiveEnv({ env, request });
+        if (!isServerFeatureEnabledForRequest('plans', effectiveEnv)) return await reply.code(404).send({ error: 'not_found' });
+        const outcome = await applyOperatorFixedCost(request.userId, request.body);
+        if (outcome.status === 'forbidden') return await reply.code(403).send({ error: 'home_governance_forbidden' });
+        return await reply.send({ changed: outcome.changed });
     });
 }

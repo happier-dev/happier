@@ -10,9 +10,9 @@ export type { PublicActionInputById, PublicActionResultById };
 export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "account.avatar.remove",
   "account.avatar.set",
-  "account.machineDriveReach.set",
   "account.credentials.forgetAll",
   "account.delete",
+  "account.machineDriveReach.set",
   "account.name.set",
   "account.plugins.availability.intent.set",
   "account.public_profile.pause",
@@ -326,6 +326,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "home.billing.reset.grant",
   "home.billing.reset.token.issue",
   "home.billing.resync",
+  "home.economics.fixedCosts.apply",
   "home.economics.rates.apply",
   "home.governance.claim",
   "home.hub.layout.update",
@@ -406,6 +407,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.cli.updateRemote",
   "machines.command.run",
   "machines.daemon.stop",
+  "machines.driveReach.set",
   "machines.guard.activity.undo",
   "machines.guard.idleStop.keepRunning",
   "machines.guard.sessionCeiling.set",
@@ -422,7 +424,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.localHistory.keep",
   "machines.localHistory.letGo",
   "machines.localHistory.retention.set",
-  "machines.driveReach.set",
   "machines.maintenance.set",
   "machines.managed.acquire",
   "machines.managed.bootstrap.respond",
@@ -596,6 +597,8 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "prompts.invocation.delete",
   "prompts.invocation.update",
   "prompts.stack.update",
+  "providers.batch.cancel",
+  "providers.batch.submit",
   "providers.connections.create_contribution",
   "providers.connections.create_custom",
   "providers.connections.delete",
@@ -670,6 +673,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "repository.upload.pick",
   "review.apply",
   "review.explain_findings",
+  "review.import",
   "review.new_round",
   "review.prepare_round",
   "review.reviewers.set",
@@ -810,6 +814,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.goal.set",
   "session.handoff",
   "session.handoff.prepare_target.resume",
+  "session.hooks.manage",
   "session.input.handoff",
   "session.instructions.set",
   "session.list.view.reset",
@@ -914,6 +919,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "sessions.external.operation.retry",
   "sessions.external.takeover.start",
   "sessions.external.unfollow",
+  "sessions.subagents.control",
   "settings.column.filter.clear",
   "settings.column.filter.set",
   "settings.invoke",
@@ -931,6 +937,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "skills.update",
   "skills.updates.apply",
   "store.creator.follow",
+  "store.listing.appeal",
   "store.listing.like",
   "store.listing.publish_version",
   "store.listing.update_metadata",
@@ -1125,6 +1132,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "workflow.trigger.remove",
   "workflow.trigger.run_now",
   "workflow.trigger.update",
+  "workspace.files.exec",
   "workspace.files.replace",
   "workspace.groups.focus",
   "workspace.groups.maximize",
@@ -2090,6 +2098,10 @@ export type GeneratedActions = Readonly<{
       readonly csv: Readonly<{
         readonly export: (input: PublicActionInputById["home.economics.csv.export"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.csv.export">>;
       }> ;
+      readonly fixedCosts: Readonly<{
+        readonly apply: (input: PublicActionInputById["home.economics.fixedCosts.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.fixedCosts.apply">>;
+        readonly read: (input: PublicActionInputById["home.economics.fixedCosts.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.fixedCosts.read">>;
+      }> ;
       readonly overview: Readonly<{
         readonly read: (input: PublicActionInputById["home.economics.overview.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.overview.read">>;
       }> ;
@@ -2352,6 +2364,10 @@ export type GeneratedActions = Readonly<{
     readonly doctor: Readonly<{
       readonly snapshot: (input: PublicActionInputById["machines.doctor.snapshot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.doctor.snapshot">>;
     }> ;
+    readonly driveReach: Readonly<{
+      readonly get: (input: PublicActionInputById["machines.driveReach.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.driveReach.get">>;
+      readonly set: (input: PublicActionInputById["machines.driveReach.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.driveReach.set">>;
+    }> ;
     readonly guard: Readonly<{
       readonly activity: Readonly<{
         readonly list: (input: PublicActionInputById["machines.guard.activity.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.guard.activity.list">>;
@@ -2406,10 +2422,6 @@ export type GeneratedActions = Readonly<{
       readonly status: Readonly<{
         readonly get: (input: PublicActionInputById["machines.localHistory.status.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.status.get">>;
       }> ;
-    }> ;
-    readonly driveReach: Readonly<{
-      readonly get: (input: PublicActionInputById["machines.driveReach.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.driveReach.get">>;
-      readonly set: (input: PublicActionInputById["machines.driveReach.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.driveReach.set">>;
     }> ;
     readonly maintenance: Readonly<{
       readonly get: (input: PublicActionInputById["machines.maintenance.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.maintenance.get">>;
@@ -2993,6 +3005,12 @@ export type GeneratedActions = Readonly<{
     }> ;
   }> ;
   readonly providers: Readonly<{
+    readonly batch: Readonly<{
+      readonly cancel: (input: PublicActionInputById["providers.batch.cancel"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.batch.cancel">>;
+      readonly results: (input: PublicActionInputById["providers.batch.results"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.batch.results">>;
+      readonly status: (input: PublicActionInputById["providers.batch.status"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.batch.status">>;
+      readonly submit: (input: PublicActionInputById["providers.batch.submit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.batch.submit">>;
+    }> ;
     readonly binding: Readonly<{
       readonly status: (input: PublicActionInputById["providers.binding.status"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.binding.status">>;
     }> ;
@@ -3176,6 +3194,7 @@ export type GeneratedActions = Readonly<{
     readonly human: Readonly<{
       readonly get: (input: PublicActionInputById["review.human.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.human.get">>;
     }> ;
+    readonly import: (input: PublicActionInputById["review.import"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.import">>;
     readonly newRound: (input: PublicActionInputById["review.new_round"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.new_round">>;
     readonly prepareRound: (input: PublicActionInputById["review.prepare_round"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.prepare_round">>;
     readonly reviewers: Readonly<{
@@ -3540,6 +3559,9 @@ export type GeneratedActions = Readonly<{
     readonly history: Readonly<{
       readonly get: (input: PublicActionInputById["session.history.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.history.get">>;
     }> ;
+    readonly hooks: Readonly<{
+      readonly manage: (input: PublicActionInputById["session.hooks.manage"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.hooks.manage">>;
+    }> ;
     readonly input: Readonly<{
       readonly handoff: (input: PublicActionInputById["session.input.handoff"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.input.handoff">>;
       readonly result: Readonly<{
@@ -3827,6 +3849,7 @@ export type GeneratedActions = Readonly<{
       }> ;
     }> ;
     readonly subagents: Readonly<{
+      readonly control: (input: PublicActionInputById["sessions.subagents.control"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.subagents.control">>;
       readonly get: (input: PublicActionInputById["sessions.subagents.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.subagents.get">>;
       readonly list: (input: PublicActionInputById["sessions.subagents.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.subagents.list">>;
       readonly watch: (input: PublicActionInputById["sessions.subagents.watch"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"sessions.subagents.watch">>;
@@ -3886,6 +3909,7 @@ export type GeneratedActions = Readonly<{
       readonly follow: (input: PublicActionInputById["store.creator.follow"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.creator.follow">>;
     }> ;
     readonly listing: Readonly<{
+      readonly appeal: (input: PublicActionInputById["store.listing.appeal"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.appeal">>;
       readonly like: (input: PublicActionInputById["store.listing.like"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.like">>;
       readonly publishVersion: (input: PublicActionInputById["store.listing.publish_version"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.publish_version">>;
       readonly updateMetadata: (input: PublicActionInputById["store.listing.update_metadata"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.update_metadata">>;
@@ -4445,6 +4469,7 @@ export type GeneratedActions = Readonly<{
   }> ;
   readonly workspace: Readonly<{
     readonly files: Readonly<{
+      readonly exec: (input: PublicActionInputById["workspace.files.exec"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workspace.files.exec">>;
       readonly link: Readonly<{
         readonly get: (input: PublicActionInputById["workspace.files.link.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workspace.files.link.get">>;
       }> ;
@@ -5441,6 +5466,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         csv: {
           export: (input: PublicActionInputById["home.economics.csv.export"], options?: ActionExecutionOptions) => execute("home.economics.csv.export", input, options),
         },
+        fixedCosts: {
+          apply: (input: PublicActionInputById["home.economics.fixedCosts.apply"], options?: ActionExecutionOptions) => execute("home.economics.fixedCosts.apply", input, options),
+          read: (input: PublicActionInputById["home.economics.fixedCosts.read"], options?: ActionExecutionOptions) => execute("home.economics.fixedCosts.read", input, options),
+        },
         overview: {
           read: (input: PublicActionInputById["home.economics.overview.read"], options?: ActionExecutionOptions) => execute("home.economics.overview.read", input, options),
         },
@@ -5703,6 +5732,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       doctor: {
         snapshot: (input: PublicActionInputById["machines.doctor.snapshot"], options?: ActionExecutionOptions) => execute("machines.doctor.snapshot", input, options),
       },
+      driveReach: {
+        get: (input: PublicActionInputById["machines.driveReach.get"], options?: ActionExecutionOptions) => execute("machines.driveReach.get", input, options),
+        set: (input: PublicActionInputById["machines.driveReach.set"], options?: ActionExecutionOptions) => execute("machines.driveReach.set", input, options),
+      },
       guard: {
         activity: {
           list: (input: PublicActionInputById["machines.guard.activity.list"], options?: ActionExecutionOptions) => execute("machines.guard.activity.list", input, options),
@@ -5757,10 +5790,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         status: {
           get: (input: PublicActionInputById["machines.localHistory.status.get"], options?: ActionExecutionOptions) => execute("machines.localHistory.status.get", input, options),
         },
-      },
-      driveReach: {
-        get: (input: PublicActionInputById["machines.driveReach.get"], options?: ActionExecutionOptions) => execute("machines.driveReach.get", input, options),
-        set: (input: PublicActionInputById["machines.driveReach.set"], options?: ActionExecutionOptions) => execute("machines.driveReach.set", input, options),
       },
       maintenance: {
         get: (input: PublicActionInputById["machines.maintenance.get"], options?: ActionExecutionOptions) => execute("machines.maintenance.get", input, options),
@@ -6344,6 +6373,12 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       },
     },
     providers: {
+      batch: {
+        cancel: (input: PublicActionInputById["providers.batch.cancel"], options?: ActionExecutionOptions) => execute("providers.batch.cancel", input, options),
+        results: (input: PublicActionInputById["providers.batch.results"], options?: ActionExecutionOptions) => execute("providers.batch.results", input, options),
+        status: (input: PublicActionInputById["providers.batch.status"], options?: ActionExecutionOptions) => execute("providers.batch.status", input, options),
+        submit: (input: PublicActionInputById["providers.batch.submit"], options?: ActionExecutionOptions) => execute("providers.batch.submit", input, options),
+      },
       binding: {
         status: (input: PublicActionInputById["providers.binding.status"], options?: ActionExecutionOptions) => execute("providers.binding.status", input, options),
       },
@@ -6527,6 +6562,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       human: {
         get: (input: PublicActionInputById["review.human.get"], options?: ActionExecutionOptions) => execute("review.human.get", input, options),
       },
+      import: (input: PublicActionInputById["review.import"], options?: ActionExecutionOptions) => execute("review.import", input, options),
       newRound: (input: PublicActionInputById["review.new_round"], options?: ActionExecutionOptions) => execute("review.new_round", input, options),
       prepareRound: (input: PublicActionInputById["review.prepare_round"], options?: ActionExecutionOptions) => execute("review.prepare_round", input, options),
       reviewers: {
@@ -6891,6 +6927,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
       history: {
         get: (input: PublicActionInputById["session.history.get"], options?: ActionExecutionOptions) => execute("session.history.get", input, options),
       },
+      hooks: {
+        manage: (input: PublicActionInputById["session.hooks.manage"], options?: ActionExecutionOptions) => execute("session.hooks.manage", input, options),
+      },
       input: {
         handoff: (input: PublicActionInputById["session.input.handoff"], options?: ActionExecutionOptions) => execute("session.input.handoff", input, options),
         result: {
@@ -7178,6 +7217,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
       },
       subagents: {
+        control: (input: PublicActionInputById["sessions.subagents.control"], options?: ActionExecutionOptions) => execute("sessions.subagents.control", input, options),
         get: (input: PublicActionInputById["sessions.subagents.get"], options?: ActionExecutionOptions) => execute("sessions.subagents.get", input, options),
         list: (input: PublicActionInputById["sessions.subagents.list"], options?: ActionExecutionOptions) => execute("sessions.subagents.list", input, options),
         watch: (input: PublicActionInputById["sessions.subagents.watch"], options?: ActionExecutionOptions) => execute("sessions.subagents.watch", input, options),
@@ -7237,6 +7277,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         follow: (input: PublicActionInputById["store.creator.follow"], options?: ActionExecutionOptions) => execute("store.creator.follow", input, options),
       },
       listing: {
+        appeal: (input: PublicActionInputById["store.listing.appeal"], options?: ActionExecutionOptions) => execute("store.listing.appeal", input, options),
         like: (input: PublicActionInputById["store.listing.like"], options?: ActionExecutionOptions) => execute("store.listing.like", input, options),
         publishVersion: (input: PublicActionInputById["store.listing.publish_version"], options?: ActionExecutionOptions) => execute("store.listing.publish_version", input, options),
         updateMetadata: (input: PublicActionInputById["store.listing.update_metadata"], options?: ActionExecutionOptions) => execute("store.listing.update_metadata", input, options),
@@ -7796,6 +7837,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     },
     workspace: {
       files: {
+        exec: (input: PublicActionInputById["workspace.files.exec"], options?: ActionExecutionOptions) => execute("workspace.files.exec", input, options),
         link: {
           get: (input: PublicActionInputById["workspace.files.link.get"], options?: ActionExecutionOptions) => execute("workspace.files.link.get", input, options),
         },

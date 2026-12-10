@@ -79,10 +79,13 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { homeAccountApprovalReferenceForField, homeDomainActionRow, homeDomainApprovalField as approvalField } from './homeDomainRow.js';
 import { HomePublicProfileModerationInputV1Schema, HomePublicProfileModerationResultV1Schema } from '../../home/governance/publicProfiles.js';
-import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1 } from '../../home/governance/actionIdsV1.js';
+import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
+  HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1 } from '../../home/governance/actionIdsV1.js';
 import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
   HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
-  HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema } from '../../home/economics.js';
+  HomeEconomicsRatesReadInputV1Schema, HomeEconomicsRatesV1Schema,
+  HomeEconomicsFixedCostsReadInputV1Schema, HomeEconomicsFixedCostsV1Schema,
+  HomeEconomicsFixedCostsApplyInputV1Schema, HomeEconomicsFixedCostsApplyResultV1Schema } from '../../home/economics.js';
 import { HomePlansEditorReadInputV1Schema, HomePlansEditorReadV1Schema, HomePlansEditorPreviewInputV1Schema,
   HomePlansEditorPreviewV1Schema, HomePlansEditorApplyInputV1Schema } from '../../home/governance/plansEditor.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../../serverConfig/registry.js';
@@ -302,6 +305,20 @@ function createHomeGovernanceActionSpecs() {
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'economics', 'rates', 'apply'], path: '/v1/home/economics/rates/apply',
     inputSchema: HomeEconomicsRatesApplyInputV1Schema, outputSchema: HomeEconomicsRatesV1Schema,
+  }),
+  homeDomainActionRow({
+    id: HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, approval: { result: 'required' },
+    title: 'Read Home fixed costs', description: 'Read editable fixed and acquisition costs for a selected month.',
+    safety: 'safe', sideEffectClass: 'read',
+    cliPath: ['home', 'economics', 'fixed-costs', 'read'], path: '/v1/home/economics/fixed-costs/read',
+    inputSchema: HomeEconomicsFixedCostsReadInputV1Schema, outputSchema: HomeEconomicsFixedCostsV1Schema,
+  }),
+  homeDomainActionRow({
+    id: HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1, approval: { result: 'required' },
+    title: 'Save Home fixed costs', description: 'Set or remove a fixed or acquisition cost by its entry ID.',
+    safety: 'danger', sideEffectClass: 'write',
+    cliPath: ['home', 'economics', 'fixed-costs', 'apply'], path: '/v1/home/economics/fixed-costs/apply',
+    inputSchema: HomeEconomicsFixedCostsApplyInputV1Schema, outputSchema: HomeEconomicsFixedCostsApplyResultV1Schema,
   }),
   homeDomainActionRow({
     id: 'home.plans.editor.read', approval: { result: 'required' },

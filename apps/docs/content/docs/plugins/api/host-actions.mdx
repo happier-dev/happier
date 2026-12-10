@@ -5274,6 +5274,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `service` (json): Qualified service
+- `usableOnly` (json): Usable only
 
 ## `connectedServices.accounts.purposeDefault.set`
 
@@ -9673,6 +9674,36 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `fromDay` (text, required): From day
 - `toDay` (text, required): To day
 
+## `home.economics.fixedCosts.apply`
+
+**Save Home fixed costs** — Set or remove a fixed or acquisition cost by its entry ID.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `operation` (json, required): Operation
+- `entry` (json): Entry
+- `id` (json): Id
+
+## `home.economics.fixedCosts.read`
+
+**Read Home fixed costs** — Read editable fixed and acquisition costs for a selected month.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `monthKey` (text, required): Month key
+
 ## `home.economics.overview.read`
 
 **Read Home Economics overview** — Read Home-wide revenue and cost totals for a selected period as a Home owner.
@@ -11515,6 +11546,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text, required): Machine ID
 - `principal` (json, required): Person, Team or group
 - `level` (select, required): Access
+- `accessClass` (select): Access class
+- `restrictSelf` (boolean): Restrict self
 
 ## `machines.access.grants.list`
 
@@ -11530,6 +11563,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text, required): Home ID
 - `machineId` (text, required): Machine ID
+- `includeAccessClass` (boolean): Include access class
 
 ## `machines.access.leave`
 
@@ -31533,6 +31567,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cloudGrowth` (json): Cloud growth
 - `lifetimeSession` (json): Lifetime session
 - `observationOnly` (json): Observation only
+- `armingCustody` (json): Arming custody
+- `termsAcceptance` (json): Terms acceptance
 - `display` (json): Display
 - `approvalProfileId` (json): Approval profile id
 - `executionTarget` (json): Execution target
@@ -31546,6 +31582,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `deployment` (json): Deployment
 - `deploymentEnvironment` (json): Deployment environment
 - `actionApproval` (json): Action approval
+- `cloudDataView` (json): Cloud data view
 - `includeEventDefinition` (json): Include event definition
 - `name` (json): Name
 
@@ -31641,6 +31678,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `triggerId` (text): Trigger
 - `patch` (json, required): Changes — For a reviewed legacy conversion, include the reviewed target and project, and optionally enabled.
 - `confirmLegacyConversion` (boolean, required): Store reviewed workflow without end-to-end encryption
+- `armingCustody` (json): Arming custody
+- `termsAcceptance` (json): Terms acceptance
 
 ## `workflow.validate`
 
