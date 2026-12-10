@@ -41,15 +41,43 @@ function projectMachineAccessProjections(
     sources: ReadonlyMap<string, readonly Contribution[]>,
     classes: ReturnType<typeof projectEffectiveMachineAccessClasses>,
 ): Map<string, Map<string, MachineAccessProjection>> {
-    return new Map(machineIds.map(machineId => [machineId, new Map(accountIds.map(accountId => [accountId, {
-        role: roles.get(machineId)?.get(accountId) ?? null,
-        effectiveAccessClass: classes.get(machineId)?.get(accountId) ?? null,
-        sources: new Set((sources.get(machineId) ?? []).filter(source => source.accountIds.includes(accountId)).map(source => ({
-            principal: source.principal,
-            ...(source.teamClass ? { accessClass: source.teamClass.accessClass,
-                selfRestricted: source.teamClass.selfRestrictedAccounts.has(accountId) } : {}),
-        }))),
-    }]))]));
+    const accountIdSet = new Set(accountIds);
+    const projections = new Map<string, Map<string, MachineAccessProjection>>();
+    for (const machineId of machineIds) {
+        const sourcesByAccount = new Map<string, Set<Readonly<{ principal: PrincipalRefV1; accessClass?: MachineAccessClassV1; selfRestricted?: boolean }>>>();
+        for (const source of sources.get(machineId) ?? []) {
+            const seenAccounts = source.accountIds.length > 1 ? new Set<string>() : null;
+            for (const accountId of source.accountIds) {
+                if (!accountIdSet.has(accountId)) continue;
+                if (seenAccounts) {
+                    if (seenAccounts.has(accountId)) continue;
+                    seenAccounts.add(accountId);
+                }
+                let accountSources = sourcesByAccount.get(accountId);
+                if (!accountSources) {
+                    accountSources = new Set();
+                    sourcesByAccount.set(accountId, accountSources);
+                }
+                accountSources.add({
+                    principal: source.principal,
+                    ...(source.teamClass ? { accessClass: source.teamClass.accessClass,
+                        selfRestricted: source.teamClass.selfRestrictedAccounts.has(accountId) } : {}),
+                });
+            }
+        }
+        const machineRoles = roles.get(machineId);
+        const machineClasses = classes.get(machineId);
+        const byAccount = new Map<string, MachineAccessProjection>();
+        for (const accountId of accountIds) {
+            byAccount.set(accountId, {
+                role: machineRoles?.get(accountId) ?? null,
+                effectiveAccessClass: machineClasses?.get(accountId) ?? null,
+                sources: sourcesByAccount.get(accountId) ?? new Set(),
+            });
+        }
+        projections.set(machineId, byAccount);
+    }
+    return projections;
 }
 
 async function readMachineAccessProjectionsInTx(tx: Tx, machineIds: readonly string[], accountIds: readonly string[]): Promise<Map<string, Map<string, MachineAccessProjection>>> {

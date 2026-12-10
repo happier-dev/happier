@@ -392,20 +392,22 @@ export function createSqlPluginPermissionGrantStore(): PluginPermissionGrantStor
         async list(params) {
             const grantWhere = buildGrantWhere(params);
             const requestWhere = buildRequestWhere(params);
-            const grants = await db.$queryRaw<GrantRow[]>(Prisma.sql`
-                SELECT ${Prisma.raw(GRANT_COLUMNS)}
-                FROM plugin_permission_grants
-                WHERE ${Prisma.join(grantWhere, " AND ")}
-                ORDER BY updated_at DESC, id DESC
-                LIMIT ${params.limit}
-            `);
-            const pendingRequests = await db.$queryRaw<RequestRow[]>(Prisma.sql`
-                SELECT ${Prisma.raw(REQUEST_COLUMNS)}
-                FROM plugin_permission_grant_requests
-                WHERE ${Prisma.join(requestWhere, " AND ")}
-                ORDER BY updated_at DESC, id DESC
-                LIMIT ${params.limit}
-            `);
+            const [grants, pendingRequests] = await Promise.all([
+                db.$queryRaw<GrantRow[]>(Prisma.sql`
+                    SELECT ${Prisma.raw(GRANT_COLUMNS)}
+                    FROM plugin_permission_grants
+                    WHERE ${Prisma.join(grantWhere, " AND ")}
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT ${params.limit}
+                `),
+                db.$queryRaw<RequestRow[]>(Prisma.sql`
+                    SELECT ${Prisma.raw(REQUEST_COLUMNS)}
+                    FROM plugin_permission_grant_requests
+                    WHERE ${Prisma.join(requestWhere, " AND ")}
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT ${params.limit}
+                `),
+            ]);
             return {
                 grants: grants.map(rowToGrant),
                 pendingRequests: pendingRequests.map(rowToRequest),

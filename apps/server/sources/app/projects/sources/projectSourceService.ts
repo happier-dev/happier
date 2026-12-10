@@ -206,7 +206,7 @@ export async function resolveProjectSourceAudienceScopesInTx(
     for (const source of sources) for (const principal of [sourceOwner(source), ...source.audience.map(grant => grant.principal)]) {
         if (principal.kind === 'account') accountIds.add(principal.accountId);
         else if (principal.kind === 'team') teamIds.add(principal.teamId);
-        else groups.set(JSON.stringify([principal.teamId, principal.groupId]), principal);
+        else groups.set(`${principal.teamId}\u0000${principal.groupId}`, principal);
     }
     const teamAccounts = new Map<string, Set<string>>();
     for (const ids of portableQueryChunks({ values: [...teamIds], bindingsPerValue: 1, fixedBindings: 3 /* two statuses, offset */ })) {
@@ -228,7 +228,7 @@ export async function resolveProjectSourceAudienceScopesInTx(
         }, select: { teamGroupId: true, group: { select: { teamId: true } }, teamMembership: { select: { accountId: true, role: true } } } });
         for (const member of members) {
             accountIds.add(member.teamMembership.accountId);
-            const key = JSON.stringify([member.group.teamId, member.teamGroupId]);
+            const key = `${member.group.teamId}\u0000${member.teamGroupId}`;
             const accounts = groupAccounts.get(key) ?? new Map<string, boolean>();
             accounts.set(member.teamMembership.accountId, isTeamPrincipalRoleV1(member.teamMembership.role));
             groupAccounts.set(key, accounts);
@@ -250,7 +250,7 @@ export async function resolveProjectSourceAudienceScopesInTx(
         const audience = new Map<string, boolean>();
         for (const principal of [sourceOwner(source), ...source.audience.map(grant => grant.principal)]) {
             if (principal.kind === 'group') {
-                const accounts = groupAccounts.get(JSON.stringify([principal.teamId, principal.groupId]));
+                const accounts = groupAccounts.get(`${principal.teamId}\u0000${principal.groupId}`);
                 for (const [accountId, fullReceiptHistory] of accounts ?? []) {
                     if (active.has(accountId)) audience.set(accountId, audience.get(accountId) === true || fullReceiptHistory);
                 }

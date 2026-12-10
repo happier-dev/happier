@@ -407,6 +407,8 @@ async function serializeReleasedAlivePersistence<T>(
     return await result;
 }
 
+const SessionUserActionRequiredOccurrencesArraySchema = z.array(SessionUserActionRequiredOccurrenceV1Schema);
+
 export function sessionUpdateHandler(
     userId: string,
     socket: Socket,
@@ -1421,7 +1423,7 @@ export function sessionUpdateHandler(
             const parsedUserActionRequiredOccurrences =
                 rawUserActionRequiredOccurrences === undefined
                     ? null
-                    : z.array(SessionUserActionRequiredOccurrenceV1Schema).safeParse(
+                    : SessionUserActionRequiredOccurrencesArraySchema.safeParse(
                         rawUserActionRequiredOccurrences,
                     );
             // Validate input

@@ -74,6 +74,10 @@ export async function isSubjectExternalToTeamInTx(
     return (await classifySubjectsExternalToTeamInTx(tx, { primaryTeamId: input.primaryTeamId, subjects: [input.subject] }))[0]!;
 }
 
+function teamAccountMembershipKey(teamId: string, accountId: string): string {
+    return `${teamId}\u0000${accountId}`;
+}
+
 /** The same externality decision, batched for a directory page rather than one read per Account. */
 export async function classifySubjectsExternalToTeamInTx(
     tx: Tx,
@@ -82,7 +86,7 @@ export async function classifySubjectsExternalToTeamInTx(
     const memberships = await readInternalTeamMembershipsInTx(tx, { teamIds: [input.primaryTeamId],
         accountIds: input.subjects.flatMap(subject => subject.kind === 'account' ? [subject.accountId] : []) });
     return input.subjects.map((subject) => subject.kind === 'account'
-        ? !memberships.has(JSON.stringify([input.primaryTeamId, subject.accountId])) : subject.teamId !== input.primaryTeamId);
+        ? !memberships.has(teamAccountMembershipKey(input.primaryTeamId, subject.accountId)) : subject.teamId !== input.primaryTeamId);
 }
 
 /** One new audience is classified against all source Teams in the deciding transaction. */
@@ -92,7 +96,7 @@ export async function classifySubjectExternalToTeamsInTx(tx: Tx, input: Readonly
     const memberships = await readInternalTeamMembershipsInTx(tx, { teamIds: input.primaryTeamIds,
         accountIds: input.subject.kind === 'account' ? [input.subject.accountId] : [] });
     return new Map(input.primaryTeamIds.map(teamId => [teamId, input.subject.kind === 'account'
-        ? !memberships.has(JSON.stringify([teamId, input.subject.accountId])) : input.subject.teamId !== teamId]));
+        ? !memberships.has(teamAccountMembershipKey(teamId, input.subject.accountId)) : input.subject.teamId !== teamId]));
 }
 
 /** Many new audiences are classified against all source Teams in one chunked set query. */
@@ -109,7 +113,7 @@ export async function classifySubjectsExternalToTeamsInTx(tx: Tx, input: Readonl
         results.set(subject, new Map(uniqueTeamIds.map(teamId => [
             teamId,
             subject.kind === 'account'
-                ? !memberships.has(JSON.stringify([teamId, subject.accountId]))
+                ? !memberships.has(teamAccountMembershipKey(teamId, subject.accountId))
                 : subject.teamId !== teamId,
         ])));
     }
@@ -132,7 +136,7 @@ async function readInternalTeamMembershipsInTx(tx: Tx, input: Readonly<{
             for (const membership of memberships) {
                 if (isTeamPrincipalRoleV1(membership.role) && isEffectiveTeamMembership({ accountStatus: membership.account.status,
                     membershipStatus: membership.status, teamArchivedAt: membership.team.archivedAt })) {
-                    internal.add(JSON.stringify([membership.teamId, membership.accountId]));
+                    internal.add(teamAccountMembershipKey(membership.teamId, membership.accountId));
                 }
             }
         }

@@ -901,9 +901,10 @@ export async function replaceIndexEntriesForRowTx(input: Readonly<{
     skipDelete?: boolean;
 }>): Promise<readonly PluginCollectionIndexEntryWrite[]> {
     const entries = buildPluginCollectionIndexEntries(input);
+    const indexStatesById = new Map(input.resolved.indexStates.map((candidate) => [candidate.indexId, candidate]));
     const stateIds: string[] = [];
     for (const index of input.resolved.contract.indexes) {
-        const state = input.resolved.indexStates.find((candidate) => candidate.indexId === index.id);
+        const state = indexStatesById.get(index.id);
         if (!state) throw new PluginCollectionMutationOperationError("collection_index_not_ready");
         stateIds.push(state.id);
     }
@@ -1537,6 +1538,11 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
         sourceContract: NormalizedPluginAccountCollectionContractV1;
         fields: Map<string, string>;
     }>>();
+    const resolvedSourceContracts = new Map<string, Readonly<{
+        sourceContract: NormalizedPluginAccountCollectionContractV1;
+        collectionRelationsByKey: ReadonlyMap<string, Extract<PluginCollectionRelationV1, { kind: "collection" }>>;
+        firstIndexByField: ReadonlyMap<string, NormalizedPluginAccountCollectionContractV1["indexes"][number]>;
+    }>>();
     for (const edge of incoming) {
         if (
             edge.targetPluginId !== input.resolved.contract.pluginId
@@ -1547,19 +1553,37 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
         ) {
             throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
         }
-        let sourceContract: NormalizedPluginAccountCollectionContractV1;
-        try {
-            sourceContract = readMaterializedPluginCollectionContract(
-                edge.sourceRow.contract as StoredCollectionContract,
-            );
-        } catch {
-            throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+        const contractCacheKey = edge.sourceRow.contract.id;
+        let cachedSource = resolvedSourceContracts.get(contractCacheKey);
+        if (!cachedSource) {
+            let sourceContract: NormalizedPluginAccountCollectionContractV1;
+            try {
+                sourceContract = readMaterializedPluginCollectionContract(
+                    edge.sourceRow.contract as StoredCollectionContract,
+                );
+            } catch {
+                throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+            }
+            const collectionRelationsByKey = new Map<string, Extract<PluginCollectionRelationV1, { kind: "collection" }>>();
+            for (const candidate of sourceContract.relations) {
+                if (candidate.kind !== "collection") continue;
+                const relKey = `${candidate.id}\u0000${candidate.collectionId}`;
+                if (!collectionRelationsByKey.has(relKey)) {
+                    collectionRelationsByKey.set(relKey, candidate);
+                }
+            }
+            const firstIndexByField = new Map<string, NormalizedPluginAccountCollectionContractV1["indexes"][number]>();
+            for (const candidate of sourceContract.indexes) {
+                const field = candidate.fields[0]?.field;
+                if (field !== undefined && !firstIndexByField.has(field)) {
+                    firstIndexByField.set(field, candidate);
+                }
+            }
+            cachedSource = { sourceContract, collectionRelationsByKey, firstIndexByField };
+            resolvedSourceContracts.set(contractCacheKey, cachedSource);
         }
-        const relation = sourceContract.relations.find((candidate) => (
-            candidate.kind === "collection"
-            && candidate.id === edge.relationId
-            && candidate.collectionId === edge.targetCollectionId
-        ));
+        const { sourceContract, collectionRelationsByKey, firstIndexByField } = cachedSource;
+        const relation = collectionRelationsByKey.get(`${edge.relationId}\u0000${edge.targetCollectionId}`);
         if (
             !relation
             || relation.kind !== "collection"
@@ -1569,9 +1593,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
             throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
         }
         if (relation.onDelete === "restrict") {
-            const index = sourceContract.indexes.find((candidate) => (
-                candidate.fields[0]?.field === relation.field
-            ));
+            const index = firstIndexByField.get(relation.field);
             if (!index) {
                 throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
             }
@@ -1838,7 +1860,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             }));
         }
     }
-    const siblingByRow = new Map(siblingRows.map(row => [JSON.stringify([row.collectionId, row.rowId]), row]));
+    const siblingByRow = new Map(siblingRows.map(row => [`${row.collectionId}\u0000${row.rowId}`, row]));
     const absenceEpoch = await input.tx.pluginCollectionAbsenceEpoch.findUnique({
         where: { accountId_pluginId_collectionId: {
             accountId: input.accountId,
@@ -1855,7 +1877,7 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
             const conflict = conflictFor({
                 operation,
                 existing: sibling
-                    ? siblingByRow.get(JSON.stringify([collectionId, operation.rowId]))
+                    ? siblingByRow.get(`${collectionId}\u0000${operation.rowId}`)
                     : existingByRowId.get(operation.rowId),
                 absenceEpoch: currentAbsenceEpoch,
             });

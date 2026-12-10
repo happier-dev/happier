@@ -60,7 +60,9 @@ function canonicalUniqueReferences(refs: readonly string[]): boolean {
 }
 
 function sameReferences(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every(ref => right.includes(ref));
+  if (left.length !== right.length) return false;
+  const rightSet = new Set(right);
+  return left.every(ref => rightSet.has(ref));
 }
 
 /** The row revision protects the complete opened inventory, including opaque client claims. */
@@ -121,8 +123,9 @@ export async function mutateRemoteHostCatalogRowInTx(tx: Tx, input: RemoteHostCa
         if (source.status !== 'ready') return { status: 'invalid-stored-content' as const };
         if (source.hosts.length > 0 && !sameReferences(source.hosts.map(host => host.id), mutation.content.v.hosts.map(host => host.id)))
           return { status: 'invalid-stored-content' as const };
+        const candidateHostsById = new Map(mutation.content.v.hosts.map(host => [host.id, host] as const));
         for (const retained of source.hosts) {
-          const candidate = mutation.content.v.hosts.find(host => host.id === retained.id);
+          const candidate = candidateHostsById.get(retained.id);
           for (const [sourceField, referenceField, slot] of [
             ['passwordEnc', 'passwordSecretRef', 'password'],
             ['identityPrivateKeyEnc', 'identityPrivateKeySecretRef', 'identityPrivateKey'],

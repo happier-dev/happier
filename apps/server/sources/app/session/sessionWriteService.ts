@@ -3219,6 +3219,8 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
     }
 }
 
+const SessionUserActionRequiredOccurrencesArraySchema = z.array(SessionUserActionRequiredOccurrenceV1Schema);
+
 export async function updateSessionAgentState(params: {
     actorUserId: string;
     sessionId: string;
@@ -3243,9 +3245,10 @@ export async function updateSessionAgentState(params: {
     const expectedVersion = typeof params.expectedVersion === "number" ? params.expectedVersion : NaN;
     const agentStateCiphertext =
         typeof params.agentStateCiphertext === "string" || params.agentStateCiphertext === null ? params.agentStateCiphertext : undefined;
-    const parsedUserActionRequiredOccurrences =
-        z.array(SessionUserActionRequiredOccurrenceV1Schema).safeParse(
-            params.userActionRequiredOccurrences ?? [],
+    const parsedUserActionRequiredOccurrences = params.userActionRequiredOccurrences === undefined
+        ? ({ success: true as const, data: [] as z.infer<typeof SessionUserActionRequiredOccurrencesArraySchema> })
+        : SessionUserActionRequiredOccurrencesArraySchema.safeParse(
+            params.userActionRequiredOccurrences,
         );
 
     if (

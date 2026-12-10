@@ -202,7 +202,6 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
     app.post("/v1/live-activity-remote-updates", {
         preHandler: app.authenticate,
     }, async (request, reply) => {
-        const requestHomeEnv = await readRequestHomeEnv(request);
         const parsed = LiveActivityRemoteUpdateRequestV1Schema.safeParse(request.body);
         if (!parsed.success) {
             return reply.code(400).send({ code: "live_activity_remote_update_invalid" });
@@ -210,20 +209,26 @@ export function liveActivityRemoteUpdateRoutes(app: Fastify) {
 
         const sourceRequest = parsed.data;
         const needsRawToken = sourceRequest.transportMode !== "background_wake_best_effort";
-        const targets: LiveActivityRemoteUpdateTarget[] = await db.accountLiveActivityTarget.findMany({
-            where: {
-                accountId: request.userId,
-                serverId: sourceRequest.activityKey.serverId,
-                sessionId: sourceRequest.activityKey.sessionId,
-                activityName: sourceRequest.activityKey.activityName,
-                transportMode: sourceRequest.transportMode,
-                endedAt: null,
-            },
-            select: {
-                ...LIVE_ACTIVITY_REMOTE_UPDATE_BASE_SELECT,
-                ...(needsRawToken ? { rawTokenEncrypted: true } : {}),
-            },
-        });
+        const [requestHomeEnv, targets]: [
+            Awaited<ReturnType<typeof readRequestHomeEnv>>,
+            LiveActivityRemoteUpdateTarget[],
+        ] = await Promise.all([
+            readRequestHomeEnv(request),
+            db.accountLiveActivityTarget.findMany({
+                where: {
+                    accountId: request.userId,
+                    serverId: sourceRequest.activityKey.serverId,
+                    sessionId: sourceRequest.activityKey.sessionId,
+                    activityName: sourceRequest.activityKey.activityName,
+                    transportMode: sourceRequest.transportMode,
+                    endedAt: null,
+                },
+                select: {
+                    ...LIVE_ACTIVITY_REMOTE_UPDATE_BASE_SELECT,
+                    ...(needsRawToken ? { rawTokenEncrypted: true } : {}),
+                },
+            }),
+        ]);
         const config = resolveLiveActivityRemoteTransportConfig(requestHomeEnv);
         const deliveriesByIndex: Array<unknown> = new Array(targets.length);
         const dedupeWindowMs = resolveRemoteUpdateDedupeWindowMs(requestHomeEnv);

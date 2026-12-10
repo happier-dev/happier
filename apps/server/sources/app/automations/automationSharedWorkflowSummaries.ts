@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { summarizeWorkflowTriggerRowsV1, type WorkflowTriggerSummarySourceTriggerV1, type WorkflowTriggerSummaryV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import {
@@ -275,7 +276,7 @@ async function readSharedWorkflowTriggerSummariesInTx(tx: Tx, input: Readonly<{
     const scopes = await resolveWorkflowRunVisibilityScopesInTx(tx, {
         actorAccountId: input.accountId, sourceArtifactIds: workflowDefinitionIds,
     });
-    const teamsBySource = new Map(scopes.map(scope => [scope.sourceArtifactId, scope.visibleTeamIds]));
+    const teamsBySource = new Map(scopes.map(scope => [scope.sourceArtifactId, new Set(scope.visibleTeamIds)]));
     const otherVisibleIds = await readVisibleWorkflowSummaryIdsInTx(tx, {
         accountId: input.accountId, workflowDefinitionIds: workflowDefinitionIds.filter(id => !teamsBySource.has(id)),
     });
@@ -303,7 +304,7 @@ async function readSharedWorkflowTriggerSummariesInTx(tx: Tx, input: Readonly<{
     const projectedRows = candidates.flatMap(row => {
         const visibleTeamId = readSelectedTeam({ ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers) });
         const visibleToTeam = visibleTeamId !== null && row.workflowDefinitionId !== null
-            && teamsBySource.get(row.workflowDefinitionId)?.includes(visibleTeamId) === true;
+            && teamsBySource.get(row.workflowDefinitionId)?.has(visibleTeamId) === true;
         const activeTriggers = row.triggers.filter(trigger => trigger.deletedAt === null
             && (visibleToTeam || canProjectSharedAutomationTriggerSummary(row, trigger)));
         if (activeTriggers.length === 0) return [];
@@ -527,13 +528,13 @@ export async function publishAutomationMutationsBatchInTx(
         if (currentDefinition && currentDefinition.deletedAt == null) {
             afterTx(tx, () => emitAutomationUpsert({ accountId: definition.accountId, automation: currentDefinition,
                 cursor: input.ownerCursor.resolveCursor(),
-                ...(JSON.stringify(oldOwn) !== JSON.stringify(newOwn)
+                ...(!isDeepStrictEqual(oldOwn, newOwn)
                     ? { actionIndex: { automationId: definition.id, rows: newOwn } } : {}),
             }));
         }
         const oldShared = input.previous ? projectAutomationActionIndexRows(input.previous, revisions, true) : [];
         const newShared = input.current ? projectAutomationActionIndexRows(input.current, revisions, true) : [];
-        if (JSON.stringify(oldShared) === JSON.stringify(newShared)) continue;
+        if (isDeepStrictEqual(oldShared, newShared)) continue;
         const oldWorkflowId = oldShared.length ? input.previous?.workflowDefinitionId ?? null : null;
         const newWorkflowId = newShared.length ? input.current?.workflowDefinitionId ?? null : null;
         const targetWorkflowId = newWorkflowId ?? oldWorkflowId;
@@ -558,9 +559,11 @@ export async function publishAutomationMutationsBatchInTx(
         const current = new Set(newAudience);
         const recipients = [...new Set([...oldAudience, ...newAudience])].filter(id => id !== entry.definition.accountId);
         const changes = recipients.flatMap(accountId => {
-            const before = previous.has(accountId) ? entry.oldShared : [];
-            const rows = current.has(accountId) ? entry.newShared : [];
-            return JSON.stringify(before) === JSON.stringify(rows) ? [] : [{ accountId, rows }];
+            const inPrev = previous.has(accountId);
+            const inCurr = current.has(accountId);
+            if (inPrev && !inCurr && entry.oldShared.length === 0) return [];
+            if (!inPrev && inCurr && entry.newShared.length === 0) return [];
+            return [{ accountId, rows: inCurr ? entry.newShared : [] }];
         });
         if (changes.length === 0) continue;
         const set = recipientsByWorkflowId.get(entry.targetWorkflowId) ?? new Set<string>();

@@ -202,7 +202,7 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
     tx: Tx,
     uses: readonly Readonly<{ resource: TeamCredentialEntitlementInput['resource']; accountId: string }>[],
 ): Promise<readonly TeamCredentialEntitlementDecision[]> {
-    const teamAccountKey = (teamId: string, accountId: string) => JSON.stringify([teamId, accountId]);
+    const teamAccountKey = (teamId: string, accountId: string) => `${teamId}\u0000${accountId}`;
     const wantedMemberships = new Map<string, { teamId: string; accountId: string }>();
     for (const { resource, accountId } of uses) {
         for (const id of [accountId, resource.custodianAccountId]) {
@@ -220,7 +220,7 @@ export async function resolveTeamCredentialEntitlementsForResourcesInTx(
         const membership = memberships.get(teamAccountKey(resource.teamId, accountId));
         if (!membership?.effective) continue;
         for (const { teamGroupId } of resource.groupGrants) {
-            wantedGroups.set(JSON.stringify([membership.teamMembershipId, teamGroupId]), {
+            wantedGroups.set(`${membership.teamMembershipId}\u0000${teamGroupId}`, {
                 teamMembershipId: membership.teamMembershipId, teamGroupId,
             });
         }

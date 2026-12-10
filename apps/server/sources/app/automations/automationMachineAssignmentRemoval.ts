@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import {
     assertAccountChangePublicationAudienceInTx,
@@ -474,15 +475,18 @@ export async function removeAutomationMachineAssignmentsTx(
             else entriesByEnvironment.set(environmentId, [entry]);
         }
         for (const [environmentId, group] of entriesByEnvironment) {
-            const recipientsByEntity = new Map<string, string[]>();
+            const recipientSetsByEntity = new Map<string, Set<string>>();
             for (const { item } of group) {
-                const list = recipientsByEntity.get(item.automationId);
-                if (list) {
-                    if (!list.includes(item.accountId)) list.push(item.accountId);
-                } else {
-                    recipientsByEntity.set(item.automationId, [item.accountId]);
+                let set = recipientSetsByEntity.get(item.automationId);
+                if (!set) {
+                    set = new Set<string>();
+                    recipientSetsByEntity.set(item.automationId, set);
                 }
+                set.add(item.accountId);
             }
+            const recipientsByEntity = new Map<string, readonly string[]>(
+                [...recipientSetsByEntity].map(([entityId, accounts]) => [entityId, [...accounts]] as const),
+            );
             const publications = await markAccountProjectionChanges(
                 params.tx,
                 "automation",
@@ -492,8 +496,8 @@ export async function removeAutomationMachineAssignmentsTx(
             // `markAccountProjectionChanges` resolves publications sorted by (accountId ASC, cursor ASC),
             // where each Account's cursors are allocated in entityId ASC order.
             const sortedPairs: Array<Readonly<{ accountId: string; entityId: string }>> = [];
-            for (const entityId of [...recipientsByEntity.keys()].sort()) {
-                for (const accountId of [...new Set(recipientsByEntity.get(entityId)!)].sort()) {
+            for (const entityId of [...recipientSetsByEntity.keys()].sort()) {
+                for (const accountId of [...recipientSetsByEntity.get(entityId)!].sort()) {
                     sortedPairs.push({ accountId, entityId });
                 }
             }
@@ -531,7 +535,7 @@ export async function removeAutomationMachineAssignmentsTx(
             const currDef = publishedRow as unknown as AutomationActionIndexDefinition;
             const oldShared = projectAutomationActionIndexRows(prevDef, actionRevisions, true);
             const newShared = projectAutomationActionIndexRows(currDef, actionRevisions, true);
-            if (JSON.stringify(oldShared) !== JSON.stringify(newShared)) {
+            if (!isDeepStrictEqual(oldShared, newShared)) {
                 const oldWorkflowId = oldShared.length ? prevDef.workflowDefinitionId : null;
                 const newWorkflowId = newShared.length ? currDef.workflowDefinitionId : null;
                 if (oldWorkflowId) sharedWorkflowIds.add(oldWorkflowId);
@@ -565,7 +569,7 @@ export async function removeAutomationMachineAssignmentsTx(
             const currDef = publishedRow as unknown as AutomationActionIndexDefinition;
             const oldOwn = projectAutomationActionIndexRows(prevDef, actionRevisions);
             const newOwn = projectAutomationActionIndexRows(currDef, actionRevisions);
-            const ownIndexChanged = JSON.stringify(oldOwn) !== JSON.stringify(newOwn);
+            const ownIndexChanged = !isDeepStrictEqual(oldOwn, newOwn);
 
             afterTx(params.tx, () => emitAutomationUpsert({
                 accountId: item.accountId,
@@ -586,9 +590,11 @@ export async function removeAutomationMachineAssignmentsTx(
                 const recipients = [...new Set([...oldAudience, ...newAudience])].filter((id) => id !== item.accountId);
                 const entityId = newWorkflowId ?? oldWorkflowId!;
                 for (const recipientAccountId of recipients) {
-                    const before = previousSet.has(recipientAccountId) ? oldShared : [];
-                    const rows = currentSet.has(recipientAccountId) ? newShared : [];
-                    if (JSON.stringify(before) === JSON.stringify(rows)) continue;
+                    const inPrev = previousSet.has(recipientAccountId);
+                    const inCurr = currentSet.has(recipientAccountId);
+                    if (inPrev && !inCurr && oldShared.length === 0) continue;
+                    if (!inPrev && inCurr && newShared.length === 0) continue;
+                    const rows = inCurr ? newShared : [];
                     let entityRecipients = sharedRecipientsByWorkflowId.get(entityId);
                     if (!entityRecipients) {
                         entityRecipients = new Set();
@@ -1019,7 +1025,7 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
 
             const seenScheduleCursors = new Set<string>();
             const seenReviewSessionIds = new Set<string>();
-            const workflowRunEntityRecipients = new Map<string, string[]>();
+            const workflowRunEntityRecipients = new Map<string, Set<string>>();
             const runsByAccount = new Map<string, Array<{ automationId: string; runId: string }>>();
             const wakeCandidatesByKey = new Map<string, { accountId: string; automationId: string; runId: string }>();
 
@@ -1046,12 +1052,12 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                 }
                 if (settledRun.workflowAcceptedSnapshotEnvelope === null) {
                     const entityId = `workflow-run:${settledRun.id}`;
-                    const list = workflowRunEntityRecipients.get(entityId);
-                    if (list) {
-                        if (!list.includes(settledRun.accountId)) list.push(settledRun.accountId);
-                    } else {
-                        workflowRunEntityRecipients.set(entityId, [settledRun.accountId]);
+                    let set = workflowRunEntityRecipients.get(entityId);
+                    if (!set) {
+                        set = new Set<string>();
+                        workflowRunEntityRecipients.set(entityId, set);
                     }
+                    set.add(settledRun.accountId);
                 }
                 const accountRuns = runsByAccount.get(settledRun.accountId);
                 if (accountRuns) accountRuns.push({ automationId: settledRun.automationId, runId: settledRun.id });
@@ -1070,7 +1076,11 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
             }
 
             if (workflowRunEntityRecipients.size > 0) {
-                await markAccountProjectionChanges(params.tx, "account", workflowRunEntityRecipients);
+                await markAccountProjectionChanges(
+                    params.tx,
+                    "account",
+                    new Map([...workflowRunEntityRecipients].map(([entityId, accounts]) => [entityId, [...accounts]] as const)),
+                );
             }
 
             const summaryCursorByRunId = new Map<string, AccountChangePublication>();

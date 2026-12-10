@@ -1382,9 +1382,14 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
             descriptor,
             request: input.request,
         });
-        const hasPrivateProjectedFields = descriptor.projectedFields.some(
-            (field) => !current.contract.serverReadable.includes(field.field),
+        const serverReadableSet = new Set(current.contract.serverReadable);
+        const serverReadableProjectedFields = descriptor.projectedFields.filter(
+            (field) => serverReadableSet.has(field.field),
         );
+        const hasPrivateProjectedFields = serverReadableProjectedFields.length < descriptor.projectedFields.length;
+        const serverReadableFieldKinds = hasPrivateProjectedFields
+            ? current.contract.serverReadable.map((field) => [field, scalarKindForContractField(current.contract, field)] as const)
+            : undefined;
         const fields = hasPrivateProjectedFields
             ? current.contract.serverReadable
             : descriptor.projectedFields.map((field) => field.field);
@@ -1411,9 +1416,7 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
             assertContentEnvelopeMode(row.contentEnvelope, current.account.encryptionMode);
             const projections = new Map(row.projections.map((projection) => [projection.fieldId, projection]));
             const projectedFields: Record<string, null | boolean | string | number> = {};
-            for (const field of descriptor.projectedFields.filter((candidate) => (
-                current.contract.serverReadable.includes(candidate.field)
-            ))) {
+            for (const field of serverReadableProjectedFields) {
                 projectedFields[field.field] = readCollectionProjectionField(current, projections, row.revision, field.field, field.kind);
             }
             return {
@@ -1431,9 +1434,8 @@ export async function queryPluginCollectionUiQuery(input: Readonly<{
                         logicalRow: {
                             content: row.contentEnvelope,
                             ...(keys.has(row.rowId) ? { encryptedDataKey: keys.get(row.rowId)! } : {}),
-                            projection: Object.fromEntries(current.contract.serverReadable.map((field) => {
-                                return [field, readCollectionProjectionField(current, projections, row.revision,
-                                    field, scalarKindForContractField(current.contract, field))];
+                            projection: Object.fromEntries(serverReadableFieldKinds!.map(([field, kind]) => {
+                                return [field, readCollectionProjectionField(current, projections, row.revision, field, kind)];
                             })),
                         },
                     }

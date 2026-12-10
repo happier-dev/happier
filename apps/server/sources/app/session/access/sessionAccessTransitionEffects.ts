@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { notifySessionHumanPresenceAccessChanged } from "@/app/session/humanPresence/sessionHumanPresenceService";
@@ -23,13 +24,13 @@ function readTranscript(access: EffectiveSessionAccess | null): boolean {
     return access?.capabilities.readTranscript === true;
 }
 
-function accessFingerprint(access: EffectiveSessionAccess | null): string {
-    if (!access) return "none";
-    const capabilities = Object.entries(access.capabilities)
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([capability, allowed]) => `${capability}=${allowed ? 1 : 0}`)
-        .join(",");
-    return `${access.level}|${capabilities}`;
+function sameEffectiveAccessLevelAndCapabilities(
+    left: EffectiveSessionAccess | null,
+    right: EffectiveSessionAccess | null,
+): boolean {
+    if (left === right) return true;
+    if (left === null || right === null) return false;
+    return left.level === right.level && isDeepStrictEqual(left.capabilities, right.capabilities);
 }
 
 export async function resolveAccessTransitionProjectionSessionIdsInTx(tx: Tx, sessionIds: readonly string[]): Promise<string[]> {
@@ -97,15 +98,19 @@ export async function applySessionAccessTransitionEffectsInTx(
 
     for (const [accountId, beforeAccess] of params.before) {
         const afterAccess = params.after.get(accountId) ?? null;
-        const effectiveAccessChanged =
-            accessFingerprint(beforeAccess) !== accessFingerprint(afterAccess);
         // A weaker Group grant may disappear while stronger Direct authority
         // survives. Refresh the ordinary projection so its old context cannot
         // outlive that membership.
-        const projectionChanged = JSON.stringify(beforeAccess ? projectSessionEffectiveAccessV1(beforeAccess) : null)
-            !== JSON.stringify(afterAccess ? projectSessionEffectiveAccessV1(afterAccess) : null);
+        const projectionChanged = beforeAccess === afterAccess
+            ? false
+            : beforeAccess === null || afterAccess === null
+                ? true
+                : !isDeepStrictEqual(
+                    projectSessionEffectiveAccessV1(beforeAccess),
+                    projectSessionEffectiveAccessV1(afterAccess),
+                );
         if (!projectionChanged && accountId !== params.directGrantChangedAccountId) continue;
-        if (effectiveAccessChanged) anyEffectiveAccessChanged = true;
+        if (!sameEffectiveAccessLevelAndCapabilities(beforeAccess, afterAccess)) anyEffectiveAccessChanged = true;
         if (projectionChanged) anyAccessProjectionChanged = true;
 
         changedAccountIds.push(accountId);

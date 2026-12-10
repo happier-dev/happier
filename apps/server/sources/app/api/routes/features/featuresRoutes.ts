@@ -82,21 +82,6 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
             homeConfigSnapshotError = error;
         }
         const environmentPayload = resolveFeaturesFromEnvReadOnly(requestHomeEnv);
-        const effectiveHomeMethods = homeConfigSnapshotError !== undefined
-            ? (() => {
-                app.log.error({ err: homeConfigSnapshotError }, 'Failed to resolve the Home authentication policy for public features');
-                captureFastifyExceptionForSentry(homeConfigSnapshotError, request);
-                return { status: 'unavailable' as const };
-            })()
-            : await resolveEffectiveHomeAuthMethods({
-                env: requestHomeEnv,
-                emailDeliveryReady: await isAuthEmailDeliveryReady({ env: requestHomeEnv }),
-                homeGovernancePolicy,
-            }).catch((error: unknown) => {
-                app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for public features');
-                captureFastifyExceptionForSentry(error, request);
-                return { status: 'unavailable' as const };
-            });
         const serverIdentityId = readCachedServerIdentityIdForHotPath(process.env);
         const homeSearch = params.resolveHomeSearchCapability?.();
         const fileStorage = readFileStorageAvailability();
@@ -107,19 +92,37 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         const homeHostFact = effectiveDescriptorVisibility === 'authenticated'
             ? currentHomeHostFact
             : undefined;
+        const effectiveHomeMethodsPromise: Promise<EffectiveHomeAuthMethodsResult> = homeConfigSnapshotError !== undefined
+            ? (() => {
+                app.log.error({ err: homeConfigSnapshotError }, 'Failed to resolve the Home authentication policy for public features');
+                captureFastifyExceptionForSentry(homeConfigSnapshotError, request);
+                return Promise.resolve({ status: 'unavailable' as const });
+            })()
+            : (async (): Promise<EffectiveHomeAuthMethodsResult> => {
+                const emailDeliveryReady = await isAuthEmailDeliveryReady({ env: requestHomeEnv });
+                return await resolveEffectiveHomeAuthMethods({
+                    env: requestHomeEnv,
+                    emailDeliveryReady,
+                    homeGovernancePolicy,
+                });
+            })().catch((error: unknown) => {
+                app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for public features');
+                captureFastifyExceptionForSentry(error, request);
+                return { status: 'unavailable' as const };
+            });
         // Request-time read: the descriptor always reflects the current
         // endpoint lifecycle and is never cached beyond this response.
-        const resolvedHomeConnectionDescriptor: HomeConnectionDescriptorV1 | undefined =
+        const resolvedHomeConnectionDescriptorPromise: Promise<HomeConnectionDescriptorV1 | undefined> =
             params.homeConnectionDescriptorContinuityStore
                 ? effectiveDescriptorVisibility === 'public'
-                    ? await readCommittedHomeConnectionDescriptor({
+                    ? readCommittedHomeConnectionDescriptor({
                         env: requestHomeEnv,
                         continuityStore: params.homeConnectionDescriptorContinuityStore,
                         ...(params.resolveHomeIrohEndpointState
                             ? { resolveIrohEndpointState: params.resolveHomeIrohEndpointState }
                             : {}),
                     })
-                    : await readHomeConnectionDescriptor({
+                    : readHomeConnectionDescriptor({
                         env: requestHomeEnv,
                         continuityStore: params.homeConnectionDescriptorContinuityStore,
                         visibility: effectiveDescriptorVisibility,
@@ -127,7 +130,11 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                             ? { resolveIrohEndpointState: params.resolveHomeIrohEndpointState }
                             : {}),
                     })
-                : undefined;
+                : Promise.resolve(undefined);
+        const [effectiveHomeMethods, resolvedHomeConnectionDescriptor] = await Promise.all([
+            effectiveHomeMethodsPromise,
+            resolvedHomeConnectionDescriptorPromise,
+        ]);
 
         const hasPublicProvisionDenyConfig =
             typeof requestHomeEnv.HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS === 'string'

@@ -23,9 +23,11 @@ export async function resolveSessionBrowserAdmission(input: Readonly<{
         capability: input.capability, authentication: input.authentication,
     });
     if (decision.status !== 'allowed') return decision;
-    const session = await db.session.findUnique({ where: { id: input.sessionId }, select: { accountId: true } });
+    const [session, committed] = await Promise.all([
+        db.session.findUnique({ where: { id: input.sessionId }, select: { accountId: true } }),
+        readCurrentCommittedSessionInputMachineTargetInTx(db, input.sessionId, { admittedWork: true }),
+    ]);
     if (!session) return { status: 'unavailable' as const };
-    const committed = await readCurrentCommittedSessionInputMachineTargetInTx(db, input.sessionId, { admittedWork: true });
     const machineId = committed?.machineId ?? await resolveCurrentSessionMachineFromServer({
         io: input.io, presence: input.presence, accountId: session.accountId, sessionId: input.sessionId,
     });

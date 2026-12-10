@@ -24,12 +24,16 @@ export function toUsageLegacyBridgeFacts(rows: readonly Pick<ScopedUsageEventRow
 }
 
 /** Canonical report fallback consumes complete admitted bridge identities. */
+function legacyReportBridgeKey(sessionId: string | null, key: string | null): string {
+    return `${sessionId === null ? "0" : `1:${sessionId}`}\u0000${key === null ? "0" : `1:${key}`}`;
+}
+
 export function resolveUsageLegacyReportRows(reports: UsageAnalyticsSnapshot['legacyReports'],
     bridges: readonly UsageLegacyBridgeFact[]): ScopedUsageEventRow[] {
-    const bridged = new Set(bridges.map(row => JSON.stringify([row.sessionId, row.key])));
+    const bridged = new Set(bridges.map(row => legacyReportBridgeKey(row.sessionId, row.key)));
     const retainedKeys = new Set<string>();
     return reports.flatMap((report): ScopedUsageEventRow[] => {
-        const key = JSON.stringify([report.sessionId, report.key]);
+        const key = legacyReportBridgeKey(report.sessionId, report.key);
         if (retainedKeys.has(key)) return [];
         retainedKeys.add(key);
         if (bridged.has(key)) return [];

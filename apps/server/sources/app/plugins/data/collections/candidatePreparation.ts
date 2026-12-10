@@ -333,9 +333,11 @@ function decodeSourcePageCursor(input: Readonly<{
         }
         const rowDbIdBytes = bytes.slice(CANDIDATE_PREPARATION_CURSOR_HEADER_BYTES);
         const rowDbId = textDecoder.decode(rowDbIdBytes);
+        const reencodedRowDbIdBytes = textEncoder.encode(rowDbId);
         if (
             rowDbId.length === 0
-            || !rowDbIdBytes.every((value, index) => textEncoder.encode(rowDbId)[index] === value)
+            || reencodedRowDbIdBytes.byteLength !== rowDbIdBytes.byteLength
+            || !rowDbIdBytes.every((value, index) => reencodedRowDbIdBytes[index] === value)
         ) {
             throw new Error("Cursor row identity is not canonical UTF-8.");
         }
@@ -347,8 +349,10 @@ function decodeSourcePageCursor(input: Readonly<{
     }
 }
 
+const RELEASE_CONTRACTS_SCHEMA = z.array(PluginCollectionContractRefV1Schema).check(z.maxLength(32));
+
 function parseReleaseContracts(value: unknown): readonly PluginCollectionContractRefV1[] {
-    const parsed = z.array(PluginCollectionContractRefV1Schema).check(z.maxLength(32)).safeParse(value);
+    const parsed = RELEASE_CONTRACTS_SCHEMA.safeParse(value);
     if (!parsed.success) {
         throw new PluginCollectionCandidatePreparationOperationError(
             "collection_candidate_preparation_contract_mismatch",
@@ -1215,6 +1219,9 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
     }>();
 
     const resolveTarget = await resolveMaterializedPluginCollectionContractsTx(input.tx, input.targetContracts, input.materialized);
+    const writableCollectionsById = new Map(
+        currentIntent.writableCollections.map((candidate) => [candidate.collectionId, candidate]),
+    );
     const contracts: ResolvedCandidateContract[] = [];
     let promoted = false;
     for (const targetRef of input.targetContracts) {
@@ -1228,9 +1235,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             throw error;
         }
         contracts.push(target);
-        const sourceRef = currentIntent.writableCollections.find((candidate) => (
-            candidate.collectionId === targetRef.collectionId
-        ));
+        const sourceRef = writableCollectionsById.get(targetRef.collectionId);
         const maximumBatchRows = readPluginsFeatureEnv(process.env).collectionLimits.maxBatchRows;
         const liveRowWhere = {
             accountId: input.accountId,
