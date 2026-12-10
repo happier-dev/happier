@@ -20,6 +20,7 @@ import { createServer as createTcpServer, type Socket as TcpSocket } from 'node:
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -124,7 +125,8 @@ import {
 } from './exec';
 import { associateSupervisedPluginProcessHandleForHost, readSupervisedPluginProcessIdForHost } from '../../exec/processSupervisor';
 import * as processTreeBoundary from '@/processes/terminate/terminateProcessTree';
-import { waitForProcessExit } from '@/testkit/process/spawn';
+import { projectPath } from '@/projectPath';
+import { spawnTestProcess, waitForProcessExit } from '@/testkit/process/spawn';
 import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory } from './factory';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -3032,6 +3034,7 @@ describe('managed-services SVC09 owner', () => {
             expect(localAccess?.childEnvironment.OPENCODE_SERVER_PASSWORD === original?.OPENCODE_SERVER_PASSWORD).toBe(true);
             expect(localAccess?.isCurrent()).toBe(true);
             let attached = false;
+            const sourceLoader = pathToFileURL(join(projectPath(), '../../packages/cli-common/registerSourceRuntime.mjs')).href;
             const surface = createProviderCliAttachSurface({
                 agentId: 'opencode', resolveTarget: resolveOpenCodeAttachTarget,
                 createArgs: createOpenCodeAttachArgs,
@@ -3039,6 +3042,10 @@ describe('managed-services SVC09 owner', () => {
                 managedServiceCredentialEnvironmentKey: 'OPENCODE_SERVER_PASSWORD',
                 managedServiceCredentialEnvironmentAliases: ['OPENCODE_PASSWORD'],
                 env: { OPENCODE_SERVER_PASSWORD: 'ambient-wrong', OPENCODE_PASSWORD: 'ambient-wrong' },
+                // The raw launcher runs outside Vitest and needs the workspace source resolver.
+                spawnProcess: (command, args, options) => spawnTestProcess(command, [
+                    '--conditions=happier-source', '--import', sourceLoader, ...args,
+                ], options),
                 // A harmless native child checks private environment inheritance, without printing the credential.
                 resolveLaunchSpec: async () => {
                     if (retireBeforeSpawn) await handle.dispose();
