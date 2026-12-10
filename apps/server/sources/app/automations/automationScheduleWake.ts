@@ -104,7 +104,7 @@ export function subscribeHostedPresetWake(listener: HostedPresetWakeListener, op
 type DueWake = 'schedule' | 'reply' | 'voice';
 let dueWake: Readonly<{
     channel: string;
-    pending: Set<DueWake>;
+    publisher?: ReturnType<typeof startDueWakePublisher>;
     worker?: { wakeVoice: () => void; initial: (subscribed: boolean) => boolean };
 }> | undefined;
 
@@ -116,21 +116,49 @@ function deliverDueWake(kind: DueWake): void {
     for (const listener of kind === 'schedule' ? listeners : replyHandoffListeners) listener();
 }
 
+function startDueWakePublisher(channel: string) {
+    const pending = new Set<DueWake>();
+    let client: ReturnType<typeof getRedisClient> | undefined;
+    let flushScheduled = false;
+    let stopped = false;
+
+    function scheduleFlush(): void {
+        if (stopped || flushScheduled || pending.size === 0) return;
+        flushScheduled = true;
+        queueMicrotask(() => {
+            flushScheduled = false;
+            if (stopped) return;
+            if (!client) {
+                client = getRedisClient();
+                client.on('ready', scheduleFlush);
+            }
+            // Hold one set of wake kinds across a publisher-only outage.
+            if (client.status !== 'ready') return;
+            const batch = [...pending];
+            pending.clear();
+            void client.publish(channel, batch.join(',')).catch(() => {
+                if (stopped) return;
+                for (const kind of batch) pending.add(kind);
+                warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake');
+            });
+        });
+    }
+
+    return {
+        publish(kind: DueWake) {
+            pending.add(kind);
+            scheduleFlush();
+        },
+        stop() {
+            stopped = true;
+            client?.off('ready', scheduleFlush);
+            pending.clear();
+        },
+    };
+}
+
 function publishDueWake(kind: DueWake): void {
-    const current = dueWake;
-    if (!current || current.worker) return; // worker already delivered locally
-    const shouldFlush = current.pending.size === 0;
-    current.pending.add(kind);
-    if (!shouldFlush) return;
-    queueMicrotask(() => {
-        if (dueWake !== current) return;
-        const message = [...current.pending].join(',');
-        current.pending.clear();
-        const client = getRedisClient();
-        if (client.status !== 'ready') return; // transient hints must not be queued offline
-        void client.publish(current.channel, message).catch(() =>
-            warn({ module: 'due-work-wake' }, 'Could not publish committed due-work wake'));
-    });
+    dueWake?.publisher?.publish(kind);
 }
 
 export function emitHostedVoiceMintWake(): void {
@@ -229,7 +257,9 @@ export function startSplitRoleWakes(channelPrefix: string, voiceWake?: () => voi
             return subscribed;
         },
     };
-    const current = { channel: `${channelPrefix}#due-work`, pending: new Set<DueWake>(), worker };
+    const channel = `${channelPrefix}#due-work`;
+    const publisher = worker ? undefined : startDueWakePublisher(channel);
+    const current = { channel, publisher, worker };
     dueWake = current;
     if (worker) {
         const connection = ensureWakeSubscriber();
@@ -242,6 +272,7 @@ export function startSplitRoleWakes(channelPrefix: string, voiceWake?: () => voi
         stop() {
             if (dueWake !== current) return;
             worker?.initial(false);
+            publisher?.stop();
             dueWake = undefined;
             if (worker && hostedPresetRedisListeners.size && hostedPresetSubscriber?.status === 'ready') {
                 void hostedPresetSubscriber.unsubscribe(current.channel).catch(() => undefined);
