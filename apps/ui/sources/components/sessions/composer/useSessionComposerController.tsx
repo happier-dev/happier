@@ -156,7 +156,7 @@ import { useAskHappierOpener } from "@/components/sessions/bots/useAskHappierOff
 import { useResumeCapabilityOptions } from "@/agents/hooks/useResumeCapabilityOptions";
 import { Session } from "@/sync/domains/state/storageTypes";
 import { type Metadata } from "@happier-dev/session-core/state";
-import { sessionUsesCodexCloud } from '@/sync/domains/session/sessionUsesCodexCloud';
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
 import { registerSessionPendingMessageEdit } from "@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime";
 import { usePendingMessageEditDrainHold } from "./usePendingMessageEditDrainHold";
@@ -754,7 +754,7 @@ export function useSessionComposerController({
     }, [activeComposerRef]);
     const { theme } = useUnistyles();
     const ownerMetadata = readSessionOwnerMetadataView(session);
-    const cloudSession = sessionUsesCodexCloud(ownerMetadata);
+    const cloudSession = sessionUsesCloudRuntime(ownerMetadata);
     const composerOptionsInput = session.composerOptionsInput === undefined ? ownerMetadata : session.composerOptionsInput;
     const externalSessionOperationPresentation = React.useMemo(
         () => readExternalSessionOperationPresentationFromMetadata(

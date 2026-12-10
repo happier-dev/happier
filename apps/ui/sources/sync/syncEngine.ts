@@ -673,7 +673,7 @@ import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { isRpcMethodNotFoundResult, RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
-import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { MessageAckResponseSchema, type MessageAckResponse } from '@happier-dev/protocol/updates';
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
@@ -4275,8 +4275,7 @@ class Sync {
             const session = storage.getState().sessions[sessionId];
             const address = normalizeSessionAddress(session?.serverId, sessionId);
             if (!session || !address) return;
-            const descriptor = readRuntimeDescriptorV1FromMetadata(readSessionOwnerMetadataView(session));
-            if (descriptor?.agent.source !== 'cloud') return;
+            if (!sessionUsesCloudRuntime(readSessionOwnerMetadataView(session))) return;
             const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
             try {
                 const result = await this.withSessionRequestLifetime(demand, signal =>

@@ -184,11 +184,10 @@ export function createCliControlActionDeps(
             ...(transport.candidates ? { candidates: transport.candidates } : {}) };
         }
         const { tryDecryptSessionOwnerMetadataView } = await import("@/session/transport/encryption/sessionEncryptionContext");
-        const { readRuntimeDescriptorV1FromMetadata } = await import("@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat");
-        const { isCodexCloudRuntimeDescriptor } = await import("@happier-dev/plugins-codex/protocol/runtimeDescriptorV1");
+        const { sessionUsesCloudRuntime } = await import("@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat");
         const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession: transport.rawSession,
           accountEncryptionMode: transport.accountEncryptionCurrentness.mode });
-        if (isCodexCloudRuntimeDescriptor(readRuntimeDescriptorV1FromMetadata(metadata))) {
+        if (sessionUsesCloudRuntime(metadata)) {
           return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
         }
         try {

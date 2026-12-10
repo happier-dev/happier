@@ -591,12 +591,15 @@ describe('requestSessionStop machine transport', () => {
     expect(issuedMethods).toEqual(installedMachineId === 'owning-machine' ? [] : ['owning-machine:stop-session']);
   });
 
-  it('refuses remote Cloud Stop and turn cancel while preserving authorized observer cleanup', async () => {
+  it.each([
+    { agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+    ...['cursor', 'droid', 'devin'].map(agentId => ({ agentId, agent: { source: 'cloud' } })),
+  ])('refuses remote Cloud Stop and turn cancel while preserving authorized observer cleanup ($agentId)', async ({ agentId, agent }) => {
     boundary.mode = 'stopped';
     sessionMetadata.ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
       material: { type: 'legacy', secret },
       ownerMetadata: { v: 1, workspace: { machineId: 'owning-machine' }, nativeSession: {
-        runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+        runtimeDescriptorV1: { v: 1, agentId, agent },
       } },
       randomBytes: length => new Uint8Array(length).fill(17),
     });

@@ -122,11 +122,6 @@ export function readCodexCloudThreadId(value: unknown): string | null {
   return id && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ? id : null;
 }
 
-/** Cloud v1 controls belong to Codex; the local runner only observes the thread. */
-export function isCodexCloudRuntimeDescriptor(value: unknown): boolean {
-  return readCanonicalCodexAgentRuntimeDescriptorV1(value)?.appServerTransport === 'cloud';
-}
-
 export const CODEX_CLOUD_URL = 'https://chatgpt.com/codex/cloud';
 
 export function readCodexCloudNavigation(value: unknown, publishedProviderSessionId?: string | null): Readonly<{

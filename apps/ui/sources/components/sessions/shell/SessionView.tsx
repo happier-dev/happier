@@ -15,7 +15,7 @@ import type { AttachmentDraft } from "@/components/sessions/attachments/attachme
 import { useSessionFileUploadAvailability } from "@/components/sessions/files/useSessionFileUploadAvailability";
 import { SessionViewLiveStatusPaneHeader } from "@/components/sessions/shell/view/SessionViewLiveStatusPaneHeader";
 import { SESSION_HEADER_MENU_OPEN_BROWSER_ID, SESSION_HEADER_MENU_OPEN_TERMINAL_ID } from "@/components/sessions/shell/view/resolveSessionViewHeaderActionItems";
-import { sessionUsesCodexCloud } from '@/sync/domains/session/sessionUsesCodexCloud';
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { useSessionTerminalAction } from "@/components/sessions/terminal/useSessionTerminalAction";
 import { useFeatureDecision } from "@/hooks/server/useFeatureDecision";
 import { getRightSidebarBuiltinTab } from "@/components/appShell/rightSidebar/rightSidebarTabRegistry";
@@ -1149,7 +1149,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const ownerMetadata = session
         ? readSessionOwnerMetadataView(session)
         : null;
-    const cloudSession = sessionUsesCodexCloud(ownerMetadata);
+    const cloudSession = sessionUsesCloudRuntime(ownerMetadata);
     const embedded = readEmbeddedSessionPresentation(props.presentation);
     const isDataReady = useIsDataReady();
     const { theme } = useUnistyles();

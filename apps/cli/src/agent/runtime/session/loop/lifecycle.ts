@@ -1,5 +1,4 @@
-import { isCodexCloudRuntimeDescriptor } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
-import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -1397,7 +1396,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   };
 
   params.session.rpcHandlerManager.registerHandler('abort', async () => {
-    if (isCodexCloudRuntimeDescriptor(readRuntimeDescriptorV1FromMetadata(params.runtimeMetadata))) {
+    if (sessionUsesCloudRuntime(params.runtimeMetadata)) {
       return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
     }
     await handleAbort();

@@ -9244,6 +9244,7 @@ const enNewSession = {
     environment: 'Environment',
     controller: ({ machine }: { machine: string }) => `Controlled by ${machine}`,
     controllerRequired: 'Choose a controller Machine',
+    vendorControl: 'Manage this turn in the Agent’s Cloud service.',
   },
   codexCloud: {
     provider: 'Codex Cloud',
@@ -9253,7 +9254,6 @@ const enNewSession = {
     consequence: 'Work runs in Codex Cloud using your Codex allowance.',
     controllerConsequence: ({ machine }: { machine: string }) => `Work runs in Codex Cloud using your Codex allowance. ${machine} relays live updates.`,
     open: 'Open in Codex',
-    vendorControl: 'Manage this turn in Codex Cloud.',
     copyThreadId: 'Copy Codex thread ID',
     copyResumeCommand: 'Copy Codex resume command',
     activePaused: 'Still running in Codex Cloud · Live updates paused',

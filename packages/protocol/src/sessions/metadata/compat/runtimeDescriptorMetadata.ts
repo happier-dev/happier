@@ -64,6 +64,25 @@ export function readRuntimeDescriptorV1FromMetadata(metadata: unknown): RuntimeD
     ?? readLegacyAgentRuntimeDescriptorV1(metadataRecord.agentRuntimeDescriptorV1);
 }
 
+export function isCloudRuntimeDescriptor(descriptor: RuntimeDescriptorV1 | null | undefined): boolean {
+  if (!descriptor) return false;
+  const { agent, agentId } = descriptor;
+  if (agent.source !== undefined) return agent.source === 'cloud';
+  // Codex descriptors written before the shared placement marker recorded only this transport.
+  if (agentId !== 'codex') return false;
+  const extra = asRecord(agent.agentExtra ?? agent.providerExtra);
+  const handle = extra?.owner === 'codex' && extra.schemaId === 'codex.agentRuntimeDescriptorExtra' && extra.v === 1
+    ? asRecord(extra.runtimeHandle) ?? asRecord(extra.runtimeAffinity)
+    : null;
+  const transport = handle?.appServerTransport;
+  if (transport === 'daemonProxy' || transport === 'cloud') return transport === 'cloud';
+  return agent.appServerTransport === 'cloud';
+}
+
+export function sessionUsesCloudRuntime(metadata: unknown): boolean {
+  return isCloudRuntimeDescriptor(readRuntimeDescriptorV1FromMetadata(metadata));
+}
+
 export function readRawRuntimeDescriptorV1FromMetadata(metadata: unknown): unknown {
   const metadataRecord = asRecord(metadata);
   if (!metadataRecord) return null;

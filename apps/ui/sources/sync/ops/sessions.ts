@@ -83,7 +83,7 @@ import {
     isProviderSafeDaemonSessionMethodAbsent,
     requiresProviderSafeSessionRpc,
 } from './providerDaemonSessionCompatibility';
-import { sessionUsesCodexCloud } from '@/sync/domains/session/sessionUsesCodexCloud';
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -926,7 +926,7 @@ function applySessionThinkingDecisionRecovery(
 
 function readCloudSessionForControl(sessionId: string, serverId: string | null | undefined): boolean {
     const session = selectHomeQualifiedSession(storage.getState(), sessionId, serverId ?? undefined, getActiveServerSnapshot().serverId);
-    return session !== null && sessionUsesCodexCloud(readSessionOwnerMetadataView(session));
+    return session !== null && sessionUsesCloudRuntime(readSessionOwnerMetadataView(session));
 }
 
 export async function sessionAbort(sessionId: string, options?: Readonly<{ serverId?: string; signal?: AbortSignal }>): Promise<unknown> {
@@ -1384,7 +1384,7 @@ export async function sessionStopWithServerScope(
 ): Promise<SessionStopResponse> {
     if (opts.stopIntent === 'explicit_stop' && readCloudSessionForControl(sessionId, opts.serverId ?? opts.scope?.serverId)) {
         return { ok: false, sessionId, stopped: false, success: false,
-            errorCode: 'unsupported_action', message: t('newSession.codexCloud.vendorControl') };
+            errorCode: 'unsupported_action', message: t('newSession.cloudWhere.vendorControl') };
     }
     let accountContext: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
     let stopResult: Awaited<ReturnType<typeof stopSessionUsingCanonicalStrategy>>;

@@ -1,5 +1,4 @@
-import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import { isCodexCloudRuntimeDescriptor } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import {
   readSessionOwnerLocality,
   tryDecryptSessionMetadata,
@@ -17,7 +16,7 @@ export function resolveSessionOwningMachineId(params: Readonly<{
     const metadata = tryDecryptSessionOwnerMetadataView({ ...params, accountEncryptionMode: params.accountEncryptionMode });
     const machineId = readSessionOwnerLocality({ metadata, rawSession: params.rawSession })?.machineId;
     return machineId ? { ok: true, machineId,
-      ...(isCodexCloudRuntimeDescriptor(readRuntimeDescriptorV1FromMetadata(metadata)) ? { observerOnly: true as const } : {}),
+      ...(sessionUsesCloudRuntime(metadata) ? { observerOnly: true as const } : {}),
     } : { ok: false };
   }
   const readId = (value: unknown) => typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -26,6 +25,6 @@ export function resolveSessionOwningMachineId(params: Readonly<{
   const metadataMachineId = readId(metadata?.machineId);
   if (rawMachineId && metadataMachineId && rawMachineId !== metadataMachineId) return { ok: false };
   return { ok: true, machineId: rawMachineId ?? metadataMachineId,
-    ...(isCodexCloudRuntimeDescriptor(readRuntimeDescriptorV1FromMetadata(metadata)) ? { observerOnly: true as const } : {}),
+    ...(sessionUsesCloudRuntime(metadata) ? { observerOnly: true as const } : {}),
   };
 }

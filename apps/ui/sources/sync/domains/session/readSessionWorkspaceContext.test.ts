@@ -24,11 +24,14 @@ describe('readSessionWorkspaceContext', () => {
         });
     });
 
-    it('withholds the controller cwd and linked Project workspace from Cloud Sessions', () => {
+    it.each([
+        { agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+        ...['cursor', 'droid', 'devin'].map(agentId => ({ agentId, agent: { source: 'cloud' } })),
+    ])('withholds the controller cwd and linked Project workspace from Cloud Sessions ($agentId)', ({ agentId, agent }) => {
         expect(readSessionWorkspaceContext({
             sessions: { cloud: { metadata: {
                 path: '/private/controller', host: 'controller',
-                runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+                runtimeDescriptorV1: { v: 1, agentId, agent },
             } } },
             getProjectForSession: () => ({ key: { machineId: 'controller', rootPath: '/private/project' } }),
         }, 'cloud')).toEqual({ workspacePath: null, projectPath: null, projectMachineId: null });
