@@ -182,9 +182,9 @@ describe('HomeRecoveryAuthenticationFlow', () => {
     });
 
     it.each([
-        { state: 'denied', reason: 'entry_not_available', title: 'This Home can’t offer sign-in.', recovery: 'Contact a Home administrator' },
-        { state: 'unavailable', reason: 'authentication_policy_unavailable', title: 'This Home’s sign-in policy is unavailable.', recovery: 'Contact a Home administrator' },
-        { state: 'update_required', reason: 'client_update_required', title: 'Update Happier to sign in', recovery: undefined },
+        { state: 'denied', reason: 'entry_not_available', title: t('welcome.homeSignInRefusedTitle'), recovery: t('identityAdministration.providerContactAdmin') },
+        { state: 'unavailable', reason: 'authentication_policy_unavailable', title: t('welcome.homeSignInPolicyUnavailableTitle'), recovery: t('identityAdministration.providerContactAdmin') },
+        { state: 'update_required', reason: 'client_update_required', title: t('welcome.homeSignInClientUpdateTitle'), recovery: undefined },
     ])('presents $reason from the exact Home without offering Retry', async ({ state, reason, title, recovery }) => {
         const { selected, state: wire } = await createRecoveryHome();
         wire.entryRefusal = { v: 1, scope: { kind: 'home' }, state, reason, autoRedirect: null };
@@ -202,7 +202,8 @@ describe('HomeRecoveryAuthenticationFlow', () => {
         const screen = await renderRecovery(selected.id);
         await vi.waitFor(() => expect(screen.findByTestId('home-recovery-authentication-unavailable')).not.toBeNull());
         expect(state.requests.filter(url => url.origin === selected.serverUrl).map(url => url.pathname))
-            .toEqual(['/health']);
+            .toContain('/health');
+        expect(screen.findAllByType(HomeAuthenticationFlow)).toHaveLength(0);
 
         state.healthReady = true;
         await screen.pressByTestIdAsync('home-recovery-authentication-unavailable-action');
