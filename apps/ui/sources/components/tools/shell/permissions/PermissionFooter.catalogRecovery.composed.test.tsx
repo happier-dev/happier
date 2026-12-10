@@ -1,12 +1,15 @@
 import * as React from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ResolvedMcpToolIdentityV1Schema } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { McpServerCatalogRowMutationV1Schema, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import { createDeferred, createTestSessionTranscriptSource, makeToolCall, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installPermissionShellCommonModuleMocks } from './permissionShellTestHelpers';
 
@@ -49,6 +52,8 @@ const measuredNodes = {
     } : {},
 };
 
+// Answering a Session's permission prepares its Machine target through the attached Sync runtime.
+beforeAll(loadSyncSingletonForTests);
 afterEach(standardCleanup);
 
 it.each([
@@ -73,7 +78,14 @@ it.each([
     const request = { tool: 'mcp__docs__mutate', arguments: {}, createdAt: 1, turnId: 'mcp-turn', mcpTool: identity, nativeChoices };
     let session = createSessionFixture({ id: fixtureId, serverId, active: true,
         agentState: { requests: { 'mcp-request': request } } });
-    homes.answer(serverId, `GET /v2/sessions/${session.id}`, { select: () => ({ body: createPlainSessionByIdResponseFixture(session) }) });
+    // The Session Status read asks for the access projection; both spellings of the exact detail answer alike.
+    for (const suffix of ['', '?accessProjectionVersion=1']) {
+        homes.answer(serverId, `GET /v2/sessions/${session.id}${suffix}`, { select: () => ({ body: createPlainSessionByIdResponseFixture(session) }) });
+    }
+    // Answering a Session's permission checks that Home still shows the Session's Machine.
+    const machine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'alice' }), installationId: 'machine-1-installation' };
+    homes.answer(serverId, '/v1/machines', { body: [machine] });
+    homes.answer(serverId, 'GET /v1/machines/machine-1', { body: { machine } });
     storage.getState().applySessions([session]);
     nativeTransport.mockImplementation(async params => {
         expect(params.method).toBe(RPC_METHODS.SESSION_PERMISSION_RESPOND);
@@ -128,8 +140,11 @@ it.each([
         return <ToolView {...props} messageId="tool-message" forcePermissionPromptsInTranscript />;
     };
     const screen = await renderWithSessionTranscriptSource(withOverlay(view(false)), source, measuredNodes);
+    // Always allow saves through the person's own Ask, which confirms in place: the person confirms it here.
+    const confirmation = holdNativeConfirmation();
     await screen.pressByTestIdAsync('permission-footer.standing');
     await screen.pressByTestIdAsync('permission-footer.standing-menu.remember');
+    confirmation.settle(true);
     await waitForHomeGovernance(() => expect(saveAttempts).toBe(1));
     await screen.update(withOverlay(view(true)));
     const showedSaving = screen.findHostByTestId('permission-footer.always-allow-settled') !== null
