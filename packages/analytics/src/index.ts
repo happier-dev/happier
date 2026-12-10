@@ -84,9 +84,14 @@ function extractScalars(input: AnalyticsProperties): Record<string, AnalyticsSca
   return count > 0 ? scalars : undefined;
 }
 
-function buildBeaconUrl(url: string, key: string): string {
-  const separator = url.includes('?') ? '&' : '?';
-  return `${url}${separator}key=${encodeURIComponent(key)}`;
+function buildPublicWriteUrl(url: string, key: string): string {
+  const hashIndex = url.indexOf('#');
+  const target = hashIndex < 0 ? url : url.slice(0, hashIndex);
+  const queryIndex = target.indexOf('?');
+  const path = queryIndex < 0 ? target : target.slice(0, queryIndex);
+  const query = new URLSearchParams(queryIndex < 0 ? '' : target.slice(queryIndex + 1));
+  query.set('key', key);
+  return `${path}?${query}${hashIndex < 0 ? '' : url.slice(hashIndex)}`;
 }
 
 const webVitalThresholds = {
@@ -191,6 +196,10 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   let distinctId: string | undefined;
   let hasPageview = false;
   const browserDocument = typeof document === 'undefined' ? undefined : document;
+  // Browser preflights omit Authorization. The events-only key identifies the collector in the URL.
+  const postUrl = browserDocument && options.key.startsWith('pub_')
+    ? buildPublicWriteUrl(options.url, options.key)
+    : options.url;
 
   function trackingDisabled() {
     const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
@@ -214,7 +223,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
         fallbackTimer = setTimeout(() => controller.abort(), timeoutMs);
         signal = controller.signal;
       }
-      await transport(options.url, {
+      await transport(postUrl, {
         method: 'POST',
         headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
         body: JSON.stringify({ events }),
@@ -254,7 +263,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
       void flush();
       return;
     }
-    const beaconUrl = buildBeaconUrl(options.url, options.key);
+    const beaconUrl = buildPublicWriteUrl(options.url, options.key);
     while (queue.length) {
       const batch = queue.splice(0, batchSize);
       try {

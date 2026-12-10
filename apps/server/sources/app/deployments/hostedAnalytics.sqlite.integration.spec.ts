@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -523,6 +524,50 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(writes).toHaveLength(2);
         expect(writes[0][0].actor_id).toMatch(/^[a-f0-9]{64}$/u);
         expect(writes[0][0].actor_id).toBe(writes[1][0].actor_id);
+    });
+
+    it('accepts the first cross-origin batch emitted by the served browser script', async () => {
+        await start();
+        const environment = await fixture();
+        const scriptPath = '/v1/hosted/analytics/script.js';
+        const script = await app.inject({ method: 'GET', url: scriptPath });
+        expect(script.statusCode).toBe(200);
+        const location = new URL('/pricing', origin);
+        const window: { happierAnalytics?: { flush(): Promise<void>; dispose(): void } } = {};
+        const statuses: number[] = [];
+        runInNewContext(script.body, {
+            window, location, URL, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout,
+            document: Object.assign(new EventTarget(), {
+                visibilityState: 'visible',
+                currentScript: {
+                    src: `https://home.example.test${scriptPath}`,
+                    getAttribute: (name: string) => name === 'data-key' ? environment.key : null,
+                },
+            }),
+            fetch: async (target: string, init: RequestInit) => {
+                const url = new URL(target);
+                const headers = new Headers(init.headers);
+                const preflight = await app.inject({ method: 'OPTIONS', url: `${url.pathname}${url.search}`,
+                    headers: { origin, 'access-control-request-method': 'POST',
+                        'access-control-request-headers': [...headers.keys()].join(', ') } });
+                statuses.push(preflight.statusCode);
+                if (preflight.statusCode !== 204 || preflight.headers['access-control-allow-origin'] !== origin) {
+                    throw new TypeError('Cross-origin preflight refused');
+                }
+                const batch = await app.inject({ method: 'POST', url: `${url.pathname}${url.search}`,
+                    headers: { ...Object.fromEntries(headers), origin }, payload: String(init.body) });
+                statuses.push(batch.statusCode);
+                return new Response(batch.body, { status: batch.statusCode });
+            },
+        });
+        expect(window.happierAnalytics).toBeDefined();
+        try {
+            await window.happierAnalytics?.flush();
+            expect(statuses).toEqual([204, 200]);
+            expect(writes).toEqual([[expect.objectContaining({ name: '$pageview', path: '/pricing' })]]);
+        } finally {
+            window.happierAnalytics?.dispose();
+        }
     });
 
     it('authenticates public writes and preflight against the exact Environment and verified origin', async () => {

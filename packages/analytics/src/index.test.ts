@@ -156,6 +156,19 @@ describe('browser analytics', () => {
 
   const options = { url: 'https://example.test/v1/analytics/events', key: 'pub_test' };
 
+  it('sends one public write key when a browser ingest URL already has query parameters', async () => {
+    const { fetch } = browser();
+    const client = createAnalyticsClient({ ...options, fetch, url: `${options.url}?source=docs&key=pub_old#fragment` });
+    try {
+      client.capture('purchase');
+      await client.flush();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const request = new URL(String(fetch.mock.calls[0]?.[0]));
+      expect(request.searchParams.getAll('key')).toEqual([options.key]);
+      expect(request.searchParams.get('source')).toBe('docs');
+    } finally { client.dispose(); vi.unstubAllGlobals(); }
+  });
+
   it('preserves the five campaign parameters and sends the document referrer only with the entry pageview', async () => {
     const { events, fetch, location } = browser();
     const client = createAnalyticsClient({ ...options, fetch });
