@@ -46,7 +46,7 @@ function createRecordedAdmittedBootstrap(backendId: string, manifest: typeof cod
 }
 
 describe('admitted runner command selection', () => {
-  it('selects the admitted command without loading the general contribution registry', async () => {
+  it('selects the admitted command without loading the general contribution registry or provider hooks', async () => {
     const repo = resolve(import.meta.dirname, '../../../..');
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-runner-command-load-'));
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -56,15 +56,20 @@ describe('admitted runner command selection', () => {
     try {
       const script = `
         import { registerHooks } from 'node:module';
-        let registryLoads = 0;
+        const unrelatedLoads = [];
+        const unrelatedOwners = [
+          '/plugins/projection/registry/createResolvedContributionRegistry.ts',
+          '/plugins/projection/registry/agentCatalogEntryHooks.ts',
+        ];
         registerHooks({ load(url, context, next) {
-          if (url.endsWith('/plugins/projection/registry/createResolvedContributionRegistry.ts')) registryLoads++;
+          const owner = unrelatedOwners.find(path => url.endsWith(path));
+          if (owner) unrelatedLoads.push(owner);
           return next(url, context);
         }});
         const { loadAdmittedRunnerAgentCommandCatalog, findCommandDispatchDescriptor } =
           await import('./apps/cli/src/cli/commandRegistry.ts');
         await loadAdmittedRunnerAgentCommandCatalog(process.argv[1]);
-        console.log(JSON.stringify({ command: findCommandDispatchDescriptor('codex')?.command, registryLoads }));
+        console.log(JSON.stringify({ command: findCommandDispatchDescriptor('codex')?.command, unrelatedLoads }));
       `;
       const { stdout } = await promisify(execFile)(process.execPath, [
         '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
@@ -72,7 +77,7 @@ describe('admitted runner command selection', () => {
       ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
       const result = JSON.parse(stdout.trim());
       expect(result.command).toBe('codex');
-      expect(result.registryLoads).toBe(0);
+      expect(result.unrelatedLoads).toEqual([]);
     } finally {
       await bootstrap.cleanupBootstrapFile();
       env.restore();

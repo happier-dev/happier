@@ -1,6 +1,6 @@
 import { getAllAgentDefinitionContracts } from '@happier-dev/agents/definitions';
 
-import { projectAgentCliSessionCommandCatalogEntry } from '../agentCatalogEntryHooks';
+import { projectAgentCliSessionCommandCatalogEntry } from '../agentCliSessionCommandCatalogEntry';
 import type {
     ResolvedAgentContribution,
     ResolvedCatalogEntry,

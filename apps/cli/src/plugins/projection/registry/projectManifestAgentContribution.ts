@@ -8,7 +8,7 @@ import type {
 import {
     createManifestAgentCatalogEntry,
 } from './agentCliMetadata';
-import { projectAgentCliSessionCommandCatalogEntry } from './agentCatalogEntryHooks';
+import { projectAgentCliSessionCommandCatalogEntry } from './agentCliSessionCommandCatalogEntry';
 import { projectManifestAgentFields } from './projectManifestAgentFields';
 import type {
     ResolvedAgentContribution,
