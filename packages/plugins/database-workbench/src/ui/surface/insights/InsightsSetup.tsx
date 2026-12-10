@@ -3,6 +3,7 @@ import type { DatabaseDescriptorV1, DatabaseStatsObservationV1, DatabaseTargetV1
 import { DATABASE_STATS_ENABLE_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginActionConfirmationDeclined, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/actionSettlement';
 import {
   Action,
   Button,
@@ -19,6 +20,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { databaseActionSettlement, databaseBriefComposeError } from '../../actionSettlement.js';
 import { useDatabaseAccess } from '../../hooks.js';
+import { WorkbenchOperationError } from '../../operationError.js';
 import { workbenchTargetKey } from '../../workbench.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 import { createDatabaseBriefHandoffControl, parseDatabaseWorktreeDraftPlacement, type DatabaseDraftPlacement } from '../../../insights/migration.js';
@@ -125,9 +127,12 @@ function EnableStatistics({ target, onRetry }: Readonly<{ target: DatabaseTarget
             || (settled.status === 'success' && !settled.result.ok && settled.result.code === 'database_statistics_manage_required')) {
             setNotice({ text: t('plugins.database.insights.setup.manageRequired',
               'Ask a manager of this Environment’s database Machine to enable statistics.') });
-          } else if (settled.status === 'success' && !settled.result.ok
-            && settled.result.code === 'database_statistics_extension_privilege_required' && settled.result.reason) {
-            setNotice({ text: settled.result.reason });
+          } else if (settled.status === 'success' && !settled.result.ok) {
+            const failure = new WorkbenchOperationError(settled.result);
+            const error = settled.result.status === 'outcome_unknown'
+              ? Object.assign(failure, { effectAttempted: true })
+              : failure;
+            setNotice({ execution: projectPluginActionRejectionV1(error, t) });
           } else if ('code' in settled) {
             setNotice({ execution: settled });
           } else {

@@ -1441,6 +1441,38 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
+  it('renders the typed engine failure from enabling statistics', async () => {
+    const selected: DatabaseDescriptorV1 = { ...descriptor,
+      target: { kind: 'connection', ownerAccountId: scope.accountId, connectionId: 'fixture' },
+      capabilities: [{ operation: 'stats.enable', available: true }], access: { canRead: true, canWrite: true } };
+    const actionControl = createPluginUiActionControlTestHost(async () => ({ ok: true, result: {
+      ok: false, status: 'failed', code: 'database_engine_error',
+      cause: { source: 'engine', code: '58P01', message: 'Statistics extension files are unavailable.' },
+    } }));
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'enable-failure', mountNonce: 'enable-failure' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{ renderActionControl: () => null, renderCodeBlock: () => null,
+          renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: selected }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(selected), executeAction: daemon(() => extensionMissing), actionControl: actionControl.handler },
+    });
+    try {
+      await settle();
+      await act(async () => actionControl.press('Enable statistics'));
+      await settle();
+      expect(await page.queryByText('Statistics extension files are unavailable.')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Details' }));
+      expect(document.body.textContent).toContain('database_engine_error');
+    } finally { await page.dispose(); }
+  });
+
   it('prepares a telemetry setup draft from an empty worktree Insights rail', async () => {
     const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
       ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
