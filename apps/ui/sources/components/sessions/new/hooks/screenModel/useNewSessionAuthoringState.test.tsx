@@ -94,14 +94,18 @@ describe('useNewSessionAuthoringState', () => {
             });
             expect(hook.getCurrent().buildCurrentPersistedDraft().directoryKind).toBeUndefined();
             const defaultEnvironment = { kind: 'provider_session.v1', source: 'cloud' } as const;
-            params = { ...params, agentEnvironment: {
+            params = { ...params, executionTarget: rawTarget, agentEnvironment: {
                 placement: cloudPlacement, providerSessionResume: defaultEnvironment, checkoutPath: '/workspace',
             } };
             await hook.rerender();
-            expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({
-                directoryKind: 'path', directory: '/workspace', sessionPlacement: cloudPlacement,
-                providerSessionResume: defaultEnvironment,
+            const defaultEnvironmentDraft = hook.getCurrent().currentAuthoringDraft;
+            expect(defaultEnvironmentDraft).toMatchObject({
+                directory: '/workspace', sessionPlacement: cloudPlacement, providerSessionResume: defaultEnvironment,
             });
+            expect(buildSessionSpawnNewInputV2FromAuthoringDraft({
+                draft: defaultEnvironmentDraft, creationKey: 'codex-default-cloud-checkout',
+                permissionMode: 'default', configurationUpdatedAtMs: 125, initialMessage: 'Write a short README',
+            }).directory).toEqual({ kind: 'path', path: '/workspace' });
 
             params = { ...params, agentEnvironment: undefined };
             await hook.rerender();

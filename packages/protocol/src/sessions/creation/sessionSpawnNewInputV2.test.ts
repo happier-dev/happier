@@ -95,6 +95,10 @@ describe('SessionSpawnNewInputV2Schema', () => {
     } as const;
     expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(cloud))).toEqual(cloud);
     expect(SessionSpawnNewInputV2Schema.parse(cloud)).toEqual(cloud);
+    expect(schema.parse({ ...cloud, checkoutCreationDraft: null }).directory).toEqual(input.directory);
+    expect(schema.safeParse({
+      ...cloud, checkoutCreationDraft: { kind: 'git_worktree', displayName: 'feature', baseRef: 'main' },
+    }).success).toBe(false);
     expect(schema.safeParse({
       ...cloud, sessionPlacement: { ...cloudController.sessionPlacement, projectFiles: { kind: 'copy_once' } },
     }).success).toBe(false);

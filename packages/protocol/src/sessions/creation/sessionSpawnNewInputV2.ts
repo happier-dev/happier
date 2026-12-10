@@ -192,7 +192,7 @@ function refineCloudSessionPlacement(
   if (input.directory.kind !== 'managed' && !usesDefaultCloudEnvironmentV1(selection)) {
     context.addIssue({ code: 'custom', path: ['directory'], message: 'Cloud Sessions require a managed directory' });
   }
-  if (input.checkoutCreationDraft !== undefined) {
+  if (input.checkoutCreationDraft != null) {
     context.addIssue({ code: 'custom', path: ['checkoutCreationDraft'], message: 'Cloud Sessions use an existing checkout only as repository context' });
   }
   const placement = input.sessionPlacement;
