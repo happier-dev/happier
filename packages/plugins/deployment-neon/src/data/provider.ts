@@ -463,21 +463,37 @@ export async function deleteProject(input: Input, context: Context) {
   return observeProject(input, context, writeFailure);
 }
 async function recoverProject(input: Input & { name: string; requestKey: string; cursor?: string }, context: Context) {
-  const page = await projects({ ...input, search: input.name }, context);
+  let page = await projects({ ...input, search: input.name }, context);
+  const candidates = [...page.projects];
+  const seenCursors = new Set<string>();
+  let incomplete = Boolean(input.cursor || page.unavailableProjectIds.length);
+  // Neon can return a continuation even on the empty page at the end of a search.
+  while (!incomplete && page.projects.length > 0 && page.nextCursor) {
+    const cursor = page.nextCursor;
+    if (seenCursors.has(cursor)) {
+      incomplete = true;
+      break;
+    }
+    seenCursors.add(cursor);
+    page = await projects({ ...input, search: input.name, cursor }, context);
+    candidates.push(...page.projects);
+    incomplete = page.unavailableProjectIds.length > 0;
+  }
   context.signal.throwIfAborted();
-  const branchBodies = await Promise.all(page.projects.map(async candidate => {
+  const unknown = { status: 'outcome_unknown' as const, code: 'outcome_unknown', ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
+  if (incomplete || candidates.length === 0) return unknown;
+  const branchBodies = await Promise.all(candidates.map(async candidate => {
     context.signal.throwIfAborted();
     return await request(context, `${projectPath(candidate.providerProjectId)}/branches`);
   }));
   context.signal.throwIfAborted();
   const matchesFound: { projectId: string; branch: RecordValue }[] = [];
-  let incomplete = Boolean(input.cursor || page.nextCursor);
   const expectedProjectEntries: ReadonlyArray<readonly [string, string]> = [
     ['happier.environment', lifecycleEnvironmentId(input)],
     ['happier.operation', input.requestKey],
   ];
-  for (let index = 0; index < page.projects.length; index += 1) {
-    const candidate = page.projects[index]!;
+  for (let index = 0; index < candidates.length; index += 1) {
+    const candidate = candidates[index]!;
     const body = branchBodies[index]!;
     incomplete ||= Boolean(next(body, 'branches').nextCursor);
     const annotations = record(body.annotations ?? {});
@@ -488,7 +504,7 @@ async function recoverProject(input: Input & { name: string; requestKey: string;
       }
     }
   }
-  if (matchesFound.length !== 1 || incomplete) return { status: 'outcome_unknown' as const, code: 'outcome_unknown', ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
+  if (matchesFound.length !== 1 || incomplete) return unknown;
   const found = matchesFound[0]!;
   return configured(input, found.projectId, text(found.branch.id), { branch: found.branch, operations: [] }, true);
 }

@@ -643,9 +643,12 @@ describe('activated Neon managed data target', () => {
       if (request.method === 'POST') throw new Error('response lost');
       if (request.url.includes('/regions')) return { regions: [region] };
       if (request.url.includes('/organizations/')) return organization;
-      if (request.url.includes('/projects?')) return { projects: [project], unavailable_project_ids: [], pagination: {} };
+      if (request.url.includes('/projects?')) {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        return { projects: cursor ? [] : [project], pagination: { cursor: 'next-page' } };
+      }
       return { branches: [mainBranch], pagination: {}, annotations: { [mainBranch.id]: {
-        object: { type: 'branch', id: mainBranch.id }, value: { 'happier.environment': 'environment', 'happier.operation': 'reviewed-request' } } } };
+        object: { type: 'console/branch', id: mainBranch.id }, value: { 'happier.environment': 'environment', 'happier.operation': 'reviewed-request' } } } };
     });
     try {
       const result = await h.kit.invokeAction('projects-provision', { ...base, ...createPair,
@@ -653,6 +656,30 @@ describe('activated Neon managed data target', () => {
       expect(result).toMatchObject({ status: 'provisioned', providerProjectId: project.id, branchId: mainBranch.id, recovered: true });
       expect(result).not.toHaveProperty('providerResourceOrigin');
       expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(recover ? 0 : 1);
+      expect(h.requests.filter(request => request.url.includes('/projects?'))).toHaveLength(2);
+      expect(h.requests.filter(request => request.url.endsWith('/branches'))).toHaveLength(1);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('keeps recovery unknown when the same admitted identity matches on two native project pages', async () => {
+    const otherProject = { ...project, id: 'other-project' };
+    const otherBranch = { ...mainBranch, id: 'br-other', project_id: otherProject.id };
+    const h = await host(request => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('/projects')) {
+        return url.searchParams.has('cursor') ? { projects: [otherProject] }
+          : { projects: [project], pagination: { cursor: 'next-page' } };
+      }
+      const found = url.pathname.endsWith(`/${otherProject.id}/branches`) ? otherBranch : mainBranch;
+      return { branches: [found], annotations: { [found.id]: {
+        object: { type: 'console/branch', id: found.id }, value: { 'happier.environment': 'environment', 'happier.operation': 'reviewed-request' } } } };
+    });
+    try {
+      expect(await h.kit.invokeAction('projects-provision', { ...base, ...createPair,
+        name: project.name, regionId: project.region_id, requestKey: 'reviewed-request', recover: true }))
+        .toMatchObject({ status: 'outcome_unknown' });
+      expect(h.requests.every(request => request.method === 'GET')).toBe(true);
+      expect(h.requests.filter(request => request.url.endsWith('/branches'))).toHaveLength(2);
     } finally { await h.kit.dispose(); }
   });
 
