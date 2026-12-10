@@ -1174,9 +1174,6 @@ type OriginalAccountActionPreparation = ActionExecuteResult | Readonly<{
 }> | null;
 type PendingSessionResumePreparation = OriginalAccountActionPreparation | 'pending-activation';
 
-export function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly: true }>): Promise<ActionExecuteResult | null>;
-export function dispatchOriginalAccountAction(input: OriginalAccountActionInput): Promise<ActionExecuteResult>;
-/** Original Account/terminal delivery enters Home before a retained guest can accept it. */
 function projectRequesterSealFailure(error: unknown, signal?: AbortSignal): ActionExecuteFailure {
   if (isExternalActionRequestAbort(error, signal)) {
     return { ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false };
@@ -1190,6 +1187,9 @@ function projectRequesterSealFailure(error: unknown, signal?: AbortSignal): Acti
   return { ok: false, errorCode, error: errorCode, effectAttempted: false, failureCause: projectActionFailureCauseV1(error, phase) };
 }
 
+/** Original Account/terminal delivery enters Home before a retained guest can accept it. */
+export function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly: true }>): Promise<ActionExecuteResult | null>;
+export function dispatchOriginalAccountAction(input: OriginalAccountActionInput): Promise<ActionExecuteResult>;
 export async function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>): Promise<ActionExecuteResult | null> {
   const prepared = await prepareOriginalAccountAction(input);
   return prepared && 'deliver' in prepared ? await prepared.deliver() : prepared;

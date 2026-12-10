@@ -240,15 +240,16 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             // signed Action headers still read fresh HTTP, and Home enforces live authority on publish().
             const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
                 authorizationHeaders, signal: context.signal, usage: 'identity', predecessor: 'read' });
-            if (storage.mode === 'e2ee' && storage.material.type === 'contentRoot') {
+            const { mode, material } = storage;
+            if (material?.type === 'contentRoot') {
                 return { ok: false, errorCode: 'rotation_requires_fresh_create', effectAttempted: false,
                     error: `Create Environment "${input.name}" from a client that holds the original Account key.`,
                     details: { environmentName: input.name } };
             }
             const { mode: _presentationMode, ...resolvedInput } = input;
             // Keep create equality across rotations when the original key is held locally.
-            const definitionCommitment = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId, mode: storage.mode,
-                material: storage.material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
+            const definitionCommitment = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId, mode,
+                material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
                     content, projectOwner, targetLinkContent, copyPlan: copy?.copyPlan }) });
             const previewDataLinks = preview.dataTargetLinks ?? [];
             async function publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> {
