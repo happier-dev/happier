@@ -22,6 +22,8 @@ import {
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 
+import { cursorCloudAgentPath } from './cloudApi.js';
+
 const ok = <T>(value: T): AgentExternalSessionsResult<T> => ({ ok: true, value });
 const invalidFormat = () => ({ ok: false, code: 'format_unsupported' } as const);
 const transcriptOverflow = 'Cursor Cloud transcript record exceeds the caller result budget.';
@@ -85,7 +87,7 @@ export async function listCursorCloudCandidates(
 export async function resolveCursorCloudIdentity(
   request: AgentExternalSessionsResolveLinkIdentityRequest,
 ): Promise<AgentExternalSessionsResult<AgentExternalSessionsResolvedIdentity>> {
-  const result = await readJson(request, '/v1/agents/' + encodeURIComponent(request.remoteSessionId));
+  const result = await readJson(request, cursorCloudAgentPath(request.remoteSessionId));
   if (!result.ok) return result;
   if (readCandidate(result.value)?.remoteSessionId !== request.remoteSessionId) return invalidFormat();
   return ok({ source: request.source, remoteSessionId: request.remoteSessionId, linkData: {} });

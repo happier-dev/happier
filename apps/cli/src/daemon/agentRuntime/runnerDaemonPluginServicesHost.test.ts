@@ -74,6 +74,7 @@ import type { RuntimeSessionTurnMutationV1 } from '@/api/session/client/transpor
 import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { dispatchCurrentRunnerDaemonPluginService } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from './sessionBridgeAuthorization';
+import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
 import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
 import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import { createCurrentRuntimeProviderOperationsSource } from '@/providers/runtimeServices';
@@ -617,6 +618,91 @@ describe('runner daemon PluginServices host', () => {
             }
         } finally { await host.dispose(); }
     }));
+
+    it('streams requester-bound HTTP bytes through the runner and cancels an outstanding read with the turn', async () => {
+        const unavailable = createUnavailablePluginServices();
+        const invocation = new AbortController();
+        const turn = new AbortController();
+        const encoder = new TextEncoder();
+        const token = 'synthetic-requester-stream-token';
+        let upstreamSignal: AbortSignal | undefined;
+        let releaseUpstream: (() => void) | undefined;
+        let readPending: (() => void) | undefined;
+        const pending = new Promise<void>(resolve => { readPending = resolve; });
+        const upstreamReleased = new Promise<void>(resolve => { releaseUpstream = resolve; });
+        const materialize = vi.fn(async () => ({
+            kind: 'httpHeaders' as const, headers: { authorization: `Bearer ${token}` },
+        }));
+        const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
+            upstreamSignal = init?.signal ?? undefined;
+            let first = true;
+            return new Response(new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    if (first) {
+                        first = false;
+                        controller.enqueue(encoder.encode('data: first\n\n'));
+                        return;
+                    }
+                    readPending?.();
+                    return upstreamReleased;
+                },
+                cancel() { releaseUpstream?.(); },
+            }, { highWaterMark: 0 }), { headers: { 'content-type': 'text/event-stream' } });
+        });
+        const httpHost = createStablePluginHttpHost({
+            adapter: createFetchPluginHttpRuntime(fetch),
+            purposeHost: createConnectedAccountHttpPurposeHost({ bind: () => ({ materialize }) }),
+        });
+        const httpBinding = createPluginInvocationServiceBinding('runner-stream', 'runner-stream-binding');
+        const host = createRunnerDaemonPluginServicesHost({ async createInvocation({ signal }) {
+            return {
+                services: { ...unavailable, availability: id => id === 'http' ? { status: 'available' } : unavailable.availability(id),
+                    http: httpHost.bind({ plugin: { id: 'fixture.plugin', version: '1.0.0' },
+                        contribution: { id: 'agent', qualifiedId: 'fixture.plugin/agents/agent' },
+                        occurrenceId: 'runner-stream', correlationId: 'runner-stream', surface: 'agent', signal,
+                        isOccurrenceCurrent: () => true }, httpBinding) },
+                resourceDescriptors: {},
+                subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+                dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: unavailable.actions.execute,
+                currentGlobalMcp: unavailable.mcp, currentGlobalExternalSessions: unavailable.sessions.external,
+            };
+        } });
+        try {
+            const services = await prepareRunnerDaemonPluginServices({ invocationId: 'runner-stream',
+                signal: invocation.signal, local: unavailable, readActiveTurnAdmissionWitness: () => witness,
+                dispatch: async (operation, options) => {
+                    const response = await host.dispatch({ ...direct,
+                        operation: RunnerDaemonPluginServiceOperationV1Schema.parse(operation), signal: options?.signal });
+                    return decodeRunnerDaemonPluginServiceWireValueV1(response.value);
+                },
+            });
+            const stream = await services.http.requestStream({ url: 'https://api.example.test/events', redirect: 'error',
+                credentialBinding: { kind: 'connectedAccountPurpose', purpose: 'read',
+                    origin: 'https://api.example.test', method: 'GET', headerNames: ['authorization'] } }, { signal: turn.signal });
+            expect(stream.status).toBe(200);
+            const bytes = stream.chunks[Symbol.asyncIterator]();
+            const collected: Uint8Array[] = [];
+            while (Buffer.concat(collected).length < encoder.encode('data: first\n\n').length) {
+                const item = await bytes.next();
+                if (item.done) throw new Error('HTTP stream ended before delivering the first frame');
+                collected.push(item.value);
+            }
+            expect(Buffer.concat(collected).toString()).toBe('data: first\n\n');
+            const waitForMore = bytes.next();
+            const rejection = expect(waitForMore).rejects.toMatchObject({ name: 'AbortError' });
+            await pending;
+            turn.abort();
+            await rejection;
+            await stream.dispose();
+            expect(upstreamSignal?.aborted).toBe(true);
+            expect(fetch).toHaveBeenCalledOnce();
+            expect(materialize).toHaveBeenCalledOnce();
+        } finally {
+            invocation.abort();
+            await host.dispose();
+        }
+    });
 
     it('prepares Session HTTP reads once through the canonical host before executing and preserves typed refusals', async () => {
         const unavailable = createUnavailablePluginServices();

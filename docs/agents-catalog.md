@@ -3372,6 +3372,12 @@ qualified Connected Account source for Cursor Cloud. Its existing External
 Sessions Actions use the selected requester profile for Browse, Link and
 transcript reads. Native local readers retain their file observation paths.
 
+Cursor's hosted writes use the separate `cloud-session` Connected Account
+purpose. The Agent's Cloud runtime consumes the admitted source descriptor to
+start in a saved environment or continue the exact vendor Agent. Its per-run
+SSE uses the runner PluginServices HTTP bridge. The daemon owns the credential
+and the stream, and the runner draws one chunk at a time for the active turn.
+
 The host requires an auxiliary registration to offer External Sessions for an
 Agent. Its generic resume and ACP capabilities are independent.
 

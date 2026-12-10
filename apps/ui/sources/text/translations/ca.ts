@@ -8050,6 +8050,21 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     },
 
   newSession: {
+  cursorCloud: {
+    placement: "Al Cursor Cloud",
+    environment: "ID de l’entorn desat",
+    environmentRequired: "Introduïu l’ID de l’entorn desat de Cursor per començar.",
+    textOnly: "Cursor Cloud només accepta text.",
+    consequence: "La feina s’executa a Cursor Cloud amb el vostre compte de Cursor.",
+    checking: "S’està comprovant la clau API de Cursor…",
+    needsKey: "Connecteu una clau API de Cursor a Comptes connectats.",
+    unknown: "No es coneix la disponibilitat de Cursor Cloud.",
+    open: "Obre a Cursor",
+    copyAgentId: "Copia l’ID de l’agent de Cursor",
+    waiting: "Cal respondre a Cursor",
+    paused: "Actualitzacions en pausa · Comproveu l’estat a Cursor",
+    title: "Cursor Cloud",
+  },
     managedProjectInPlace: ({ folder }: { folder: string }) => `A ${folder}`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `A ${machine}, en una còpia`,
     devinCloud: {

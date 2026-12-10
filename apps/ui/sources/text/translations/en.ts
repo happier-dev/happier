@@ -9206,6 +9206,21 @@ const enDeps = {
 };
 
 const enNewSession = {
+  cursorCloud: {
+    placement: "In Cursor Cloud",
+    environment: "Saved environment ID",
+    environmentRequired: "Enter the saved Cursor environment ID to start.",
+    textOnly: "Cursor Cloud accepts text only.",
+    consequence: "Work runs in Cursor Cloud using your Cursor account.",
+    checking: "Checking Cursor API key…",
+    needsKey: "Connect a Cursor API key in Connected Accounts.",
+    unknown: "Cursor Cloud readiness is unknown.",
+    open: "Open in Cursor",
+    copyAgentId: "Copy Cursor Agent ID",
+    waiting: "Input needed in Cursor",
+    paused: "Live updates paused · Check Cursor for status",
+    title: "Cursor Cloud",
+  },
   managedProjectInPlace: ({ folder }: { folder: string }) => `In ${folder}`,
   managedProjectControllerCopy: ({ machine }: { machine: string }) => `On ${machine}, in a copy`,
   devinCloud: {

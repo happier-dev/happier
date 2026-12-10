@@ -8350,6 +8350,21 @@ export const ru: TranslationStructure = {
   },
 
   newSession: {
+  cursorCloud: {
+    placement: "В Cursor Cloud",
+    environment: "Идентификатор сохранённой среды",
+    environmentRequired: "Введите идентификатор сохранённой среды Cursor, чтобы начать.",
+    textOnly: "Cursor Cloud принимает только текст.",
+    consequence: "Работа выполняется в Cursor Cloud с вашей учётной записью Cursor.",
+    checking: "Проверяем ключ API Cursor…",
+    needsKey: "Подключите ключ API Cursor в разделе «Подключённые аккаунты».",
+    unknown: "Доступность Cursor Cloud неизвестна.",
+    open: "Открыть в Cursor",
+    copyAgentId: "Скопировать идентификатор агента Cursor",
+    waiting: "Требуется ответ в Cursor",
+    paused: "Обновления приостановлены · Проверьте статус в Cursor",
+    title: "Cursor Cloud",
+  },
     managedProjectInPlace: ({ folder }: { folder: string }) => `В ${folder}`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `На ${machine}, в копии`,
     devinCloud: {

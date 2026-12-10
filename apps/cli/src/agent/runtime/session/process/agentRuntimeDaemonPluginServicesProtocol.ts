@@ -530,6 +530,20 @@ export const RunnerDaemonScmCommandResultV1Schema = lazyZodSchema(() => z.strict
     stoppedEarly: z.optional(z.boolean()),
 }));
 
+export const RunnerDaemonFetchConnectedAccountPurposeV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('connectedAccountPurpose'),
+    purpose: BoundedIdSchema,
+    origin: z.string().check(z.url(), z.maxLength(8_192)),
+    method: HttpMethodSchema,
+    headerNames: z.array(StringRecordKeySchema),
+}));
+
+export const RunnerDaemonPluginHttpStreamMetadataV1Schema = lazyZodSchema(() => z.strictObject({
+    status: SafeNonNegativeIntegerSchema,
+    finalUrl: z.string().check(z.url()),
+    headers: StringRecordSchema,
+}));
+
 export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_services.prepare_v1'),
@@ -826,6 +840,30 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             credentialBinding:
                 z.optional(RunnerDaemonPluginServiceWireValueV1Schema),
         }),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_fetch.stream.open_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        streamId: BoundedIdSchema,
+        request: z.strictObject({
+            url: z.string().check(z.url(), z.maxLength(8_192)),
+            method: z.optional(z.enum(['GET', 'HEAD'])),
+            headers: z.optional(StringRecordSchema),
+            redirect: z.enum(['error', 'follow', 'manual']),
+            timeoutMs: z.optional(SafeNonNegativeIntegerSchema),
+            credentialBinding: z.optional(RunnerDaemonFetchConnectedAccountPurposeV1Schema),
+        }),
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_fetch.stream.next_v1'),
+        ...OperationBaseSchema,
+        streamId: BoundedIdSchema,
+    })),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_fetch.stream.close_v1'),
+        ...OperationBaseSchema,
+        streamId: BoundedIdSchema,
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_fetch.prepare_read_v1'),

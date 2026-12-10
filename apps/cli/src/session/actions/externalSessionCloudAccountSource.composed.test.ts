@@ -32,7 +32,7 @@ it('uses only the admitted requester Connected Account through the daemon Extern
   const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
   const { createPersistentTokenGenerator } = await import('privacy-kit');
   const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1,
-    EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } = await import('@happier-dev/protocol/actions/actionIds');
+    EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
   const { createSessionRecordFixture, createSessionListResponseFixture } = await import('@/testkit/backends/sessionFixtures');
   const { StoredSessionOwnerMetadataEnvelopeV1Schema } = await import('@happier-dev/protocol');
   const { parseActionExecuteFailure } = await import('@happier-dev/protocol/actions/actionExecutionResult');
@@ -126,21 +126,23 @@ it('uses only the admitted requester Connected Account through the daemon Extern
       return qualifiedFeatures;
     });
     app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
-    const verifyPatRootPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1);
-    app.post(verifyPatRootPath, async (request, reply) => {
-      const body = request.body as { binding: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1['binding'] };
-      const tokenHeader = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
-      const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
-      const { binding } = body;
-      if (typeof tokenHeader !== 'string' || typeof signature !== 'string'
-          || !verifyExternalActionMachineRequestV1({ authorizationToken: tokenHeader, signature,
-            effectActionId: binding.actionId, target: binding.target, installationId, requestId: binding.requestId,
-            method: 'POST', path: verifyPatRootPath, body, publicKey: installation.publicKey })) return reply.code(403).send({ error: 'invalid_token' });
-      patVerifications.push(binding.requestId);
-      if (binding.requestId.endsWith('-unavailable')) return reply.code(503).send({ error: 'server_unavailable' });
-      if (binding.requestId.endsWith('-forbidden')) return reply.code(403).send({ error: 'action_forbidden', authorizationRefusal: 'verification_purpose' });
-      return { ok: true };
-    });
+    for (const id of [EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1]) {
+      const verifyPatRootPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(id);
+      app.post(verifyPatRootPath, async (request, reply) => {
+        const body = request.body as { binding: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1['binding'] };
+        const tokenHeader = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+        const signature = request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+        const { binding } = body;
+        if (typeof tokenHeader !== 'string' || typeof signature !== 'string'
+            || !verifyExternalActionMachineRequestV1({ authorizationToken: tokenHeader, signature,
+              effectActionId: binding.actionId, target: binding.target, installationId, requestId: binding.requestId,
+              method: 'POST', path: verifyPatRootPath, body, publicKey: installation.publicKey })) return reply.code(403).send({ error: 'invalid_token' });
+        patVerifications.push(binding.requestId);
+        if (binding.requestId.endsWith('-unavailable')) return reply.code(503).send({ error: 'server_unavailable' });
+        if (binding.requestId.endsWith('-forbidden')) return reply.code(403).send({ error: 'action_forbidden', authorizationRefusal: 'verification_purpose' });
+        return { ok: true };
+      });
+    }
     app.get('/v4/connect/qualified/accounts', async () => ({ service: accountsService,
       accounts: [QualifiedConnectedAccountProfileV4Schema.parse({ ...revisions, ref: account, status: 'connected',
         configurationReady: true, kind: 'token', expiresAt: null, displayName: 'Requester key', scopes: [] })] }));
@@ -351,24 +353,48 @@ it('uses only the admitted requester Connected Account through the daemon Extern
     const { prepareRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
     const requesterPatPrincipal = { accountId, principalId: 'cloud-reader-pat', credentialId: 'owned-cloud-reader-pat',
       grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
-    const executePat = async (foreign: boolean, probe?: 'unavailable' | 'forbidden') => {
+    let hostedDispatches = 0;
+    const executePat = async (foreign: boolean, probe?: 'unavailable' | 'forbidden' | 'hosted-write') => {
       const receiverAccountId = foreign ? custodianAccountId : accountId;
       const requestId = `cloud-pat-${foreign ? 'foreign' : 'owned'}${probe ? `-${probe}` : ''}`;
-      const envelope = { v: 1 as const, requestId, target: machineTarget, input: {
+      const selectedActionId = probe === 'hosted-write' ? SESSION_SPAWN_NEW_ACTION_ID_V1 : actionId;
+      const envelope = { v: 1 as const, requestId, target: machineTarget, input: probe === 'hosted-write' ? {
+        creationKey: requestId, directory: { kind: 'managed' }, organizationPlacement: { sectionId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: cursorManifest.id, localId: 'cursor' } },
+        sessionPlacement: { kind: 'machine', target: { machineId, serverId }, projectFiles: { kind: 'none' } },
+        initialInput: { text: 'Start on the named fixture.' },
+        configuration: {
+          mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+          providerSessionResume: { kind: 'provider_session.v1', source: 'cloud', providerSessionId: 'bc-00000000-0000-0000-0000-000000000001' },
+        },
+      } : {
         machineId, agentId: 'cursor', source: { kind: CURSOR_CLOUD_SOURCE_KIND, accountId: account.accountId },
       } };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
         accountId, principalId: requesterPatPrincipal.principalId, credentialId: requesterPatPrincipal.credentialId,
         grant: requesterPatPrincipal.grant, custodianAccountId: receiverAccountId, accountEncryptionMode: 'plain',
-        serverIdentityId: serverId, actionId, requestId, machineId, installationId, admittedMachineRole: 'use', target: machineTarget,
+        serverIdentityId: serverId, actionId: selectedActionId, requestId, machineId, installationId, admittedMachineRole: 'use', target: machineTarget,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       } });
       const executor = { execute: async (id: string, value: unknown, context: Parameters<typeof execute>[2]) => {
-        try { return await execute(id as typeof actionId, value, context); }
+        try {
+          if (id === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+            hostedDispatches++;
+            const { createCliActionExecutorFromCredentials } = await import('./createCliActionExecutorFromCredentials');
+            return await createCliActionExecutorFromCredentials({ credentials: foreign ? installedCredentials : credentials,
+              serverId, serverApiUrl: serverHttpBaseUrl, machineId }).execute(id, value, context);
+          }
+          return await execute(id as typeof actionId, value, context);
+        }
         catch (error) { const result = parseActionExecuteFailure(error); if (result) return result; throw error; }
       } };
-      return await executeExternalAction({ actionId, envelope, principal: requesterPatPrincipal, executionAuthorization: authorization,
+      return await executeExternalAction({ actionId: selectedActionId, envelope, principal: requesterPatPrincipal, executionAuthorization: authorization,
         currentMachineId: machineId, currentAccountId: receiverAccountId, currentServerId: serverId, currentInstallationId: installationId,
+        ...(probe === 'hosted-write' ? { machineAdmission: {
+          actorAccountId: accountId, custodianAccountId: receiverAccountId, machineId, installationId,
+          role: 'use' as const, encryptionMode: 'plain' as const,
+        } } : {}),
         isInstallationCurrent: () => true,
         currentServerHttpBaseUrl: serverHttpBaseUrl, externalActionMachineRequestPrivateKey: installation.secretKey,
         verifyExecutionAuthorization: async request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
@@ -396,7 +422,17 @@ it('uses only the admitted requester Connected Account through the daemon Extern
       errorCode: 'project_requester_home_unavailable', failureCause: { httpStatus: 503 } });
     expect.soft(await executePat(true, 'forbidden')).toMatchObject({ kind: 'invalid_request',
       errorCode: 'action_forbidden', failureCause: { httpStatus: 403 } });
-    expect(patVerifications).toEqual(['cloud-pat-foreign', 'cloud-pat-owned', 'cloud-pat-foreign-unavailable', 'cloud-pat-foreign-forbidden']);
+    const callsBeforeHostedWrite = providerPaths.length;
+    const foreignHostedWrite = await executePat(true, 'hosted-write');
+    expect(foreignHostedWrite).toMatchObject({
+      kind: 'response', response: {
+        execution: { ok: false, errorCode: 'permission_denied' },
+      },
+    });
+    expect(hostedDispatches).toBe(1);
+    expect(providerPaths).toHaveLength(callsBeforeHostedWrite);
+    expect(patVerifications).toEqual(['cloud-pat-foreign', 'cloud-pat-owned', 'cloud-pat-foreign-unavailable',
+      'cloud-pat-foreign-forbidden', 'cloud-pat-foreign-hosted-write']);
     expect(materialReads).toBe(7);
     expect(providerPaths.at(-1)).toBe('/v1/agents');
     expect(installedMaterialReads).toBe(0);

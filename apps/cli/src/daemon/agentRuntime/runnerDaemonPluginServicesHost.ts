@@ -26,6 +26,7 @@ import type {
     PluginServices } from '@happier-dev/plugin-sdk';
 import type {
     HttpPreparedReadInput,
+    HttpStreamResponse,
     PreparedHttpRead,
     PluginFetchCredentialBinding } from '@happier-dev/plugin-sdk/http';
 import type {
@@ -59,6 +60,7 @@ import type {
 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import {
     RunnerDaemonManagedProviderBootstrapV1Schema,
+    RunnerDaemonFetchConnectedAccountPurposeV1Schema,
     decodeRunnerDaemonPluginServiceWireValueV1,
     encodeRunnerDaemonPluginServiceWireValueV1,
     type RunnerDaemonPluginServiceWireInput,
@@ -191,6 +193,11 @@ type Invocation = {
     readonly controller: AbortController;
     readonly mcpClients: Map<string, PluginMcpClient>;
     readonly preparedHttpReads: Map<string, PreparedHttpRead>;
+    readonly httpStreams: Map<string, Readonly<{
+        lifetime: AbortController;
+        opened: Promise<HttpStreamResponse>;
+        next(): Promise<IteratorResult<Uint8Array>>;
+    }>>;
     readonly memberTranscriptChannels: Map<string, import('@/rpc/handlers/fileSystem/filesystemEffectChannel').FilesystemEffectChannel>;
     readonly subscriptions: Map<string, Subscription>;
     readonly storageTransactions:
@@ -377,6 +384,8 @@ function decodeFetchCredentialBinding(
     >[0],
 ): PluginFetchCredentialBinding {
     const decoded = decodeJsonValue(value);
+    const purpose = RunnerDaemonFetchConnectedAccountPurposeV1Schema.safeParse(decoded);
+    if (purpose.success) return purpose.data;
     if (
         !isRecord(decoded)
         || decoded.kind !== 'voiceAccountOperation'
@@ -803,6 +812,15 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         return await run;
     };
 
+    const closeHttpStream = async (invocation: Invocation, streamId: string): Promise<void> => {
+        const stream = invocation.httpStreams.get(streamId);
+        if (!stream) return;
+        invocation.httpStreams.delete(streamId);
+        stream.lifetime.abort();
+        const response = await stream.opened.catch(() => null);
+        await response?.dispose();
+    };
+
     const disposeInvocation = async (
         invocation: Invocation,
     ): Promise<void> => {
@@ -849,6 +867,10 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 [...invocation.preparedHttpReads.values()].map(read => read.dispose()),
             );
             invocation.preparedHttpReads.clear();
+            const streamCleanupResults = await Promise.allSettled(
+                [...invocation.httpStreams.keys()].map(streamId => closeHttpStream(invocation, streamId)),
+            );
+            cleanupFailures.push(...streamCleanupResults.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
             cleanupFailures.push(...httpCleanupResults.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
             const transcriptCleanupResults = await Promise.allSettled(
                 [...invocation.memberTranscriptChannels.values()].map(channel => channel.dispose()),
@@ -1095,6 +1117,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 controller,
                 mcpClients: new Map(),
                 preparedHttpReads: new Map(),
+                httpStreams: new Map(),
                 memberTranscriptChannels: new Map(),
                 subscriptions: new Map(),
                 storageTransactions: new Map(),
@@ -1208,6 +1231,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 !== 'plugin_services.subscription.close_v1'
             && operation.kind !== 'plugin_mcp.client.close_v1'
             && operation.kind !== 'plugin_fetch.prepared_read.dispose_v1'
+            && operation.kind !== 'plugin_fetch.stream.next_v1'
+            && operation.kind !== 'plugin_fetch.stream.close_v1'
             && operation.kind !== 'host_member_transcript.close_v1'
             && operation.kind !== 'plugin_exec.launch.release_v1'
             && operation.kind !== 'plugin_sessions.external.close_list_v1'
@@ -1911,6 +1936,50 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 );
                 return result(operation, null);
             }
+            case 'plugin_fetch.stream.open_v1': {
+                signal?.throwIfAborted();
+                if (invocation.httpStreams.has(operation.streamId)) {
+                    return fail('plugin_fetch_stream_duplicate', 'Runner HTTP stream already exists');
+                }
+                const lifetime = new AbortController();
+                const opened = services.http.requestStream(operation.request, { signal: AbortSignal.any(
+                    [invocation.controller.signal, lifetime.signal, ...(signal ? [signal] : [])],
+                ) });
+                let iterator: AsyncIterator<Uint8Array> | undefined;
+                const stream = {
+                    lifetime, opened,
+                    async next() {
+                        iterator ??= (await opened).chunks[Symbol.asyncIterator]();
+                        return await iterator.next();
+                    },
+                };
+                invocation.httpStreams.set(operation.streamId, stream);
+                try {
+                    const { status, finalUrl, headers } = await opened;
+                    signal?.throwIfAborted();
+                    lifetime.signal.throwIfAborted();
+                    return result(operation, { status, finalUrl, headers });
+                } catch (error) {
+                    await closeHttpStream(invocation, operation.streamId).catch(() => undefined);
+                    throw error;
+                }
+            }
+            case 'plugin_fetch.stream.next_v1': {
+                const stream = invocation.httpStreams.get(operation.streamId);
+                if (!stream) return fail('plugin_fetch_stream_unavailable', 'Runner HTTP stream is unavailable');
+                try {
+                    const chunk = await stream.next();
+                    if (!chunk.done) return result(operation, chunk.value);
+                } catch (error) {
+                    await closeHttpStream(invocation, operation.streamId).catch(() => undefined);
+                    throw error;
+                }
+                await closeHttpStream(invocation, operation.streamId);
+                return result(operation, null);
+            }
+            case 'plugin_fetch.stream.close_v1':
+                await closeHttpStream(invocation, operation.streamId);
+                return result(operation, null);
             case 'plugin_fetch.prepare_read_v1': {
                 const { body, ...request } = operation.request;
                 // The canonical HTTP producer owns intent/method admission;

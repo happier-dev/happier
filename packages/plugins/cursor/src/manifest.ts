@@ -9,6 +9,7 @@ import { createCursorAgentRuntime } from './agent/runtime/engine.js';
 import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
 import { cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
+import { CURSOR_CLOUD_SESSION_PURPOSE } from './agent/cloudIdentity.js';
 import { cursorConnectedAccountRuntime, cursorPortableAccountRuntime } from './connectedAccounts/runtime.js';
 
 const {
@@ -46,6 +47,10 @@ export const CURSOR_PLUGIN = definePlugin({
       id: 'cursor-cloud-history-network', capability: 'network',
       reason: 'Read cloud history with the selected Cursor API key.',
       scope: { targets: [{ kind: 'fixedOrigin', origin: CURSOR_CLOUD_ORIGIN }], methods: ['GET'] },
+    }, {
+      id: 'cursor-cloud-session-network', capability: 'network',
+      reason: 'Start and continue Cursor Cloud Sessions with the requester’s selected API key.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: CURSOR_CLOUD_ORIGIN }], methods: ['GET', 'POST'] },
     }],
     optional: [],
   },
@@ -144,6 +149,9 @@ export const CURSOR_PLUGIN = definePlugin({
           credentialKinds: ['token', 'oauth'], materializationKinds: ['environment'],
         }, {
           purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID, service: 'cursor-account', required: false,
+          credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
+        }, {
+          purpose: CURSOR_CLOUD_SESSION_PURPOSE.purpose, service: 'cursor-account', required: false,
           credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
         }],
         catalog: {

@@ -8828,6 +8828,21 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
   },
 
   newSession: {
+  cursorCloud: {
+    placement: "In Cursor Cloud",
+    environment: "ID dell’ambiente salvato",
+    environmentRequired: "Inserisci l’ID dell’ambiente Cursor salvato per iniziare.",
+    textOnly: "Cursor Cloud accetta solo testo.",
+    consequence: "Il lavoro viene eseguito in Cursor Cloud con il tuo account Cursor.",
+    checking: "Verifica della chiave API di Cursor…",
+    needsKey: "Collega una chiave API di Cursor in Account collegati.",
+    unknown: "La disponibilità di Cursor Cloud è sconosciuta.",
+    open: "Apri in Cursor",
+    copyAgentId: "Copia ID agente Cursor",
+    waiting: "È richiesta una risposta in Cursor",
+    paused: "Aggiornamenti in pausa · Controlla lo stato in Cursor",
+    title: "Cursor Cloud",
+  },
     managedProjectInPlace: ({ folder }: { folder: string }) => `In ${folder}`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `Su ${machine}, in una copia`,
     devinCloud: {

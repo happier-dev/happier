@@ -62,8 +62,16 @@ describe('Cursor plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.connectedAccounts).toEqual([{
       purpose: 'cursor-native', service: 'cursor-account', required: false,
       credentialKinds: ['token', 'oauth'], materializationKinds: ['environment'],
+    }, {
+      purpose: 'cloud-external-history', service: 'cursor-account', required: false,
+      credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
+    }, {
+      purpose: 'cloud-session', service: 'cursor-account', required: false,
+      credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
     }]);
     expect(PLUGIN_MANIFEST.hostAccess.required).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'cursor-cloud-session-network',
+        scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api.cursor.com' }], methods: ['GET', 'POST'] } }),
       expect.objectContaining({ id: 'cursor-api-key', capability: 'environment', scope: { keys: ['CURSOR_API_KEY'] } }),
       expect.objectContaining({
         id: 'cursor-process',

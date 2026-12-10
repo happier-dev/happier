@@ -7228,6 +7228,21 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
   newSession: {
+    cursorCloud: {
+      placement: '在 Cursor Cloud 中執行',
+      environment: '已儲存的環境 ID',
+      environmentRequired: '輸入已儲存的 Cursor 環境 ID 即可開始。',
+      textOnly: 'Cursor Cloud 僅接受文字。',
+      consequence: '工作會使用你的 Cursor 帳戶在 Cursor Cloud 中執行。',
+      checking: '正在檢查 Cursor API 金鑰…',
+      needsKey: '請在已連接的帳戶中連接 Cursor API 金鑰。',
+      unknown: 'Cursor Cloud 就緒狀態未知。',
+      open: '在 Cursor 中開啟',
+      copyAgentId: '複製 Cursor 代理 ID',
+      waiting: '需要在 Cursor 中輸入',
+      paused: '即時更新已暫停，請在 Cursor 中查看狀態。',
+      title: 'Cursor Cloud',
+    },
     managedProjectInPlace: ({ folder }: { folder: string }) => `在 ${folder} 中`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
     devinCloud: {

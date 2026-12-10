@@ -8912,6 +8912,21 @@ localTailscale: {
   },
 
   newSession: {
+  cursorCloud: {
+    placement: "Cursor Cloud で",
+    environment: "保存済み環境の ID",
+    environmentRequired: "開始するには保存済み Cursor 環境の ID を入力してください。",
+    textOnly: "Cursor Cloud はテキストのみに対応しています。",
+    consequence: "Cursor アカウントを使って Cursor Cloud で実行します。",
+    checking: "Cursor API キーを確認中…",
+    needsKey: "接続済みアカウントで Cursor API キーを接続してください。",
+    unknown: "Cursor Cloud の準備状況は不明です。",
+    open: "Cursor で開く",
+    copyAgentId: "Cursor エージェントの ID をコピー",
+    waiting: "Cursor での入力が必要です",
+    paused: "ライブ更新を一時停止中 · Cursor で状態を確認してください",
+    title: "Cursor Cloud",
+  },
     managedProjectInPlace: ({ folder }: { folder: string }) => `${folder} 内`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `${machine} のコピー内`,
     devinCloud: {

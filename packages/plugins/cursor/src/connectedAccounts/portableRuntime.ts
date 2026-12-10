@@ -6,6 +6,7 @@ import type {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { CURSOR_API_KEY_ENV, materializeCursorAuthEnv } from '../agent/auth/status.js';
+import { CURSOR_CLOUD_ORIGIN } from '../agent/connectedAccount.js';
 import { cursorSubscriptionMode, refreshCursorSubscription, CURSOR_AUTH_TOKEN_ENV, CURSOR_CREDENTIAL_STORE_ENV } from './subscription.js';
 
 import { readCursorQuota } from './quota.js';
@@ -49,7 +50,7 @@ const materialize: NonNullable<ConnectedAccountPortableRuntime['materialize']> =
     return { kind: 'environment', env: Object.fromEntries(request.keys.filter(key => key in available).map(key => [key, available[key]])) };
   }
   if (request.kind === 'httpHeaders') {
-    if (request.origin !== 'https://api.cursor.com') throw new Error('Cursor Cloud API key origin is unsupported');
+    if (request.origin !== CURSOR_CLOUD_ORIGIN) throw new Error('Cursor Cloud API key origin is unsupported');
     if (!request.headerNames.some(name => name.toLowerCase() === 'authorization')) return { kind: 'httpHeaders', headers: {} };
     const apiKey = (await context.credentials.get(API_KEY_CREDENTIAL_KEY, options))?.trim();
     if (!apiKey) throw new Error('Cursor connected-account API key is unavailable');

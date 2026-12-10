@@ -616,7 +616,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         binary: 'cursor-agent',
         vendorDocs: 'https://cursor.com/docs/cli',
         vendorSetupGuide: 'https://cursor.com/docs/cli/installation',
-        happierDocsPath: null,
+        happierDocsPath: '/agents/cursor',
         installKind: 'vendor-script',
         managedSource: null,
         runtime: {
@@ -637,6 +637,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Cursor’s command-line agent is a separate binary from the editor: `cursor-agent`, which drives a repository from a terminal and therefore runs perfectly well on a box with no GUI. `happier cursor` starts it under your own Cursor account.',
             'If the reason you are here is "I pay for Cursor and I am not at my desk", that is the whole feature. The agent runs where your repository is; you read it, approve it and steer it from whichever device you are holding.',
             'Open External Sessions and select a Cursor API-key Connected Account to find and read the cloud conversations that account can access.',
+            'In 0.3 development builds, use a Cursor API-key Connected Account and a saved Cursor environment to start a Cursor Cloud Session from a paired Machine. Keep sending messages to the same Agent in Happier, or open it in Cursor.',
         ],
         faq: [
             {
@@ -653,7 +654,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Is there a Happier docs page for Cursor?',
-                a: 'Not yet — Cursor is the one agent on this list without its own page in the Happier docs. The shared pages on agent authentication, permissions and model selection all apply to it, and the CLI’s own installation guide is linked above.',
+                a: 'Yes. The Cursor guide covers CLI setup, browsing conversations, and running Cursor Cloud Sessions in 0.3 development builds.',
             },
             {
                 q: 'Can I use Cursor and Claude Code from the same app?',

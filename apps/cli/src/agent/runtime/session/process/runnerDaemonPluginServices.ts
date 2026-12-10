@@ -23,6 +23,7 @@ import type {
 import type {
     McpClient as PluginMcpClient } from '@happier-dev/plugin-sdk/mcp';
 import type { PreparedHttpRead } from '@happier-dev/plugin-sdk/http';
+import { wrapPluginHttpStream } from '@happier-dev/cli-common/plugins/http';
 import type {
     PluginCancellationOptions,
     PluginContributionRef,
@@ -86,6 +87,7 @@ import {
     RunnerDaemonExternalSessionsTakeoverResultV1Schema,
     RunnerDaemonExternalSessionsTranscriptResultV1Schema,
     RunnerDaemonManagedProviderBootstrapV1Schema,
+    RunnerDaemonPluginHttpStreamMetadataV1Schema,
     RunnerDaemonSharedGatewayHttpBindingV1Schema,
     type RunnerDaemonSharedGatewayHttpBindingV1,
     RunnerDaemonPluginServiceSubscriptionEventV1Schema,
@@ -681,6 +683,7 @@ export async function prepareRunnerDaemonPluginServices(
                 === 'plugin_services.subscription.close_v1'
             || operation.kind === 'plugin_mcp.client.close_v1'
             || operation.kind === 'plugin_fetch.prepared_read.dispose_v1'
+            || operation.kind === 'plugin_fetch.stream.close_v1'
             || operation.kind === 'host_member_transcript.close_v1'
             || operation.kind
                 === 'plugin_exec.launch.release_v1'
@@ -1758,7 +1761,59 @@ export async function prepareRunnerDaemonPluginServices(
         host: hostEvents,
     } satisfies PluginServices['events']);
     const httpService: PluginServices['http'] = Object.freeze({
-        requestStream: PLUGIN_SERVICE_DESCRIPTORS.http.createUnavailable().requestStream,
+        async requestStream(request, options) {
+            assertAvailable('http');
+            const signal = options?.signal ? AbortSignal.any([input.signal, options.signal]) : input.signal;
+            signal.throwIfAborted();
+            const streamId = randomUUID();
+            let daemonClosed = false;
+            const dispose = async () => {
+                if (daemonClosed) return;
+                await dispatch<null>({
+                    kind: 'plugin_fetch.stream.close_v1',
+                    requestId: randomUUID(),
+                    invocationId: input.invocationId,
+                    streamId,
+                });
+            };
+            let metadata: ReturnType<typeof RunnerDaemonPluginHttpStreamMetadataV1Schema.parse>;
+            try {
+                const response = await dispatch<unknown>({
+                    kind: 'plugin_fetch.stream.open_v1', ...requestBase(), streamId,
+                    request: {
+                        url: request.url, redirect: request.redirect,
+                        ...(request.method === undefined ? {} : { method: request.method }),
+                        ...(request.headers === undefined ? {} : { headers: request.headers }),
+                        ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+                        ...(request.credentialBinding === undefined ? {} : {
+                            credentialBinding: { ...request.credentialBinding, headerNames: [...request.credentialBinding.headerNames] },
+                        }),
+                    },
+                }, { signal, timeoutMs: null });
+                signal.throwIfAborted();
+                metadata = RunnerDaemonPluginHttpStreamMetadataV1Schema.parse(response);
+            } catch (error) {
+                await dispose().catch(() => undefined);
+                throw error;
+            }
+            const chunks = (async function* () {
+                while (true) {
+                    const chunk = await dispatchInInvocation({
+                        kind: 'plugin_fetch.stream.next_v1', requestId: randomUUID(),
+                        invocationId: input.invocationId, streamId,
+                    }, { signal, timeoutMs: null });
+                    if (chunk === null) {
+                        daemonClosed = true;
+                        return;
+                    }
+                    if (!(chunk instanceof Uint8Array)) {
+                        throw new PluginError({ code: 'plugin_fetch_stream_response_invalid' });
+                    }
+                    yield chunk;
+                }
+            })();
+            return wrapPluginHttpStream({ ...metadata, chunks, dispose }, { signal });
+        },
         async prepareRead(readInput, options) {
             assertAvailable('http');
             const { body, ...request } = readInput;
@@ -1823,8 +1878,7 @@ export async function prepareRunnerDaemonPluginServices(
             }, options?.signal ? { signal: options.signal } : undefined);
         },
         async openWebSocket() {
-            // The runner wire owns finite request/response HTTP only. There
-            // is no session-runner WebSocket producer or duplex lifecycle.
+            // The runner HTTP transport has no WebSocket producer or duplex lifecycle.
             throwUnavailable('http', {
                 status: 'unavailable',
                 code: 'plugin_service_unavailable',

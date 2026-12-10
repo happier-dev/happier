@@ -4,6 +4,7 @@ import { UnistylesRuntime } from 'react-native-unistyles';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { resolveAgentCloudUi } from '@/agents/registry/agentCloudUi';
 import { PROJECT_FILES_OPTIONS, type ProjectFilesOptionId } from '@/sync/domains/machines/projectFiles/projectFilesOptions';
 import { t } from '@/text';
 import { RemoteWorkspaceWherePopoverContent } from './RemoteWorkspaceWherePopoverContent';
@@ -141,6 +142,44 @@ describe('RemoteWorkspaceWherePopoverContent', () => {
             expect(screen.getTextContent()).toContain(baseProps.controllerName);
             expect(onSelectCopyOption).not.toHaveBeenCalled();
             expect(inspect).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
+    it('keeps the paired controller while choosing a saved Cursor environment and links a retained Agent', async () => {
+        const cloud = resolveAgentCloudUi('cursor');
+        if (!cloud) throw new Error('Cursor Cloud contribution is missing');
+        const { Environment, Readiness } = cloud;
+        const controllerProps = { machineId: 'paired-machine', scope: null, targetKey: 'cursor',
+            controller: 'ready' as const, awaitingWake: false, awaitingPreparation: false, openAgentSetup() {} };
+        function Picker() {
+            const [selected, setSelected] = React.useState(false);
+            const [environment, setEnvironment] = React.useState('');
+            return <RemoteWorkspaceWherePopoverContent {...baseProps} cloudWhere={{
+                selected, label: cloud!.label(), controllerName: baseProps.controllerName,
+                onSelect: () => setSelected(true),
+                content: <>
+                    <Environment {...controllerProps} value={environment} onChange={setEnvironment} />
+                    <Readiness {...controllerProps} credentialReadiness={{ status: 'unavailable' }} />
+                </>,
+            }} />;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            const field = 'new-session-cursor-cloud-environment-id';
+            expect(screen.findByTestId(field)).toBeNull();
+            await screen.pressByTestIdAsync('new-session-where-agent-cloud');
+            await React.act(async () => screen.changeTextByTestId(field, 'saved-cursor-environment'));
+            expect(screen.findByTestId(field)?.props.value).toBe('saved-cursor-environment');
+            expect(screen.getTextContent()).toContain(baseProps.controllerName);
+            expect(screen.getTextContent()).toContain(t('newSession.cursorCloud.unknown'));
+            const providerSessionId = 'bc-00000000-0000-0000-0000-000000000001';
+            expect(cloud.readHeader({ v: 1, agentId: 'cursor', agent: { source: 'cloud' } }, providerSessionId)).toMatchObject({
+                navigation: { url: 'https://cursor.com/agents/' + providerSessionId },
+                copy: [{ id: 'id', value: providerSessionId }],
+            });
         } finally {
             await screen.unmount();
             await standardCleanup();

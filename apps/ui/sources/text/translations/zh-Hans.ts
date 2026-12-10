@@ -8315,6 +8315,21 @@ export const zhHans: TranslationStructure = {
   },
 
   newSession: {
+  cursorCloud: {
+    placement: "在 Cursor Cloud 中",
+    environment: "已保存的环境 ID",
+    environmentRequired: "输入已保存的 Cursor 环境 ID 即可开始。",
+    textOnly: "Cursor Cloud 仅接受文本。",
+    consequence: "使用你的 Cursor 帐号在 Cursor Cloud 中运行。",
+    checking: "正在检查 Cursor API 密钥…",
+    needsKey: "在已连接的帐号中连接 Cursor API 密钥。",
+    unknown: "无法确认 Cursor Cloud 是否就绪。",
+    open: "在 Cursor 中打开",
+    copyAgentId: "复制 Cursor 代理 ID",
+    waiting: "需要在 Cursor 中输入",
+    paused: "实时更新已暂停 · 请在 Cursor 中查看状态",
+    title: "Cursor Cloud",
+  },
     managedProjectInPlace: ({ folder }: { folder: string }) => `在 ${folder} 中`,
     managedProjectControllerCopy: ({ machine }: { machine: string }) => `在 ${machine} 的副本中`,
     devinCloud: {

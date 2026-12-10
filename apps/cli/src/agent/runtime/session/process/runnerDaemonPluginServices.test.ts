@@ -73,33 +73,34 @@ it('returns typed unavailability for native observation and saved health without
     ))).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
 });
 
-it('refuses unsupported runner HTTP streaming without dispatching to the daemon', async () => {
-    const dispatch = vi.fn(async (operation: RunnerDaemonPluginServiceOperationV1) => {
-        if (operation.kind === 'plugin_services.prepare_v1') {
-            const snapshot = preparedSnapshot();
-            return { ...snapshot, availability: { ...snapshot.availability, http: { status: 'available' } } };
-        }
-        if (operation.kind === 'plugin_fetch.request_v1') {
-            return { status: 200, finalUrl: operation.request.url, headers: {}, body: new Uint8Array([111, 107]) };
-        }
-        throw new Error(`Unexpected HTTP stream transport: ${operation.kind}`);
-    });
+it('preserves daemon-confirmed HTTP EOF when further cleanup transport is unavailable', async () => {
+    const bytes = new Uint8Array([0, 255]);
+    let remaining: Uint8Array | null = bytes;
     const services = await prepareRunnerDaemonPluginServices({
-        invocationId: 'runner-http-stream-unavailable',
+        invocationId: 'runner-http-eof',
         signal: new AbortController().signal,
         local: createUnavailablePluginServices(),
         readActiveTurnAdmissionWitness: () => witness,
-        dispatch,
+        dispatch: async operation => {
+            switch (operation.kind) {
+                case 'plugin_services.prepare_v1': return preparedSnapshot();
+                case 'plugin_fetch.stream.open_v1': return { status: 200, finalUrl: operation.request.url, headers: {} };
+                case 'plugin_fetch.stream.next_v1': {
+                    const chunk = remaining;
+                    remaining = null;
+                    return chunk;
+                }
+                case 'plugin_fetch.stream.close_v1':
+                    throw new PluginError({ code: 'plugin_services_invocation_unavailable' });
+                default: throw new Error(`Unexpected HTTP stream transport: ${operation.kind}`);
+            }
+        },
     });
-    dispatch.mockClear();
-
-    await expect(Promise.resolve().then(() => services.http.requestStream({
-        url: 'https://example.test/stream', redirect: 'error',
-    }))).rejects.toMatchObject({ code: 'plugin_service_unavailable' });
-    expect(dispatch).not.toHaveBeenCalled();
-    await expect(services.http.request({
-        url: 'https://example.test/finite', redirect: 'error',
-    })).resolves.toMatchObject({ status: 200, body: new Uint8Array([111, 107]) });
+    const stream = await services.http.requestStream({ url: 'https://example.test/stream', redirect: 'error' });
+    const chunks = stream.chunks[Symbol.asyncIterator]();
+    await expect(chunks.next()).resolves.toEqual({ done: false, value: bytes });
+    await expect(chunks.next()).resolves.toEqual({ done: true, value: undefined });
+    await expect(stream.dispose()).resolves.toBeUndefined();
 });
 
 function createSeparatelyBundledPluginError(input: Readonly<{

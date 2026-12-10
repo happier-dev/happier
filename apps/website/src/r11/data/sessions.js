@@ -1887,6 +1887,10 @@ export default {
           'Yes. Move a live session to another of your machines, a server or a cloud machine and it keeps its session and transcript. Claude Code, OpenCode, and supported Codex sessions move with their transcript. In the same sheet choose whether your files Keep updated, are copied once, or stay where they are.',
         ],
         [
+          'Can I start a session in Cursor Cloud?',
+          'In 0.3 development builds, select Cursor and a paired Machine, then choose In Cursor Cloud. With a Cursor API key and a saved environment, send your first message and continue the same Cursor Agent from the session.',
+        ],
+        [
           'Can another agent take over the same session?',
           'Yes. Pick another agent in the session’s agent picker and the send button becomes Continue with Codex, for example. The new agent gets a recap and continues the same session, and switching back resumes the first agent’s own conversation.',
         ],
