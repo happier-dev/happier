@@ -198,6 +198,7 @@ it('binds a cross-Home waiting row’s continue and delete to that row’s exact
         const screen = await fixture.mount();
         await vi.waitFor(() => expect(screen.findByTestId(rowId(waitingDraftId))).not.toBeNull());
         await act(async () => screen.findByTestId(rowId(waitingDraftId))!.props.onPress());
+        await act(async () => { await vi.dynamicImportSettled(); });
         await vi.waitFor(() => expect(navigation.pushes).toEqual([buildNewSessionDraftContinueRoute(waitingDraftId, fixture.otherScope)]));
     } finally { await fixture.dispose(); }
 });
@@ -277,7 +278,7 @@ it('publishes and removes nothing after the inactive-Home section retires', asyn
     } finally { gate.resolve(); await fixture.dispose(); }
 });
 
-it('reports the retirement of an exact draft delete pressed before its section retires', async () => {
+it('finishes an admitted inactive-Home draft delete after the section retires', async () => {
     const fixture = await createScopeFixture(); fixture.add('waiting');
     const gate = createDeferred<void>(); fixture.holdDelete(gate.promise);
     const { Modal } = await import('@/modal');
@@ -287,10 +288,18 @@ it('reports the retirement of an exact draft delete pressed before its section r
         await vi.waitFor(() => expect(screen.findByTestId(rowId(waitingDraftId))).not.toBeNull());
         const press = screen.findByTestId(`session-draft-delete:new-session:${waitingDraftId}`)!.props.onPress;
         await act(async () => { press(); });
-        await vi.waitFor(() => expect(draftMutations(fixture)).toHaveLength(1));
+        await vi.waitFor(() => expect(draftMutations(fixture)).toEqual([
+            expect.objectContaining({
+                origin: new URL(fixture.otherHome.serverUrl).origin,
+                authorization: `Bearer e30.${Buffer.from(JSON.stringify({ sub: 'account-b' })).toString('base64url')}.signature`,
+                body: { address: { kind: 'newSession', draftId: waitingDraftId }, expectedRevision: 1, content: null },
+            }),
+        ]));
         await screen.unmount(); gate.resolve();
-        await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
-        expect(getSessionDraftSnapshot(fixture.otherScope, { kind: 'newSession', draftId: waitingDraftId })).not.toBeNull();
+        await vi.waitFor(() => expect(getSessionDraftSnapshot(fixture.otherScope, { kind: 'newSession', draftId: waitingDraftId })).toBeNull());
+        expect(fixture.records.get(waitingDraftId)?.content).toBeNull();
+        expect(getSessionDraftSnapshot(fixture.account.scope, { kind: 'newSession', draftId: activeDraftId })).not.toBeNull();
+        expect(alert).not.toHaveBeenCalled();
     } finally { alert.mockRestore(); gate.resolve(); await fixture.dispose(); }
 });
 
