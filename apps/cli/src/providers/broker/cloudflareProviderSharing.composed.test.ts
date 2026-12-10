@@ -26,6 +26,7 @@ import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '../../../../../packages/plug
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -44,6 +45,7 @@ import { createProviderProbeHttpClient } from '@/providers/probe/client';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { resolveTeamCredentialResourceSourceCatalogs, resolveTeamCredentialResourceTestCandidate } from './resourceTestCandidate';
 import { CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cloudflare-ai-gateway/src/provider/contribution';
+import { CLOUDFLARE_AI_CATALOG_FORMAT, parseCloudflareAccountCatalog } from '../../../../../packages/plugins/cloudflare-ai-gateway/src/provider/catalog';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
 import { resolveTeamCredentialExternalRequestPolicy } from './externalRequestPolicy';
 
@@ -134,6 +136,16 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
     throw new Error('Manual Cloudflare catalog must not contact a vendor');
   } });
   // Loaded-plugin registry is a fixture boundary; source discovery and exact selection remain real.
+  const acquireProviderCatalogParsers: NonNullable<ResolvedExecutablePluginRuntimeRegistry['acquireProviderCatalogParsers']> = async identity => {
+    const activationOccurrenceId = registry.providerActivationOccurrenceIdsByPluginId?.get(identity.pluginId);
+    if (!activationOccurrenceId || identity.localId !== CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION.id) return null;
+    return {
+      parsersByFormat: { [CLOUDFLARE_AI_CATALOG_FORMAT]: parseCloudflareAccountCatalog },
+      activationOccurrenceId,
+      sourceCustody: { kind: 'development', registeredRootId: 'cloudflare-team-fixture' },
+      isCurrent: () => true,
+    };
+  };
   let leaseReleases = 0;
   let heldLease: Promise<PluginRuntimeRegistryLease> | undefined;
   const lease: PluginRuntimeRegistryLease = { source: 'active', durableRevision: 1, release: async () => { leaseReleases++; },
@@ -146,8 +158,13 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
       agentRuntimesByAgentId: new Map(registerAgent === true ? [['codex', { pluginId: CODEX_MANIFEST.id,
         providerBinding: CODEX_PROVIDER_BINDING_ADAPTER_V1, isCurrent: () => true,
         retirementSignal: new AbortController().signal }]] : []),
+      acquireProviderCatalogParsers,
       readPluginOccurrenceId: (pluginId: string) => registry.providerActivationOccurrenceIdsByPluginId?.get(pluginId) ?? null,
     } as unknown as ResolvedExecutablePluginRuntimeRegistry };
+  if (sourceProtocol === 'openai-chat') {
+    const runtimeLease = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockReturnValue(lease);
+    onTestFinished(() => { runtimeLease.mockRestore(); });
+  }
   const models = createRuntimeProviderModelManagementServices({ machineId, registry, runtimeStore, client,
     getAccountSettingsSnapshot: snapshot, featureGate: { isEnabled: () => true },
     resolveAddresses: async () => ['1.1.1.1'], acquireRuntimeLease: async () => heldLease ?? lease,
