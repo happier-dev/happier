@@ -66,7 +66,7 @@ Model sources that compatible agents can draw from, configured under **Settings 
 | **MiniMax** | `happier.provider.minimax` | Use MiniMax models through compatible agents on the global or China endpoint. |
 | **Ollama** | `happier.provider.ollama` | Connect to local Ollama and Ollama Cloud models. |
 | **OpenAI** | `happier.provider.openai` | Use OpenAI API models through a SavedSecret-backed provider connection. |
-| **OpenRouter** | `happier.provider.openrouter` | Use OpenRouter models through one provider connection. |
+| **OpenRouter** | `happier.provider.openrouter` | Use OpenRouter models with a Provider connection or a managed gateway. |
 | **Vercel AI Gateway** | `happier.provider.vercel-ai-gateway` | Use Vercel AI Gateway models through one provider connection. |
 | **Z.AI** | `happier.provider.zai` | Use Z.AI Coding Plan models through compatible agents. |
 
@@ -256,9 +256,9 @@ useful to know before you build on it.
 | --- | --- |
 | `mcp` | 104 |
 | `ui` | 104 |
-| `resources` | 84 |
+| `resources` | 85 |
 | `actions` | 53 |
-| `connectedAccountDescriptors` | 48 |
+| `connectedAccountDescriptors` | 51 |
 | `systemTools` | 33 |
 | `agents` | 25 |
 | `machineProvisioners` | 22 |
@@ -266,8 +266,8 @@ useful to know before you build on it.
 | `events` | 15 |
 | `managedDependencies` | 15 |
 | `targetedPluginContributions` | 15 |
+| `inputTypes` | 12 |
 | `providers` | 12 |
-| `inputTypes` | 11 |
 | `webhooks` | 11 |
 | `accountCollections` | 10 |
 | `backgroundServices` | 9 |

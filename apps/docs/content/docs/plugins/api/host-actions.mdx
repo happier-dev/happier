@@ -251,6 +251,35 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `homeServerIdentityId` (text): Chosen Home identity (choose only)
 - `clientId` (text): Client id
 
+## `account.machineDriveReach.get`
+
+**Get Account Machine drive reach default** — Read the Account default agent drive-reach rule applied to Machines without a per-Machine override.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
+## `account.machineDriveReach.set`
+
+**Set Account Machine drive reach default** — Set the Account default agent drive-reach rule applied to Machines without a per-Machine override.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `rule` (json): Drive reach rule
+- `ifUnset` (boolean): If unset
+
 ## `account.name.set`
 
 **Set your name** — Set what people should call you on this Home. Empty clears the name.
@@ -1023,6 +1052,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeDisabled` (boolean): Include disabled
 - `limit` (text): Max results
 - `machineId` (text): Machine id (optional)
+- `cloudTargetKey` (text): Cloud target key
 
 ## `agents.config_options.list`
 
@@ -6733,6 +6763,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `input.dimension` (json): Dimension
 - `input.dayOffsets` (json): Day offsets
 - `input.funnelId` (json): Funnel id
+- `input.steps` (json): Steps
 
 ## `deployments.environments.controller.set`
 
@@ -8316,6 +8347,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `anchorSessionId` (text): Anchor session id
 - `anchorDocArtifactId` (text): Anchor doc artifact id
 - `anchorCanvasArtifactId` (text): Anchor canvas artifact id
+- `publicReviewArtifactId` (text): Public review artifact id
 - `creationLocalId` (text): Creation local id
 
 ## `discussion.list.view.get`
@@ -9625,6 +9657,36 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `accountId` (text, required): Account id
+
+## `home.economics.csv.export`
+
+**Export Home Economics CSV** — Export the Home’s revenue and costs for a selected period as a Home owner.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `fromDay` (text, required): From day
+- `toDay` (text, required): To day
+
+## `home.economics.overview.read`
+
+**Read Home Economics overview** — Read Home-wide revenue and cost totals for a selected period as a Home owner.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `fromDay` (text, required): From day
+- `toDay` (text, required): To day
 
 ## `home.economics.period.read`
 
@@ -11781,6 +11843,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `agentId` (text): Agent id (optional)
 - `refresh` (boolean): Refresh inventory
 - `definitionId` (text): Definition id
+- `sessionSource` (text): Session source
 
 ## `machines.agents.signIn.cancel`
 
@@ -12003,6 +12066,35 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text): Home ID
 - `machineId` (text, required): Machine ID
 - `refresh` (boolean): Refresh
+
+## `machines.driveReach.get`
+
+**Get Machine drive reach** — Read the effective agent drive-reach rule, Account default, and per-Machine override for a Machine.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine
+
+## `machines.driveReach.set`
+
+**Set Machine drive reach** — Set or clear the per-Machine agent drive-reach rule override for a Machine.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine
+- `rule` (json): Drive reach rule
 
 ## `machines.guard.activity.list`
 
@@ -22126,6 +22218,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamGrants` (text_list, required): Team grants
 - `groupGrants` (text_list, required): Group grants
 - `keyEnvelopes` (json): Key envelopes
+- `automationScope` (json): Automation scope
 
 ## `secrets.shared.hostedCredentials.list`
 
@@ -22156,6 +22249,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `includeHostedWorkerConsents` (boolean): Include hosted worker consents
+- `automationScopesResourceId` (text): Automation scopes resource id
 - `sharedWithTeamId` (text): Shared with team id
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
@@ -26657,7 +26751,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -26748,6 +26842,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `allMembersAllowedRoutes` (json, required): All members allowed routes
 - `groupGrants` (json, required): Group grants
 - `memberGrants` (json, required): Member grants
+- `automationScope` (json): Automation scope
 
 ## `teams.credentials.create`
 
@@ -26902,6 +26997,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `resourceId` (text, required): Resource id
+- `includeAutomationScopes` (boolean): Include automation scopes
 
 ## `teams.credentials.limits.delete`
 
