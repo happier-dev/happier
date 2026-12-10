@@ -5978,7 +5978,7 @@ function deferActionPort<T>(create: () => T): () => T {
         reviewDigest, reviewedDeploymentInput,
         ...(candidate && originalDeploymentAuthorization ? { deploymentReview: { candidate,
           originalAuthorizationToken: originalDeploymentAuthorization } } : {}) });
-    }, deps.presentUserActionConfirmation);
+    }, deps.presentUserActionConfirmation, deps.buildApprovalPreview);
   };
 
   // Bind review and transport to the same portable Home before terminal approval is prepared.
@@ -6057,7 +6057,8 @@ function deferActionPort<T>(create: () => T): () => T {
       : await confirmOwnUiRefusal(actionId, input, resolved,
         await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, resolved) : resolved),
         deps.presentUserActionConfirmation, (confirmedInput, reviewDigest) =>
-          executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, resolved), reviewDigest)));
+          executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, resolved), reviewDigest)),
+        deps.buildApprovalPreview);
     return projectVoiceApprovalGuidance(resolved, actionId, result);
   };
   const appExecutor: ReturnType<typeof buildDefaultActionExecutor> = {
@@ -6087,7 +6088,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(context?.signal ? { signal: context.signal } : {}) });
       const execute = async () => confirmOwnUiRefusal(actionId, input, resolvedContext, await native(input, resolvedContext, confirmInFlow),
         deps.presentUserActionConfirmation, (confirmedInput, reviewDigest) =>
-          native(confirmedInput, confirmationRequest(actionId, resolvedContext), true, reviewDigest));
+          native(confirmedInput, confirmationRequest(actionId, resolvedContext), true, reviewDigest), deps.buildApprovalPreview);
       const result = observeApproval && context?.actionRequestId && context.serverId
         ? await executeManagedNativeActionWithApprovalObservation({ actionId, requestId: context.actionRequestId,
           serverId: context.serverId, accountId: account.accountId, execute })
@@ -6133,7 +6134,8 @@ function deferActionPort<T>(create: () => T): () => T {
       return { ...prepared, invocation: { ...prepared.invocation, run: async () => {
         const result = await confirmOwnUiRefusal(actionId, input, resolved, await prepared.invocation.run(),
           deps.presentUserActionConfirmation, (confirmedInput, reviewDigest) =>
-            executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, resolved), reviewDigest)));
+            executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, resolved), reviewDigest)),
+          deps.buildApprovalPreview);
         return project(result);
       } } };
     },

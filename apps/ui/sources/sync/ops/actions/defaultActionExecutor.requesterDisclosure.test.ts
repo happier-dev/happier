@@ -22,6 +22,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { storage } from '@/sync/domains/state/storage';
+import type { ActionConfirmationReviewInput } from '@/components/approvals/ActionConfirmationReview';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
 const harness = createHomeGovernanceHarness();
@@ -50,6 +51,27 @@ function answerMachineAccessClass(
     }
     harness.answer(serverId, '/v1/machines', { select: (_input, { init }) => ({ body: [project(init)] }) });
     harness.answer(serverId, `/v1/machines/${machine.id}`, { select: (_input, { init }) => ({ body: { machine: project(init) } }) });
+}
+
+// The receiving daemon owns the Ask for its own work: Home mints the requester authorization, and the daemon
+// carries its review back on the first press for the person's executor to present.
+function answerDaemonCarriedReview(serverId: string, serverIdentityId: string, actionId: 'session.spawn_new' | 'workflow.run.start'): void {
+    harness.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
+        const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-disclosure-root', binding: {
+            accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
+            machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
+            accountEncryptionMode: 'plain', actionId, requestId: mint.envelope.requestId,
+            target: mint.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
+        } }) };
+    } });
+    harness.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+        const carried = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { body: { v: 1, actionId, requestId: carried.envelope.requestId,
+            execution: { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+                effectAttempted: false, details: { review: { actionArgs: carried.envelope.v === 1 ? carried.envelope.input : undefined,
+                    preview: { summary: 'Start' } }, reviewDigest: 'R'.repeat(43) } } } };
+    } });
 }
 
 // Physical Machine dispatch is outside this process. Policy, original-Home
@@ -174,7 +196,8 @@ describe('requester credential disclosure at the human Action front door', () =>
                 installationPrivateKey: installation.secretKey })).toEqual({ token });
             expect(JSON.stringify(carried)).not.toContain(token);
             const stored = ApprovalRequestSchema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId) ?? 'null'));
-            expect(stored).toMatchObject({ status: 'approved', executionOriginV1: {
+            // The decision rides to the origin daemon with the Artifact still open; the receiver records the approval.
+            expect(stored).toMatchObject({ status: 'open', executionOriginV1: {
                 requestId: 'original-native-request', externalActionExecutionAuthorization: nativeRoot } });
             expect(JSON.stringify(stored)).not.toContain('requesterAccountContext');
             boxedDecisions += 1;
@@ -206,9 +229,10 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(boxedDecisions, JSON.stringify(result)).toBe(scenario === 'accept' || scenario === 'substituted-origin' ? 1 : 0);
         expect(effects).toBe(scenario === 'accept' ? 1 : 0);
         if (scenario === 'accept') expect(result).toEqual({ ok: true, result: nativeResult });
-        else if (scenario === 'substituted-origin') expect(result).toMatchObject({ ok: true, result: {
-            status: 'failed', execution: { ok: false, errorCode: 'approval_stale',
-                effectAttempted: false, details: { reason: 'credential_changed' } } } });
+        // The decision rides to the origin daemon with the Artifact still open, so the receiver's typed refusal
+        // is the Action's own failure rather than a recorded `failed` settlement.
+        else if (scenario === 'substituted-origin') expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
+            errorCode: 'approval_stale', effectAttempted: false, details: { reason: 'credential_changed' } });
         else if (result.ok) expect(result.result).toMatchObject({ status: 'failed', execution: { ok: false } });
         else expect(result.errorCode).toBeTruthy();
     });
@@ -222,9 +246,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         'discloses requester retention before approving $actionId on a shared Machine (Session lifetime=$lifetimeSession)', async ({ actionId, lifetimeSession }) => {
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-disclosure.test',
             serverIdentityId: 'srv_workflow_disclosure', accountId: 'bob', currentAccount: true });
-        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } },
-        } }, version: 1 } });
+        await harness.requireUiApproval(serverId, actionId);
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
@@ -243,6 +265,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         } });
         const definition = { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
             input: { message: { kind: 'literal', value: 'Hello' } } }] };
+        if (actionId === 'workflow.run.start') answerDaemonCarriedReview(serverId, 'srv_workflow_disclosure', actionId);
         const project = { machineId: 'alice-machine', directory: '/repo' };
         const scheduledTrigger = { kind: 'schedule', enabled: true,
             schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } };
@@ -265,15 +288,14 @@ describe('requester credential disclosure at the human Action front door', () =>
             externalActionTarget: { kind: 'machine', machineId: 'alice-machine' },
         });
         try {
-            const request = await waitForHomeGovernance(() => {
-                const row = harness.artifacts(serverId).list().find(row => {
-                    const body = harness.artifacts(serverId).readPlainBody(row.id);
-                    return body !== null && ApprovalRequestSchema.safeParse(JSON.parse(body)).success;
-                });
-                expect(row).toBeDefined();
-                return ApprovalRequestSchema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(row!.id) ?? 'null'));
-            });
-            expect(request).toMatchObject({ status: 'open', actionId, preview: { requesterCredentialDisclosure: {
+            const result = await pending;
+            expect(result, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            const { Modal } = await import('@/modal');
+            const review = vi.mocked(Modal.show).mock.calls.find(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')?.[0];
+            // The generic Modal boundary erases its component-specific props.
+            const request = review?.props as ActionConfirmationReviewInput | undefined;
+            if (!request) throw new Error('Missing native confirmation review');
+            expect(request).toMatchObject({ actionId, preview: { requesterCredentialDisclosure: {
                 disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine', fullSignIn: true,
             } } });
             const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
@@ -282,7 +304,11 @@ describe('requester credential disclosure at the human Action front door', () =>
                 machine: 'alice-machine', retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
             }));
             expect(machineDispatch).not.toHaveBeenCalled();
-        } finally { controller.abort(); await pending; }
+            expect(harness.requestsFor(`/v1/actions/${actionId}`)).toEqual([]);
+            // No requester authorization is minted (and no credential sealed) before the person confirms.
+            expect(harness.requestsFor(`/v1/actions/${actionId}/execution-authorization`)).toEqual([]);
+            expect(harness.artifacts(serverId).list()).toEqual([]);
+        } finally { controller.abort(); await pending; storage.setState({ sessions: previousSessions }); }
     });
 
     // P03 14:32Z Option 1: one requester review with the disclosure; only the confirmed start relays.
@@ -613,7 +639,10 @@ describe('requester credential disclosure at the human Action front door', () =>
         }), { surface: 'ui', authority: 'present_user', serverId, actionRequestId: 'requester-confirm', actionCaller: { kind: 'host' } });
         expect(result, JSON.stringify(result)).toEqual({ ok: true, result: SessionSpawnNewResultV1Schema.parse({
             type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }) });
-        expect(previews).toEqual([{ summary: 'Start a Session' }]);
+        // The carried review is completed by the person's own preview builder, so the requester's custody is disclosed.
+        expect(previews).toHaveLength(1);
+        expect(previews[0]).toMatchObject({ requesterCredentialDisclosure: {
+            disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine' } });
         expect(requesterDispatches).toBe(2);
         expect(harness.requestsFor('/v1/machines/alice-machine/access').length).toBeLessThanOrEqual(2);
     });
@@ -626,9 +655,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             serverIdentityId: 'srv_requester_disclosure', accountId: 'bob', currentAccount: true });
         const home = harness.findByServerUrl('https://requester-disclosure.test');
         if (!home?.token) throw new Error('Missing original requester credential');
-        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
-            actionsSettingsV1: { v: 1, actions: { 'session.spawn_new': { approvalRequiredSurfaces: [surface] } } },
-        } }, version: 1 } });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        await harness.requireActionApproval(serverId, 'session.spawn_new', surface);
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
@@ -640,6 +668,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
         } });
+        answerDaemonCarriedReview(serverId, 'srv_requester_disclosure', 'session.spawn_new');
         const agentTargetKey = 'agent:happier.agent.claude/claude';
         if (route !== 'native') {
             const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
@@ -692,27 +721,52 @@ describe('requester credential disclosure at the human Action front door', () =>
             } },
         }, { surface, serverId, actionRequestId: `requester-disclosure-${surface}`, signal: controller.signal });
         try {
-            const approval = await waitForHomeGovernance(() => {
-                const row = harness.artifacts(serverId).list().find(row => {
-                    const body = harness.artifacts(serverId).readPlainBody(row.id);
-                    return body !== null && ApprovalRequestSchema.safeParse(JSON.parse(body)).success;
+            // An own-UI Ask confirms in place with the person; only a non-own-UI caller (the voice
+            // surface) proposes through a blocking Inbox Approval.
+            let preview: unknown;
+            let serialized: string;
+            if (surface === 'ui') {
+                const result = await pending;
+                expect(result, JSON.stringify(result) + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+                const { Modal } = await import('@/modal');
+                const review = vi.mocked(Modal.show).mock.calls.find(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')?.[0];
+                // The generic Modal boundary erases its component-specific props.
+                const confirmation = review?.props as ActionConfirmationReviewInput | undefined;
+                if (!confirmation) throw new Error('Missing native confirmation review');
+                expect(confirmation).toMatchObject({ actionId: 'session.spawn_new', preview: {
+                    requesterCredentialDisclosure: {
+                        disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
+                        fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
+                    },
+                } });
+                expect(harness.artifacts(serverId).list()).toEqual([]);
+                preview = confirmation.preview;
+                serialized = JSON.stringify(confirmation);
+            } else {
+                const approval = await waitForHomeGovernance(() => {
+                    const row = harness.artifacts(serverId).list().find(row => {
+                        const body = harness.artifacts(serverId).readPlainBody(row.id);
+                        return body !== null && ApprovalRequestSchema.safeParse(JSON.parse(body)).success;
+                    });
+                    expect(row, 'artifacts=' + harness.artifacts(serverId).list().length + ' requests: ' + harness.requests.map(request => request.path).join(' ')).toBeDefined();
+                    return row!;
                 });
-                expect(row).toBeDefined();
-                return row!;
-            });
-            const body = harness.artifacts(serverId).readPlainBody(approval.id);
-            const request = ApprovalRequestSchema.parse(JSON.parse(body ?? 'null'));
-            expect(request).toMatchObject({ status: 'open', actionId: 'session.spawn_new', preview: {
-                requesterCredentialDisclosure: {
-                    disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
-                    fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
-                },
-            } });
+                const body = harness.artifacts(serverId).readPlainBody(approval.id);
+                const request = ApprovalRequestSchema.parse(JSON.parse(body ?? 'null'));
+                expect(request).toMatchObject({ status: 'open', actionId: 'session.spawn_new', preview: {
+                    requesterCredentialDisclosure: {
+                        disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
+                        fullSignIn: true, selectedPurposeRuntimeAuth: true, hostCanInspectLocalProcess: true,
+                    },
+                } });
+                preview = request.preview;
+                serialized = body ?? '';
+            }
             const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
             const { t } = await import('@/text');
             // Both the Approval detail and transcript prompt consume this
             // existing summary presenter; safe facts alone are not disclosure.
-            const summary = readApprovalPreviewSummary(request.preview);
+            const summary = readApprovalPreviewSummary(preview as Parameters<typeof readApprovalPreviewSummary>[0]);
             expect(summary).toContain(t('machineRequester.fullSignIn', { machine: 'alice-machine' }));
             expect(summary).toContain(t('machineRequester.osVisibility', { owner: 'Alice', machine: 'alice-machine' }));
             if (route === 'native') {
@@ -729,8 +783,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             }
             expect(summary).not.toContain('Linear');
             expect(summary).not.toContain('private-selected-account');
-            expect(body).not.toContain(home.token);
-            expect(body).not.toContain('requesterBootstrap');
+            expect(serialized).not.toContain(home.token);
+            expect(serialized).not.toContain('requesterBootstrap');
             expect(machineDispatch.mock.calls.some(([request]) => request?.payload?.kind === 'requester_session_bootstrap_v1')).toBe(false);
             const reads = harness.requestsFor('/v1/machines/alice-machine/access');
             expect(reads.length).toBeGreaterThan(0);
