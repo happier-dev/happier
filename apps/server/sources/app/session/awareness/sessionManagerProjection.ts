@@ -9,6 +9,7 @@ import { resolveFollowDeliveryV1, resolveInboxItemAttentionV1, resolveSessionInb
 import { isFollowDeliveryMutedV1, readPersistedFollowDeliveryMutesV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { Tx } from '@/storage/inTx';
+import { hasReadSnapshotZeroManagerEdges } from '@/storage/captureReadSnapshot';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import {
@@ -332,8 +333,9 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
         ? await readAccountFollowRuleReceiverCountsInTx(tx, input) : input.ruleReceiverCounts;
     const pendingReviewRuns = await readSessionPendingReviewRunCountsInTx(tx, sessionIds);
     const uniqueSessionIds = [...new Set(sessionIds)];
+    const edgeLookupSessionIds = uniqueSessionIds.filter(id => !hasReadSnapshotZeroManagerEdges(tx, id));
     const edgesByKey = new Map<string, Readonly<{ sourceSessionId: string | null; destinationSessionId: string }>>();
-    for (const chunk of portableQueryChunks({ values: uniqueSessionIds, bindingsPerValue: 2, fixedBindings: 2 })) {
+    for (const chunk of portableQueryChunks({ values: edgeLookupSessionIds, bindingsPerValue: 2, fixedBindings: 2 })) {
         const chunkIds = [...chunk];
         const edges = await tx.sessionFollowEdge.findMany({
             where: { relation: 'manager', OR: [{ sourceSessionId: { in: chunkIds } }, { destinationSessionId: { in: chunkIds } }] },

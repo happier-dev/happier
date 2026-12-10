@@ -17,11 +17,18 @@ import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { orderAsDeclared, recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
+import {
+    captureReadSnapshot,
+    isActiveReadSnapshotTx,
+    recordReadSnapshotOwnerAccountCurrentness,
+    recordReadSnapshotSessionRelationCounts,
+    type ReadSnapshotOwnerAccountCurrentnessRow,
+    type ReadSnapshotSessionRelationCounts,
+} from "@/storage/captureReadSnapshot";
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { AUTOMATION_RUN_TERMINAL_STATES } from '@/app/automations/automationTypes';
@@ -124,18 +131,49 @@ async function findV2SessionDetailRowsInTx(tx: Tx, params: Readonly<{
     const current = createV2SessionListRowSelect(params);
     const legacy = createV2SessionListLegacyRowSelect(params);
     const finishedTurnSelect = params.finishedTurn ? SESSION_FINISHED_TURN_SELECT : {};
+    const detailSnapshotCounts = isActiveReadSnapshotTx(tx) ? {
+        _count: {
+            select: {
+                grants: true,
+                followSourceEdges: { where: { relation: 'manager' } },
+                followDestinationEdges: { where: { relation: 'manager' } },
+            },
+        },
+    } : {};
+    const captureDetailRows = <T extends Readonly<{ id: string; accountId: string }>>(rows: T[]): T[] => {
+        if (!isActiveReadSnapshotTx(tx)) return rows;
+        for (let i = 0; i < rows.length; i += 1) {
+            const row = rows[i] as T & {
+                account?: Partial<ReadSnapshotOwnerAccountCurrentnessRow>;
+                _count?: ReadSnapshotSessionRelationCounts;
+            };
+            if (row.account && 'encryptionMode' in row.account && 'publicKey' in row.account) {
+                recordReadSnapshotOwnerAccountCurrentness(tx, row.accountId, {
+                    publicKey: row.account.publicKey ?? null,
+                    encryptionMode: row.account.encryptionMode ?? null,
+                    contentPublicKey: row.account.contentPublicKey ?? null,
+                    contentPublicKeySig: row.account.contentPublicKeySig ?? null,
+                });
+            }
+            if (row._count !== undefined) {
+                recordReadSnapshotSessionRelationCounts(tx, row.id, row._count);
+                delete row._count;
+            }
+        }
+        return rows;
+    };
     const readCurrentRows = async () => {
-        const select = { ...current, ...finishedTurnSelect, account: { select: { ...current.account.select, ...sessionMetadataOwnerAccountCurrentnessSelect } } };
+        const select = { ...current, ...finishedTurnSelect, account: { select: { ...current.account.select, ...sessionMetadataOwnerAccountCurrentnessSelect } }, ...detailSnapshotCounts };
         if (params.usageProjection) {
-            const rows = await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect({ ...select, ownerMetadata: false, metadata: false, agentState: false }) }).then(decodeSessionStoredContent);
+            const rows = captureDetailRows(await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect({ ...select, ownerMetadata: false, metadata: false, agentState: false }) }).then(decodeSessionStoredContent));
             return rows.map(row => ({ ...row, ownerMetadata: null, metadata: '', agentState: null }));
         }
         if (params.ownerMetadataOnly) {
-            const rows = await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } },
-                select: withSessionContentSelect({ ...select, agentState: false }) }).then(decodeSessionStoredContent);
+            const rows = captureDetailRows(await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } },
+                select: withSessionContentSelect({ ...select, agentState: false }) }).then(decodeSessionStoredContent));
             return rows.map(row => ({ ...row, agentState: null }));
         }
-        return tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect(select) }).then(decodeSessionStoredContent);
+        return captureDetailRows(await tx.session.findMany({ where: { id: { in: [...params.sessionIds] } }, select: withSessionContentSelect(select) }).then(decodeSessionStoredContent));
     };
     const readLegacyRows = async () => {
         const select = { ...legacy, ...finishedTurnSelect, account: { select: { ...legacy.account.select, ...sessionMetadataOwnerAccountCurrentnessSelect } } };
@@ -646,9 +684,12 @@ function toPgNullableBytes(value: Uint8Array | Buffer | null): Uint8Array<ArrayB
     return new Uint8Array(value);
 }
 
-function parsePgJsonArray<T>(raw: readonly T[] | string | null): readonly T[] {
-    if (raw === null) return [];
-    return typeof raw === 'string' ? (JSON.parse(raw) as T[]) : raw;
+const EMPTY_PG_JSON_ARRAY: readonly never[] = Object.freeze([]);
+
+function parsePgJsonArray<T>(raw: readonly T[] | string | null | undefined): readonly T[] {
+    if (raw === null || raw === undefined || raw === '[]') return EMPTY_PG_JSON_ARRAY;
+    if (typeof raw === 'string') return JSON.parse(raw) as T[];
+    return raw.length === 0 ? EMPTY_PG_JSON_ARRAY : raw;
 }
 
 type DecodedPostgresDetailRow = V2SessionListRow & Readonly<{
@@ -661,10 +702,13 @@ type DecodedPostgresDetailRow = V2SessionListRow & Readonly<{
 }>;
 
 function hydratePostgresSessionDetailRow(raw: PostgresSessionDetailRawRow, userId: string): DecodedPostgresDetailRow {
-    const rollbackTurns = parsePgJsonArray(raw.rollback_turns).map(turn => ({
-        transcriptAnchorsJson: turn.transcriptAnchorsJson,
-        rollbackState: turn.rollbackState,
-    }));
+    const rawRollbackTurns = parsePgJsonArray(raw.rollback_turns);
+    const rollbackTurns = rawRollbackTurns.length === 0
+        ? []
+        : rawRollbackTurns.map(turn => ({
+            transcriptAnchorsJson: turn.transcriptAnchorsJson,
+            rollbackState: turn.rollbackState,
+        }));
     const grants: SessionAccessProjectionRow['grants'] = raw.vg_id !== null && raw.vg_accessLevel !== null
         ? [{
             id: raw.vg_id,
@@ -819,9 +863,11 @@ function hydratePostgresTurnRow(raw: PostgresSessionDetailTurnJson): SessionTurn
 }
 
 function parseQueuedPendingRunIds(raw: PostgresSessionDetailRawRow['pending_run_ids']): string[] {
+    const parsedCandidates = parsePgJsonArray(raw);
+    if (parsedCandidates.length === 0) return [];
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const candidate of parsePgJsonArray(raw)) {
+    for (const candidate of parsedCandidates) {
         const parsed = ExecutionRunIdSchema.safeParse(candidate);
         if (!parsed.success || seen.has(parsed.data)) continue;
         seen.add(parsed.data);
@@ -1476,7 +1522,8 @@ export function registerSessionListingRoutes(app: Fastify) {
             timing.apply(reply);
             return reply.send(recordAssembledResponse(
                 V2SessionListResponseSchema,
-                orderAsDeclared(V2SessionListResponseSchema, payload),
+                payload,
+                { order: "declared" },
             ));
         } catch (error) {
             if (isSessionMetadataPrivacyUpgradeRequiredError(error)) {
@@ -1516,7 +1563,8 @@ export function registerSessionListingRoutes(app: Fastify) {
             timing.apply(reply);
             return reply.send(recordAssembledResponse(
                 V2SessionListResponseSchema,
-                orderAsDeclared(V2SessionListResponseSchema, payload),
+                payload,
+                { order: "declared" },
             ));
         } catch (error) {
             if (error instanceof SessionListInvalidCursorError) {
@@ -1559,7 +1607,8 @@ export function registerSessionListingRoutes(app: Fastify) {
             timing.apply(reply);
             return reply.send(recordAssembledResponse(
                 V2SessionListResponseSchema,
-                orderAsDeclared(V2SessionListResponseSchema, payload),
+                payload,
+                { order: "declared" },
             ));
         } catch (error) {
             if (error instanceof SessionListInvalidCursorError) {

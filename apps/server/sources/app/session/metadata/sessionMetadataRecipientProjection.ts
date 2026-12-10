@@ -7,6 +7,7 @@ import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
 import type { Tx } from "@/storage/inTx";
+import { readSnapshotOwnerAccountCurrentness } from "@/storage/captureReadSnapshot";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from "@/app/session/access/sessionRecipients";
 import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublication";
@@ -270,12 +271,23 @@ export async function readSessionMetadataOwnerAccountModes(
 ): Promise<ReadonlyMap<string, SessionMetadataOwnerAccountMode>> {
     const distinctAccountIds = [...new Set(accountIds)];
     if (distinctAccountIds.length === 0) return new Map();
-    if (distinctAccountIds.length === 1) {
-        const accountId = distinctAccountIds[0]!;
-        return new Map([[
-            accountId,
-            await readSessionMetadataOwnerAccountMode(client, accountId),
-        ]]);
+
+    const modes = new Map<string, SessionMetadataOwnerAccountMode>();
+    const missingAccountIds: string[] = [];
+    for (let i = 0; i < distinctAccountIds.length; i += 1) {
+        const accountId = distinctAccountIds[i]!;
+        const captured = readSnapshotOwnerAccountCurrentness(client, accountId);
+        if (captured !== undefined) {
+            modes.set(accountId, deriveSessionMetadataOwnerAccountMode(captured));
+        } else {
+            missingAccountIds.push(accountId);
+        }
+    }
+    if (missingAccountIds.length === 0) return modes;
+    if (missingAccountIds.length === 1) {
+        const accountId = missingAccountIds[0]!;
+        modes.set(accountId, await readSessionMetadataOwnerAccountMode(client, accountId));
+        return modes;
     }
 
     const fetchAccountChunk = (chunk: readonly string[]) => client.account.findMany({
@@ -283,17 +295,17 @@ export async function readSessionMetadataOwnerAccountModes(
         select: { id: true, ...sessionMetadataOwnerAccountCurrentnessSelect },
     });
     const accounts: Awaited<ReturnType<typeof fetchAccountChunk>> = [];
-    for (const chunk of portableQueryChunks({ values: distinctAccountIds, bindingsPerValue: 1 })) {
+    for (const chunk of portableQueryChunks({ values: missingAccountIds, bindingsPerValue: 1 })) {
         accounts.push(...await fetchAccountChunk(chunk));
     }
-    if (accounts.length !== distinctAccountIds.length) {
+    if (accounts.length !== missingAccountIds.length) {
         throw new SessionMetadataPrivacyUpgradeRequiredError();
     }
 
-    return new Map(accounts.map((account) => [
-        account.id,
-        deriveSessionMetadataOwnerAccountMode(account),
-    ]));
+    for (const account of accounts) {
+        modes.set(account.id, deriveSessionMetadataOwnerAccountMode(account));
+    }
+    return modes;
 }
 
 /**

@@ -8,7 +8,15 @@ import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
+import {
+    captureReadSnapshot,
+    hasReadSnapshotZeroGrants,
+    isActiveReadSnapshotTx,
+    recordReadSnapshotOwnerAccountCurrentness,
+    recordReadSnapshotSessionRelationCounts,
+    type ReadSnapshotOwnerAccountCurrentnessRow,
+    type ReadSnapshotSessionRelationCounts,
+} from "@/storage/captureReadSnapshot";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { buildSessionAccessWhere, resolveEffectiveSessionAccessWhere, type SessionCollectiveAccessSnapshot } from "@/app/session/access/sessionAccessWhere";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -26,6 +34,7 @@ import type {
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import {
     isSessionMetadataPrivacyUpgradeRequiredError,
+    sessionMetadataOwnerAccountCurrentnessSelect,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { iterateBoundedSessionPersonalAttentionRows, SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE } from "@/app/session/personal/attentionQuery";
 import type { SessionRuleReadStates } from "@/app/session/personal/readState";
@@ -169,6 +178,54 @@ export async function findV2SessionListCandidatePage(params: FindV2SessionListRo
     return { ...candidatePage, rows: admitted };
 }
 
+const LISTING_SNAPSHOT_RELATION_COUNT_SELECT = {
+    select: {
+        grants: true,
+        followSourceEdges: { where: { relation: "manager" } },
+        followDestinationEdges: { where: { relation: "manager" } },
+    },
+} as const;
+
+function withListingSnapshotSelect(select: SessionListRowSelect, reader: unknown): SessionListRowSelect {
+    if (!isActiveReadSnapshotTx(reader)) return select;
+    return {
+        ...select,
+        account: {
+            select: {
+                ...select.account.select,
+                ...sessionMetadataOwnerAccountCurrentnessSelect,
+            },
+        },
+        _count: LISTING_SNAPSHOT_RELATION_COUNT_SELECT,
+    } as SessionListRowSelect;
+}
+
+function captureListingSnapshotRowFacts<T extends Readonly<{ id: string; accountId: string }>>(
+    reader: unknown,
+    rows: T[],
+): T[] {
+    if (!isActiveReadSnapshotTx(reader)) return rows;
+    for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i] as T & {
+            account?: Partial<ReadSnapshotOwnerAccountCurrentnessRow>;
+            _count?: ReadSnapshotSessionRelationCounts;
+        };
+        if (row.account && "encryptionMode" in row.account && "publicKey" in row.account) {
+            recordReadSnapshotOwnerAccountCurrentness(reader, row.accountId, {
+                publicKey: row.account.publicKey ?? null,
+                encryptionMode: row.account.encryptionMode ?? null,
+                contentPublicKey: row.account.contentPublicKey ?? null,
+                contentPublicKeySig: row.account.contentPublicKeySig ?? null,
+            });
+        }
+        if (row._count !== undefined) {
+            recordReadSnapshotSessionRelationCounts(reader, row.id, row._count);
+            delete row._count;
+        }
+    }
+    return rows;
+}
+
 export async function runWithSessionListProjectionFallback<T>(
     primary: () => Promise<T>,
     legacy: () => Promise<T>,
@@ -193,13 +250,16 @@ async function findV2SessionListRowsWithSelect(params: Readonly<{
     const { reader, orderBy, select, take, userId, visibilityWhere, where } = params;
     return await collectSessionTranscriptVisibleRowsBeforeTake({
         take,
-        fetchPage: async (page) => await reader.session.findMany({
-            where: conjoinSessionListWhereInputs(visibilityWhere, where),
-            orderBy,
-            ...(page.skip === undefined ? {} : { skip: page.skip }),
-            ...(page.take === undefined ? {} : { take: page.take }),
-            select: withSessionContentSelect(select),
-        }).then(decodeSessionStoredContent),
+        fetchPage: async (page) => captureListingSnapshotRowFacts(
+            reader,
+            await reader.session.findMany({
+                where: conjoinSessionListWhereInputs(visibilityWhere, where),
+                orderBy,
+                ...(page.skip === undefined ? {} : { skip: page.skip }),
+                ...(page.take === undefined ? {} : { take: page.take }),
+                select: withSessionContentSelect(withListingSnapshotSelect(select, reader)),
+            }).then(decodeSessionStoredContent),
+        ),
         isOwner: (row) => row.accountId === userId,
         readPublication: (row) => row,
     });
@@ -259,14 +319,28 @@ export async function readSessionListOtherNamedCollaboratorFacts(
     userId: string,
     reader?: Tx,
 ): Promise<ReadonlyMap<string, boolean>> {
-    const recipientsBySessionId = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(reader ?? db, {
-        sessionIds: rows.map((row) => row.id),
-        sessions: reader ? rows : undefined,
-    });
-    return new Map(rows.map((row) => [
-        row.id,
-        (recipientsBySessionId.get(row.id) ?? []).some((accountId) => accountId !== userId),
-    ]));
+    if (rows.length === 0) return new Map();
+    const facts = new Map<string, boolean>();
+    const rowsNeedingGrantRead: CurrentSessionRecipientSessionRow[] = [];
+    for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]!;
+        if (reader !== undefined && hasReadSnapshotZeroGrants(reader, row.id)) {
+            facts.set(row.id, row.account.status === "active" && row.accountId !== userId);
+        } else {
+            rowsNeedingGrantRead.push(row);
+        }
+    }
+    if (rowsNeedingGrantRead.length > 0) {
+        const recipientsBySessionId = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(reader ?? db, {
+            sessionIds: rowsNeedingGrantRead.map((row) => row.id),
+            sessions: reader ? rowsNeedingGrantRead : undefined,
+        });
+        for (let i = 0; i < rowsNeedingGrantRead.length; i += 1) {
+            const row = rowsNeedingGrantRead[i]!;
+            facts.set(row.id, (recipientsBySessionId.get(row.id) ?? []).some((accountId) => accountId !== userId));
+        }
+    }
+    return facts;
 }
 
 /**
@@ -778,11 +852,15 @@ async function findV2SessionListRowsByEffectiveActivity(params: Readonly<{
     // snapshot. Load private relations, envelopes and turns only for their
     // merged page, instead of repeating the full projection in every branch.
     const rows: V2SessionListRowCompat[] = [];
+    const hydratedSelect = withSessionContentSelect(withListingSnapshotSelect(select, reader));
     for (const chunk of portableQueryChunks({ values: candidates.map(row => row.id), bindingsPerValue: 1, fixedBindings: 8 })) {
-        rows.push(...await reader.session.findMany({
-            where: { id: { in: [...chunk] } },
-            select: withSessionContentSelect(select),
-        }).then(decodeSessionStoredContent));
+        rows.push(...captureListingSnapshotRowFacts(
+            reader,
+            await reader.session.findMany({
+                where: { id: { in: [...chunk] } },
+                select: hydratedSelect,
+            }).then(decodeSessionStoredContent),
+        ));
     }
     const byId = new Map(rows.map(row => [row.id, row]));
     return candidates.map(candidate => {

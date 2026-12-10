@@ -68,7 +68,7 @@ export async function fetchSessionOrganizationPinnedSessionIds(
                 session: sessionWhere,
             },
             orderBy: [{ sortKey: "asc" }, { pinnedAt: "asc" }],
-            select: { sessionId: true, sortKey: true, pinnedAt: true },
+            select: { sessionId: true },
         });
         return pins.map((pin) => pin.sessionId);
     };

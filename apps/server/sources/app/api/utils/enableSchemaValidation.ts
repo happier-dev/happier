@@ -45,6 +45,11 @@ type PreSerializedResponse = Readonly<{
     schema: unknown;
     json: string;
 }>;
+const orderedAssembledResponseSymbol = Symbol('ordered-assembled-response');
+type OrderedAssembledResponse = Readonly<{
+    [orderedAssembledResponseSymbol]: true;
+    schema: unknown;
+}>;
 const admittedResponses = new WeakMap<object, unknown>();
 // Fastify hands the validator/serializer the deferred parser handle installed above;
 // map it back to the original declared schema so first traffic can unwrap to concrete.
@@ -337,8 +342,17 @@ export function admitImmutableResponse<TSchema extends { parse(value: unknown): 
  * declares `schema` for the status sent. The serializer then emits it without a second parse.
  * The same identity rule as `admitResponse` applies: a hook that replaces the object is parsed.
  */
-export function recordAssembledResponse<T extends object>(schema: object, value: T): T {
-    admittedResponses.set(value, schema);
+export function recordAssembledResponse<T extends object>(
+    schema: object,
+    value: T,
+    options?: Readonly<{ order?: 'declared' }>,
+): T {
+    admittedResponses.set(
+        value,
+        options?.order === 'declared'
+            ? ({ [orderedAssembledResponseSymbol]: true, schema } satisfies OrderedAssembledResponse)
+            : schema,
+    );
     return value;
 }
 
@@ -370,10 +384,27 @@ type NestedMemberOrder = {
 };
 type DeclaredOrder = Readonly<{
     keys: readonly string[];
+    quotedKeyPrefixes: readonly string[];
+    commaQuotedKeyPrefixes: readonly string[];
+    hasArrayIndexKey: boolean;
+    hasObjectProtoKey: boolean;
     keyIndices: Readonly<Record<string, number>>;
     nested: readonly NestedMemberOrder[];
     nestedByIndex: readonly (NestedMemberOrder | undefined)[] | null;
 }>;
+
+function isCanonicalArrayIndex(key: string): boolean {
+    const len = key.length;
+    if (len === 0 || len > 10) return false;
+    const c0 = key.charCodeAt(0);
+    if (c0 === 0x30) return len === 1;
+    if (c0 < 0x31 || c0 > 0x39) return false;
+    for (let i = 1; i < len; i += 1) {
+        const c = key.charCodeAt(i);
+        if (c < 0x30 || c > 0x39) return false;
+    }
+    return Number(key) < 4294967295;
+}
 const declaredOrders = new WeakMap<object, DeclaredOrder | null>();
 
 function readDefinition(schema: object): Record<string, unknown> | undefined {
@@ -430,11 +461,20 @@ function declaredOrder(schema: object): DeclaredOrder | null {
         if (shape !== null && typeof shape === 'object') {
             const shapeRecord = shape as Record<string, unknown>;
             const keys = Object.keys(shapeRecord);
+            const quotedKeyPrefixes = new Array<string>(keys.length);
+            const commaQuotedKeyPrefixes = new Array<string>(keys.length);
+            let hasArrayIndexKey = false;
+            let hasObjectProtoKey = false;
             const keyIndices = Object.create(null) as Record<string, number>;
             const nested: NestedMemberOrder[] = [];
             let nestedByIndex: (NestedMemberOrder | undefined)[] | null = null;
             for (let i = 0; i < keys.length; i += 1) {
                 const key = keys[i]!;
+                const qp = JSON.stringify(key) + ':';
+                quotedKeyPrefixes[i] = qp;
+                commaQuotedKeyPrefixes[i] = ',' + qp;
+                if (!hasArrayIndexKey && isCanonicalArrayIndex(key)) hasArrayIndexKey = true;
+                if (!hasObjectProtoKey && key in Object.prototype) hasObjectProtoKey = true;
                 keyIndices[key] = i;
                 const member = shapeRecord[key];
                 if (member !== null && typeof member === 'object') {
@@ -446,7 +486,7 @@ function declaredOrder(schema: object): DeclaredOrder | null {
                     }
                 }
             }
-            order = { keys, keyIndices, nested, nestedByIndex };
+            order = { keys, quotedKeyPrefixes, commaQuotedKeyPrefixes, hasArrayIndexKey, hasObjectProtoKey, keyIndices, nested, nestedByIndex };
         } else {
             order = null;
         }
@@ -763,6 +803,278 @@ function orderArray(schema: object, source: readonly unknown[]): readonly unknow
  */
 export function orderAsDeclared<T extends object>(schema: object, value: T): T {
     return orderValue(schema, value) as T;
+}
+
+const MAX_DIRECT_JSON_DEPTH = 64;
+
+function stringifyJsonString(str: string): string {
+    const len = str.length;
+    if (len > 64) return JSON.stringify(str);
+    for (let i = 0; i < len; i += 1) {
+        const code = str.charCodeAt(i);
+        if (code < 0x20 || code === 0x22 || code === 0x5c || (code >= 0xd800 && code <= 0xdfff)) {
+            return JSON.stringify(str);
+        }
+    }
+    return '"' + str + '"';
+}
+
+function stringifyJsonValue(value: unknown, depth: number, key: string): string | undefined {
+    const t = typeof value;
+    if (t === 'string') return stringifyJsonString(value as string);
+    if (t === 'number') return Number.isFinite(value as number) ? '' + (value as number) : 'null';
+    if (t === 'boolean') return value ? 'true' : 'false';
+    if (value === null) return 'null';
+    if (t === 'undefined' || t === 'function' || t === 'symbol') return undefined;
+    if (t === 'bigint') return JSON.stringify(value);
+    if (depth > MAX_DIRECT_JSON_DEPTH) return JSON.stringify(value);
+    const obj = value as { toJSON?: unknown };
+    if (typeof obj.toJSON === 'function') {
+        return stringifyJsonValue((obj.toJSON as (k: string) => unknown).call(value, key), depth + 1, key);
+    }
+    if (Array.isArray(value)) {
+        const len = value.length;
+        if (len === 0) return '[]';
+        let out = '[';
+        for (let i = 0; i < len; i += 1) {
+            const elem = stringifyJsonValue(value[i], depth + 1, String(i));
+            out += i === 0 ? (elem ?? 'null') : ',' + (elem ?? 'null');
+        }
+        return out + ']';
+    }
+    return JSON.stringify(value);
+}
+
+function stringifyNestedEntry(entry: NestedMemberOrder, current: object, depth: number, key: string): string | undefined {
+    if (depth > MAX_DIRECT_JSON_DEPTH) {
+        return JSON.stringify(orderNestedEntry(entry, current));
+    }
+    if (typeof (current as { toJSON?: unknown }).toJSON === 'function') {
+        return stringifyJsonValue((current as { toJSON: (k: string) => unknown }).toJSON(key), depth + 1, key);
+    }
+    if (entry.kind === 'array') {
+        if (!Array.isArray(current)) return JSON.stringify(current);
+        let elementInner = entry.cachedArrayInner;
+        if (elementInner === undefined) {
+            elementInner = innerObjectOrArraySchema(entry.schema);
+            entry.cachedArrayInner = elementInner;
+        }
+        if (elementInner === null) return stringifyJsonValue(current, depth, key);
+        if (elementInner.kind === 'object') {
+            let elementOrder = entry.cachedArrayElementOrder;
+            if (elementOrder === undefined) {
+                elementOrder = declaredOrder(elementInner.schema);
+                entry.cachedArrayElementOrder = elementOrder;
+            }
+            return elementOrder === null
+                ? stringifyJsonValue(current, depth, key)
+                : stringifyObjectArrayWithOrder(elementOrder, current, depth);
+        }
+        return stringifyArrayWithInner(elementInner, current, depth);
+    }
+    if (Array.isArray(current)) return stringifyJsonValue(current, depth, key);
+    let childOrder = entry.cachedObjectOrder;
+    if (childOrder === undefined) {
+        childOrder = declaredOrder(entry.schema);
+        entry.cachedObjectOrder = childOrder;
+    }
+    return childOrder === null
+        ? JSON.stringify(current)
+        : stringifyObjectWithOrder(childOrder, current as Record<string, unknown>, depth);
+}
+
+function stringifyMemberValue(
+    raw: unknown,
+    nested: NestedMemberOrder | undefined,
+    key: string,
+    depth: number,
+): string | undefined {
+    const t = typeof raw;
+    if (t === 'string') return stringifyJsonString(raw as string);
+    if (t === 'number') return Number.isFinite(raw as number) ? '' + (raw as number) : 'null';
+    if (t === 'boolean') return raw ? 'true' : 'false';
+    if (raw === null) return 'null';
+    if (t === 'undefined' || t === 'function' || t === 'symbol') return undefined;
+    if (t === 'bigint') return JSON.stringify(raw);
+    if (nested !== undefined) {
+        return stringifyNestedEntry(nested, raw as object, depth, key);
+    }
+    return stringifyJsonValue(raw, depth, key);
+}
+
+function stringifyObjectWithOrder(order: DeclaredOrder, source: Record<string, unknown>, depth: number): string {
+    if (depth > MAX_DIRECT_JSON_DEPTH || order.hasArrayIndexKey || order.hasObjectProtoKey) {
+        return JSON.stringify(orderObjectWithOrder(order, source));
+    }
+    const proto = Object.getPrototypeOf(source);
+    if (proto !== Object.prototype && proto !== null) {
+        return JSON.stringify(orderObjectWithOrder(order, source));
+    }
+    if (typeof source.toJSON === 'function') {
+        return JSON.stringify(orderObjectWithOrder(order, source));
+    }
+
+    const keys = order.keys;
+    const quotedKeyPrefixes = order.quotedKeyPrefixes;
+    const commaQuotedKeyPrefixes = order.commaQuotedKeyPrefixes;
+    const keyCount = keys.length;
+    const keyIndices = order.keyIndices;
+    const nestedByIndex = order.nestedByIndex;
+
+    let expected = 0;
+    let seenPassthrough = false;
+    let outOfOrder = false;
+    let presentDeclaredCount = 0;
+    let minDeclaredIdx = keyCount;
+    let maxDeclaredIdx = -1;
+    let passthroughKeys: string[] | undefined;
+
+    for (const key in source) {
+        const c0 = key.charCodeAt(0);
+        if (c0 >= 0x30 && c0 <= 0x39 && isCanonicalArrayIndex(key)) {
+            return JSON.stringify(orderObjectWithOrder(order, source));
+        }
+        let idx: number | undefined;
+        if (!outOfOrder && expected < keyCount && key === keys[expected]) {
+            idx = expected;
+            if (seenPassthrough) outOfOrder = true;
+            else expected++;
+        } else {
+            idx = keyIndices[key];
+            if (idx === undefined) {
+                seenPassthrough = true;
+                if (passthroughKeys === undefined) passthroughKeys = [key];
+                else passthroughKeys.push(key);
+            } else if (!outOfOrder) {
+                if (seenPassthrough || idx < expected) outOfOrder = true;
+                else expected = idx + 1;
+            }
+        }
+        if (idx !== undefined) {
+            presentDeclaredCount++;
+            if (idx < minDeclaredIdx) minDeclaredIdx = idx;
+            if (idx > maxDeclaredIdx) maxDeclaredIdx = idx;
+        }
+    }
+
+    if (!outOfOrder && nestedByIndex === null) {
+        return JSON.stringify(source);
+    }
+
+    let out = '{';
+    let first = true;
+    if (!outOfOrder) {
+        for (const key in source) {
+            const raw = source[key];
+            if (raw === undefined) continue;
+            const idx = keyIndices[key];
+            const nested = idx !== undefined && nestedByIndex !== null ? nestedByIndex[idx] : undefined;
+            const serialized = stringifyMemberValue(raw, nested, key, depth + 1);
+            if (serialized === undefined) continue;
+            const prefix = idx !== undefined ? quotedKeyPrefixes[idx]! : stringifyJsonString(key) + ':';
+            if (first) {
+                out += prefix + serialized;
+                first = false;
+            } else {
+                out += ',' + prefix + serialized;
+            }
+        }
+        return out + '}';
+    }
+
+    let visitedDeclared = 0;
+    for (let index = minDeclaredIdx; index <= maxDeclaredIdx && visitedDeclared < presentDeclaredCount; index++) {
+        const key = keys[index]!;
+        const raw = source[key];
+        if (raw === undefined) {
+            if (key in source) visitedDeclared++;
+            continue;
+        }
+        visitedDeclared++;
+        const nested = nestedByIndex !== null ? nestedByIndex[index] : undefined;
+        const serialized = stringifyMemberValue(raw, nested, key, depth + 1);
+        if (serialized === undefined) continue;
+        if (first) {
+            out += quotedKeyPrefixes[index]! + serialized;
+            first = false;
+        } else {
+            out += commaQuotedKeyPrefixes[index]! + serialized;
+        }
+    }
+    if (passthroughKeys !== undefined) {
+        for (let i = 0; i < passthroughKeys.length; i++) {
+            const key = passthroughKeys[i]!;
+            const raw = source[key];
+            if (raw === undefined) continue;
+            const serialized = stringifyJsonValue(raw, depth + 1, key);
+            if (serialized === undefined) continue;
+            const prefix = stringifyJsonString(key) + ':';
+            if (first) {
+                out += prefix + serialized;
+                first = false;
+            } else {
+                out += ',' + prefix + serialized;
+            }
+        }
+    }
+    return out + '}';
+}
+
+function stringifyObjectArrayWithOrder(order: DeclaredOrder, source: readonly unknown[], depth: number): string {
+    const len = source.length;
+    if (len === 0) return '[]';
+    let out = '[';
+    for (let index = 0; index < len; index++) {
+        const item = source[index];
+        let elem: string | undefined;
+        if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+            elem = stringifyObjectWithOrder(order, item as Record<string, unknown>, depth + 1);
+        } else {
+            elem = stringifyJsonValue(item, depth + 1, String(index));
+        }
+        out += index === 0 ? (elem ?? 'null') : ',' + (elem ?? 'null');
+    }
+    return out + ']';
+}
+
+function stringifyArrayWithInner(inner: NonNullable<InnerSchema>, source: readonly unknown[], depth: number): string {
+    if (inner.kind === 'object') {
+        const order = declaredOrder(inner.schema);
+        return order ? stringifyObjectArrayWithOrder(order, source, depth) : (stringifyJsonValue(source, depth, '') ?? '[]');
+    }
+    const len = source.length;
+    if (len === 0) return '[]';
+    const elementInner = innerObjectOrArraySchema(inner.schema);
+    if (!elementInner) return stringifyJsonValue(source, depth, '') ?? '[]';
+    let out = '[';
+    for (let index = 0; index < len; index++) {
+        const item = source[index];
+        const elem = Array.isArray(item)
+            ? stringifyArrayWithInner(elementInner, item, depth + 1)
+            : stringifyJsonValue(item, depth + 1, String(index));
+        out += index === 0 ? (elem ?? 'null') : ',' + (elem ?? 'null');
+    }
+    return out + ']';
+}
+
+/**
+ * Single-pass deterministic JSON emitter matching `JSON.stringify(orderAsDeclared(schema, value))`
+ * byte-for-byte without allocating intermediate cloned objects or arrays.
+ */
+export function stringifyAsDeclared(schema: object, value: unknown): string {
+    if (value === null || typeof value !== 'object') {
+        return JSON.stringify(value);
+    }
+    const inner = innerObjectOrArraySchema(schema);
+    if (!inner) return JSON.stringify(value);
+    if (inner.kind === 'array') {
+        if (!Array.isArray(value)) return JSON.stringify(value);
+        const elementInner = innerObjectOrArraySchema(inner.schema);
+        return elementInner ? stringifyArrayWithInner(elementInner, value, 0) : JSON.stringify(value);
+    }
+    if (Array.isArray(value)) return JSON.stringify(value);
+    const order = declaredOrder(inner.schema);
+    return order ? stringifyObjectWithOrder(order, value as Record<string, unknown>, 0) : JSON.stringify(value);
 }
 
 const FAST_RESPONSE_INVALID = Symbol('fast-response-invalid');
@@ -1487,6 +1799,544 @@ function tryCompileFastResponseValidator(schema: object, depth = 0): FastRespons
     return null;
 }
 
+const FAST_RESPONSE_OMIT = Symbol('fast-response-omit');
+type FastResponseSerializerResult = string | typeof FAST_RESPONSE_INVALID | typeof FAST_RESPONSE_OMIT;
+type FastResponseSerializer = (value: unknown, depth: number, key: string) => FastResponseSerializerResult;
+
+type CompiledSerializerField = Readonly<{
+    key: string;
+    quotedPrefix: string;
+    commaQuotedPrefix: string;
+    optional: boolean;
+    isDefault: boolean;
+    kind: FastFieldKind;
+    serialize: FastResponseSerializer;
+}>;
+
+function createLeafZodFallbackSerializer(schema: object): FastResponseSerializer | null {
+    const concrete = resolveConcreteZodSchema(schema);
+    if (!(concrete instanceof core.$ZodType)) return null;
+    return (v, d, k) => {
+        const parsed = core.safeParse(concrete, v);
+        if (parsed.error) return FAST_RESPONSE_INVALID;
+        const s = stringifyJsonValue(parsed.data, d, k);
+        return s === undefined ? FAST_RESPONSE_OMIT : s;
+    };
+}
+
+function tryCompileFastResponseSerializer(schema: object, depth = 0): FastResponseSerializer | null {
+    if (depth > 16) return null;
+    const def = readDefinition(schema);
+    if (!def) return null;
+    const type = def.type;
+    const hasChecks = Array.isArray(def.checks) && def.checks.length > 0;
+
+    if (type === 'string') {
+        const bounds = extractSimpleLengthBounds(def);
+        if (bounds !== null) {
+            const { min, max } = bounds;
+            if (min === 0 && max === Infinity) {
+                return (v) => (typeof v === 'string' ? stringifyJsonString(v) : FAST_RESPONSE_INVALID);
+            }
+            return (v) => (typeof v === 'string' && v.length >= min && v.length <= max
+                ? stringifyJsonString(v) : FAST_RESPONSE_INVALID);
+        }
+        const checkRunner = compileGenericChecks(def.checks);
+        if (checkRunner === null) return null;
+        return (v) => {
+            if (typeof v !== 'string') return FAST_RESPONSE_INVALID;
+            const checked = checkRunner(v);
+            return typeof checked === 'string' ? stringifyJsonString(checked) : FAST_RESPONSE_INVALID;
+        };
+    }
+
+    if (type === 'number') {
+        const bounds = extractSimpleNumberBounds(def);
+        if (bounds === null) return null;
+        const { safeInt, min, minInclusive, max, maxInclusive } = bounds;
+        if (!safeInt && min === -Infinity && max === Infinity) {
+            return (v) => (typeof v === 'number' && Number.isFinite(v) ? '' + v : FAST_RESPONSE_INVALID);
+        }
+        return (v) => {
+            if (typeof v !== 'number') return FAST_RESPONSE_INVALID;
+            if (safeInt ? !Number.isSafeInteger(v) : !Number.isFinite(v)) return FAST_RESPONSE_INVALID;
+            if (min !== -Infinity && (minInclusive ? v < min : v <= min)) return FAST_RESPONSE_INVALID;
+            if (max !== Infinity && (maxInclusive ? v > max : v >= max)) return FAST_RESPONSE_INVALID;
+            return '' + v;
+        };
+    }
+
+    if (type === 'boolean') {
+        if (hasChecks) return null;
+        return (v) => (typeof v === 'boolean' ? (v ? 'true' : 'false') : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'null') {
+        if (hasChecks) return null;
+        return (v) => (v === null ? 'null' : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'undefined') {
+        if (hasChecks) return null;
+        return (v) => (v === undefined ? FAST_RESPONSE_OMIT : FAST_RESPONSE_INVALID);
+    }
+
+    if (type === 'unknown' || type === 'any') {
+        if (hasChecks) return null;
+        return (v, d, k) => {
+            const s = stringifyJsonValue(v, d, k);
+            return s === undefined ? FAST_RESPONSE_OMIT : s;
+        };
+    }
+
+    if (type === 'never') {
+        if (hasChecks) return null;
+        return () => FAST_RESPONSE_INVALID;
+    }
+
+    if (type === 'lazy') {
+        if (hasChecks || typeof def.getter !== 'function') return null;
+        const target = (def.getter as () => unknown)();
+        if (target === null || typeof target !== 'object') return null;
+        return tryCompileFastResponseSerializer(target, depth + 1);
+    }
+
+    if (type === 'pipe') {
+        if (hasChecks || def.in === null || typeof def.in !== 'object' || def.out === null || typeof def.out !== 'object') {
+            return null;
+        }
+        const inValidator = tryCompileFastResponseValidator(def.in, depth + 1);
+        if (inValidator === null) return null;
+        const outDef = readDefinition(def.out);
+        if (!outDef) return null;
+        const outHasChecks = Array.isArray(outDef.checks) && outDef.checks.length > 0;
+        if (
+            outDef.type === 'transform'
+            && !outHasChecks
+            && typeof outDef.transform === 'function'
+            && (outDef.transform as (...args: unknown[]) => unknown).length <= 1
+        ) {
+            const transform = outDef.transform as (val: unknown) => unknown;
+            return (v, d, k) => {
+                const parsedIn = inValidator(v);
+                if (parsedIn === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                const transformed = transform(parsedIn);
+                if (transformed instanceof Promise) return FAST_RESPONSE_INVALID;
+                const s = stringifyJsonValue(transformed, d, k);
+                return s === undefined ? FAST_RESPONSE_OMIT : s;
+            };
+        }
+        const outSerializer = tryCompileFastResponseSerializer(def.out, depth + 1)
+            ?? createLeafZodFallbackSerializer(def.out);
+        if (outSerializer === null) return null;
+        return (v, d, k) => {
+            const parsedIn = inValidator(v);
+            if (parsedIn === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+            return outSerializer(parsedIn, d, k);
+        };
+    }
+
+        if (type === 'literal') {
+        if (hasChecks || !Array.isArray(def.values) || def.values.length === 0) return null;
+        const literals = def.values as unknown[];
+        for (let i = 0; i < literals.length; i += 1) {
+            const lit = literals[i];
+            if (lit !== null && typeof lit !== 'string' && typeof lit !== 'number' && typeof lit !== 'boolean') {
+                return null;
+            }
+            if (typeof lit === 'number' && Number.isNaN(lit)) return null;
+        }
+        if (literals.length === 1) {
+            const expected = literals[0];
+            const encoded = JSON.stringify(expected);
+            return (v) => (v === expected ? encoded : FAST_RESPONSE_INVALID);
+        }
+        const encodedByLit = new Map<unknown, string>();
+        for (let i = 0; i < literals.length; i += 1) {
+            encodedByLit.set(literals[i], JSON.stringify(literals[i]));
+        }
+        return (v) => encodedByLit.get(v) ?? FAST_RESPONSE_INVALID;
+    }
+
+    if (type === 'enum') {
+        if (hasChecks || def.entries === null || typeof def.entries !== 'object') return null;
+        const values = Object.values(def.entries as Record<string, unknown>);
+        if (values.length === 0) return null;
+        const encodedByVal = new Map<unknown, string>();
+        for (let i = 0; i < values.length; i += 1) {
+            const entry = values[i];
+            if (typeof entry !== 'string' && typeof entry !== 'number') return null;
+            encodedByVal.set(entry, JSON.stringify(entry));
+        }
+        return (v) => encodedByVal.get(v) ?? FAST_RESPONSE_INVALID;
+    }
+
+    if (type === 'optional') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
+        const inner = tryCompileFastResponseSerializer(def.innerType, depth + 1)
+            ?? createLeafZodFallbackSerializer(def.innerType);
+        if (inner === null) return null;
+        return (v, d, k) => (v === undefined ? FAST_RESPONSE_OMIT : inner(v, d, k));
+    }
+
+    if (type === 'nullable') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
+        const inner = tryCompileFastResponseSerializer(def.innerType, depth + 1)
+            ?? createLeafZodFallbackSerializer(def.innerType);
+        if (inner === null) return null;
+        return (v, d, k) => (v === null ? 'null' : inner(v, d, k));
+    }
+
+    if (type === 'readonly') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
+        return tryCompileFastResponseSerializer(def.innerType, depth + 1);
+    }
+
+    if (type === 'default') {
+        if (hasChecks || def.innerType === null || typeof def.innerType !== 'object') return null;
+        const inner = tryCompileFastResponseSerializer(def.innerType, depth + 1)
+            ?? createLeafZodFallbackSerializer(def.innerType);
+        const fallback = createLeafZodFallbackValidator(schema);
+        if (inner === null || fallback === null) return null;
+        return (v, d, k) => {
+            if (v !== undefined) return inner(v, d, k);
+            const mat = fallback(undefined);
+            if (mat === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+            const s = stringifyJsonValue(mat, d, k);
+            return s === undefined ? FAST_RESPONSE_OMIT : s;
+        };
+    }
+
+    if (type === 'record') {
+        if (hasChecks || def.keyType === null || typeof def.keyType !== 'object' || def.valueType === null || typeof def.valueType !== 'object') {
+            return null;
+        }
+        const keyValidator = tryCompileFastResponseValidator(def.keyType, depth + 1);
+        const valueSerializer = tryCompileFastResponseSerializer(def.valueType, depth + 1);
+        if (keyValidator === null || valueSerializer === null) return null;
+        return (v, d) => {
+            if (d > MAX_DIRECT_JSON_DEPTH || v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
+            if (!isSafeFlatObjectPrototype(Object.getPrototypeOf(v))) return FAST_RESPONSE_INVALID;
+            const record = v as Record<string, unknown>;
+            if (typeof record.toJSON === 'function') return FAST_RESPONSE_INVALID;
+            let out = '{';
+            let first = true;
+            for (const key in record) {
+                if (keyValidator(key) === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                const s = valueSerializer(record[key], d + 1, key);
+                if (s === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                if (s === FAST_RESPONSE_OMIT) continue;
+                const prefix = stringifyJsonString(key) + ':';
+                if (first) {
+                    out += prefix + s;
+                    first = false;
+                } else {
+                    out += ',' + prefix + s;
+                }
+            }
+            return out + '}';
+        };
+    }
+
+    if (type === 'union') {
+        if (hasChecks || !Array.isArray(def.options) || def.options.length === 0 || def.options.length > 32) {
+            return null;
+        }
+        const options = def.options as unknown[];
+        const armSerializers: FastResponseSerializer[] = new Array(options.length);
+        for (let i = 0; i < options.length; i += 1) {
+            const opt = options[i];
+            if (opt === null || typeof opt !== 'object') return null;
+            const compiled = tryCompileFastResponseSerializer(opt, depth + 1)
+                ?? createLeafZodFallbackSerializer(opt);
+            if (compiled === null) return null;
+            armSerializers[i] = compiled;
+        }
+        const disc = tryExtractObjectDiscriminator(options);
+        if (disc !== null) {
+            const discKey = disc.key;
+            const byTag = new Map<unknown, FastResponseSerializer>();
+            for (let i = 0; i < armSerializers.length; i += 1) {
+                byTag.set(disc.armValues[i]!, armSerializers[i]!);
+            }
+            return (v, d, k) => {
+                if (v === null || typeof v !== 'object' || Array.isArray(v)) return FAST_RESPONSE_INVALID;
+                const arm = byTag.get((v as Record<string, unknown>)[discKey]);
+                return arm !== undefined ? arm(v, d, k) : FAST_RESPONSE_INVALID;
+            };
+        }
+        const armCount = armSerializers.length;
+        return (v, d, k) => {
+            for (let i = 0; i < armCount; i += 1) {
+                const res = armSerializers[i]!(v, d, k);
+                if (res !== FAST_RESPONSE_INVALID) return res;
+            }
+            return FAST_RESPONSE_INVALID;
+        };
+    }
+
+    if (type === 'array') {
+        const bounds = extractSimpleLengthBounds(def);
+        if (bounds === null || def.element === null || typeof def.element !== 'object') return null;
+        const elementSerializer = tryCompileFastResponseSerializer(def.element, depth + 1)
+            ?? createLeafZodFallbackSerializer(def.element);
+        if (elementSerializer === null) return null;
+        const min = bounds.min;
+        const max = bounds.max;
+        return (v, d) => {
+            if (d > MAX_DIRECT_JSON_DEPTH || !Array.isArray(v)) return FAST_RESPONSE_INVALID;
+            const len = v.length;
+            if (len < min || len > max) return FAST_RESPONSE_INVALID;
+            if (len === 0) return '[]';
+            let out = '[';
+            for (let i = 0; i < len; i += 1) {
+                const res = elementSerializer(v[i], d + 1, String(i));
+                if (res === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                const elem = res === FAST_RESPONSE_OMIT ? 'null' : res;
+                out += i === 0 ? elem : ',' + elem;
+            }
+            return out + ']';
+        };
+    }
+
+    if (type === 'object') {
+        const objectChecks = hasChecks ? compileGenericChecks(def.checks) : null;
+        if (hasChecks && objectChecks === null) return null;
+        let mode: 'strip' | 'strict' | 'loose';
+        if (def.catchall === undefined) {
+            mode = 'strip';
+        } else if (typeof def.catchall === 'object' && def.catchall !== null) {
+            const catchallType = readDefinition(def.catchall)?.type;
+            if (catchallType === 'never') mode = 'strict';
+            else if (catchallType === 'unknown') mode = 'loose';
+            else return null;
+        } else {
+            return null;
+        }
+        const shape = def.shape;
+        if (shape === null || typeof shape !== 'object') return null;
+        const shapeRecord = shape as Record<string, unknown>;
+        const keys = Object.keys(shapeRecord);
+        const keyCount = keys.length;
+        const keyIndices = Object.create(null) as Record<string, number>;
+        const fields: CompiledSerializerField[] = new Array(keyCount);
+        let defaultFieldIndices: number[] | null = null;
+        let requiredCount = 0;
+        let hasArrayIndexKey = false;
+        let hasObjectProtoKey = false;
+        for (let i = 0; i < keyCount; i += 1) {
+            const key = keys[i]!;
+            if (!hasArrayIndexKey && isCanonicalArrayIndex(key)) hasArrayIndexKey = true;
+            if (!hasObjectProtoKey && key in Object.prototype) hasObjectProtoKey = true;
+            const fieldSchema = shapeRecord[key];
+            if (fieldSchema === null || typeof fieldSchema !== 'object') return null;
+            const fieldDef = readDefinition(fieldSchema);
+            if (!fieldDef) return null;
+            const fieldType = fieldDef.type;
+            if (fieldType === 'prefault' || fieldType === 'catch') {
+                return null;
+            }
+            const isDefault = fieldType === 'default';
+            const optional = fieldType === 'optional' || isDefault;
+            if (isDefault) {
+                (defaultFieldIndices ??= []).push(i);
+            } else if (!optional) {
+                requiredCount += 1;
+            }
+            const serialize = tryCompileFastResponseSerializer(fieldSchema, depth + 1)
+                ?? createLeafZodFallbackSerializer(fieldSchema);
+            if (serialize === null) return null;
+            const kind = isDefault ? 0 : classifyFastFieldKind(fieldSchema);
+            keyIndices[key] = i;
+            const qp = JSON.stringify(key) + ':';
+            fields[i] = { key, quotedPrefix: qp, commaQuotedPrefix: ',' + qp, optional, isDefault, kind, serialize };
+        }
+        if (hasArrayIndexKey || hasObjectProtoKey) return null;
+        const hasDefaults = defaultFieldIndices !== null;
+        const serializeFieldInline = (field: CompiledSerializerField, raw: unknown, d: number): FastResponseSerializerResult => {
+            const kind = field.kind;
+            if (kind === 1) {
+                return typeof raw === 'string' ? stringifyJsonString(raw) : FAST_RESPONSE_INVALID;
+            }
+            if (kind === 2) {
+                return typeof raw === 'number' && Number.isFinite(raw) ? '' + raw : FAST_RESPONSE_INVALID;
+            }
+            if (kind === 3) {
+                return typeof raw === 'boolean' ? (raw ? 'true' : 'false') : FAST_RESPONSE_INVALID;
+            }
+            if (kind === 4) {
+                const s = stringifyJsonValue(raw, d, field.key);
+                return s === undefined ? FAST_RESPONSE_OMIT : s;
+            }
+            if (kind === 5) {
+                if (raw === null) return 'null';
+                return typeof raw === 'string' ? stringifyJsonString(raw) : FAST_RESPONSE_INVALID;
+            }
+            return field.serialize(raw, d, field.key);
+        };
+
+        // Fast single-loop serializer for strip/strict schemas (zero hash lookups, zero for..in on strip, zero cloning!)
+        if (mode === 'strip' && objectChecks === null) {
+            return (v, d) => {
+                if (d > MAX_DIRECT_JSON_DEPTH || v === null || typeof v !== 'object' || Array.isArray(v)) {
+                    return FAST_RESPONSE_INVALID;
+                }
+                if (!isSafeFlatObjectPrototype(Object.getPrototypeOf(v))) return FAST_RESPONSE_INVALID;
+                const record = v as Record<string, unknown>;
+                if (typeof record.toJSON === 'function') return FAST_RESPONSE_INVALID;
+                let out = '{';
+                let first = true;
+                for (let i = 0; i < keyCount; i += 1) {
+                    const field = fields[i]!;
+                    const raw = record[field.key];
+                    if (raw === undefined) {
+                        if (!field.optional) return FAST_RESPONSE_INVALID;
+                        if (field.isDefault) {
+                            const s = field.serialize(undefined, d + 1, field.key);
+                            if (s === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                            if (s !== FAST_RESPONSE_OMIT) {
+                                out += first ? field.quotedPrefix + s : field.commaQuotedPrefix + s;
+                                first = false;
+                            }
+                        }
+                        continue;
+                    }
+                    const s = serializeFieldInline(field, raw, d + 1);
+                    if (s === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                    if (s === FAST_RESPONSE_OMIT) continue;
+                    out += first ? field.quotedPrefix + s : field.commaQuotedPrefix + s;
+                    first = false;
+                }
+                return out + '}';
+            };
+        }
+
+        if (mode === 'strict' && objectChecks === null) {
+            return (v, d) => {
+                if (d > MAX_DIRECT_JSON_DEPTH || v === null || typeof v !== 'object' || Array.isArray(v)) {
+                    return FAST_RESPONSE_INVALID;
+                }
+                if (!isSafeFlatObjectPrototype(Object.getPrototypeOf(v))) return FAST_RESPONSE_INVALID;
+                const record = v as Record<string, unknown>;
+                if (typeof record.toJSON === 'function') return FAST_RESPONSE_INVALID;
+                let out = '{';
+                let first = true;
+                let presentDeclared = 0;
+                for (let i = 0; i < keyCount; i += 1) {
+                    const field = fields[i]!;
+                    const raw = record[field.key];
+                    if (raw === undefined) {
+                        if (field.key in record) presentDeclared += 1;
+                        if (!field.optional) return FAST_RESPONSE_INVALID;
+                        if (field.isDefault) {
+                            const s = field.serialize(undefined, d + 1, field.key);
+                            if (s === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                            if (s !== FAST_RESPONSE_OMIT) {
+                                out += first ? field.quotedPrefix + s : field.commaQuotedPrefix + s;
+                                first = false;
+                            }
+                        }
+                        continue;
+                    }
+                    presentDeclared += 1;
+                    const s = serializeFieldInline(field, raw, d + 1);
+                    if (s === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                    if (s === FAST_RESPONSE_OMIT) continue;
+                    out += first ? field.quotedPrefix + s : field.commaQuotedPrefix + s;
+                    first = false;
+                }
+                let ownKeyCount = 0;
+                for (const _k in record) ownKeyCount += 1;
+                if (ownKeyCount !== presentDeclared) return FAST_RESPONSE_INVALID;
+                return out + '}';
+            };
+        }
+
+        // General path (loose mode or objectChecks): check unknown keys via for..in, emit in declared order with zero cloning
+        return (v, d) => {
+            if (d > MAX_DIRECT_JSON_DEPTH || v === null || typeof v !== 'object' || Array.isArray(v)) {
+                return FAST_RESPONSE_INVALID;
+            }
+            if (!isSafeFlatObjectPrototype(Object.getPrototypeOf(v))) return FAST_RESPONSE_INVALID;
+            const record = v as Record<string, unknown>;
+            if (typeof record.toJSON === 'function') return FAST_RESPONSE_INVALID;
+            if (objectChecks !== null && hasDefaults) return FAST_RESPONSE_INVALID;
+            let passthroughKeys: string[] | undefined;
+            let seenUnknown = false;
+            for (const key in record) {
+                const c0 = key.charCodeAt(0);
+                if (c0 >= 0x30 && c0 <= 0x39 && isCanonicalArrayIndex(key)) {
+                    return FAST_RESPONSE_INVALID;
+                }
+                if (keyIndices[key] === undefined) {
+                    if (mode === 'strict') return FAST_RESPONSE_INVALID;
+                    seenUnknown = true;
+                    if (mode === 'loose') {
+                        if (passthroughKeys === undefined) passthroughKeys = [key];
+                        else passthroughKeys.push(key);
+                    }
+                }
+            }
+            if (objectChecks !== null && seenUnknown && mode === 'strip') {
+                return FAST_RESPONSE_INVALID;
+            }
+            let out = '{';
+            let first = true;
+            for (let i = 0; i < keyCount; i += 1) {
+                const field = fields[i]!;
+                const raw = record[field.key];
+                if (raw === undefined) {
+                    if (!field.optional) return FAST_RESPONSE_INVALID;
+                    if (field.isDefault) {
+                        const s = field.serialize(undefined, d + 1, field.key);
+                        if (s === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                        if (s !== FAST_RESPONSE_OMIT) {
+                            out += first ? field.quotedPrefix + s : field.commaQuotedPrefix + s;
+                            first = false;
+                        }
+                    }
+                    continue;
+                }
+                const s = serializeFieldInline(field, raw, d + 1);
+                if (s === FAST_RESPONSE_INVALID) return FAST_RESPONSE_INVALID;
+                if (s === FAST_RESPONSE_OMIT) continue;
+                out += first ? field.quotedPrefix + s : field.commaQuotedPrefix + s;
+                first = false;
+            }
+            if (objectChecks !== null) {
+                const checked = objectChecks(record);
+                if (checked === FAST_RESPONSE_INVALID || checked !== record) return FAST_RESPONSE_INVALID;
+            }
+            if (passthroughKeys !== undefined) {
+                for (let i = 0; i < passthroughKeys.length; i += 1) {
+                    const key = passthroughKeys[i]!;
+                    const raw = record[key];
+                    if (raw === undefined) continue;
+                    const s = stringifyJsonValue(raw, d + 1, key);
+                    if (s === undefined) continue;
+                    const prefix = stringifyJsonString(key) + ':';
+                    out += first ? prefix + s : ',' + prefix + s;
+                    first = false;
+                }
+            }
+            return out + '}';
+        };
+    }
+
+    return null;
+}
+
+const fastResponseSerializers = new WeakMap<core.$ZodType, FastResponseSerializer | null>();
+
+function getFastResponseSerializer(schema: core.$ZodType): FastResponseSerializer | null {
+    let serializer = fastResponseSerializers.get(schema);
+    if (serializer === undefined) {
+        serializer = tryCompileFastResponseSerializer(schema);
+        fastResponseSerializers.set(schema, serializer);
+    }
+    return serializer;
+}
+
 const fastResponseValidators = new WeakMap<core.$ZodType, FastResponseValidator | null>();
 
 function getFastResponseValidator(schema: core.$ZodType): FastResponseValidator | null {
@@ -1519,6 +2369,7 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
     const declared = route.schema !== null && typeof route.schema === 'object'
         ? declaredSchemas.get(route.schema) ?? route.schema : route.schema;
     let compiledSchema: core.$ZodType | null | undefined;
+    let fastSerialize: FastResponseSerializer | null = null;
     let fastValidate: FastResponseValidator | null = null;
     let fallbackSerializer: ReturnType<typeof serializerCompiler> | undefined;
     return function serializeAdmittedResponse(data: unknown) {
@@ -1528,13 +2379,28 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
                 if (admitted === declared) {
                     return JSON.stringify(data);
                 }
-                if (
-                    typeof admitted === 'object'
-                    && admitted !== null
-                    && preSerializedResponseSymbol in admitted
-                    && (admitted as PreSerializedResponse).schema === declared
-                ) {
-                    return (admitted as PreSerializedResponse).json;
+                if (typeof admitted === 'object' && admitted !== null) {
+                    if (
+                        preSerializedResponseSymbol in admitted
+                        && (admitted as PreSerializedResponse).schema === declared
+                    ) {
+                        return (admitted as PreSerializedResponse).json;
+                    }
+                    if (
+                        orderedAssembledResponseSymbol in admitted
+                        && (admitted as OrderedAssembledResponse).schema === declared
+                    ) {
+                        if (compiledSchema === undefined) {
+                            compiledSchema = resolveResponseZodSchema(route.schema, declared);
+                            if (compiledSchema === null) {
+                                fallbackSerializer = serializerCompiler(route);
+                            } else {
+                                fastSerialize = getFastResponseSerializer(compiledSchema);
+                                fastValidate = getFastResponseValidator(compiledSchema);
+                            }
+                        }
+                        return stringifyAsDeclared(compiledSchema ?? (declared as object), data);
+                    }
                 }
             }
         }
@@ -1543,11 +2409,18 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
             if (compiledSchema === null) {
                 fallbackSerializer = serializerCompiler(route);
             } else {
+                fastSerialize = getFastResponseSerializer(compiledSchema);
                 fastValidate = getFastResponseValidator(compiledSchema);
             }
         }
         if (compiledSchema === null) {
             return fallbackSerializer!(data);
+        }
+        if (fastSerialize !== null) {
+            const fastJson = fastSerialize(data, 0, '');
+            if (typeof fastJson === 'string') {
+                return fastJson;
+            }
         }
         if (fastValidate !== null) {
             const fast = fastValidate(data);
