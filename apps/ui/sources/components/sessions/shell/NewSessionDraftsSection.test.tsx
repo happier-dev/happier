@@ -1,5 +1,5 @@
 import React from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,7 +10,11 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import type { NewSessionDraftProjection as RepositoryNewSessionDraftProjection } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { SessionDraftDocumentV1} from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { NewSessionDraftDocumentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { resolveSessionListRowTitleTextMetrics } from '@/components/sessions/shell/resolveSessionListDensityViewState';
+import { resolveSessionListGroupRowGeometry } from '@/components/sessions/shell/SessionListGroup';
+import {
+    resolveSessionListRowIdentityMetrics,
+    resolveSessionListRowStatusTextMetrics,
+} from '@/components/sessions/shell/resolveSessionListDensityViewState';
 
 type NewSessionDraftProjection = RepositoryNewSessionDraftProjection & {
     document: (SessionDraftDocumentV1 | NewSessionDraftDocumentV2) & { target: { kind: 'newSession' } };
@@ -564,7 +568,7 @@ describe('NewSessionDraftsSection', () => {
             rightElementOutsidePressable: true,
         });
         expect(String(row?.props.accessibilityLabel)).not.toContain('sessionDrafts.badge');
-        expect(Object.assign({}, ...([] as any[]).concat(deleteButton?.props.style ?? []))).toMatchObject({
+        expect(StyleSheet.flatten(deleteButton?.props.style)).toMatchObject({
             width: 24,
             height: 24,
         });
@@ -584,11 +588,11 @@ describe('NewSessionDraftsSection', () => {
             />,
         );
         const header = screen.findByTestId('session-drafts-header');
-        expect(header).toBeTruthy();
+        expect(header?.props.accessibilityLabel).toBe('sessionDrafts.sectionTitle, 2');
         expect(screen.getTextContent()).toContain('sessionDrafts.sectionTitle');
         expect(screen.findByTestId('session-drafts-header-count')?.props.children).toBe(2);
         // The grouped sheet title is the uppercase eyebrow the rail no longer uses.
-        expect(screen.findByType('ItemGroup' as any)?.props.title).toBeUndefined();
+        expect(screen.findAllByType('ItemGroup' as never)).toHaveLength(0);
         await screen.unmount();
     });
 
@@ -666,6 +670,9 @@ describe('NewSessionDraftsSection', () => {
 
     it('matches Session-list density while preserving an edge-aligned direct action target', async () => {
         const projection = draft();
+        const desktop = { isTablet: false, windowWidth: 1024 };
+        const minimal = resolveSessionListGroupRowGeometry('minimal', desktop);
+        const detailed = resolveSessionListGroupRowGeometry('default', desktop);
         const screen = await renderScreen(
             <NewSessionDraftsSectionView
                 drafts={[projection]}
@@ -676,36 +683,42 @@ describe('NewSessionDraftsSection', () => {
         );
         const row = screen.findByTestId(`session-draft-row:new-session:${projection.draftId}`);
         expect(row?.props).toMatchObject({
-            density: 'tight',
+            density: minimal.itemDensity,
             titleLines: 1,
             subtitle: undefined,
             rightElementOutsidePressable: true,
-            style: { height: 34, minHeight: 34, paddingVertical: 0 },
-            titleStyle: { fontSize: 12, lineHeight: 16 },
+            titleStyle: minimal.titleTextMetrics,
+        });
+        expect(StyleSheet.flatten(row?.props.style)).toMatchObject({
+            height: minimal.densityViewState.rowHeight,
+            minHeight: minimal.densityViewState.rowHeight,
+            paddingVertical: 0,
         });
         expect(row?.props.leftElement?.props).toMatchObject({
             agentId: 'codex',
             machineId: 'machine-a',
             serverId: null,
-            size: 14,
+            size: resolveSessionListRowIdentityMetrics({
+                density: 'minimal', readableNativePhoneMinimal: minimal.readableNativePhoneMinimal,
+            }).agentLogoSize,
             testID: `session-draft-agent-logo:new-session:${projection.draftId}`,
         });
         expect(String(row?.props.accessibilityLabel)).toContain('sessionDrafts.status.syncing');
-        expect(Object.assign({}, ...([] as any[]).concat(
-            screen.findByTestId(`session-draft-action-slot:new-session:${projection.draftId}`)?.props.style ?? [],
-        ))).toMatchObject({
+        expect(StyleSheet.flatten(
+            screen.findByTestId(`session-draft-action-slot:new-session:${projection.draftId}`)?.props.style,
+        )).toMatchObject({
             alignItems: 'flex-end',
             width: 24,
         });
-        expect(Object.assign({}, ...([] as any[]).concat(
-            screen.findByTestId(`session-draft-delete:new-session:${projection.draftId}`)?.props.style ?? [],
-        ))).toMatchObject({
+        expect(StyleSheet.flatten(
+            screen.findByTestId(`session-draft-delete:new-session:${projection.draftId}`)?.props.style,
+        )).toMatchObject({
             width: 24,
             height: 24,
         });
         await screen.unmount();
 
-        const detailed = await renderScreen(
+        const detailedScreen = await renderScreen(
             <NewSessionDraftsSectionView
                 drafts={[projection]}
                 density="default"
@@ -713,16 +726,21 @@ describe('NewSessionDraftsSection', () => {
                 onDelete={vi.fn(async () => false)}
             />,
         );
-        expect(detailed.findByTestId(`session-draft-row:new-session:${projection.draftId}`)?.props).toMatchObject({
-            density: 'comfortable',
+        const detailedRow = detailedScreen.findByTestId(`session-draft-row:new-session:${projection.draftId}`);
+        expect(detailedRow?.props).toMatchObject({
+            density: detailed.itemDensity,
             titleLines: 2,
             subtitle: 'sessionDrafts.status.syncing',
-            style: { height: 84, minHeight: 84, paddingVertical: 0 },
-            titleStyle: resolveSessionListRowTitleTextMetrics({ density: 'default', readableNativePhoneMinimal: false }),
-            subtitleStyle: { fontSize: 12, lineHeight: 16 },
+            titleStyle: detailed.titleTextMetrics,
+            subtitleStyle: resolveSessionListRowStatusTextMetrics('default'),
         });
-        expect(detailed.findByTestId(`session-draft-row:new-session:${projection.draftId}`)?.props.leftElement).toBeUndefined();
-        await detailed.unmount();
+        expect(StyleSheet.flatten(detailedRow?.props.style)).toMatchObject({
+            height: detailed.densityViewState.rowHeight,
+            minHeight: detailed.densityViewState.rowHeight,
+            paddingVertical: 0,
+        });
+        expect(detailedRow?.props.leftElement).toBeUndefined();
+        await detailedScreen.unmount();
     });
 
     it('renders an external draft through its exact machine-qualified Agent identity', async () => {
