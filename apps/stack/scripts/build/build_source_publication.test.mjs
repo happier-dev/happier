@@ -145,16 +145,14 @@ test('maintenance retains unselected compiled, source and web products of the la
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     for (const { directory, index, kind } of products) {
-      const committedFallback = (kind === 'runtime' || kind === 'bundle') && index === 3;
-      assert.equal(existsSync(directory), index !== 0 && (index !== 3 || committedFallback),
+      assert.equal(existsSync(directory), index === 1 || index === 2 || index === 4,
         `${kind}: latest two named cuts and ordinary committed fallbacks survive`);
     }
     // Once another cut is named, the older protected cut is eligible again.
     await writeFile(join(stateDir, 'checks.log'), `2026-12-05 NAMED rev=${revisions[4]}\n`, { flag: 'a' });
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     for (const { directory, index, kind } of products) {
-      const committedFallback = (kind === 'runtime' || kind === 'bundle') && index === 3;
-      assert.equal(existsSync(directory), index === 2 || index === 4 || committedFallback,
+      assert.equal(existsSync(directory), index === 2 || index === 4,
         `${kind}: older named cut falls back to normal retention`);
     }
   });
@@ -172,7 +170,7 @@ test('remote retention consumes the controller named-cut result without a host-l
     withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: JSON.stringify([revision]) });
     await reclaimSourceBundles({ stacksRoot, dryRun: false });
     assert.equal(existsSync(protectedProduct.directory), true);
-    assert.equal(existsSync(previous.directory), true);
+    assert.equal(existsSync(previous.directory), false);
     assert.equal(existsSync(obsolete.directory), false);
   });
 
@@ -335,15 +333,15 @@ test('shared bundle maintenance reclaims obsolete products without changing sele
     try { preview = await reclaimSourceBundles({ stacksRoot }); }
     finally { mkdirMock.mock.restore(); syncBuiltinESMExports(); }
     assert.equal(existsSync(obsolete.entrypoint), true, 'maintenance defaults to dry-run');
-    const reclaimable = [obsolete.directory, oldRevision.directory, overlay.directory].sort();
-    assert.deepEqual(preview.sharedRoots.sort(), reclaimable, 'dry-run preserves the two newest committed publications');
+    const reclaimable = [obsolete.directory, oldRevision.directory, previousRevision.directory, overlay.directory].sort();
+    assert.deepEqual(preview.sharedRoots.sort(), reclaimable, 'dry-run retains the newest committed fallback alongside live checkout products');
     const reclaimed = await reclaimSourceBundles({ stacksRoot, dryRun: false });
     assert.deepEqual(reclaimed.sharedRoots.sort(), reclaimable);
     assert.equal(existsSync(obsolete.directory), false);
     assert.equal(existsSync(selected.entrypoint), true, 'selected older products remain pinned');
     assert.equal(existsSync(newest.entrypoint), true, 'newest completed fallback remains available');
     assert.equal(existsSync(latestRevision.entrypoint), true, 'a newer checkout build keeps the latest committed publication available');
-    assert.equal(existsSync(previousRevision.entrypoint), true, 'the previous committed publication remains available');
+    assert.equal(existsSync(previousRevision.entrypoint), false, 'the unreferenced second committed product is reclaimed');
     assert.equal(existsSync(privateOutput), true, 'shared maintenance does not nominate private products');
     assert.equal(await readFile(selectionPath, 'utf8'), selection);
   });

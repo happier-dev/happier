@@ -695,20 +695,22 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     // a committed fallback for each service configuration so a repo-dev
     // checkout capture cannot evict the publication that QA reloads share.
     if (!entry.name.startsWith('.retired-') && !record.sourceCapture?.overlayDigest) {
-      const keys = [[component, 1]];
+      const keys = [component];
       if (record.sourceCapture?.revision && (component === 'daemon' || component === 'server')) {
-        keys.push([JSON.stringify([component, record.serverComponent, record.dbProvider]), 2]);
+        keys.push(JSON.stringify([component, record.serverComponent, record.dbProvider]));
       }
-      for (const [key, count] of keys) {
-        const newestForKey = [...(newestBuilt.get(key) ?? []), { directory, createdMs }];
-        newestForKey.sort((left, right) => right.createdMs - left.createdMs || left.directory.localeCompare(right.directory));
-        newestBuilt.set(key, newestForKey.slice(0, count));
+      for (const key of keys) {
+        const incumbent = newestBuilt.get(key);
+        if (!incumbent || createdMs > incumbent.createdMs
+          || (createdMs === incumbent.createdMs && directory.localeCompare(incumbent.directory) < 0)) {
+          newestBuilt.set(key, { directory, createdMs });
+        }
       }
     }
     if (fingerprint && isWorkspaceBundleLockActive(sourceBundleBuildLockPath(bundleRoot, fingerprint), {staleAfterMs:Infinity})) continue;
     candidates.push({ directory, info, completion, fingerprint });
   }
-  references.push(...[...newestBuilt.values()].flatMap(products => products.map(({ directory }) => directory)));
+  references.push(...[...newestBuilt.values()].map(({ directory }) => directory));
   for (const entry of await readdir(stacksRoot, {withFileTypes:true})) {
     if (!entry.isDirectory() || entry.name === 'source-bundles') continue;
     const stackBaseDir = join(stacksRoot, entry.name);

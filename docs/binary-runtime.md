@@ -2263,9 +2263,10 @@ envelope.
 Source bundles use the measured 10 GiB worker envelope;
 web preparation/export keeps its separate validation envelope. A newer pending source start
 supersedes only that stack's previous pending start. The bundle owner retains live/selected
-bundles plus the newest completed product for each role and the two newest committed
-server and daemon products for each service configuration (using their immutable completion records,
-not allocation-directory timestamps), and reclaims unreferenced bundles when process visibility is available
+bundles, the newest completed product for each role, and the newest committed server or
+daemon product for each service configuration. The immutable completion records establish
+product order. Each active QA Stack also retains its selected runtime's closest completed
+predecessor of the same service shape. The owner reclaims unreferenced bundles when process visibility is available
 (shared bundles are retained outside Linux, where the descriptor/inode census is unavailable).
 Reload settlement invokes this same owner after releasing its rollback incumbent, including
 reloads that adopt an already published product. Local dev daemon launch settlement
