@@ -39,6 +39,12 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
     const features = registerAccountHomeHttp(app, { accountId, serverId: homeId });
     expect(features.capabilities.serverIdentity.serverIdentityId).toBe(homeId);
     registerPlainArtifactRoutes(app, accountId);
+    const artifactUpdateHeaders: Array<Readonly<{ url: string; headers: Readonly<Record<string, string | string[] | undefined>> }>> = [];
+    app.addHook('onRequest', async request => {
+      if (request.method === 'POST' && /^\/v1\/artifacts\/(?!read$)[^/]+$/u.test(request.url)) {
+        artifactUpdateHeaders.push({ url: request.url, headers: request.headers });
+      }
+    });
     let machineReads = 0;
     app.get('/v1/machines/source-machine', async () => {
       machineReads++;
@@ -123,6 +129,14 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
           expect(effectSignatureValid).toBe(true);
           expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
           expect(effects).toBe(1);
+          const settlementUpdates = artifactUpdateHeaders
+            .filter(entry => entry.url === `/v1/artifacts/${created.result.artifactId}`)
+            .slice(1);
+          expect(settlementUpdates.length).toBeGreaterThanOrEqual(2);
+          for (const update of settlementUpdates) {
+            expect(update.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe('signed-invocation');
+            expect(update.headers.authorization).toBeUndefined();
+          }
           expect(retained).toMatchObject({ status: 'executed', execution: { ok: true,
             result: { status: 'removed', membershipId: 'membership-1' } } });
           return;

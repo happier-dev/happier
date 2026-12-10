@@ -348,11 +348,20 @@ export function createCliActionExecutorHarness(
     if (patBinding && (!params.credentials || patBinding.accountId !== readAccountIdFromToken(params.credentials.token))) {
       throw createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
     }
-    // Only creation signs through the PAT external-action carrier. Decisions and
-    // settlement updates by the owning Account use the incumbent Account store
-    // (the same store approvalsGet already used), so CLI/UI reviewers without
-    // daemon machine signing keys can record consent, rejection, or cancellation.
-    if (patBinding && 'artifactId' in args) return null;
+    // Human review decisions and cancellations by the owning Account (open ->
+    // approved/rejected/canceled, or present_user canceling an unclaimed
+    // approved request) use the incumbent Account store so CLI/UI reviewers
+    // without daemon machine signing keys can record consent, rejection, or
+    // cancellation. Creation and daemon PAT effect execution/settlement
+    // (executing/executed/failed) must sign through the PAT external-action
+    // carrier and never borrow the installed daemon Account bearer.
+    const isAccountReviewDecisionUpdate = 'artifactId' in args
+      && (request.status === 'approved' || request.status === 'rejected' || request.status === 'canceled'
+        || (request.status === 'failed' && args.context?.authority === 'present_user'
+          && request.v === 2 && request.execution?.ok === false
+          && request.execution.effectAttempted === false
+          && request.execution.errorCode === 'approval_canceled'));
+    if (patBinding && isAccountReviewDecisionUpdate) return null;
     if (patBinding && (!patBinding.accountEncryptionMode || params.serverIdentityId !== patBinding.serverIdentityId
       || !params.externalActionMachineRequestPrivateKey || !params.externalActionMachineInstallationId)) {
       throw createActionExecuteFailureError({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
