@@ -1257,9 +1257,14 @@ export async function applySessionCreationPlacementInTx(tx: SessionOrganizationT
         });
     }
     if (params.tagIds.length > 0) {
-        await tx.sessionTagAssignment.createMany({
-            data: params.tagIds.map((tagId) => ({ accountId: params.accountId, sessionId: params.sessionId, tagId })),
-        });
+        const assignmentRows = params.tagIds.map((tagId) => ({
+            accountId: params.accountId,
+            sessionId: params.sessionId,
+            tagId,
+        }));
+        for (const batch of portableQueryChunks({ values: assignmentRows, bindingsPerValue: 6, fixedBindings: 1 })) {
+            await tx.sessionTagAssignment.createMany({ data: [...batch] });
+        }
         await markSessionOrganizationChanged(tx, {
             accountId: params.accountId,
             scope: "tagAssignments",

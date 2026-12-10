@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
+import { db } from '@/storage/db';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintenance } from '@/storage/globalLock';
@@ -281,7 +282,7 @@ export async function revokeBackupVaultKeysForAccount(accountId: string, env: No
     const config = readBackupVaultB2Config(env);
     if (!config) return false;
     try {
-        const prefix = await inReadSnapshot(tx => readBackupVaultPrefixInTx(tx, accountId));
+        const prefix = await readBackupVaultPrefixInTx(db, accountId);
         const b2 = await openBackupVaultB2(config, fetchImpl);
         await b2.revokeScopedKeys(prefix, true);
         return true;

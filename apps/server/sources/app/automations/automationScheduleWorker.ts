@@ -1,5 +1,6 @@
 import { inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { decodeScheduleTriggerPolicyEnvelopeV1 } from "@/app/workflows/workflowPreflightAndDedupe";
@@ -89,21 +90,29 @@ async function findEligibleScheduleTriggerPage(params: Readonly<{
     if (candidates.length === 0 || params.shouldStop?.()) {
         return { eligible: [], continuationCursor: null };
     }
-    const openRuns = await db.automationRun.findMany({
-        where: {
-            triggerId: { in: candidates.map((candidate) => candidate.id) },
-            causeKind: "trigger",
-            causeTriggerKind: "schedule",
-            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-            // Scoped firings belong to the canonical latest-pending coalescer.
-            automation: { scopeSessionId: null },
-        },
-        select: { triggerId: true },
-        distinct: ["triggerId"],
-    });
-    const openTriggerIds = new Set(openRuns.flatMap((run) => (
-        run.triggerId === null ? [] : [run.triggerId]
-    )));
+    const openTriggerIds = new Set<string>();
+    const candidateIds = candidates.map((candidate) => candidate.id);
+    for (const idChunk of portableQueryChunks({
+        values: candidateIds,
+        bindingsPerValue: 1,
+        fixedBindings: 4 + AUTOMATION_RUN_TERMINAL_STATES.length,
+    })) {
+        const openRuns = await db.automationRun.findMany({
+            where: {
+                triggerId: { in: [...idChunk] },
+                causeKind: "trigger",
+                causeTriggerKind: "schedule",
+                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                // Scoped firings belong to the canonical latest-pending coalescer.
+                automation: { scopeSessionId: null },
+            },
+            select: { triggerId: true },
+            distinct: ["triggerId"],
+        });
+        for (const run of openRuns) {
+            if (run.triggerId !== null) openTriggerIds.add(run.triggerId);
+        }
+    }
     const last = candidates.at(-1);
     return {
         eligible: candidates.filter((candidate) => {

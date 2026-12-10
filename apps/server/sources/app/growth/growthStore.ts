@@ -368,7 +368,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         });
     }
 
-    const readPlacement = (siteId: string) => inReadSnapshot(tx => readGrowthPlacementInTx(tx, accountId, siteId));
+    const readPlacement = (siteId: string) => readGrowthPlacementInTx(db, accountId, siteId);
 
     const writeCrawlRowsInTx = async (tx: Tx, siteId: string, revision: number, crawlId: string,
         rows: readonly GrowthRow[]): Promise<WriteResult> => {
@@ -413,11 +413,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 throw error;
             }
         },
-        readScheduledSocialPost: (id, scope) => inReadSnapshot(async tx => {
-            const row = await readScheduledSocialInTx(tx, id);
+        readScheduledSocialPost: async (id, scope) => {
+            const row = await readScheduledSocialInTx(db, id);
             return row && (!scope || row.value.siteId === scope.siteId && (row.value.teamId ?? null) === scope.teamId)
                 ? row : null;
-        }),
+        },
         listScheduledSocialPosts: async page => {
             const rows = await db.userKVStore.findMany({ where: { accountId, key: { startsWith: scheduledSocialPrefix,
                 ...(page.afterId === undefined ? {} : { gt: scheduledSocialKey(page.afterId) }) } },

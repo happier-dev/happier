@@ -218,7 +218,13 @@ export async function reorderSessionOrganizationInTx(tx: SessionOrganizationTx, 
     await tx.sessionOrganizationOrderEntry.deleteMany({ where });
     const replacementValues = [...replacement.values()];
     if (replacementValues.length > 0) {
-        await tx.sessionOrganizationOrderEntry.createMany({ data: replacementValues });
+        for (const batch of portableQueryChunks({
+            values: replacementValues,
+            bindingsPerValue: 11,
+            fixedBindings: 1,
+        })) {
+            await tx.sessionOrganizationOrderEntry.createMany({ data: [...batch] });
+        }
     }
 
     const orderEntries = replacementValues.sort((left, right) =>

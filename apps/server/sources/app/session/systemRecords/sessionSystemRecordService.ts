@@ -1730,7 +1730,15 @@ export async function upsertUsageSessionFactsBatchV1(params: Omit<SessionSystemR
                     }
                 }
             }
-            if (creates.length) await tx.sessionSystemRecord.createMany({ data: creates });
+            if (creates.length) {
+                for (const batch of portableQueryChunks({
+                    values: creates,
+                    bindingsPerValue: 17,
+                    fixedBindings: 1,
+                })) {
+                    await tx.sessionSystemRecord.createMany({ data: [...batch] });
+                }
+            }
             for (const update of updates) {
                 if ((await update()).count !== 1) throw new Error('Session System Record batch lost its admitted revision');
             }

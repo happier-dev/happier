@@ -26,7 +26,7 @@ export async function lockPostgresRepeatKeyInTx(tx: Tx, key: string): Promise<vo
 }
 
 export async function fetchRepeatKey(tx: Tx, key: string, now: Date = new Date()) {
-    let session = await tx.repeatKey.findUnique({ where: { key, expiresAt: { gt: now } } });
+    let session = await tx.repeatKey.findUnique({ where: { key, expiresAt: { gt: now } }, select: { value: true } });
     if (session) {
         return session.value;
     } else {

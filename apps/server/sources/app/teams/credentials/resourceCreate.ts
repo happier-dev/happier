@@ -3,6 +3,7 @@ import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
 import { TeamCredentialResourceCreateInputV1Schema, type TeamCredentialResourceCreateInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
@@ -194,9 +195,24 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         allMembersDeliveryMode: storedAudience.allMembersDeliveryMode,
         quotaVisible: body.quotaVisible,
     } });
-    if (storedAudience.groupGrants.length > 0) await tx.teamCredentialGroupGrant.createMany({ data: storedAudience.groupGrants.map(grant => ({ resourceId: resource.id, ...grant })) });
-    if (storedAudience.memberGrants.length > 0) await tx.teamCredentialMemberGrant.createMany({ data: storedAudience.memberGrants.map(grant => ({ resourceId: resource.id, ...grant })) });
-    if (limitRows.length > 0) await tx.teamCredentialUsageLimit.createMany({ data: limitRows.map(limit => ({ resourceId: resource.id, ...limit })) });
+    if (storedAudience.groupGrants.length > 0) {
+        const groupGrantRows = storedAudience.groupGrants.map(grant => ({ resourceId: resource.id, ...grant }));
+        for (const batch of portableQueryChunks({ values: groupGrantRows, bindingsPerValue: 6, fixedBindings: 1 })) {
+            await tx.teamCredentialGroupGrant.createMany({ data: [...batch] });
+        }
+    }
+    if (storedAudience.memberGrants.length > 0) {
+        const memberGrantRows = storedAudience.memberGrants.map(grant => ({ resourceId: resource.id, ...grant }));
+        for (const batch of portableQueryChunks({ values: memberGrantRows, bindingsPerValue: 6, fixedBindings: 1 })) {
+            await tx.teamCredentialMemberGrant.createMany({ data: [...batch] });
+        }
+    }
+    if (limitRows.length > 0) {
+        const createdLimitRows = limitRows.map(limit => ({ resourceId: resource.id, ...limit }));
+        for (const batch of portableQueryChunks({ values: createdLimitRows, bindingsPerValue: 10, fixedBindings: 1 })) {
+            await tx.teamCredentialUsageLimit.createMany({ data: [...batch] });
+        }
+    }
     await recordTeamCredentialResourceActivityInTx(tx, {
         teamId: body.teamId,
         resourceId: resource.id,

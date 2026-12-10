@@ -420,7 +420,9 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
             payload: { errorCode: "targetUnavailable" satisfies AutomationReplyHandoffBlockedCodeV1 },
         }));
     if (blockedEventData.length > 0) {
-        await params.tx.automationRunEvent.createMany({ data: blockedEventData });
+        for (const batch of portableQueryChunks({ values: blockedEventData, bindingsPerValue: 6, fixedBindings: 1 })) {
+            await params.tx.automationRunEvent.createMany({ data: [...batch] });
+        }
     }
 
     const publications = await markAutomationRunSummariesChangedTx(params.tx, {

@@ -425,10 +425,16 @@ export async function setTeamCredentialAudienceInTx(
     await tx.teamCredentialGroupGrant.deleteMany({ where: { resourceId: resource.id } });
     await tx.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id } });
     if (input.groupGrants.length > 0) {
-        await tx.teamCredentialGroupGrant.createMany({ data: storedAudience.groupGrants.map(grant => ({ resourceId: resource.id, ...grant })) });
+        const groupGrantRows = storedAudience.groupGrants.map(grant => ({ resourceId: resource.id, ...grant }));
+        for (const batch of portableQueryChunks({ values: groupGrantRows, bindingsPerValue: 6, fixedBindings: 1 })) {
+            await tx.teamCredentialGroupGrant.createMany({ data: [...batch] });
+        }
     }
     if (input.memberGrants.length > 0) {
-        await tx.teamCredentialMemberGrant.createMany({ data: storedAudience.memberGrants.map(grant => ({ resourceId: resource.id, ...grant })) });
+        const memberGrantRows = storedAudience.memberGrants.map(grant => ({ resourceId: resource.id, ...grant }));
+        for (const batch of portableQueryChunks({ values: memberGrantRows, bindingsPerValue: 6, fixedBindings: 1 })) {
+            await tx.teamCredentialMemberGrant.createMany({ data: [...batch] });
+        }
     }
     // Recipient material is a projection of who may receive directly, per
     // recipient — not of the audience as a whole. Replacing the audience ends

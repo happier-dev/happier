@@ -1,4 +1,6 @@
 import { afterTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
@@ -39,8 +41,17 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
             controllerMachinePromise ??= tx.machine.findUnique({ where: { id: controllerMachineId }, select: { installationId: true } });
             serverIdentityPromise ??= readCurrentServerIdentityId(process.env, tx);
             const [machine, serverId] = await Promise.all([controllerMachinePromise, serverIdentityPromise]);
-            let changed = false;
             const updatedTriggers = [...existing.triggers];
+            const pendingTriggerUpdates: Array<Readonly<{
+                id: string;
+                updatedAt: Date;
+                watcher: Readonly<{
+                    watcherMachineId: string | null;
+                    watcherMachineInstallationId: string | null;
+                    watcherPluginId: string | null;
+                    watcherMaterializationId: string | null;
+                }>;
+            }>> = [];
             for (const [index, trigger] of existing.triggers.entries()) {
                 if (trigger.kind !== 'pluginEvent' || trigger.observationTransport !== 'checkpointedPull' || !trigger.eventPluginId
                     || !isEnvironmentControllerBoundEvent(trigger)) continue;
@@ -67,11 +78,47 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
                     && trigger.watcherMaterializationId === watcher.watcherMaterializationId) continue;
                 if (trigger.watcherMachineId) watcherMachines.add(trigger.watcherMachineId);
                 watcherMachines.add(controllerMachineId);
-                await tx.automationTrigger.update({ where: { id: trigger.id }, data: { ...watcher, updatedAt: trigger.updatedAt } });
+                pendingTriggerUpdates.push({ id: trigger.id, updatedAt: trigger.updatedAt, watcher });
                 updatedTriggers[index] = { ...trigger, ...watcher };
-                changed = true;
             }
-            if (!changed) continue;
+            if (pendingTriggerUpdates.length === 0) continue;
+            if (pendingTriggerUpdates.length > 1 && typeof (tx as Partial<Pick<Tx, '$executeRaw'>>).$executeRaw === 'function') {
+                const { sql, identifier } = storageSql();
+                const table = identifier('AutomationTrigger');
+                const idCol = identifier('id');
+                const buildNullableStringAssignment = (
+                    colName: 'watcherMachineId' | 'watcherMachineInstallationId' | 'watcherPluginId' | 'watcherMaterializationId',
+                    chunk: readonly (typeof pendingTriggerUpdates)[number][],
+                ) => {
+                    const col = identifier(colName);
+                    if (chunk.every(item => item.watcher[colName] === null)) {
+                        return sql.sql`${col} = NULL`;
+                    }
+                    const cases = sql.join(
+                        chunk.map(item => item.watcher[colName] === null
+                            ? sql.sql`WHEN ${item.id} THEN NULL`
+                            : sql.sql`WHEN ${item.id} THEN ${item.watcher[colName]}`),
+                        ' ',
+                    );
+                    return sql.sql`${col} = CASE ${idCol} ${cases} ELSE ${col} END`;
+                };
+                // Omitting updatedAt preserves each trigger's existing updatedAt without bumping Prisma's @updatedAt.
+                for (const chunk of portableQueryChunks({ values: pendingTriggerUpdates, bindingsPerValue: 9, fixedBindings: 0 })) {
+                    const idList = sql.join(chunk.map(item => sql.sql`${item.id}`));
+                    await tx.$executeRaw(sql.sql`
+                        UPDATE ${table}
+                        SET ${buildNullableStringAssignment('watcherMachineId', chunk)},
+                            ${buildNullableStringAssignment('watcherMachineInstallationId', chunk)},
+                            ${buildNullableStringAssignment('watcherPluginId', chunk)},
+                            ${buildNullableStringAssignment('watcherMaterializationId', chunk)}
+                        WHERE ${idCol} IN (${idList})
+                    `);
+                }
+            } else {
+                for (const item of pendingTriggerUpdates) {
+                    await tx.automationTrigger.update({ where: { id: item.id }, data: { ...item.watcher, updatedAt: item.updatedAt } });
+                }
+            }
             nextTriggers = updatedTriggers;
             catalogChangedAccounts.add(row.accountId);
         } else {

@@ -3,6 +3,7 @@ import { NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1, NATIVE_AUTH_EMAIL_VERIFY_PREV
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { parseAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 
+import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { readNativeAuthOneTimeOperation } from "@/app/auth/email/nativeAuthOneTimeOperations";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -174,10 +175,10 @@ export function registerNativeAuthEmailOperationRoutes(
         },
     }, async (request, reply) => {
         reply.header(NO_REFERRER_HEADER, NO_REFERRER_VALUE);
-        const operation = await inReadSnapshot(async (tx) => await readNativeAuthOneTimeOperation(tx, {
+        const operation = await readNativeAuthOneTimeOperation(db, {
             purpose: "verify_native_email",
             token: request.body.token,
-        }));
+        });
         if (operation?.purpose !== "verify_native_email") {
             return reply.send({ v: 1, valid: false, maskedDestination: null, continuation: null });
         }
@@ -208,10 +209,10 @@ export function registerNativeAuthEmailOperationRoutes(
         // Reset preview discloses validity only. The destination mailbox is
         // already known to whoever opened the link, and echoing any Account
         // fact here would weaken the generic request response.
-        const operation = await inReadSnapshot(async (tx) => await readNativeAuthOneTimeOperation(tx, {
+        const operation = await readNativeAuthOneTimeOperation(db, {
             purpose: "reset_plain_password",
             token: request.body.token,
-        }));
+        });
         return reply.send({ v: 1, valid: operation?.purpose === "reset_plain_password" });
     });
 }

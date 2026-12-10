@@ -17,6 +17,7 @@ import { releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } fro
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { log } from '@/utils/logging/log';
 import { canEditDeploymentEnvironmentData, type DeploymentAuthentication } from './deploymentAdmission';
 import { loadDeploymentEnvironmentForReadInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
@@ -252,9 +253,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         const claimEvents = (quiescent?: ReadonlySet<string>) => inTx(async tx => {
             const refusal = await lockActivePartition(tx);
             if (refusal) return { response: refusal } as const;
-            const previousClaims = await tx.simpleCache.findMany({
-                where: { key: { in: claimKeys } }, select: { key: true, value: true },
-            });
+            const previousClaims: Array<{ key: string; value: string }> = [];
+            for (const keyChunk of portableQueryChunks({ values: claimKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
+                previousClaims.push(...await tx.simpleCache.findMany({
+                    where: { key: { in: [...keyChunk] } }, select: { key: true, value: true },
+                }));
+            }
             const waiting = new Set(previousClaims.flatMap(({ value }) =>
                 value.startsWith(preparedInsertPrefix) || quiescent?.has(value) ? [] : [value]));
             if (waiting.size) return { waiting } as const;
@@ -263,8 +267,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                 .map(({ key, value }) => [key, value] as const));
             const unchargedKeys = claimKeys.filter(key => !prepaidClaims.has(key));
             if (unchargedKeys.length) {
-                await tx.simpleCache.deleteMany({ where: { key: { in: unchargedKeys }, value: { startsWith: preparedInsertPrefix } } });
-                await tx.simpleCache.createMany({ data: unchargedKeys.map(key => ({ key, value: prepared })) });
+                for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
+                    await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] }, value: { startsWith: preparedInsertPrefix } } });
+                }
+                for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 2, fixedBindings: 1 })) {
+                    await tx.simpleCache.createMany({ data: keyChunk.map(key => ({ key, value: prepared })) });
+                }
             }
             return { prepaidClaims } as const;
         }, usageTx);
@@ -336,13 +344,28 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                     });
                     if (!settled.ok) return refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
                 }
-                const promoted = await tx.simpleCache.updateMany({
-                    where: { OR: [
-                        { key: { in: newChargeKeys }, value: prepared },
-                        ...recovered,
-                    ] }, data: { value: submission },
-                });
-                if (promoted.count !== freshKeys.length) throw insertClaimSuperseded;
+                const promoteClauses: Array<Readonly<{ keys: readonly string[]; value: string }>> = [];
+                for (const chunk of portableQueryChunks({ values: newChargeKeys, bindingsPerValue: 1, fixedBindings: 4 })) {
+                    promoteClauses.push({ keys: chunk, value: prepared });
+                }
+                for (const item of recovered) {
+                    for (const chunk of portableQueryChunks({ values: item.key.in, bindingsPerValue: 1, fixedBindings: 4 })) {
+                        promoteClauses.push({ keys: chunk, value: item.value });
+                    }
+                }
+                let promotedCount = 0;
+                for (const clauseBatch of portableQueryChunks({
+                    values: promoteClauses,
+                    bindingsPerValue: (entry) => entry.keys.length + 1,
+                    fixedBindings: 3,
+                })) {
+                    const promoted = await tx.simpleCache.updateMany({
+                        where: { OR: clauseBatch.map((entry) => ({ key: { in: [...entry.keys] }, value: entry.value })) },
+                        data: { value: submission },
+                    });
+                    promotedCount += promoted.count;
+                }
+                if (promotedCount !== freshKeys.length) throw insertClaimSuperseded;
                 return undefined;
             }, usageTx).catch(error => {
                 if (error === insertClaimSuperseded) return storeUnavailable;
@@ -355,9 +378,13 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                 await inTx(async tx => {
                     await lockDeploymentEnvironmentInTx(tx, environmentId);
                     // A late completion may refund only claims it still owns.
-                    const released = await tx.simpleCache.deleteMany({ where: { key: { in: chargeKeys }, value: submission } });
-                    if (!released.count) return;
-                    await releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta: released.count, now });
+                    let releasedCount = 0;
+                    for (const keyChunk of portableQueryChunks({ values: chargeKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
+                        const released = await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] }, value: submission } });
+                        releasedCount += released.count;
+                    }
+                    if (!releasedCount) return;
+                    await releaseSettledHostedUsageBucketInTx(tx, { ...key, accountId, delta: releasedCount, now });
                     if (uncertain) {
                         await tx.simpleCache.create({ data: { key: `${prefix}${queryId}`, value: submission } });
                     }
@@ -391,7 +418,25 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             return { status: 200, body: { ok: true, accepted } };
         } finally {
             try {
-                await inTx(tx => tx.simpleCache.deleteMany({ where: { OR: cleanup } }), usageTx);
+                const cleanupClauses: Array<Readonly<{ keys: readonly string[]; value: string }>> = [];
+                for (const entry of cleanup) {
+                    for (const chunk of portableQueryChunks({ values: entry.key.in, bindingsPerValue: 1, fixedBindings: 4 })) {
+                        cleanupClauses.push({ keys: chunk, value: entry.value });
+                    }
+                }
+                if (cleanupClauses.length > 0) {
+                    await inTx(async (tx) => {
+                        for (const clauseBatch of portableQueryChunks({
+                            values: cleanupClauses,
+                            bindingsPerValue: (entry) => entry.keys.length + 1,
+                            fixedBindings: 2,
+                        })) {
+                            await tx.simpleCache.deleteMany({
+                                where: { OR: clauseBatch.map((entry) => ({ key: { in: [...entry.keys] }, value: entry.value })) },
+                            });
+                        }
+                    }, usageTx);
+                }
             } catch {
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
             }

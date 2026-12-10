@@ -11,7 +11,7 @@ import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverF
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { db, isPrismaErrorCode } from '@/storage/db';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 
@@ -149,8 +149,8 @@ async function materializeAccountCosts(
     let b2: Awaited<ReturnType<typeof openBackupVaultB2>> | null = null;
     let count = 0;
     const [artifacts, vaults, existing] = await Promise.all([
-        storageFetch ? inReadSnapshot(tx => readArtifactBytesByAccountInTx(tx)) : new Map<string, number>(),
-        storageFetch ? inReadSnapshot(readAttachedBackupVaultPrefixesInTx) : new Map<string, string>(),
+        storageFetch ? readArtifactBytesByAccountInTx(db) : new Map<string, number>(),
+        storageFetch ? readAttachedBackupVaultPrefixesInTx(db) : new Map<string, string>(),
         db.accountDailyCostRollup.findMany({ where: { dayKey }, select: {
             accountId: true, voiceCents: true, storageCents: true, totalCents: true, measuredMask: true,
             artifactBytes: true, vaultBytes: true,
@@ -188,21 +188,92 @@ async function materializeAccountCosts(
                 + calculateHostedVoiceProviderCost(usage.data, rates.voice));
         }
     }
+    const canExecuteRaw = typeof (db as Partial<Pick<Tx, '$executeRaw'>>).$executeRaw === 'function';
     if (storageFetch) {
-        for (const row of existing) {
-            if (accountIds.has(row.accountId) || isErasedEconomicsAccountId(row.accountId)) continue;
-            if (row.artifactBytes === 0n && row.vaultBytes === 0n && row.storageCents === 0) continue;
-            // Clear an existing day's measurement without recreating a row after Account erasure.
-            const cleared = await db.accountDailyCostRollup.updateMany({
-                where: { accountId: row.accountId, dayKey, artifactBytes: row.artifactBytes,
-                    vaultBytes: row.vaultBytes, storageCents: row.storageCents, measuredMask: row.measuredMask },
-                data: { artifactBytes: 0n, vaultBytes: 0n, storageCents: 0,
-                    totalCents: { decrement: row.storageCents },
-                    measuredMask: (row.measuredMask & ~measuredVaultBytes) | measuredArtifactBytes },
-            });
-            count += cleared.count;
+        const toClear = existing
+            .filter(row => !accountIds.has(row.accountId)
+                && !isErasedEconomicsAccountId(row.accountId)
+                && !(row.artifactBytes === 0n && row.vaultBytes === 0n && row.storageCents === 0))
+            .map(row => ({
+                accountId: row.accountId,
+                artifactBytes: row.artifactBytes,
+                vaultBytes: row.vaultBytes,
+                storageCents: row.storageCents,
+                measuredMask: row.measuredMask,
+                nextMeasuredMask: (row.measuredMask & ~measuredVaultBytes) | measuredArtifactBytes,
+            }));
+        if (toClear.length > 1 && canExecuteRaw) {
+            const { sql, identifier } = storageSql();
+            const table = identifier('AccountDailyCostRollup');
+            const accountIdCol = identifier('accountId');
+            const dayKeyCol = identifier('dayKey');
+            const artifactBytesCol = identifier('artifactBytes');
+            const vaultBytesCol = identifier('vaultBytes');
+            const storageCentsCol = identifier('storageCents');
+            const totalCentsCol = identifier('totalCents');
+            const measuredMaskCol = identifier('measuredMask');
+            const updatedAtCol = identifier('updatedAt');
+            const now = new Date();
+            for (const chunk of portableQueryChunks({ values: toClear, bindingsPerValue: 9, fixedBindings: 3 })) {
+                const decrementCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.storageCents}`), ' ');
+                const maskCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.nextMeasuredMask}`), ' ');
+                const predicates = sql.join(
+                    chunk.map(row => sql.sql`(${accountIdCol} = ${row.accountId} AND ${artifactBytesCol} = ${row.artifactBytes} AND ${vaultBytesCol} = ${row.vaultBytes} AND ${storageCentsCol} = ${row.storageCents} AND ${measuredMaskCol} = ${row.measuredMask})`),
+                    ' OR ',
+                );
+                // Clear an existing day's measurement without recreating a row after Account erasure.
+                const cleared = await db.$executeRaw(sql.sql`
+                    UPDATE ${table}
+                    SET ${artifactBytesCol} = 0,
+                        ${vaultBytesCol} = 0,
+                        ${storageCentsCol} = 0,
+                        ${totalCentsCol} = ${totalCentsCol} - CASE ${accountIdCol} ${decrementCases} ELSE 0 END,
+                        ${measuredMaskCol} = CASE ${accountIdCol} ${maskCases} ELSE ${measuredMaskCol} END,
+                        ${updatedAtCol} = ${now}
+                    WHERE ${dayKeyCol} = ${dayKey}
+                        AND (${predicates})
+                `);
+                count += Number(cleared);
+            }
+        } else {
+            for (const row of toClear) {
+                // Clear an existing day's measurement without recreating a row after Account erasure.
+                const cleared = await db.accountDailyCostRollup.updateMany({
+                    where: { accountId: row.accountId, dayKey, artifactBytes: row.artifactBytes,
+                        vaultBytes: row.vaultBytes, storageCents: row.storageCents, measuredMask: row.measuredMask },
+                    data: { artifactBytes: 0n, vaultBytes: 0n, storageCents: 0,
+                        totalCents: { decrement: row.storageCents },
+                        measuredMask: row.nextMeasuredMask },
+                });
+                count += cleared.count;
+            }
         }
     }
+    type NonVaultCostRow = Readonly<{
+        accountId: string;
+        dayKey: string;
+        voiceCents: number;
+        voiceConversationCount: number;
+        storageCents: number;
+        totalCents: number;
+        artifactBytes: bigint;
+        vaultBytes: bigint;
+        measuredMask: number;
+    }>;
+    const toCreate: NonVaultCostRow[] = [];
+    const toUpdate: NonVaultCostRow[] = [];
+    const upsertRow = (tx: Tx, row: NonVaultCostRow) => tx.accountDailyCostRollup.upsert({
+        where: { accountId_dayKey: { accountId: row.accountId, dayKey } },
+        create: row,
+        update: {
+            voiceCents: row.voiceCents,
+            voiceConversationCount: row.voiceConversationCount,
+            storageCents: row.storageCents,
+            totalCents: row.totalCents,
+            measuredMask: row.measuredMask,
+            ...(storageFetch ? { artifactBytes: row.artifactBytes, vaultBytes: row.vaultBytes } : {}),
+        },
+    });
     for (const accountId of accountIds) {
         const previous = existingByAccount.get(accountId);
         const voiceUsd = voiceByAccount.get(accountId) ?? 0;
@@ -227,24 +298,79 @@ async function materializeAccountCosts(
         const totalCents = voiceCents + storageCents
             + (previous ? previous.totalCents - previous.voiceCents - previous.storageCents : 0);
         const voiceConversationCount = voiceCounts.get(accountId) ?? 0;
-        const writeCost = (tx: Tx) => tx.accountDailyCostRollup.upsert({ where: { accountId_dayKey: { accountId, dayKey } },
-            create: { accountId, dayKey, voiceCents, voiceConversationCount, storageCents, totalCents,
-                artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes), measuredMask },
-            update: { voiceCents, voiceConversationCount, storageCents, totalCents, measuredMask,
-                ...(storageFetch ? { artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes) } : {}) },
-        });
+        const row: NonVaultCostRow = {
+            accountId, dayKey, voiceCents, voiceConversationCount, storageCents, totalCents,
+            artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes), measuredMask,
+        };
         if (vaultMeasured) {
             // A measurement that overlapped the retirement of its prefix belongs to the old Vault.
             const written = await inTx(async tx => {
                 if (await readAttachedBackupVaultPrefixInTx(tx, accountId) !== vaultPrefix) return false;
-                await writeCost(tx);
+                await upsertRow(tx, row);
                 return true;
             }, { isolationLevel: 'Serializable' });
             if (!written) continue;
+            count++;
+        } else if (!previous) {
+            toCreate.push(row);
         } else {
-            await writeCost(db);
+            toUpdate.push(row);
         }
-        count++;
+    }
+    if (toCreate.length > 0) {
+        for (const batch of portableQueryChunks({ values: toCreate, bindingsPerValue: 16, fixedBindings: 1 })) {
+            await db.accountDailyCostRollup.createMany({ data: [...batch] });
+            count += batch.length;
+        }
+    }
+    if (toUpdate.length > 1 && canExecuteRaw) {
+        const { sql, identifier } = storageSql();
+        const table = identifier('AccountDailyCostRollup');
+        const accountIdCol = identifier('accountId');
+        const dayKeyCol = identifier('dayKey');
+        const voiceCentsCol = identifier('voiceCents');
+        const voiceCountCol = identifier('voiceConversationCount');
+        const storageCentsCol = identifier('storageCents');
+        const totalCentsCol = identifier('totalCents');
+        const measuredMaskCol = identifier('measuredMask');
+        const artifactBytesCol = identifier('artifactBytes');
+        const vaultBytesCol = identifier('vaultBytes');
+        const updatedAtCol = identifier('updatedAt');
+        const now = new Date();
+        const bindingsPerValue = storageFetch ? 15 : 11;
+        for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue, fixedBindings: 3 })) {
+            const voiceCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.voiceCents}`), ' ');
+            const voiceCountCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.voiceConversationCount}`), ' ');
+            const storageCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.storageCents}`), ' ');
+            const totalCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.totalCents}`), ' ');
+            const maskCases = sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.measuredMask}`), ' ');
+            const idList = sql.join(chunk.map(row => sql.sql`${row.accountId}`));
+            const storageAssignments = storageFetch
+                ? sql.sql`,
+                    ${artifactBytesCol} = CASE ${accountIdCol} ${sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.artifactBytes}`), ' ')} ELSE ${artifactBytesCol} END,
+                    ${vaultBytesCol} = CASE ${accountIdCol} ${sql.join(chunk.map(row => sql.sql`WHEN ${row.accountId} THEN ${row.vaultBytes}`), ' ')} ELSE ${vaultBytesCol} END`
+                : sql.empty;
+            const updated = await db.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${voiceCentsCol} = CASE ${accountIdCol} ${voiceCases} ELSE ${voiceCentsCol} END,
+                    ${voiceCountCol} = CASE ${accountIdCol} ${voiceCountCases} ELSE ${voiceCountCol} END,
+                    ${storageCentsCol} = CASE ${accountIdCol} ${storageCases} ELSE ${storageCentsCol} END,
+                    ${totalCentsCol} = CASE ${accountIdCol} ${totalCases} ELSE ${totalCentsCol} END,
+                    ${measuredMaskCol} = CASE ${accountIdCol} ${maskCases} ELSE ${measuredMaskCol} END${storageAssignments},
+                    ${updatedAtCol} = ${now}
+                WHERE ${dayKeyCol} = ${dayKey}
+                    AND ${accountIdCol} IN (${idList})
+            `);
+            if (Number(updated) !== chunk.length) {
+                for (const row of chunk) await upsertRow(db, row);
+            }
+            count += chunk.length;
+        }
+    } else {
+        for (const row of toUpdate) {
+            await upsertRow(db, row);
+            count++;
+        }
     }
     return count;
 }

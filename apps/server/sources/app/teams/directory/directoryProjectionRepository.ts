@@ -713,13 +713,37 @@ async function upsertGroupMembersBatchInTx(
             await tx.teamDirectoryGroupMember.createMany({ data: [...chunk] });
         }
     }
-    for (const [externalGroupId, userIds] of toUpdateByGroup) {
+    if (toUpdateByGroup.size === 1) {
+        const [[externalGroupId, userIds]] = toUpdateByGroup.entries();
         for (const ids of portableQueryChunks({ values: userIds, bindingsPerValue: 1, fixedBindings: 3 })) {
             await tx.teamDirectoryGroupMember.updateMany({
                 where: {
                     directorySourceId: params.sourceId,
                     externalGroupId,
                     externalUserId: { in: [...ids] },
+                },
+                data: { lastSeenReconcileRunId: params.reconcileRunId },
+            });
+        }
+    } else if (toUpdateByGroup.size > 1) {
+        const groupArms: Array<Readonly<{ externalGroupId: string; userIds: readonly string[] }>> = [];
+        for (const [externalGroupId, userIds] of toUpdateByGroup) {
+            for (const ids of portableQueryChunks({ values: userIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+                groupArms.push({ externalGroupId, userIds: ids });
+            }
+        }
+        for (const chunk of portableQueryChunks({
+            values: groupArms,
+            bindingsPerValue: (arm) => 1 + arm.userIds.length,
+            fixedBindings: 4,
+        })) {
+            await tx.teamDirectoryGroupMember.updateMany({
+                where: {
+                    directorySourceId: params.sourceId,
+                    OR: chunk.map((arm) => ({
+                        externalGroupId: arm.externalGroupId,
+                        externalUserId: { in: [...arm.userIds] },
+                    })),
                 },
                 data: { lastSeenReconcileRunId: params.reconcileRunId },
             });

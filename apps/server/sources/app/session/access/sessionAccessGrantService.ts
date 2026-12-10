@@ -10,6 +10,7 @@ import { ShareAccessLevel, TeamSessionCreationPolicy } from "@/storage/prisma";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { markAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
     hasProtectedSessionOwnerEnvelopeInTx,
@@ -1534,15 +1535,52 @@ export async function eraseSessionAccessGrantsForAccountInTx(
             accountShares.push(share);
         }
     }
-    // Reassigning Team or Group grant creators changes no one's access.
-    for (const [ownerAccountId, grantIds] of nonAccountByOwner) {
-        for (const chunk of portableQueryChunks({ values: grantIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-            await tx.sessionGrant.updateMany({
-                where: { id: { in: [...chunk] } },
-                data: { createdByAccountId: ownerAccountId },
-            });
+    const reassignGrantCreators = async (
+        byOwner: ReadonlyMap<string, readonly string[]>,
+        principalKind?: "account",
+    ): Promise<void> => {
+        if (byOwner.size === 0) return;
+        if (byOwner.size > 1 && typeof (tx as Partial<Pick<Tx, "$executeRaw">>).$executeRaw === "function") {
+            const entries: Array<Readonly<{ id: string; ownerAccountId: string }>> = [];
+            for (const [ownerAccountId, grantIds] of byOwner) {
+                for (const id of grantIds) entries.push({ id, ownerAccountId });
+            }
+            const { sql, identifier } = storageSql();
+            const table = identifier("SessionShare");
+            const idCol = identifier("id");
+            const createdByCol = identifier("sharedByUserId");
+            const principalKindCol = identifier("principalKind");
+            const updatedAtCol = identifier("updatedAt");
+            const now = new Date();
+            const principalFilter = principalKind !== undefined
+                ? sql.sql` AND ${principalKindCol} = ${principalKind}`
+                : sql.empty;
+            for (const chunk of portableQueryChunks({ values: entries, bindingsPerValue: 3, fixedBindings: 3 })) {
+                const cases = sql.join(chunk.map((item) => sql.sql`WHEN ${item.id} THEN ${item.ownerAccountId}`), " ");
+                const idList = sql.join(chunk.map((item) => sql.sql`${item.id}`));
+                await tx.$executeRaw(sql.sql`
+                    UPDATE ${table}
+                    SET ${createdByCol} = CASE ${idCol} ${cases} ELSE ${createdByCol} END,
+                        ${updatedAtCol} = ${now}
+                    WHERE ${idCol} IN (${idList})${principalFilter}
+                `);
+            }
+            return;
         }
-    }
+        for (const [ownerAccountId, grantIds] of byOwner) {
+            for (const chunk of portableQueryChunks({ values: grantIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                await tx.sessionGrant.updateMany({
+                    where: {
+                        ...(principalKind !== undefined ? { principalKind } : {}),
+                        id: { in: [...chunk] },
+                    },
+                    data: { createdByAccountId: ownerAccountId },
+                });
+            }
+        }
+    };
+    // Reassigning Team or Group grant creators changes no one's access.
+    await reassignGrantCreators(nonAccountByOwner);
     if (accountShares.length === 0) return;
 
     const accountSessionIds = [...new Set(accountShares.map(share => share.sessionId))];
@@ -1566,14 +1604,7 @@ export async function eraseSessionAccessGrantsForAccountInTx(
     for (const chunk of portableQueryChunks({ values: receivedDirectGrantIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         await tx.sessionGrant.deleteMany({ where: { principalKind: 'account', id: { in: [...chunk] } } });
     }
-    for (const [ownerAccountId, grantIds] of authoredDirectByOwner) {
-        for (const chunk of portableQueryChunks({ values: grantIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-            await tx.sessionGrant.updateMany({
-                where: { principalKind: 'account', id: { in: [...chunk] } },
-                data: { createdByAccountId: ownerAccountId },
-            });
-        }
-    }
+    await reassignGrantCreators(authoredDirectByOwner, 'account');
 
     const recipientsBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
         sessionIds: accountSessionIds,
