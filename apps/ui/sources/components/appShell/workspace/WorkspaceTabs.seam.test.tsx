@@ -472,6 +472,7 @@ describe('workspace tabs production composition', () => {
             const trackingPushes = vi.mocked(router.push).mock.calls.length;
             const trackingReplacements = vi.mocked(router.replace).mock.calls.length;
             const trackingHref = window.location.href;
+            const trackedFileKey = workspaceFileDetailsTabKey('tracked.ts');
             await act(async () => {
                 storage.getState().applyLocalSettings({ filesTrackAgentEdits: true });
                 storage.getState().applySessions([createSessionFixture({ id: 'tracked', serverId: scope.serverId,
@@ -485,9 +486,9 @@ describe('workspace tabs production composition', () => {
                 }]);
             });
             await vi.waitFor(async () => { await act(async () => {});
-                expect(pane.scopeState?.details.activeTabKey).toBe(workspaceFileDetailsTabKey('tracked.ts', '/repo')); });
+                expect(pane.scopeState?.details.activeTabKey).toBe(trackedFileKey); });
             expect(track).toMatchObject({ enabled: true, paused: false, target: { path: 'tracked.ts' } });
-            expect(pane.scopeState?.details.tabs.find(candidate => candidate.key === workspaceFileDetailsTabKey('tracked.ts', '/repo'))).toMatchObject({ isPreview: true, isPinned: false });
+            expect(pane.scopeState?.details.tabs.find(candidate => candidate.key === trackedFileKey)).toMatchObject({ isPreview: true, isPinned: false });
             expect(navigation.state.focusedGroupId).toBe(beforeTracking.focusedGroupId);
             expect(navigation.state.groups[beforeTracking.focusedGroupId].activeTabId).toBe(beforeTracking.groups[beforeTracking.focusedGroupId].activeTabId);
             expect(Object.keys(navigation.state.tabs)).toEqual(Object.keys(beforeTracking.tabs));
@@ -513,7 +514,7 @@ describe('workspace tabs production composition', () => {
             // The typed Off notice is already presented; callers must not add another error.
             expect(opened).toBeNull();
             expect(placedFiles).toEqual(['main.ts']);
-            expect(pane.scopeState?.details.activeTabKey).toBe(workspaceFileDetailsTabKey('tracked.ts', '/repo'));
+            expect(pane.scopeState?.details.activeTabKey).toBe(trackedFileKey);
         } finally { await screen.unmount(); foregroundInput.remove(); storage.setState(initial, true); }
     });
     it.each(['web', 'ios'] as const)('opens a qualified Project file through useOpenProject and keeps Find private on %s', async platform => {
