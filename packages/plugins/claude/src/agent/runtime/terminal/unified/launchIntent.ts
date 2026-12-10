@@ -1,3 +1,5 @@
+import { readClaudeTerminalSplitFlagValue } from '../argv.js';
+
 export type ClaudeUnifiedTerminalLaunchIntent =
   | Readonly<{ kind: 'new_session' }>
   | Readonly<{ kind: 'resume_native'; providerSessionId: string }>;
@@ -15,8 +17,7 @@ export function applyClaudeUnifiedTerminalLaunchIntent(
     const arg = args[index];
     if (arg === '--continue' || arg === '-c' || arg === '--fork-session') continue;
     if (arg === '--resume' || arg === '-r' || arg === '--session-id') {
-      const next = args[index + 1];
-      if (typeof next === 'string' && !next.startsWith('-')) index += 1;
+      if (readClaudeTerminalSplitFlagValue(args, index) !== undefined) index += 1;
       continue;
     }
     if (

@@ -38,4 +38,14 @@ describe('applyClaudeUnifiedTerminalLaunchIntent', () => {
       kind: 'new_session',
     })).toEqual(['--model', 'claude-sonnet-4-5']);
   });
+
+  it('removes a required session-id value while leaving the flag after an optional resume intact', () => {
+    expect(applyClaudeUnifiedTerminalLaunchIntent([
+      '--session-id', '-stale-id',
+      '--resume', '--permission-mode', 'default',
+    ], {
+      kind: 'resume_native',
+      providerSessionId: 'provider-session-exact',
+    })).toEqual(['--permission-mode', 'default', '--resume', 'provider-session-exact']);
+  });
 });

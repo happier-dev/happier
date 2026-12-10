@@ -53,6 +53,13 @@ function readNextFlagValue(args: readonly string[], index: number): string | und
     return next;
 }
 
+export function readClaudeTerminalSplitFlagValue(args: readonly string[], index: number): string | undefined {
+    const flag = args[index];
+    if (FLAGS_WITH_REQUIRED_VALUE.has(flag)) return args[index + 1];
+    if (FLAGS_WITH_OPTIONAL_VALUE.has(flag)) return readNextFlagValue(args, index);
+    return undefined;
+}
+
 export function parseClaudeTerminalRawSpawnOptionOverrides(
     args: readonly string[] | undefined,
 ): Required<ClaudeTerminalSpawnOptionOverrides> {
@@ -189,10 +196,8 @@ export function partitionClaudeTerminalUserArgs(args: readonly string[] | undefi
         }
         if (arg.startsWith('-')) {
             flagArgs.push(arg);
-            const nextArg = index + 1 < args.length ? args[index + 1] : undefined;
-            const consumesNextArg = FLAGS_WITH_REQUIRED_VALUE.has(arg)
-                || (FLAGS_WITH_OPTIONAL_VALUE.has(arg) && readNextFlagValue(args, index) !== undefined);
-            if (consumesNextArg && nextArg !== undefined) {
+            const nextArg = readClaudeTerminalSplitFlagValue(args, index);
+            if (nextArg !== undefined) {
                 flagArgs.push(nextArg);
                 index += 1;
             }
