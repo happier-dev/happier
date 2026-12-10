@@ -18,6 +18,7 @@ import {
   defineUiSurface,
   useHappierPageChrome,
   usePluginTranslation,
+  usePluginUiFocusTarget,
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
 import { useHostDatabaseWorkbench, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
@@ -106,8 +107,18 @@ export function WorkbenchMain(props: Readonly<{
   const location = useWorkbenchLocation();
   const layout = useHappierCollectionLayout();
   const [reviewing, setReviewing] = React.useState(false);
-  const closeReview = React.useCallback(() => setReviewing(false), []);
+  const receiptFocus = usePluginUiFocusTarget();
+  const restoreFocusToReceipt = React.useRef(false);
+  const closeReview = React.useCallback((applied?: true) => {
+    restoreFocusToReceipt.current = applied === true;
+    setReviewing(false);
+  }, []);
   const openReview = React.useCallback(() => setReviewing(true), []);
+  React.useLayoutEffect(() => {
+    if (reviewing || !restoreFocusToReceipt.current) return;
+    restoreFocusToReceipt.current = false;
+    receiptFocus.focus();
+  }, [receiptFocus, reviewing]);
   const label = useWorkbenchInstance().target(props.targetKey).label;
   // The root on a phone presents only the rail. The explicit Overview route and
   // the wide split still own the Size tile and its stats read. The page still names the
@@ -144,7 +155,7 @@ export function WorkbenchMain(props: Readonly<{
           <RelationData key={`${relation.database ?? ''}/${relation.schema}/${relation.name}`} relation={relation} />
         </Stack>
       )}
-      <StagedBar onReview={openReview} />
+      <StagedBar onReview={openReview} receiptFocusTarget={receiptFocus} />
     </Stack>
   );
 }

@@ -17,6 +17,7 @@ import {
   usePluginTranslation,
   ValueChange,
   type PluginTranslate,
+  type PluginUiFocusTarget,
 } from '@happier-dev/plugin-ui';
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useStructure, useWorkbenchDraft, useWorkbenchInstance } from '../hooks.js';
@@ -112,7 +113,7 @@ function outcomeLine(
 }
 
 /** The floating bar while changes are staged: what's waiting, and the one way forward. */
-export function StagedBar(props: Readonly<{ onReview: () => void }>) {
+export function StagedBar(props: Readonly<{ onReview: () => void; receiptFocusTarget?: PluginUiFocusTarget }>) {
   const translate = usePluginTranslation();
   const draft = useWorkbenchDraft(useWorkbenchInstance());
   const total =
@@ -121,7 +122,7 @@ export function StagedBar(props: Readonly<{ onReview: () => void }>) {
   if (total === 0) {
     // The bar becomes the receipt (lab dbEdit-applied): what was written, together, and when.
     return outcome?.tone === 'success' && draft.outcome?.kind === 'applied' ? (
-      <Row justify="center">
+      <Row justify="center" focusTarget={props.receiptFocusTarget}>
       <Surface materialRole="floating" floatingRole="panel" padding="small">
         <Row gap="small" align="center">
           <Icon name="check" tone="success" />
@@ -287,7 +288,7 @@ export function StagedReview(
   props: Readonly<{
     relation: DatabaseRelationV1;
     targetKey: string;
-    onClose: () => void;
+    onClose: (applied?: true) => void;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -331,7 +332,8 @@ export function StagedReview(
   const openedWith = React.useRef(draft.outcome);
   const { onClose } = props;
   React.useEffect(() => {
-    if (total === 0 || (draft.outcome !== openedWith.current && draft.outcome?.kind === 'applied')) onClose();
+    if (draft.outcome !== openedWith.current && draft.outcome?.kind === 'applied') onClose(true);
+    else if (total === 0) onClose();
   }, [draft.outcome, onClose, total]);
   if (total === 0) return null;
 
@@ -433,7 +435,7 @@ export function StagedReview(
       {descriptor.endpointTrust === 'encrypted_unverified'
         ? <Text tone="secondary" value={translateUnverifiedServerNotice(translate)} />
         : null}
-      <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
+      <ModalCardFooterActions cancel={{ onPress: () => props.onClose() }}>
         <Action.Control
           {...apply}
           reviewedInput={reviewedInput}

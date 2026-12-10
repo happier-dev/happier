@@ -3203,7 +3203,12 @@ describe('Database workbench surfaces', () => {
       surface: context => <PluginUiHostPresentationScope
         environment={projectHappierUiEnvironment(context.surface)}
         presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, databaseWorkbench,
-          renderPopover: input => input.open ? phoneSheet(input, 10_000) : null }}>
+          renderPopover: input => input.open ? phoneSheet(input, 10_000) : null,
+          focusTarget(target) {
+            if (!(target instanceof HTMLElement)) return false;
+            target.focus();
+            return document.activeElement === target;
+          } }}>
         {renderPage(context)}
       </PluginUiHostPresentationScope>,
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
@@ -3248,6 +3253,9 @@ describe('Database workbench surfaces', () => {
       await act(async () => control.press('Apply 1 change'));
       expect(write.mock.calls[1]?.[0].input).toEqual(write.mock.calls[0]?.[0].input);
       expect(await fixture.queryByRole('heading', { name: 'Review 1 change' })).toBeUndefined();
+      expect(await fixture.getByText('1 change applied')).toBeTruthy();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement?.textContent).toContain('1 change applied');
     } finally { await fixture.dispose(); }
   });
 
