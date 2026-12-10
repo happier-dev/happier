@@ -1,7 +1,5 @@
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import type { createMergedContributionRegistry, createResolvedContributionRegistry } from './createResolvedContributionRegistry';
-import { resolveBuiltInContributions } from './resolveBuiltInContributions';
-import { resolveSelectedBuiltInContributions } from './selected';
 import type { ResolvedContributionRegistry } from './types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol';
 import type { AccountPluginDataStorageHostDependencies } from '@/plugins/runtime/context/accountPluginDataStorage';
@@ -25,10 +23,10 @@ export async function resolveMergedContributionRegistry(
     installedPluginIds: params?.agentIdentity ? [params.agentIdentity.pluginId] : params?.pluginIds ?? 'current',
   });
   const builtIn = selection
-    ? createResolvedContributionRegistry(resolveSelectedBuiltInContributions({ ...selection, pluginEnablementById }))
+    ? createResolvedContributionRegistry((await import('./selected')).resolveSelectedBuiltInContributions({ ...selection, pluginEnablementById }))
     : params?.pluginIds !== undefined
     ? createResolvedContributionRegistry({
-        ...resolveBuiltInContributions({ pluginIds: params.pluginIds, pluginEnablementById }),
+        ...(await import('./resolveBuiltInContributions')).resolveBuiltInContributions({ pluginIds: params.pluginIds, pluginEnablementById }),
         pluginEnablementById,
       })
     : getResolvedContributionRegistry({ pluginEnablementById });

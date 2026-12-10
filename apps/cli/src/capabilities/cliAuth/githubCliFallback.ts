@@ -1,5 +1,4 @@
 import { delimiter, dirname } from 'node:path';
-import { resolveManagedGhBinPath, resolveSystemGhBinPath } from '@happier-dev/cli-common/agents';
 import { resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
 
 /** The GitHub CLI a vendor process can invoke by name in this OS user's environment. */
@@ -7,6 +6,7 @@ export async function resolveGithubCliFallback(processEnv: NodeJS.ProcessEnv, cw
     executable: string | null;
     pathEnvironment: Readonly<Record<string, string>>;
 }>> {
+    const { resolveManagedGhBinPath, resolveSystemGhBinPath } = await import('@happier-dev/cli-common/agents');
     const system = await resolveSystemGhBinPath(processEnv, cwd);
     if (system) return { executable: system, pathEnvironment: {} };
     const managed = await resolveManagedGhBinPath(managedEnv);

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol';
 import {
   consumeProtectedLocalStateFile,
@@ -14,6 +13,7 @@ export async function createSessionInitialAccessFile(
   happyHomeDir: string,
   initialAccess: SessionInitialAccessDraftV1,
 ): Promise<Readonly<{ path: string; cleanup: () => Promise<void> }>> {
+  const { SessionInitialAccessDraftV1Schema } = await import('@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1');
   const contents = JSON.stringify(SessionInitialAccessDraftV1Schema.parse(initialAccess));
   const directory = join(happyHomeDir, 'session-initial-access');
   await ensureProtectedLocalStateDirectory(directory, { authority: 'owned' });
@@ -34,5 +34,6 @@ export async function createSessionInitialAccessFile(
 export async function consumeSessionInitialAccessFile(path: string): Promise<SessionInitialAccessDraftV1> {
   // Remove before parsing so malformed drafts cannot linger or be retried.
   const contents = await consumeProtectedLocalStateFile(path);
+  const { SessionInitialAccessDraftV1Schema } = await import('@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1');
   return SessionInitialAccessDraftV1Schema.parse(JSON.parse(contents));
 }

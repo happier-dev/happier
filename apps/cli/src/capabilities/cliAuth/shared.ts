@@ -2,14 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import {
-  agentCliPathRequiresJavaScriptRuntime,
-  resolveAgentCliJavaScriptRuntimeCommand,
-} from '@happier-dev/cli-common/agents/resolution';
-import { ExecFileTerminationError, execFileWithDeadline, resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
-import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
-import { spawnPlacedSessionProcess } from '@/subprocess/supervision/sessionHolder';
-
 export function resolveCliAuthHomeDir(): string {
   const envHome =
     process.platform === 'win32'
@@ -34,6 +26,17 @@ export async function runCliCommandBestEffort(params: Readonly<{
   env?: Readonly<Record<string, string>>;
   processEnv?: Readonly<Record<string, string | undefined>>;
 }>): Promise<Readonly<{ ok: boolean; stdout: string; stderr: string; exitCode: number | null }>> {
+  const [
+    { agentCliPathRequiresJavaScriptRuntime, resolveAgentCliJavaScriptRuntimeCommand },
+    { ExecFileTerminationError, execFileWithDeadline, resolveWindowsCommandInvocation },
+    { terminateProcessTree },
+    { spawnPlacedSessionProcess },
+  ] = await Promise.all([
+    import('@happier-dev/cli-common/agents/resolution'),
+    import('@happier-dev/cli-common/process'),
+    import('@/processes/terminate/terminateProcessTree'),
+    import('@/subprocess/supervision/sessionHolder'),
+  ]);
   const timeoutMs = params.timeoutMs === null ? undefined : typeof params.timeoutMs === 'number' ? params.timeoutMs : 1_000;
   const isWindows = process.platform === 'win32';
   const isCmdScript = isWindows && /\.(cmd|bat)$/i.test(params.resolvedPath);

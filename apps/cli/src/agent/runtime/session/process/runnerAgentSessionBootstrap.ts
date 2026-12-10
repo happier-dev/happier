@@ -1,6 +1,5 @@
-import { readPrivateBearerFile } from '@/daemon/privateBearerFile';
-import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { AgentRuntimeRunnerBootstrapV1Schema } from './agentRuntimeRunnerProtocol';
+import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
+import type { AgentRuntimeRunnerBootstrapV1 } from './agentRuntimeRunnerProtocol';
 
 /**
  * One protected, strict reader for runner launch intent and runtime construction. A Session in the
@@ -8,9 +7,13 @@ import { AgentRuntimeRunnerBootstrapV1Schema } from './agentRuntimeRunnerProtoco
  */
 export async function readRunnerAgentSessionBootstrap(
   path: string,
-): Promise<ReturnType<typeof AgentRuntimeRunnerBootstrapV1Schema.parse>> {
+): Promise<AgentRuntimeRunnerBootstrapV1> {
   const admitted = readHostedSessionScope()?.runnerBootstrap;
   if (admitted && admitted.path === path) return admitted.bootstrap;
+  const [{ readPrivateBearerFile }, { AgentRuntimeRunnerBootstrapV1Schema }] = await Promise.all([
+    import('@/daemon/privateBearerFile'),
+    import('./agentRuntimeRunnerProtocol'),
+  ]);
   return AgentRuntimeRunnerBootstrapV1Schema.parse(
     JSON.parse(await readPrivateBearerFile(path)),
   );

@@ -1,12 +1,8 @@
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { runGhCommand } from '@happier-dev/cli-common/agents';
 import type { PluginAgentCliMetadata } from '@happier-dev/protocol';
-import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 
-import { resolveGithubCliFallback } from './githubCliFallback';
-import { resolveCliSnapshotProbeTimeoutMs } from '@/capabilities/snapshots/cliSnapshotProbeTimeout';
 import { hasEnvironmentCredential } from './shared';
 import type { CliAuthStatusDraft } from './types';
 
@@ -21,6 +17,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 async function readRecordedLogin(record: LoginRecord, processEnv: NodeJS.ProcessEnv): Promise<boolean | null> {
     try {
+        const { resolveConfiguredNativeHomePath } = await import('@happier-dev/plugin-sdk/fs');
         const path = join(resolveConfiguredNativeHomePath(record.nativeHome, processEnv), record.filename);
         const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
         try {
@@ -54,6 +51,11 @@ export async function probeNativeLoginMetadata(auth: AuthMetadata, processEnv: N
     const recorded = auth.nativeLoginRecord ? await readRecordedLogin(auth.nativeLoginRecord, processEnv) : null;
     if (recorded === true) return { state: 'logged_in', method: 'oauth_cli', source: 'file' };
     if (auth.githubCliFallback) {
+        const [{ resolveGithubCliFallback }, { runGhCommand }, { resolveCliSnapshotProbeTimeoutMs }] = await Promise.all([
+            import('./githubCliFallback'),
+            import('@happier-dev/cli-common/agents'),
+            import('@/capabilities/snapshots/cliSnapshotProbeTimeout'),
+        ]);
         const host = auth.githubCliFallback.hostEnvironmentVariables.map((key) => processEnv[key]?.trim()).find(Boolean);
         const hostname = githubCliHostname(host || 'github.com');
         const tool = await resolveGithubCliFallback(processEnv, options.cwd);

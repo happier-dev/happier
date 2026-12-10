@@ -1,4 +1,4 @@
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import type {
   BridgeLifecycleHookEventIdV1,
   BackendTargetRefV2Input,
@@ -8,15 +8,11 @@ import type {
   RuntimeDescriptorV1,
   SessionStateCapabilitiesV1,
 } from '@happier-dev/protocol';
-import { SessionStateCapabilitiesV1Schema } from '@happier-dev/protocol/sessions/state/capabilitySchema';
-import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
-import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
 
 import type {
   BackendExecutionSurfaces,
   resolveBackendEngineAdapterResolution,
 } from '@/agent/runtime/registry/engineRegistry';
-import { buildRuntimePublicationFromEngineResolution } from '@/agent/runtime/identity/buildRuntimePublicationFromEngineResolution';
 import type {
   ProviderMessageMetaEnricher,
 } from '@happier-dev/agents';
@@ -42,17 +38,11 @@ import type {
 } from './sessionBridgeContract';
 import type { ExternalSessionLinkIdentity } from '@/session/external/providerOps';
 import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
-import { throwIfPluginRuntimeStartBlocked } from '@/agent/runtime/registry/throwIfPluginRuntimeStartBlocked';
-import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
 import {
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
   HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY,
 } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
-import { configuration } from '@/configuration';
-import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { logger } from '@/ui/logger';
-import { readSessionAttachFromEnv, readSessionAttachFromFile } from '@/agent/runtime/sessionAttach';
 
 type SessionHostRunOptions = Readonly<{
   /** Private fact supplied by the direct CLI command composition, not params. */
@@ -104,9 +94,10 @@ export class SessionHostBridge implements SessionHostBridgeContract {
   async resolveCurrentExecutionSurfacesForCatalogAgent(
     agentId: string,
   ): Promise<CurrentCatalogAgentExecutionSurfaces | null> {
-    const [{ resolveEngineBackendIdForCatalogAgent }, { readAgentCatalogSnapshot }] = await Promise.all([
+    const [{ resolveEngineBackendIdForCatalogAgent }, { readAgentCatalogSnapshot }, { AgentExecutionTargetV1Schema }] = await Promise.all([
       import('@/agent/runtime/registry/engineRegistry'),
       import('@/agent/catalog/snapshot'),
+      import('@happier-dev/protocol/agents/executionTargetV1'),
     ]);
     const initialSnapshot = readAgentCatalogSnapshot({ agentId });
     const backendId = resolveEngineBackendIdForCatalogAgent(initialSnapshot, agentId);
@@ -162,9 +153,11 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     } = {};
 
     if (record.agentTarget !== undefined) {
+      const { AgentExecutionTargetV1Schema } = await import('@happier-dev/protocol/agents/executionTargetV1');
       resolutionParams.agentTarget = AgentExecutionTargetV1Schema.parse(record.agentTarget);
     }
     if (record.runtimeDescriptorV1 !== undefined) {
+      const { RuntimeDescriptorV1Schema } = await import('@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1');
       resolutionParams.startupRuntimeDescriptorV1 = RuntimeDescriptorV1Schema.parse(record.runtimeDescriptorV1);
     }
 
@@ -212,7 +205,10 @@ export class SessionHostBridge implements SessionHostBridgeContract {
         && readAuthorityFilePath()
         && resolutionParams.happyHomeDir
       ) {
-        const { createRunnerAgentSessionRuntimeBootstrap } = await import('@/agent/runtime/session/process/runnerAgentSessionRuntimeSource');
+        const [{ createRunnerAgentSessionRuntimeBootstrap }, { configuration }] = await Promise.all([
+          import('@/agent/runtime/session/process/runnerAgentSessionRuntimeSource'),
+          import('@/configuration'),
+        ]);
         const source = await createRunnerAgentSessionRuntimeBootstrap({
           happyHomeDir: resolutionParams.happyHomeDir,
           publicReleaseRing: configuration.publicReleaseRing,
@@ -248,7 +244,8 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     return { ...record, providerMessageMetaEnricher: enricher };
   }
 
-  private resolveSessionStateCapabilities(resolution: Awaited<ReturnType<typeof resolveBackendEngineAdapterResolution>>): SessionStateCapabilitiesV1 {
+  private async resolveSessionStateCapabilities(resolution: Awaited<ReturnType<typeof resolveBackendEngineAdapterResolution>>): Promise<SessionStateCapabilitiesV1> {
+    const { SessionStateCapabilitiesV1Schema } = await import('@happier-dev/protocol/sessions/state/capabilitySchema');
     const facetCapabilities = resolution?.engineAdapter.facets?.sessionState?.capabilities;
     if (facetCapabilities) {
       const parsed = SessionStateCapabilitiesV1Schema.safeParse(facetCapabilities);
@@ -273,13 +270,17 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     if (params && typeof params === 'object') {
       const record = params as Readonly<Record<string, unknown>>;
       if (typeof record.existingSessionId === 'string' && record.existingSessionId.trim() && !record.sessionAttachSecret) {
+        const { readSessionAttachFromEnv, readSessionAttachFromFile } = await import('@/agent/runtime/sessionAttach');
         const attach = typeof record.sessionAttachFilePath === 'string' && record.sessionAttachFilePath.trim()
           ? await readSessionAttachFromFile(record.sessionAttachFilePath)
           : await readSessionAttachFromEnv();
         if (attach) params = { ...record, sessionAttachSecret: attach, sessionAttachFilePath: undefined };
       }
     }
-    const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
+    const [{ resolveBackendEngineAdapterResolution }, { throwIfPluginRuntimeStartBlocked }] = await Promise.all([
+      import('@/agent/runtime/registry/engineRegistry'),
+      import('@/agent/runtime/registry/throwIfPluginRuntimeStartBlocked'),
+    ]);
     const resolution = await resolveBackendEngineAdapterResolution(
       backendId,
       await this.resolveEngineResolutionParams(backendId, params, hostOptions),
@@ -296,6 +297,17 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     const runtime = await resolution.engineAdapter.runtimeCore.createSessionRuntime(injectedParams);
     const canonicalRuntime = await this.requireCanonicalSessionRuntime(runtime, backendId);
     const sessionStateFacet = resolution.engineAdapter.facets?.sessionState;
+    const [
+      sessionStateCapabilities,
+      runtimeLeaseModule,
+      { withHostSessionRuntimeIdentityPublication },
+      { buildRuntimePublicationFromEngineResolution },
+    ] = await Promise.all([
+      sessionStateFacet ? this.resolveSessionStateCapabilities(resolution) : Promise.resolve(undefined),
+      hostOptions?.pluginRuntimeRegistryLease ? Promise.resolve(null) : import('@/plugins/runtime/reload/runtimeLease'),
+      import('@/agent/runtime/identity/publication/withHostSession'),
+      import('@/agent/runtime/identity/buildRuntimePublicationFromEngineResolution'),
+    ]);
     const planWithSessionState = sessionStateFacet
       ? {
           ...canonicalRuntime,
@@ -303,7 +315,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
             ...canonicalRuntime.config,
             sessionState: {
               facet: sessionStateFacet,
-              capabilities: this.resolveSessionStateCapabilities(resolution),
+              capabilities: sessionStateCapabilities!,
             },
           },
         }
@@ -316,7 +328,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
         scopedRegistry.publishHostEvent?.(event);
         return;
       }
-      const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+      const lease = runtimeLeaseModule?.tryAcquireAuthoritativePluginRuntimeRegistryLease();
       if (!lease) {
         resolution.publishHostEvent?.(event);
         return;
@@ -325,9 +337,11 @@ export class SessionHostBridge implements SessionHostBridgeContract {
         lease.registry.publishHostEvent?.(event);
       } finally {
         void lease.release().catch(() => {
-          logger.debug('[SessionHostBridge] Host Event registry lease release failed (non-fatal)', {
-            error: 'host_event_registry_lease_release_failed',
-          });
+          void import('@/ui/logger').then(({ logger }) => {
+            logger.debug('[SessionHostBridge] Host Event registry lease release failed (non-fatal)', {
+              error: 'host_event_registry_lease_release_failed',
+            });
+          }).catch(() => undefined);
         });
       }
     };
@@ -358,6 +372,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     params: unknown,
     hostOptions?: SessionHostRunOptions,
   ): Promise<void> {
+    const { logger } = await import('@/ui/logger');
     const startedAt = performance.now();
     logger.info('[session] Runtime bridge startup phase', { phase: 'entered', elapsedMs: 0 });
     const runtime = await this.createSessionRuntime(
