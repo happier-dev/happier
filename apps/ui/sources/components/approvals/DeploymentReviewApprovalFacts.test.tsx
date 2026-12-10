@@ -648,6 +648,16 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
       actionArgs: { serverId: 'server-1', purpose: 'standard' } })).toBeNull();
   });
 
+  it('shows the reviewed fork commit when the retained Create operands omit its SHA', () => {
+    const approval = readDeploymentPreviewCreateApproval({
+      actionId: 'deployments.environments.create',
+      actionArgs: { purpose: 'preview', preview: { templateEnvironmentId: 'env-fg', runtimeTargetLinkId: 'link-runtime' } },
+      preview: { hostReviewedContent: { preview: { headSha: `12abcd3${'a'.repeat(33)}` } } },
+    });
+    expect(describeDeploymentPreviewCreateFields(approval!, { name: 'Staging', machine: null }).rows)
+      .toContainEqual(expect.objectContaining({ title: 'common.commit', value: '12abcd3', valueFormat: 'code' }));
+  });
+
   it('R21-D3: titles a previews switch by what it does to the named Environment, never "Update deployment environment"', () => {
     const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update', actionArgs: previewsArgs });
     const off = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update',

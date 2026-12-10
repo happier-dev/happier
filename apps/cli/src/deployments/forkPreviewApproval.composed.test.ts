@@ -303,6 +303,10 @@ it('refuses an approved fork Create when the retained head moves before executio
         preview: { ...root.preview, provenance: forkContent.previewProvenance, headSha: forkContent.definition.ref } });
     const proposed = await executor.execute('deployments.environments.create', authored, context);
     expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const review = await executor.execute('approval.request.get', { artifactId: 'fork-approval' }, { ...context, surface: 'ui' });
+    expect(review).toMatchObject({ ok: true, result: { request: { preview: { hostReviewedContent: {
+        preview: { headSha: forkContent.definition.ref },
+    } } } } });
     expect(enrollmentReads).toEqual([undefined]);
     const published = [...mutations];
     setCurrentHead('b'.repeat(40));

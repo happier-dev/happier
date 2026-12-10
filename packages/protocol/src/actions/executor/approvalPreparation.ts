@@ -430,6 +430,10 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...await prepareTeamCredentialSources({ deps: params.deps, context: params.context,
       selection: spec.approvalPresentation?.teamCredentialSources?.(params.input) }),
   ];
+  const hostReviewed = {
+    ...(params.hostReviewedContent === undefined ? {} : { hostReviewedContent: params.hostReviewedContent }),
+    ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}),
+  };
   if (params.actionId === 'machines.reboot') {
     const [{ MachineRebootInputV1Schema }, { MachineServicesListResultV1Schema }, { readMachineDeploymentReferencesV1 }] = await Promise.all([
       import('../specs/machine/reboot.js'), import('../specs/machine/services.js'), import('../../machines/machineReferenceCensusV1.js'),
@@ -546,7 +550,7 @@ export async function prepareApprovalRequest(params: Readonly<{
       summary: appendTeamCredentialSourceSummary(summary, teamCredentialSources),
       ...(teamCredentialSources.length ? { teamCredentialSources } : {}), deploymentReview,
       ...(originalInput === undefined ? {} : { deploymentRolloutSemanticInput: originalInput }),
-      ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}) } };
+      ...hostReviewed } };
   }
   if (params.actionId === 'localServices.launcher.start') {
     if (!params.deps.prepareLocalServiceStartApproval) return null;
@@ -651,8 +655,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   const defaultPreview = {
     actionId: params.actionId,
     ...(contributed ? { contributedAction: contributed.presentation } : {}),
-    ...(params.hostReviewedContent === undefined ? {} : { hostReviewedContent: params.hostReviewedContent }),
-    ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}),
+    ...hostReviewed,
     actionArgs: observedInput,
     summary: buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
       ...(teamMemberPresentation ? { teamMemberPresentation } : {}), teamCredentialSources }),

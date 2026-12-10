@@ -767,11 +767,12 @@ export type DeploymentPreviewCreateApproval = Readonly<{
   templateEnvironmentId: string;
   runtimeTargetLinkId: string;
   pullRequestNumber: number | null;
+  headSha?: string;
 }>;
 
-/** Reads the preview reference a preview Create carries; the PR number comes from its captured provenance when present. */
+/** Reads the preview reference and the commit captured by its host review. */
 export function readDeploymentPreviewCreateApproval(
-  request: Readonly<{ actionId?: string | null; actionArgs?: unknown }>,
+  request: Readonly<{ actionId?: string | null; actionArgs?: unknown; preview?: unknown }>,
 ): DeploymentPreviewCreateApproval | null {
   if (request.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) return null;
   const args = readRecord(request.actionArgs);
@@ -779,8 +780,11 @@ export function readDeploymentPreviewCreateApproval(
   const preview = readRecord(args.preview);
   if (typeof preview.templateEnvironmentId !== 'string' || typeof preview.runtimeTargetLinkId !== 'string') return null;
   const provenance = DeploymentPreviewProvenanceV1Schema.safeParse(preview.provenance);
+  const hostReviewed = readRecord(readRecord(request.preview).hostReviewedContent);
+  const headSha = readRecord(hostReviewed.preview).headSha;
   return { templateEnvironmentId: preview.templateEnvironmentId, runtimeTargetLinkId: preview.runtimeTargetLinkId,
-    pullRequestNumber: provenance.success ? provenance.data.pullRequestNumber : null };
+    pullRequestNumber: provenance.success ? provenance.data.pullRequestNumber : null,
+    ...(typeof headSha === 'string' && headSha.length > 0 ? { headSha } : {}) };
 }
 
 /**
@@ -821,6 +825,8 @@ export function describeDeploymentPreviewCreateFields(
     ...field('previewCreate.what', t('projects.deployments.review.previewCreate'), number === null
       ? t('projects.deployments.review.previewCreateValueUnnumbered', { environment })
       : joinHappierFacts(t('projects.deployments.review.previewCreateValue', { environment, number }), reviewed?.pullRequestTitle)),
+    ...(approval.headSha ? [{ kind: 'value', path: 'previewCreate.commit', title: t('common.commit'),
+      value: approval.headSha.slice(0, 7), valueFormat: 'code' } as const] : []),
     ...field('previewCreate.machine', t('projects.deployments.review.previewCreateMachine'), template.machine),
   ], unrepresentable: null };
 }
