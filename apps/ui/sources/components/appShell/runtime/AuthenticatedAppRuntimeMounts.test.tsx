@@ -297,15 +297,22 @@ async function mount(props: RuntimeProps, machineIds: readonly string[] = [], se
     });
     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
     const { storage } = await import('@/sync/domains/state/storage');
-    await waitForHomeGovernance(() => {
-        expect(storage.getState().profile?.id).toBe(accountId);
-        for (const machineId of machineIds) {
-            expect(storage.getState().machines[machineId]).toMatchObject({
-                storageMode: 'plain', availability: { kind: 'available' },
-                access: { resourceMode: 'plain', accessState: 'ready' },
-            });
-        }
-    });
+    const { sync } = await import('@/sync/sync');
+    // This fixture waits for Machine rows before rendering any inventory reader.
+    const releaseInventory = machineIds.length > 0 ? sync.acquireAccountInventories(['machines']) : undefined;
+    try {
+        await waitForHomeGovernance(() => {
+            expect(storage.getState().profile?.id).toBe(accountId);
+            for (const machineId of machineIds) {
+                expect(storage.getState().machines[machineId]).toMatchObject({
+                    storageMode: 'plain', availability: { kind: 'available' },
+                    access: { resourceMode: 'plain', accessState: 'ready' },
+                });
+            }
+        });
+    } finally {
+        releaseInventory?.();
+    }
     // HTTP inventory and the daemon's first liveness push are different inputs.
     storage.getState().applyMachineActivityUpdates(machines.map(({ id, active, activeAt }) => ({ id, active, activeAt })), {
         sourceServerId: connection.serverId,
