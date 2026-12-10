@@ -1,10 +1,12 @@
+import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
@@ -16,12 +18,15 @@ import { useMachineSummarySettingValue } from './useMachineSummarySetting';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
     const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
     const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
     return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
 });
 installDisconnectedServerSocketBoundary();
+await import('@/sync/ops/actions/defaultActionExecutor');
+const { Modal } = await import('@/modal');
 
 /** A surface's strip, as the popover, the machine list and All machines each draw it from the one setting. */
 function SurfaceStrip(props: Readonly<{ testID: string }>) {
@@ -42,9 +47,14 @@ describe('the Machine summary setting', () => {
         } }) });
         onTestFinished(async () => { standardCleanup(); await account.dispose(); storage.setState(before, true); });
         storage.getState().applyLocalSettings({ uiMachineSummaryStyle: 'sparklines', uiMachineSummaryMetrics: ['cpu', 'memory', 'disk'] });
+        let isCurrent: ReturnType<typeof useSettingActionWriter>['isCurrent'] | undefined;
+        function MountedSetting() {
+            isCurrent = useSettingActionWriter().isCurrent;
+            return <MachineSummaryCustomizePanel onDone={() => undefined} />;
+        }
         const screen = await renderScreen(
             <>
-                <MachineSummaryCustomizePanel onDone={() => undefined} />
+                <MountedSetting />
                 <SurfaceStrip testID="popover-strip" />
                 <SurfaceStrip testID="column-strip" />
                 <SurfaceCaption />
@@ -53,8 +63,15 @@ describe('the Machine summary setting', () => {
         const strips = () => screen.findAll(node => typeof node.props?.testID === 'string' && node.props.testID.endsWith('-strip') && node.props.style !== undefined && typeof node.type !== 'string');
         expect(strips().every(node => node.props.style === 'sparklines')).toBe(true);
 
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(isCurrent?.({ anchor: 'appearance.machineSummaryStyle' })).toBe(true);
+        });
         await act(async () => { await screen.pressByTestIdAsync('machines.summary.customize.style:bars'); });
-        await vi.waitFor(() => expect(strips().map(node => node.props.style)).toEqual(['bars', 'bars']));
+        await vi.waitFor(() => {
+            expect(vi.mocked(Modal.alert).mock.calls).toEqual([]);
+            expect(strips().map(node => node.props.style)).toEqual(['bars', 'bars']);
+        });
         expect(storage.getState().localSettings.uiMachineSummaryStyle).toBe('bars');
 
         for (const metric of ['cpu', 'memory', 'disk']) {
