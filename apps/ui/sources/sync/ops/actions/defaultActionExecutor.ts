@@ -4565,8 +4565,14 @@ function deferActionPort<T>(create: () => T): () => T {
         serverId: args.serverId, signal: context.signal, accountLifetime: accountContext?.accountLifetime, reuseFreshReady: true,
         sections: ['automationEligibleEvents'],
       });
-      if (catalog?.kind !== 'ready' || catalog.inputs.automationEligibleEvents === undefined) {
-        return { ok: false, errorCode: 'workflow_event_catalog_unavailable', error: 'workflow_event_catalog_unavailable' };
+      // One code, four causes: name the step the cache entry refused at so a receipt says what to repair.
+      const unavailable = (cause: string) => ({ ok: false as const, errorCode: 'workflow_event_catalog_unavailable',
+        error: `workflow_event_catalog_unavailable: ${cause}` });
+      if (catalog === null) return unavailable('the Machine catalog read ended before it settled.');
+      if (catalog.kind === 'unsupported') return unavailable('the Machine daemon does not serve a contribution projection.');
+      if (catalog.kind === 'error') return unavailable(`the Machine catalog read failed (${catalog.reason}).`);
+      if (catalog.inputs.automationEligibleEvents === undefined) {
+        return unavailable('the Machine daemon does not report an automation Event catalog.');
       }
       return { machineId: args.machineId, events: projectAutomationEligibleEventsCatalogV1(catalog.inputs.automationEligibleEvents) };
     },

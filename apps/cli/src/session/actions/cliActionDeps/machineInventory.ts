@@ -193,8 +193,14 @@ export function createCliMachineInventoryActionDeps(
             request: { machineId: args.machineId, supportedEventObservationBindingVersions: [1] },
             ...(context.signal ? { signal: context.signal } : {}),
           }));
-          if (!response.success || response.data.automationEligibleEvents === undefined) {
-            return { ok: false as const, errorCode: 'workflow_event_catalog_unavailable', error: 'workflow_event_catalog_unavailable' };
+          // One code, two causes: name which step refused so a receipt says what to repair.
+          if (!response.success) {
+            return { ok: false as const, errorCode: 'workflow_event_catalog_unavailable',
+              error: `workflow_event_catalog_unavailable: the Machine projection reply is unreadable at ${response.error.issues[0]?.path.join('.') || 'root'}.` };
+          }
+          if (response.data.automationEligibleEvents === undefined) {
+            return { ok: false as const, errorCode: 'workflow_event_catalog_unavailable',
+              error: 'workflow_event_catalog_unavailable: the Machine daemon does not report an automation Event catalog.' };
           }
           return { machineId: args.machineId, events: projectAutomationEligibleEventsCatalogV1(response.data.automationEligibleEvents) };
         };

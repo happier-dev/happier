@@ -66,10 +66,14 @@ describe('workflow eligible Event catalog through Actions', () => {
       .execute(actionId, { machineId: 'machine-1' }, context)).resolves.toEqual({
       ok: true, result: { machineId: 'machine-1', events: [] },
     });
-    for (const response of [projection, { ...projection, automationEligibleEvents: [{ ...event,
-      setupAction: { ...event.setupAction, occurrenceId: 'retired-occurrence' } }] }]) {
+    // One code, but each cause names its own step so the person (and a receipt) can tell them apart.
+    for (const [response, cause] of [
+      [projection, 'does not report an automation Event catalog'],
+      [{ ...projection, automationEligibleEvents: [{ ...event,
+        setupAction: { ...event.setupAction, occurrenceId: 'retired-occurrence' } }] }, 'reply is unreadable at automationEligibleEvents'],
+    ] as const) {
       await expect(executorFor(async () => response).execute(actionId, { machineId: 'machine-1' }, context))
-        .resolves.toMatchObject({ ok: false, errorCode: 'workflow_event_catalog_unavailable' });
+        .resolves.toMatchObject({ ok: false, errorCode: 'workflow_event_catalog_unavailable', error: expect.stringContaining(cause) });
     }
   });
 

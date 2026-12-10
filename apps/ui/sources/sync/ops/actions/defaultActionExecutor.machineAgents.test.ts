@@ -120,6 +120,15 @@ describe('UI machine Agent inventory Action transport', () => {
         expect(describes[1].payload).toMatchObject({ knownProjectionDigest: 'workflow-events-digest' });
     });
 
+    it('names why the workflow Event catalog cannot be read instead of one generic code', async () => {
+        const serverId = await addHome({ name: 'Workflow Events Cause Home', serverUrl: 'https://workflow-events-cause.test', accountId: 'alice' });
+        rpc.machine.mockResolvedValue({ protocolVersion: 2, projection: { v: 2, generation: 1 } });
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, serverId, signal: new AbortController().signal };
+        expect(await executor.execute('workflow.events.list', { machineId: 'machine', serverId }, context))
+            .toMatchObject({ ok: false, errorCode: 'workflow_event_catalog_unavailable', error: expect.stringContaining('invalid-response') });
+    });
+
     it.each([false, true])('lists Role content without reading unrelated Artifact bodies (unclassified=%s)', async unclassified => {
         const serverId = await addHome({ name: 'Selected Roles Home', serverUrl: `https://selected-roles-${unclassified}.test`, accountId: 'alice' });
         const rows = harness.artifacts(serverId);
