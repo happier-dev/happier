@@ -10,9 +10,8 @@ import { resolveStatusBarStyleForThemePreference } from '@/components/ui/layout/
 import {
     runThemePreferenceChange as defaultRunThemePreferenceChange,
 } from '@/components/settings/appearance/themePreferenceTransition';
-import { loadLocalSettings as defaultLoadLocalSettings } from '@/sync/domains/state/persistence';
+import { loadThemeRuntimeLocalState as defaultLoadThemeRuntimeLocalState } from '@/sync/domains/state/themeRuntimeLocalStatePersistence';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { addBreadcrumbIfEnabled } from '@/utils/system/sentry';
 import { findActiveThemeProfileForMode } from './themeProfilePersistence';
 import { createThemeProfileResolver } from './resolveThemeProfile';
 import { applyThemeFontFamilyVariables } from '../themeFontFamilyVariables';
@@ -275,11 +274,15 @@ const recordThemeRuntimeBreadcrumb = (
         activeProfileIds: input.themeProfiles.activeProfileIds,
     };
     const record = input.recordBreadcrumb ?? ((nextBreadcrumb: ThemeRuntimeBreadcrumb) => {
-        addBreadcrumbIfEnabled({
-            category: 'theme.runtime',
-            level: 'info',
-            data: nextBreadcrumb,
-        });
+        void import('@/utils/system/sentry')
+            .then(({ addBreadcrumbIfEnabled }) => {
+                addBreadcrumbIfEnabled({
+                    category: 'theme.runtime',
+                    level: 'info',
+                    data: nextBreadcrumb,
+                });
+            })
+            .catch(() => {});
     });
 
     record(data);
@@ -357,7 +360,7 @@ const prepareThemeRuntimeSelection = (requested: ApplyThemeRuntimeSelectionInput
     const resolveThemes = input.resolveThemes ?? resolveThemeRuntimeThemes;
 
     const style = input.style === undefined
-        ? themeStyleSelectionFromSurfaceFinish(defaultLoadLocalSettings()) : input.style;
+        ? themeStyleSelectionFromSurfaceFinish(defaultLoadThemeRuntimeLocalState()) : input.style;
     let themes: ThemeRuntimeThemes;
     try {
         const profileThemes = resolveThemes(input.themeProfiles, input.preview);

@@ -44,16 +44,24 @@ StyleSheet.configure({
     themes: appThemes,
 });
 
-function isDesktopActivityOverlayWindow(): boolean {
+const DESKTOP_TRANSPARENT_OVERLAY_PATHS = new Set([
+    '/desktop/activity-overlay',
+    '/desktop/pet-overlay',
+    '/desktop/capture',
+    '/desktop/capture-selection',
+    '/desktop/opening',
+]);
+
+function isDesktopTransparentOverlayWindow(): boolean {
     if (typeof window === 'undefined' || typeof window.location?.pathname !== 'string') {
         return false;
     }
 
-    return window.location.pathname.replace(/\/+$/u, '') === '/desktop/activity-overlay';
+    return DESKTOP_TRANSPARENT_OVERLAY_PATHS.has(window.location.pathname.replace(/\/+$/u, ''));
 }
 
 const setRootBackgroundColor = () => {
-    if (isDesktopActivityOverlayWindow()) {
+    if (isDesktopTransparentOverlayWindow()) {
         UnistylesRuntime.setRootViewBackgroundColor('transparent');
         return;
     }

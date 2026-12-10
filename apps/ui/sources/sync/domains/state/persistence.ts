@@ -12,12 +12,6 @@ import {
 } from '../settings/voiceSettingsPersistence';
 import { readLegacyVoiceSettingsMigrationSource } from '@/voice/settings/migrations/legacyAdapters';
 import { type LocalSettings, localSettingsParse } from '../settings/localSettings';
-import {
-    DEFAULT_THEME_PROFILES_LOCAL_STATE,
-    readThemeProfileReferenceSelection,
-    resolveThemeProfilesState,
-} from '@/theme/profiles/themeProfilePersistence';
-import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTypes';
 import { loadSettings } from './settingsPersistence';
 import { ACCOUNT_SETTING_ARTIFACTS } from '../settings/registry/account/accountSettingArtifacts';
 import { LOCAL_ACCOUNT_SETTING_ARTIFACTS } from '../settings/registry/local/localAccountSettingDefinitions';
@@ -71,7 +65,6 @@ import { readRuntimeDescriptorV1, type RuntimeDescriptorV1 } from '@happier-dev/
 import { PluginUiNewSessionActionDefaultV1Schema, type PluginUiNewSessionActionDefaultV1, PluginUiNewSessionSeedOriginV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1, type PluginUiSessionPlacementCandidateV1, type PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import { getPersistenceStorage } from './persistenceStorage';
-import { loadLocalSettingsSnapshot } from './settingsPersistence';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { log } from '@/log';
 import { hasRetainedSessionDraftBuckets, prepareSessionPersistenceScopeForActivation } from './sessionPersistence';
@@ -615,29 +608,11 @@ export function savePendingSettings(settings: Partial<Settings>) {
     }
 }
 
-export function loadThemePreference(): 'light' | 'dark' | 'adaptive' {
-    return loadThemeRuntimeLocalState().themePreference;
-}
-
-export type ThemeRuntimeLocalState = Readonly<{
-    themePreference: LocalSettings['themePreference'];
-    themeProfiles: ThemeProfilesLocalStateV1;
-    uiSurfaceFinish: LocalSettings['uiSurfaceFinish'];
-    uiSurfaceFinishOverrides: LocalSettings['uiSurfaceFinishOverrides'];
-}>;
-
-export function loadThemeRuntimeLocalState(): ThemeRuntimeLocalState {
-    const { settings } = loadLocalSettingsSnapshot();
-    const themeProfiles = resolveThemeProfilesState([], DEFAULT_THEME_PROFILES_LOCAL_STATE,
-        readThemeProfileReferenceSelection(settings.themeProfileSelection));
-
-    return {
-        themePreference: settings.themePreference,
-        themeProfiles,
-        uiSurfaceFinish: settings.uiSurfaceFinish,
-        uiSurfaceFinishOverrides: settings.uiSurfaceFinishOverrides,
-    };
-}
+export {
+    loadThemePreference,
+    loadThemeRuntimeLocalState,
+    type ThemeRuntimeLocalState,
+} from './themeRuntimeLocalStatePersistence';
 
 export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessionDraft | null {
     const mmkv = getPersistenceStorage();

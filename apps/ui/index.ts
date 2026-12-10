@@ -5,6 +5,7 @@ import { installAbortSignalThrowIfAborted } from './sources/boot/installAbortSig
 import { installUtf8TextDecoder } from './sources/boot/installUtf8TextDecoder';
 import { installWorkspaceBrowserHistory } from './sources/components/appShell/workspace/workspaceBrowserHistory';
 import { desktopHostKind, getDesktopHostWindowLabel } from './sources/utils/platform/desktopHost';
+import { resolveDesktopWindowContext } from './sources/desktop/window/isDesktopAuxiliaryWindowContext';
 import { installWebReactPerformanceMeasureCleanup } from './sources/dev/webReactPerformanceMeasures';
 import { captureConnectedAccountOAuthCallbackUrl } from './sources/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl';
 import { syncPerformanceTelemetry } from './sources/sync/runtime/syncPerformanceTelemetry';
@@ -30,14 +31,11 @@ if (process.env.EXPO_OS === 'web') {
     // any entry-level dynamic `import(...)` executes ahead of `expo-router/entry`.
     require('expo/src/async-require');
 }
-const desktopStartupRoute = typeof window !== 'undefined' && desktopHostKind() === 'tauri' && getDesktopHostWindowLabel() === 'main'
+const desktopStartupRoute = process.env.EXPO_OS === 'web' && typeof window !== 'undefined' && desktopHostKind() === 'tauri' && getDesktopHostWindowLabel() === 'main'
     ? import('./sources/desktop/deepLinks/installDesktopDeepLinks').then(({ prepareTauriMainStartupRoute }) => prepareTauriMainStartupRoute())
     : undefined;
 
 if (typeof window !== 'undefined') {
-    if (typeof __DEV__ !== 'undefined' && __DEV__ && typeof document !== 'undefined') {
-        installWebReactPerformanceMeasureCleanup();
-    }
     try {
         const mod = require('./sources/utils/runtime/ensureGlobalBuffer');
         if (typeof mod === 'object' && mod !== null && 'ensureGlobalBuffer' in mod) {
@@ -48,6 +46,12 @@ if (typeof window !== 'undefined') {
         }
     } catch {
         // ignore
+    }
+}
+
+if (process.env.EXPO_OS === 'web' && typeof window !== 'undefined') {
+    if (typeof __DEV__ !== 'undefined' && __DEV__ && typeof document !== 'undefined') {
+        installWebReactPerformanceMeasureCleanup();
     }
 
     try {
@@ -103,7 +107,11 @@ if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
         }
     });
 } else if (process.env.EXPO_OS === 'web') {
-    webRuntimeBoot = import('./sources/boot/bootWebRuntime');
+    // Thin Tauri presenter overlays (/desktop/{activity-overlay,pet-overlay,capture,capture-selection,opening})
+    // render without SyncEngine; configure Unistyles only before mounting Router.
+    webRuntimeBoot = resolveDesktopWindowContext().role === 'presenter'
+        ? import('./sources/unistyles')
+        : import('./sources/boot/bootWebRuntime');
 } else {
     require('./sources/unistyles');
     require('./sources/sync/syncEngine');
@@ -126,7 +134,7 @@ if (process.env.EXPO_OS !== 'web') {
     }
 }
 function mountRouter() {
-    if (typeof window !== 'undefined') {
+    if (process.env.EXPO_OS === 'web' && typeof window !== 'undefined') {
         try {
             const { bootstrapTerminalConnectWebHash } = require('./sources/utils/path/terminalConnectWebBootstrap') as typeof import('./sources/utils/path/terminalConnectWebBootstrap');
             bootstrapTerminalConnectWebHash({

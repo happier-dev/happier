@@ -2,39 +2,14 @@ import type { IconName, IconWeight } from './Icon';
 import { HUGE_ICON_REGISTRY, type HugeIconName } from './iconRegistryHuge.generated';
 
 type HugeIconRegistry = typeof HUGE_ICON_REGISTRY;
-let registry: HugeIconRegistry | undefined;
-
-function getPreparedHugeIconRegistry(): HugeIconRegistry {
-    return registry ??= withAdjustedGlyphs(withDrawableElements(HUGE_ICON_REGISTRY));
-}
-
-export function preloadHugeIconRegistry(): Promise<HugeIconRegistry> {
-    return Promise.resolve(getPreparedHugeIconRegistry());
-}
-
 type HugeGlyphElement = readonly [string, Readonly<Record<string, string>>];
 
-/**
- * `HugeiconsIcon` draws path, circle, rect, line and g, and silently drops any other element: every HugeIcons
- * cylinder (database) lost its top `ellipse`. An ellipse becomes the same outline as two arcs, once, when the
- * registry loads; glyphs without one keep their identity.
- */
-function withDrawableElements(source: HugeIconRegistry): HugeIconRegistry {
-    const drawable: Record<string, unknown> = {};
-    for (const [name, glyph] of Object.entries(source) as Array<[string, ReadonlyArray<HugeGlyphElement>]>) {
-        drawable[name] = glyph.some(([tag]) => tag === 'ellipse') ? glyph.map(([tag, attributes]) => {
-            if (tag !== 'ellipse') return [tag, attributes] as const;
-            const { cx, cy, rx, ry, ...rest } = attributes;
-            const [x, y, width] = [Number(cx) - Number(rx), Number(cy), 2 * Number(rx)];
-            return ['path', { ...rest, d: `M${x} ${y}a${rx} ${ry} 0 1 0 ${width} 0a${rx} ${ry} 0 1 0 ${-width} 0` }] as const;
-        }) : glyph;
-    }
-    return drawable as HugeIconRegistry;
-}
+let lazyPreparedRegistry: HugeIconRegistry | undefined;
+const preparedGlyphCache = new Map<HugeIconName, HugeIconRegistry[HugeIconName] | undefined>();
 
 /**
  * Concepts whose mapped HugeIcons drawing needs one fixed adjustment to stay in the family's hairline, applied once
- * when the registry loads (the remote viewer's keys, DESIGN-REVIEW-GLASS-BAR-1129):
+ * when that glyph is first resolved (the remote viewer's keys, DESIGN-REVIEW-GLASS-BAR-1129):
  * - `arrow-line-right` (End, Tab): the free set's →| is a filled outline that reads bold beside |←, so it is the
  *   mapped |← turned left to right, stroke for stroke.
  * - `keyboard`: the set's only keyboard carries a cable that reads as a face at 20 px, so it is the key grid alone,
@@ -45,16 +20,61 @@ const HUGE_GLYPH_ADJUSTMENTS: Partial<Record<HugeIconName, Readonly<{ transform:
     keyboard: { transform: 'translate(0 -2.5)', omitPathsStartingWith: 'M12 7V5' },
 };
 
-function withAdjustedGlyphs(source: HugeIconRegistry): HugeIconRegistry {
-    const adjusted: Record<string, unknown> = { ...source };
-    for (const [name, adjustment] of Object.entries(HUGE_GLYPH_ADJUSTMENTS)) {
-        const glyph = source[name as HugeIconName] as unknown as ReadonlyArray<HugeGlyphElement> | undefined;
-        if (!glyph || !adjustment) continue;
-        adjusted[name] = glyph
-            .filter(([, attributes]) => !(adjustment.omitPathsStartingWith && attributes.d?.startsWith(adjustment.omitPathsStartingWith)))
-            .map(([tag, attributes]) => [tag, { ...attributes, transform: adjustment.transform }] as const);
+/**
+ * `HugeiconsIcon` draws path, circle, rect, line and g, and silently drops any other element: every HugeIcons
+ * cylinder (database) lost its top `ellipse`. An ellipse becomes the same outline as two arcs, once, when that
+ * glyph is first resolved; glyphs without one keep their identity.
+ */
+function normalizeDrawableGlyph(glyph: ReadonlyArray<HugeGlyphElement>): ReadonlyArray<HugeGlyphElement> {
+    return glyph.some(([tag]) => tag === 'ellipse')
+        ? glyph.map(([tag, attributes]) => {
+            if (tag !== 'ellipse') return [tag, attributes] as const;
+            const { cx, cy, rx, ry, ...rest } = attributes;
+            const [x, y, width] = [Number(cx) - Number(rx), Number(cy), 2 * Number(rx)];
+            return ['path', { ...rest, d: `M${x} ${y}a${rx} ${ry} 0 1 0 ${width} 0a${rx} ${ry} 0 1 0 ${-width} 0` }] as const;
+        })
+        : glyph;
+}
+
+function prepareHugeIconGlyph(name: HugeIconName): HugeIconRegistry[HugeIconName] | undefined {
+    const raw = HUGE_ICON_REGISTRY[name] as unknown as ReadonlyArray<HugeGlyphElement> | undefined;
+    if (!raw) return undefined;
+    const drawable = normalizeDrawableGlyph(raw);
+    const adjustment = HUGE_GLYPH_ADJUSTMENTS[name];
+    if (!adjustment) return drawable as unknown as HugeIconRegistry[HugeIconName];
+    return drawable
+        .filter(([, attributes]) => !(adjustment.omitPathsStartingWith && attributes.d?.startsWith(adjustment.omitPathsStartingWith)))
+        .map(([tag, attributes]) => [tag, { ...attributes, transform: adjustment.transform }] as const) as unknown as HugeIconRegistry[HugeIconName];
+}
+
+function getPreparedHugeIconGlyph(name: HugeIconName): HugeIconRegistry[HugeIconName] | undefined {
+    if (preparedGlyphCache.has(name)) {
+        return preparedGlyphCache.get(name);
     }
-    return adjusted as HugeIconRegistry;
+    if (!Object.prototype.hasOwnProperty.call(HUGE_ICON_REGISTRY, name)) {
+        return undefined;
+    }
+    const prepared = prepareHugeIconGlyph(name);
+    preparedGlyphCache.set(name, prepared);
+    return prepared;
+}
+
+function getPreparedHugeIconRegistry(): HugeIconRegistry {
+    if (lazyPreparedRegistry) return lazyPreparedRegistry;
+    const prepared = {} as Record<string, unknown>;
+    for (const name of Object.keys(HUGE_ICON_REGISTRY) as HugeIconName[]) {
+        Object.defineProperty(prepared, name, {
+            enumerable: true,
+            configurable: true,
+            get: () => getPreparedHugeIconGlyph(name),
+        });
+    }
+    lazyPreparedRegistry = prepared as HugeIconRegistry;
+    return lazyPreparedRegistry;
+}
+
+export function preloadHugeIconRegistry(): Promise<HugeIconRegistry> {
+    return Promise.resolve(getPreparedHugeIconRegistry());
 }
 
 /** HugeIcons is the default family and is synchronously available without a cold-boot chunk waterfall. */
@@ -86,5 +106,5 @@ const PHOSPHOR_PINNED = new Set<IconName>([
  */
 export function resolveHugeIconGlyph(name: IconName, weight: IconWeight | undefined, family: string) {
     if (family !== 'hugeicons' || weight === 'fill' || PHOSPHOR_PINNED.has(name)) return undefined;
-    return getPreparedHugeIconRegistry()[name as HugeIconName];
+    return getPreparedHugeIconGlyph(name as HugeIconName);
 }

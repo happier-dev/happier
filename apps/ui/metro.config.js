@@ -1060,6 +1060,45 @@ const resolveAppRequest = (context, moduleName, platform) => {
   if (moduleName === "event-target-shim/index") {
     resolvedModuleName = "event-target-shim";
   }
+  // Exclude browser-only SDKs and unused React component re-exports from native
+  // (iOS/Android) bundles while preserving normal web resolution:
+  // - react-native-purchases requires ./browser/nativeModule (1.10 MB web billing UMD)
+  //   even though native iOS/Android uses NativeModules.RNPurchases.
+  // - @sentry/react-native re-exports browser session replay via @sentry/browser;
+  //   native iOS/Android uses native mobileReplayIntegration(), not @sentry/replay.
+  // - @livekit/react-native root barrel re-exports React UI hooks/components
+  //   (@livekit/components-react) that Happier never imports; native voice only calls
+  //   registerGlobals().
+  if (platform !== "web") {
+    const origin = String(context?.originModulePath ?? "");
+    if (
+      resolvedModuleName === "@revenuecat/purchases-js-hybrid-mappings"
+      || resolvedModuleName.startsWith("@revenuecat/purchases-js-hybrid-mappings/")
+      || (
+        (resolvedModuleName === "./browser/nativeModule" || resolvedModuleName === "./browser/nativeModule.js")
+        && /[\\/]node_modules[\\/]react-native-purchases[\\/]/u.test(origin)
+      )
+    ) {
+      return { type: "empty" };
+    }
+    if (/^@sentry(?:-internal)?\/replay(?:-canvas)?(?:\/|$)/u.test(resolvedModuleName)) {
+      return { type: "empty" };
+    }
+    if (
+      resolvedModuleName === "@livekit/components-react"
+      || resolvedModuleName.startsWith("@livekit/components-react/")
+      || (
+        (
+          resolvedModuleName === "./hooks"
+          || resolvedModuleName === "./components/BarVisualizer"
+          || resolvedModuleName === "./components/LiveKitRoom"
+        )
+        && /[\\/]node_modules[\\/]@livekit[\\/]react-native[\\/]/u.test(origin)
+      )
+    ) {
+      return { type: "empty" };
+    }
+  }
   const bundledPluginUiArtifactAsset = resolveBundledPluginUiArtifactAsset(resolvedModuleName);
   if (bundledPluginUiArtifactAsset) return bundledPluginUiArtifactAsset;
 

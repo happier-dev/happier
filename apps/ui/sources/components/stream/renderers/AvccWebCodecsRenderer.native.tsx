@@ -40,7 +40,15 @@ function Decoder(props: AvccWebCodecsRendererProps & { onProcessLost: () => void
         },
     });
     function sendFrames(chunks: readonly Uint8Array[]) {
-        messenger.postEnvelope({ v: 1, type: 'frames', payload: { chunks: chunks.map((chunk) => encodeBase64(chunk)) } });
+        const frameAccessibilityLabel = propsRef.current.frameAccessibilityLabel;
+        messenger.postEnvelope({
+            v: 1,
+            type: 'frames',
+            payload: {
+                chunks: chunks.map((chunk) => encodeBase64(chunk)),
+                ...(frameAccessibilityLabel ? { frameAccessibilityLabel } : {}),
+            },
+        });
     }
     React.useEffect(() => {
         const added = addedAvccChunks(previous.current, props.chunks);

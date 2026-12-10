@@ -26,6 +26,7 @@ export type AvccWebCodecsRendererProps = Readonly<{
     onRecoveryRequired?: () => void;
     /** Decoder and page load failures settle through the stream owner's Retry flow. */
     onFailure?: (diagnostic: LiveStreamPlayerDiagnostic) => void;
+    frameAccessibilityLabel?: string;
     style?: StyleProp<ViewStyle>;
     surface?: React.ReactNode;
     testID: string;
@@ -152,6 +153,7 @@ export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.
             {surface}
             {seedFrameUrl ? (
                 <MjpegImageRenderer
+                    accessibilityLabel={props.frameAccessibilityLabel}
                     frameUrl={seedFrameUrl}
                     testID={`${testID}-seed-frame`}
                 />
