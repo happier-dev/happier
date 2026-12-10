@@ -3542,10 +3542,34 @@ describe("external Action execution authorization", () => {
             const issuerBearer = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
             const setGrant = { operation: 'set' as const, ...target, grants: [grant] };
-            const issued = await app.inject({ method: 'POST', url: grantPath, payload: setGrant,
+            const publicationProof = { authorization: `Bearer ${issuerBearer}`,
+                'x-happier-restricted-spawn-publication-proof': executionAuthorization.token };
+            const notices: { room: string; payload: unknown; committed: Promise<number> }[] = [];
+            const { getMachineInstallationSocketRoom } = await import('@/app/api/socketRooms');
+            eventRouter.setIo({ to: room => ({ disconnectSockets: () => undefined, emit: (event, payload) => {
+                if (event === 'ephemeral' && typeof room === 'string') notices.push({ room, payload,
+                    committed: db.machineSecretGrant.count({ where: { ...target, resourceId } }) });
+            } }) });
+            // Give the sibling the same placement so its different birth is the deciding refusal.
+            await db.session.update({ where: { id: sibling.id }, data: {
+                runtimeMachineTarget: { homeId, accountId: requester.id, sessionId: sibling.id, machineId, installationId },
+            } });
+            const ordinary = await app.inject({ method: 'POST', url: grantPath, payload: { ...setGrant, grants: [] },
                 headers: { authorization: `Bearer ${issuerBearer}` } });
+            expect(ordinary.statusCode, ordinary.body).toBe(200);
+            const siblingPublication = await app.inject({ method: 'POST', url: `/v1/sessions/${sibling.id}/machine-secret-grants`,
+                payload: { ...setGrant, sessionId: sibling.id, grants: [] }, headers: publicationProof });
+            expect(siblingPublication.statusCode, siblingPublication.body).toBe(200);
+            expect(notices).toEqual([]);
+            const issued = await app.inject({ method: 'POST', url: grantPath, payload: setGrant,
+                headers: publicationProof });
             expect(issued.statusCode, issued.body).toBe(200);
             expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant] });
+            expect(notices.map(({ room, payload }) => ({ room, payload }))).toEqual([{
+                room: getMachineInstallationSocketRoom(fixture.account.id, machineId, installationId),
+                payload: { type: 'machine-session-birth-published', sessionId },
+            }]);
+            await expect(notices[0]?.committed).resolves.toBe(1);
 
             const grantRead = (id: string, signingAccountId = fixture.account.id) => {
                 const body = { operation: 'read' as const, sessionId: id, machineId, installationId };
@@ -3601,6 +3625,7 @@ describe("external Action execution authorization", () => {
             expect(dispatchedPrincipals).toHaveLength(1);
         } finally {
             restrictedGrantWriter.enabled = false;
+            eventRouter.clearIo();
             await app.close();
         }
     });

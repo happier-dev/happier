@@ -1,5 +1,10 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { MachineAccessGrantsListResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import axios from '@/api/client/credentialAxios';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { AdmittedWorkflowApprovalRequester } from '../externalActions/daemonExternalActionTargetResolver';
 import type { StoredCredentials } from '@/persistence';
@@ -481,10 +486,30 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
   const stored = await readBinding(input, automationId);
   if (!stored) return null;
   const credentials = await resolveRequesterSessionCredentials({ ...stored.value, serverHttpBaseUrl: input.serverHttpBaseUrl,
-    // Admission was decided for this occurrence by Home. Recovery binds the
-    // private file to the installed daemon; it does not re-evaluate grants.
     verifyMachineAdmissionCurrent: async () => true, signal: input.signal });
   if (!credentials) return null;
+  // A Run claim fixes the occurrence's authority. The requester can still restrict
+  // the installation from opening their retained Account custody for a new use.
+  try {
+    const request = bindMachineAccessActionHttpRequestV1('machines.access.grants.list', {
+      serverId: input.serverId, machineId: input.machineId, includeAccessClass: true,
+    });
+    const response = await axios.get(
+      `${input.serverHttpBaseUrl}${request.path}`,
+      { headers: { Authorization: `Bearer ${credentials.token}` }, signal: input.signal, validateStatus: () => true },
+    );
+    input.signal?.throwIfAborted();
+    if (response.status >= 500) throw createHttpStatusError(response.status, 'Machine access class unavailable');
+    if (response.status !== 200) return null;
+    const access = MachineAccessGrantsListResultV1Schema.safeParse(response.data);
+    if (!access.success || 'kind' in access.data || access.data.machineId !== input.machineId
+      || access.data.access.effectiveAccessClass !== 'full'
+      || (stored.stored.machineAdmission && access.data.custodian.accountId !== stored.stored.machineAdmission.custodianAccountId)) return null;
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    rethrowRequesterHomeReadFailure(error);
+    return null;
+  }
   return { credentials, attribution: stored.value.attribution,
     ...(stored.stored.machineAdmission ? { machineAdmission: {
       actorAccountId: stored.value.attribution.accountId, ...stored.stored.machineAdmission } } : {}),

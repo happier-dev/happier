@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
 import {
+    RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER,
     SessionRefreshImportV1Schema,
     SessionSecretGrantRequestV1Schema,
     SessionSecretGrantResultV1Schema,
@@ -31,7 +32,9 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
             return reply.code(403).send({ ok: false, error: "machine_unavailable" });
         }
         const restricted = request.restrictedMachineSessionAdmission;
+        const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
         const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request),
+            ...(typeof proof === 'string' ? { restrictedSpawnPublicationProof: proof } : {}),
             ...(restricted?.kind === "selected_grants" ? { installedReaderAccountId: restricted.custodianAccountId } : {}) };
         const access = (tx: Parameters<typeof accessSessionSecretGrantsInTx>[0]) =>
             accessSessionSecretGrantsInTx(tx, actor, request.body);

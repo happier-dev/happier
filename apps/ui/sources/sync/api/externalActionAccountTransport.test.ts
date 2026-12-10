@@ -20,6 +20,8 @@ import { projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happ
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -399,6 +401,164 @@ async function execute() {
 }
 
 describe('captured Account Action response decoding', () => {
+    it('records requester disclosure on the first Full spawn after a Restricted spawn on the same Machine', async () => {
+        if (!account) throw new Error('Expected captured Account');
+        const machineId = 'machine-1';
+        const installationId = 'installation-1';
+        const custodian = { accountId: 'custodian', displayName: 'Custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(73));
+        const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+        const actionId = 'session.spawn_new';
+        const actionPath = `/v1/actions/${actionId}`;
+        let accessClass: 'restricted' | 'full' = 'restricted';
+        const noticeWrites: unknown[] = [];
+        retirePresentationNotice();
+        onTestFinished(retirePresentationNotice);
+        homes.answer(serverId, 'POST /v1/kv', { select: body => {
+            noticeWrites.push(body);
+            return { body: { success: true, results: [{ key: requesterMachineNoticeKey(machineId), version: 0 }] } };
+        } });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
+                ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
+                accessClass, installationId, installationPublicKey: encodeBase64(installation.publicKey),
+                access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            } : null).json(),
+        }) });
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-spawn-proof', binding: { ...binding, actionId,
+                requestId: envelope.requestId, target: envelope.target, machineId, installationId,
+                custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain', machineRuntimeDemand: 'required',
+                ...(accessClass === 'restricted' ? { restrictedTarget: true } : {}),
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+                sessionSpawnInstallation: { installationId, installationPublicKey,
+                    installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') } } };
+        } });
+        homes.answer(serverId, actionPath, { select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const opened = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+                purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: binding.serverIdentityId,
+                installationPrivateKey: installation.secretKey });
+            if (accessClass === 'restricted') expect(opened).toBeNull();
+            else expect(opened).toMatchObject({ token: account?.credentials.token });
+            return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: accessClass === 'restricted'
+                ? { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId: 'restricted-session' }
+                : { type: 'success', sessionId: 'full-session' } } } };
+        } });
+        homes.answer(serverId, `POST /v1/access-keys/restricted-session/${machineId}`, { body: { success: true } });
+        homes.answer(serverId, 'POST /v1/sessions/restricted-session/machine-secret-grants', { body: { ok: true, grants: [] } });
+        const run = (requestId: string) => executeOriginalAccountMachineAction({
+            account: account!, actionId, requestId, authority: 'present_user', machineId,
+            input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                creationKey: requestId, executionTarget: { serverId, machineId },
+                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            })),
+        });
+
+        await expect(run('restricted-spawn')).resolves.toMatchObject({ ok: true, result: { sessionId: 'restricted-session' } });
+        expect(noticeWrites).toEqual([]);
+        expect(readPresentationNotice()).toBeNull();
+
+        accessClass = 'full';
+        const full = await run('full-spawn');
+        expect(full, JSON.stringify(full)).toMatchObject({ ok: true, result: { sessionId: 'full-session' } });
+        await vi.waitFor(() => expect(readPresentationNotice()?.key)
+            .toBe(`machine-requester-use:${binding.serverIdentityId}:${machineId}`));
+        expect(noticeWrites).toEqual([{ mutations: [{ key: requesterMachineNoticeKey(machineId), version: -1, value: expect.any(String) }] }]);
+    });
+
+    it('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host', async () => {
+        const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
+        const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+        const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
+        const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const requesterSecret = new Uint8Array(32).fill(71);
+        const captured = await captureEncryptedActionHome(requesterSecret, 1);
+        const custodianSecret = new Uint8Array(32).fill(72);
+        const custodianEd = nacl.sign.keyPair.fromSeed(custodianSecret);
+        const installedEd = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+        const installedXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
+        const custodianXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(75));
+        const signingSeed = deriveAccountSigningSeedV2(custodianSecret);
+        const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+        const machineId = 'machine-1';
+        const installationId = 'restricted-installation';
+        const homeId = binding.serverIdentityId;
+        const recipient = { homeId, accountId: 'custodian', machineId, installationId };
+        const installationPublicKey = encodeBase64(installedEd.publicKey, 'base64url');
+        const installationXWingPublicKey = encodeBase64(installedXWing.publicKey, 'base64url');
+        const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: custodianSecret,
+            accountMlDsa65Pk, randomBytes: getRandomBytes, payload: { v: 1, ...recipient,
+                installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+        if (!installationBinding) throw new Error('Expected the direct installation binding');
+        const current = { v: 1 as const, homeId, accountId: recipient.accountId,
+            ed25519Pk: encodeBase64(custodianEd.publicKey, 'base64url'), mlDsa65Pk: accountMlDsa65Pk,
+            xWingDraft11Pk: encodeBase64(custodianXWing.publicKey, 'base64url'), predecessorInstallations: [] };
+        const custodianRecipient = { recipientEd25519Pk: current.ed25519Pk, signedXWingRecipient: { binding: current,
+            incumbentSignature: encodeBase64(nacl.sign.detached(createAccountPqEnrollmentSigningInput(current), custodianEd.secretKey), 'base64url'),
+            possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(current), signingSeed, getRandomBytes), 'base64url'),
+        } };
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: 'restricted' as const,
+            installationId, installationPublicKey, access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' } };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
+        }) });
+        const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: 'restricted-encrypted-birth' };
+        const actionPath = `/v1/actions/${root.actionId}`;
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(envelope.v).toBe(2);
+            return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
+                custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true,
+                machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+                sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
+        } });
+        const sessionId = 'accepted-encrypted-birth';
+        let sessionDataKey: Uint8Array | undefined;
+        homes.answer(serverId, actionPath, { select: body => {
+            const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!authorization || envelope.v !== 2) throw new Error('Expected the exact encrypted invocation');
+            const forInstallation = { authorization, machineId, installationId, serverIdentityId: homeId, installationPrivateKey: installedEd.secretKey };
+            expect(openExternalActionRequesterAccountContextV1({ ...forInstallation, purpose: { kind: 'external_action' } })).toBeNull();
+            const opened = openManagedControllerActionCodecV1({ ...forInstallation, includeInvocation: true });
+            if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
+            sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(opened.restrictedSessionBirth.dataEncryptionKey),
+                contentRoot: deriveAccountContentRootV2(requesterSecret), purpose: 'session' })).toEqual(sessionDataKey);
+            expect(openExternalActionRequestV2({ envelope, binding: root, material: opened.material,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toMatchObject({ input: { creationKey: root.requestId } });
+            return { body: prepareExternalActionResponseV2({ request: envelope, binding: root, executedMachineId: machineId,
+                material: opened.material, randomBytes: getRandomBytes, execution: { ok: true,
+                    result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } } }).response };
+        } });
+        const accessPath = `/v1/access-keys/${sessionId}/${machineId}`;
+        homes.answer(serverId, `POST ${accessPath}`, { select: async body => {
+            const { machineEnvelope } = body as { machineEnvelope: string };
+            await expect(openMachineInstallationDataKeyEnvelopeV1({ envelope: decodeBase64(machineEnvelope), recipient,
+                installationXWing: installedXWing, scope: { purpose: 'session', sessionId } })).resolves.toEqual(sessionDataKey);
+            return { body: { success: true } };
+        } });
+        const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+        homes.answer(serverId, `POST ${grantPath}`, { select: body => {
+            expect(homes.requestsFor(accessPath)).toHaveLength(1);
+            expect(body).toEqual({ operation: 'set', machineId, installationId, sessionId, grants: [] });
+            return { body: { ok: true, grants: [] } };
+        } });
+        const result = await executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
+            authority: 'present_user', machineId, input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+                creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            })) });
+        expect(result).toMatchObject({ ok: true, result: { outcome: 'accepted', sessionId } });
+        expect(homes.requestsFor(grantPath)).toHaveLength(1);
+    }, 25_000);
+
     it('authenticates the reply to a request sealed under the switched Home policy', async () => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);
@@ -733,14 +893,18 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor('/v1/actions/session.spawn_new/execution-authorization')).toEqual([]);
         expect(homes.requestsFor('/v1/actions/session.spawn_new')).toEqual([]);
     });
-    it.each(['preset', 'shared', 'owned-spawn', 'delegated-accepted', 'delegated-automation'] as const)('dispatches Home-admitted finite custody without controller inventory or a consent step (%s)', async recipient => {
+    it.each(['preset', 'shared', 'shared-unclassified', 'full-guest', 'owned-spawn', 'delegated-accepted', 'delegated-automation'] as const)('dispatches Home-admitted finite custody without controller inventory or a consent step (%s)', async recipient => {
         if (!account) throw new Error('Expected captured Account');
         const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
         const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
-        const row = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: recipient === 'shared' ? 'custodian' : 'owner' }),
+        const guestSeed = new Uint8Array(32).fill(73);
+        const guestInstallation = await createXWingDraft11Recipient(guestSeed);
+        const guest = recipient === 'shared' || recipient === 'shared-unclassified' || recipient === 'full-guest';
+        const row = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: guest ? 'custodian' : 'owner' }),
+            accessClass: recipient === 'shared' ? 'restricted' as const : recipient === 'shared-unclassified' ? undefined : 'full' as const,
             installationId: 'installation-1', installationPublicKey: encodeBase64(guestKeys.publicKey),
             ...(recipient === 'owned-spawn' ? { managedMachineRef: { homeId: binding.serverIdentityId, managedId: 'managed-guest' } } : {}),
-            access: { custodian: { accountId: recipient === 'shared' ? 'custodian' : 'owner', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } };
+            access: { custodian: { accountId: guest ? 'custodian' : 'owner', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } };
         const noticeRows = new Map<string, string>();
         homes.answer(serverId, 'POST /v1/kv', { select: body => {
             const mutation = (body as { mutations: Array<{ key: string; value: string; version: number }> }).mutations[0];
@@ -763,7 +927,7 @@ describe('captured Account Action response decoding', () => {
                 return null; // Can use on the guest grants no access to its controller.
             }).json(),
         }) });
-        const spawn = recipient === 'shared' || recipient === 'owned-spawn' || recipient === 'preset';
+        const spawn = guest || recipient === 'owned-spawn' || recipient === 'preset';
         const actionId = spawn ? 'session.spawn_new' : 'projects.script.run';
         const actionPath = `/v1/actions/${actionId}`;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
@@ -782,30 +946,52 @@ describe('captured Account Action response decoding', () => {
                     source: { actorAccountId: 'owner', custodianAccountId: row.access.custodian.accountId,
                         machineId: sync.sourceMachineId, installationId: row.installationId, role: 'use', encryptionMode: 'plain' } } } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) },
-                managedFiniteWake: { target: { homeId: binding.serverIdentityId, managedId: 'managed-guest',
+                ...(recipient !== 'shared' ? { managedFiniteWake: { target: { homeId: binding.serverIdentityId, managedId: 'managed-guest',
                     enrolledMachineId: row.id, expectedIntentRevision: 0,
                     controller: { machineId: 'private-controller', installationId: 'controller-installation' },
                     reason: 'admitted-work', origin: { kind: 'finite-command', actionRequestId: binding.requestId } },
                     installationPublicKey: encodeBase64(controllerKeys.publicKey, 'base64url'),
-                    ...(recipient !== 'shared' ? { requesterCredentialDisclosure: { accountId: 'custodian', displayName: 'Custodian' } } : {}) } });
+                    ...(!guest ? { requesterCredentialDisclosure: { accountId: 'custodian', displayName: 'Custodian' } } : {}) } } : {}),
+                ...(guest ? { sessionSpawnInstallation: { installationId: row.installationId,
+                    installationPublicKey: encodeBase64(guestKeys.publicKey, 'base64url'),
+                    installationXWingPublicKey: encodeBase64(guestInstallation.publicKey, 'base64url'),
+                } } : {}) });
             expect(isExternalActionAuthorizationBoundToEnvelope(minted.binding, { actionId, machineId: row.id, envelope: request.envelope }),
                 JSON.stringify({ binding: minted.binding, envelope: request.envelope })).toBe(true);
             return { body: minted };
         } });
         homes.answer(serverId, actionPath, { select: body => {
-            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            const authorization = request.executionAuthorization;
-            if (!authorization?.managedFiniteWake) throw new Error('Expected admitted wake custody');
-            for (const recipient of [
-                { machineId: row.id, installationId: row.installationId, installationPrivateKey: guestKeys.secretKey,
-                    purpose: { kind: 'external_action' } as const },
-                { machineId: 'private-controller', installationId: 'controller-installation', installationPrivateKey: controllerKeys.secretKey,
-                    purpose: { kind: 'managed_finite_wake', target: authorization.managedFiniteWake.target } as const },
-            ].filter(target => target.machineId !== row.id || row.access.custodian.accountId !== 'owner')) expect(openExternalActionRequesterAccountContextV1({ authorization, serverIdentityId: binding.serverIdentityId,
-                ...recipient })).toMatchObject({ token: account?.credentials.token });
-            expect(JSON.stringify(body)).not.toContain(account?.credentials.token);
             return { body: { v: 1, actionId, requestId: binding.requestId,
-                execution: { ok: true, result: { type: 'success', sessionId: 'created-session' } } } };
+                execution: { ok: true, result: recipient === 'shared'
+                    ? { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId: 'created-session' }
+                    : { type: 'success', sessionId: 'created-session' } } } };
+        } });
+        const accessKeyPath = `/v1/access-keys/created-session/${row.id}`;
+        homes.answer(serverId, `POST ${accessKeyPath}`, { select: body => {
+            expect(body).toEqual({ data: expect.any(String) });
+            return { body: { success: true } };
+        } });
+        const selectedReference = 'happier:shared-secret:v1:selected-for-session';
+        const grantPath = '/v1/sessions/created-session/machine-secret-grants';
+        homes.answer(serverId, '/v1/account/saved-secrets/resources/materials?resourceId=selected-for-session&expectedRevision=2', {
+            body: { resources: [{ resourceId: 'selected-for-session', encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: 'Selected', kind: 'password', value: 'launch-only-value' } },
+                entry: { ref: selectedReference, source: 'shared_resource', relationship: 'owner', name: 'Selected', kind: 'password',
+                    revision: 2, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] },
+        });
+        homes.answer(serverId, `POST ${grantPath}`, { select: async body => {
+            const grantRequest = SessionSecretGrantRequestV1Schema.parse(body);
+            expect(grantRequest).toMatchObject({ operation: 'set', machineId: row.id, installationId: row.installationId, sessionId: 'created-session' });
+            if (grantRequest.operation !== 'set') throw new Error('Expected requester grant publication');
+            expect(grantRequest.grants).toHaveLength(1);
+            const [grant] = grantRequest.grants;
+            expect(grant.credential).toEqual({ kind: 'savedSecret', resourceId: 'selected-for-session', resourceRevision: 2 });
+            await expect(openMachineSessionSecretGrantV1({
+                issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
+                grant, machineId: row.id, installationId: row.installationId, sessionId: 'created-session', installationXWingSeed: guestSeed,
+            })).resolves.toEqual({ kind: 'savedSecret', value: 'launch-only-value' });
+            return { body: { ok: true, grants: [] } };
         } });
         const run = () => executeOriginalAccountMachineAction({ account: account!, actionId, requestId: binding.requestId,
             ...(recipient === 'preset' ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
@@ -818,13 +1004,20 @@ describe('captured Account Action response decoding', () => {
             machineId: row.id, input: !spawn ? { workspace: { serverId, workspaceId: 'workspace', machineId: row.id, rootPath: '/tmp' },
                 selection: { kind: 'named', name: 'test' } } : projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: 'shared-guest-spawn', executionTarget: { serverId, machineId: row.id },
-                ...(recipient === 'shared' ? { sessionPlacement: { kind: 'machine', target: { serverId, machineId: row.id } } } : {}),
+                ...(recipient === 'shared' ? { sessionPlacement: { kind: 'machine', target: { serverId, machineId: row.id } },
+                    secretReferenceOverlay: { v: 1, bindings: { LAUNCH_SECRET: { ref: selectedReference, revision: 2 } } } } : {}),
                 ...(recipient === 'preset' ? { sessionPlacement: { kind: 'preset', homeId: binding.serverIdentityId, presetId: 'selected-preset' } } : {}),
                 directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             })) });
         try {
             const result = await run();
+            if (recipient === 'shared-unclassified') {
+                expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+                expect(homes.requestsFor(actionPath)).toHaveLength(0);
+                expect(notices).toEqual([]);
+                return;
+            }
             expect(homes.requestsFor(`${actionPath}/execution-authorization`), JSON.stringify(result)).toHaveLength(1);
             expect(controllerReads).toBe(0);
             // Owner ruling 2026-11-23 "tell once, never block": no consent step on any path.
@@ -835,9 +1028,36 @@ describe('captured Account Action response decoding', () => {
                 expect(notices).toEqual([]);
                 return;
             }
-            expect(result).toMatchObject({ ok: true, result: { sessionId: 'created-session' } });
+            const effect = homes.requestsFor(actionPath)[0];
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(effect?.input);
+            const authorization = request.executionAuthorization;
+            if (!authorization) throw new Error('Expected admitted spawn or wake custody');
+            if (recipient === 'shared') {
+                expect(authorization).not.toHaveProperty('requesterAccountContext');
+                expect(authorization).not.toHaveProperty('managedFiniteWake');
+                expect(result).toMatchObject({ ok: true, result: { sessionId: 'created-session' } });
+                expect(homes.requestsFor(accessKeyPath)).toHaveLength(1);
+                expect(homes.requestsFor(grantPath)).toHaveLength(1);
+                expect(homes.requestsFor('/v1/kv')).toHaveLength(0);
+                expect(notices).toEqual([]);
+                return;
+            }
+            if (!authorization.managedFiniteWake) throw new Error('Expected admitted wake custody');
+            for (const destination of [
+                { machineId: row.id, installationId: row.installationId, installationPrivateKey: guestKeys.secretKey,
+                    purpose: { kind: 'external_action' } as const },
+                { machineId: 'private-controller', installationId: 'controller-installation', installationPrivateKey: controllerKeys.secretKey,
+                    purpose: { kind: 'managed_finite_wake', target: authorization.managedFiniteWake.target } as const },
+            ].filter(target => target.machineId !== row.id || row.access.custodian.accountId !== 'owner')) {
+                const opened = openExternalActionRequesterAccountContextV1({ authorization, serverIdentityId: binding.serverIdentityId, ...destination });
+                expect(opened).toMatchObject({ token: account?.credentials.token });
+            }
+            expect(JSON.stringify(effect?.input)).not.toContain(account?.credentials.token);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId: 'created-session' } });
+            expect(homes.requestsFor(accessKeyPath)).toHaveLength(0);
+            expect(homes.requestsFor(grantPath)).toHaveLength(0);
             // The machine is absent from the app inventory, so the notice uses the unnamed copy.
-            const told = recipient === 'shared' ? row.id : 'private-controller';
+            const told = guest ? row.id : 'private-controller';
             await vi.waitFor(() => expect(notices).toEqual([`machine-requester-use:${binding.serverIdentityId}:${told}`]));
             expect(noticeRows.size).toBe(1);
             expect(readPresentationNotice()).toMatchObject({ severity: 'info', sticky: true,

@@ -3,7 +3,7 @@ import {
   ManagedPluginWebhookOriginV1Schema,
   ManagedPluginWebhookRequestV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TargetedActionRpcRequestV1Schema, listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -777,6 +777,7 @@ export type MachineRpcAdmissionVerificationFailure = Readonly<{
   stage: 'input_validation' | 'proof_signing' | 'transport' | 'request_cancelled' | 'response_status' | 'response_schema';
   status?: number;
   transportCode?: string;
+  actionFailure?: ActionExecuteFailure;
 }>;
 
 /** Same verification owner, retaining the Home-proven destination identity for the physical writer. */
@@ -1195,6 +1196,14 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
     if (input.signal?.aborted) return failed('request_cancelled');
     if (response.status < 200 || response.status >= 300) {
       stage = 'response_status';
+      if (response.status === 409 && onFailure) {
+        const actionFailure = ActionExecuteFailureSchema.safeParse(response.data);
+        if (actionFailure.success && actionFailure.data.errorCode === 'requester_account_material_unavailable'
+          && actionFailure.data.effectAttempted === false) {
+          onFailure({ stage, status: response.status, actionFailure: actionFailure.data });
+          return null;
+        }
+      }
       const error = createHttpStatusError(
         response.status,
         'Machine admission Home verification failed',

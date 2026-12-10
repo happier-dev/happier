@@ -18,6 +18,14 @@ import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 const wire = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: wire.io }));
 
+function registerFullMachineAccess(app: ReturnType<typeof fastify>) {
+  app.get('/v1/machines/machine/access', async () => {
+    const custodian = { accountId: 'custodian', displayName: 'Machine owner' };
+    return { machineId: 'machine', custodian, access: { custodian, role: 'use', resourceMode: 'plain',
+      accessState: 'ready', effectiveAccessClass: 'full' }, canManage: false, grants: [], ownDirectGrant: false, ownAccessSources: [] };
+  });
+}
+
 function publishedProfileAutomation(id: string, machineId: string, triggerIds: readonly string[]) {
   return AutomationDefinitionDetailSchema.parse({
     id, name: 'Approval Profile check', description: null, enabled: true, workflowDefinitionId: null,
@@ -35,6 +43,7 @@ it.each([
   { existingTriggerIds: ['10d027a9-a59f-4802-9373-98ed6564fec9'], publication: 'an appended Profile check' },
 ])('keeps guest custody when catch-up precedes publication of $publication', async ({ existingTriggerIds }) => {
   const app = fastify();
+  registerFullMachineAccess(app);
   const origin = 'http://workflow-requester-publication.test';
   const directory = await mkdtemp(join(tmpdir(), 'workflow-requester-publication-'));
   const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
@@ -71,6 +80,41 @@ it.each([
     publishedTriggerIds = existingTriggerIds;
     await requesterCustody.reconcileWorkflowRequesterCredentialScope(binding);
     expect(await acquireWorkflowRequesterCredentials(binding)).toBeNull();
+  } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+it('rechecks the Home class before spending previously retained Automation credentials', async () => {
+  const app = fastify();
+  const origin = 'http://workflow-requester-effective-class.test';
+  const directory = await mkdtemp(join(tmpdir(), 'workflow-requester-effective-class-'));
+  const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+  const binding = { ...attribution, happyHomeDir: directory, scopeId: 'trigger', serverHttpBaseUrl: origin };
+  const custodian = { accountId: 'custodian', displayName: 'Machine owner' };
+  let effectiveAccessClass: 'full' | 'restricted' | undefined = 'full';
+  app.get('/v1/account/profile', async () => ({ id: attribution.accountId }));
+  app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, updatedAt: 1,
+    signingKeyFingerprint: null, contentKeyFingerprint: null }));
+  app.get('/v1/machines/machine/access', async request => {
+    expect(request.headers.authorization).toBe('Bearer guest-token');
+    expect(request.query).toEqual({ includeAccessClass: '1' });
+    return { machineId: attribution.machineId, custodian, access: { custodian, role: 'use', resourceMode: 'plain',
+      accessState: 'ready', effectiveAccessClass }, canManage: false, grants: [], ownDirectGrant: false,
+      ownAccessSources: [{ principal: { kind: 'team', teamId: 'team' }, displayName: 'Team' }] };
+  });
+  await app.ready();
+  const restore = installAxiosFastifyAdapter({ app, origin });
+  try {
+    await retainWorkflowRequesterCredentials({ ...binding, automationId: 'automation', attribution,
+      credentials: { token: 'guest-token', encryption: null },
+      machineAdmission: { ...attribution, actorAccountId: 'guest', custodianAccountId: 'custodian', role: 'use', encryptionMode: 'plain' },
+    });
+    const full = await acquireWorkflowRequesterCredentials(binding);
+    expect(full?.credentials.token).toBe('guest-token');
+    await full?.release();
+    effectiveAccessClass = 'restricted';
+    await expect(acquireWorkflowRequesterCredentials(binding)).resolves.toBeNull();
+    effectiveAccessClass = undefined;
+    await expect(acquireWorkflowRequesterCredentials(binding)).resolves.toBeNull();
   } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -169,6 +213,7 @@ it('reconciles only addressed guest custody on typed changes and catches up miss
 
 it('keeps direct Run custody across offline terminal cleanup until the exact Run settles', async () => {
   const app = fastify();
+  registerFullMachineAccess(app);
   const origin = 'http://direct-workflow-requester.test';
   const directory = await mkdtemp(join(tmpdir(), 'workflow-direct-requester-'));
   const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
@@ -222,6 +267,7 @@ it('keeps direct Run custody across offline terminal cleanup until the exact Run
 
 it.each(['trigger', 'manual'] as const)('keeps custody for an admitted queued %s Run when its trigger is disabled, then retires after drain', async kind => {
   const app = fastify();
+  registerFullMachineAccess(app);
   const origin = 'http://queued-workflow-requester.test';
   const directory = await mkdtemp(join(tmpdir(), 'workflow-queued-requester-'));
   const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
@@ -337,6 +383,7 @@ it('retains enabled local initial Session triggers before birth and cleans only 
 
 it.each(['plain', 'e2ee'] as const)('recovers %s requester custody before claim and retires only after admitted work settles', async mode => {
   const app = fastify();
+  registerFullMachineAccess(app);
   const origin = 'http://workflow-requester.test';
   const directory = await mkdtemp(join(tmpdir(), 'workflow-requester-'));
   let refused = false;
@@ -370,6 +417,7 @@ it.each(['plain', 'e2ee'] as const)('recovers %s requester custody before claim 
 it.each(['unavailable', 'invalid-profile'] as const)(
   'retains exact private Workflow custody across %s and reuses it after recovery', async failure => {
     const app = fastify();
+    registerFullMachineAccess(app);
     const origin = 'http://workflow-recovery-currentness.test';
     const directory = await mkdtemp(join(tmpdir(), 'workflow-recovery-currentness-'));
     let unavailable = false;
@@ -532,6 +580,7 @@ it.each(['retirement', 'observer'] as const)('cancels a pending custody storage 
 it('preserves a claimed Run admission when its trigger is resaved and never upgrades legacy roleless custody', async () => {
   const app = fastify();
   const origin = 'http://workflow-run-admission.test';
+  registerFullMachineAccess(app);
   const directory = await mkdtemp(join(tmpdir(), 'workflow-run-admission-'));
   const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
   const credentials: StoredCredentials = { token: 'guest-token', encryption: null };

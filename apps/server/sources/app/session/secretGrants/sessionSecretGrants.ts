@@ -10,6 +10,7 @@ import {
     type SessionSecretGrantResultV1,
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -17,7 +18,11 @@ import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachine
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import type { Tx } from '@/storage/inTx';
+import { auth } from '@/app/auth/auth';
+import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import { eventRouter } from '@/app/events/eventRouter';
+import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { afterTx, type Tx } from '@/storage/inTx';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
 
@@ -40,6 +45,7 @@ function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
 /** Proved installations can access grants only for their current Session binding. */
 export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     accountId: string; presentUserIssuer: boolean; installedReaderAccountId?: string;
+    restrictedSpawnPublicationProof?: string;
 }>,
     request: SessionSecretGrantRequestV1,
 ): Promise<SessionSecretGrantResultV1> {
@@ -52,7 +58,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             intent: request.grants.some(grant => grant.credential.kind === 'savedSecret') ? 'serializing' : 'content',
         });
     }
-    const session = await tx.session.findUnique({ where: { id: request.sessionId }, select: { accountId: true, archivedAt: true } });
+    const publicationProof = request.operation === 'set' ? actor.restrictedSpawnPublicationProof : undefined;
+    const session = await tx.session.findUnique({ where: { id: request.sessionId }, select: { id: true, accountId: true, archivedAt: true,
+        ...(publicationProof ? { tag: true, encryptionMode: true, runtimeMachineTarget: true } : {}) } });
     if (!session || session.accountId !== actorAccountId || session.archivedAt) return failure('session_unavailable');
     const target = { sessionId: request.sessionId, machineId: request.machineId, installationId: request.installationId };
     const exactTarget = (grant: MachineSessionSecretGrantV1) => grant.sessionId === target.sessionId
@@ -87,6 +95,29 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             await tx.machineSecretGrant.upsert({ where: { subjectKey }, create: {
                 subjectKey, kind: 'session', ...target, ...locator, contentEnvelope: grant.sealedContent,
             }, update: { contentEnvelope: grant.sealedContent, accountRefreshEnvelope: null } });
+        }
+        if (publicationProof && admission.custodianAccountId !== actorAccountId && session.runtimeMachineTarget != null) {
+            const placement = readStoredCommittedSessionInputMachineTarget(session);
+            const binding = placement && await auth.verifyExternalActionExecutionAuthorization(publicationProof);
+            if (placement && binding && 'authentication' in binding && binding.authentication.kind === 'account'
+                && binding.actionId === 'session.spawn_new' && binding.accountId === actorAccountId
+                && binding.custodianAccountId === admission.custodianAccountId && binding.serverIdentityId === placement.homeId
+                && binding.target.kind === 'machine' && binding.target.machineId === target.machineId
+                && binding.machineId === target.machineId && binding.installationId === target.installationId
+                && placement.machineId === target.machineId && placement.installationId === target.installationId
+                && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
+                && !binding.managedContinuation && !binding.managedAdmission && !binding.handoffContinuation && !binding.nativeCredentialSpawnChild
+                && binding.accountEncryptionMode === session.encryptionMode
+                && session.tag === deriveRestrictedSpawnSessionCreationTagV1(binding)
+                && await verifyCurrentExternalActionPrincipalInTx(tx, binding)) {
+                const key = binding.accountEncryptionMode === 'e2ee' ? await tx.accessKey.findUnique({
+                    where: { accountId_machineId_sessionId: { accountId: actorAccountId, machineId: target.machineId, sessionId: target.sessionId } },
+                    select: { machineEnvelope: true },
+                }) : null;
+                if (binding.accountEncryptionMode === 'plain' || (binding.restrictedSessionSpawnCodec && key?.machineEnvelope)) {
+                    afterTx(tx, () => eventRouter.emitRestrictedSessionBirthPublished({ ...target, custodianAccountId: binding.custodianAccountId }));
+                }
+            }
         }
         return { ok: true, grants: request.grants };
     }

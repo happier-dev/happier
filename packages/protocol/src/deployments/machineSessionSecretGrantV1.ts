@@ -27,6 +27,13 @@ import {
     type MachineSessionSecretGrantV1,
 } from './machineSecretGrantV1.js';
 
+export const RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER = 'x-happier-restricted-spawn-publication-proof';
+
+export const RestrictedSessionBirthPublishedSchema = z.strictObject({
+    type: z.literal('machine-session-birth-published'), sessionId: id,
+});
+export type RestrictedSessionBirthPublished = Readonly<z.infer<typeof RestrictedSessionBirthPublishedSchema>>;
+
 /**
  * Session grant content. A connected service carries its whole inline credential,
  * including a refresh token when the service refreshes. Saved Secret references

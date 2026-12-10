@@ -159,6 +159,7 @@ import { createExternalActionMachineRpcExecution, verifyExternalActionExecutionA
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
 import { rejectUnavailableSessionInputV1, PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { RestrictedSessionBirthPublishedSchema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
     SessionPendingRequesterBootstrapResponseV1Schema, type SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMachineMutationV1Schema,
@@ -825,6 +826,7 @@ export class ApiMachineClient {
     private externalSessionStatusDemandListeners = new Set<(payload: ExternalSessionStatusDemandDaemonMessageV1) => void>();
     private connectionStateListeners = new Set<(state: ManagedConnectionState) => void>();
     private readonly tailnetReconnectListeners = new Set<() => void>();
+    private readonly restrictedSessionBirthPublishedListeners = new Set<(sessionId: string) => void>();
     private connectionSupervisor: ManagedConnectionSupervisor | null = null;
     private readonly daemonTerminalSessionMutationOutboxes = new Map<string, {
         outbox: DaemonSessionClientDurableMutationOutbox;
@@ -4339,6 +4341,20 @@ export class ApiMachineClient {
         };
     }
 
+    /** The caller owns the admitted Action lifetime and rechecks the exact Session on either signal. */
+    onRestrictedSessionBirthReadiness(sessionId: string, listener: (source: 'publication' | 'reconnect') => void): () => void {
+        const onPublication = (publishedSessionId: string) => {
+            if (publishedSessionId === sessionId) listener('publication');
+        };
+        const onReconnect = () => listener('reconnect');
+        this.restrictedSessionBirthPublishedListeners.add(onPublication);
+        this.tailnetReconnectListeners.add(onReconnect);
+        return () => {
+            this.restrictedSessionBirthPublishedListeners.delete(onPublication);
+            this.tailnetReconnectListeners.delete(onReconnect);
+        };
+    }
+
     onSessionDeletedChange(
         listener: (
             change: SessionDeletedChangeNotification,
@@ -5477,13 +5493,15 @@ export class ApiMachineClient {
         if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
             || input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN) {
             if (!admittedSourceRoot || !originalSourceRouting?.sourceContext || !signedAuthorization) throw unavailable();
+            let refusal: MachineRpcAdmissionVerificationFailure | undefined;
             const verified = await readMachineRpcAdmissionCurrent({ context: originalSourceRouting.sourceContext.machineAdmission,
                 method: `${input.machineId}:${input.method}`, workspaceSyncSourceRouting: originalSourceRouting,
                 callerInputAuthorization: signedAuthorization, workspaceSyncSourceReceiver: {
                     machineId: this.machine.id, installationId: installation.installationId,
                     accountId: custodianAccountId, destinationMachineId: input.machineId },
                 privateKey: installation.privateKey, daemonToken: this.token, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
-                ...(input.signal ? { signal: input.signal } : {}) });
+                ...(input.signal ? { signal: input.signal } : {}) }, failure => { refusal = failure; });
+            if (refusal?.actionFailure) throw markRpcRequestDisposition(createActionExecuteFailureError(refusal.actionFailure), 'notSent');
             const destination = verified?.destinationInstallation;
             if (!destination || destination.machineId !== input.machineId
                 || input.physicalEndpointInstallationId && destination.installationId !== input.physicalEndpointInstallationId
@@ -7081,6 +7099,13 @@ export class ApiMachineClient {
                     void this.lifecycleDependencies.onWorkflowReplyReturned?.(replyHint.data.workflowRunId).catch(error => {
                         logger.warn('[API MACHINE] Workflow return recovery failed; pending custody retained', serializeAxiosErrorForLog(error));
                     });
+                }
+                return;
+            }
+            const birth = RestrictedSessionBirthPublishedSchema.safeParse(raw);
+            if (birth.success) {
+                for (const listener of this.restrictedSessionBirthPublishedListeners) {
+                    listener(birth.data.sessionId);
                 }
                 return;
             }

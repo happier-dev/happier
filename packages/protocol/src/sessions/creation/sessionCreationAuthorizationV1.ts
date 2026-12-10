@@ -5,10 +5,16 @@ import { RPC_METHODS } from '../../rpc/methods.js';
 import { MachineInstallationProofV1Schema } from '../../machines/identity/installationIdentity.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
-import type { ExternalActionExecutionAuthorizationBindingV1 } from '../../actions/externalActionApi.js';
+import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1 } from '../../actions/externalActionApi.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
 import { deriveActionChildRequestIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from './sessionCreationIdentityV1.js';
+import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
+import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
+import type { MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
+import type { SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 
 /** The foreign spawn and its first installed reads share one Home-owned Session birth identity. */
 export function deriveRestrictedSpawnSessionCreationTagV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
@@ -18,6 +24,95 @@ export function deriveRestrictedSpawnSessionCreationTagV1(binding: Pick<External
       binding.machineId, binding.installationId]),
     creationKey: JSON.stringify([binding.requestId, binding.requestEnvelopeDigest]),
   });
+}
+
+type RestrictedSpawnRecipientInput = Readonly<{
+  binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
+    'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'>;
+  installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+}>;
+
+/** Both the invocation and the Session key use the same verified direct installation recipient. */
+export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation }: RestrictedSpawnRecipientInput) {
+  const { custodianRecipient, installationBinding } = installation;
+  if (binding.actionId !== 'session.spawn_new' || binding.accountEncryptionMode !== 'e2ee'
+    || binding.accountId === binding.custodianAccountId || installation.installationId !== binding.installationId
+    || !custodianRecipient || !installationBinding) return null;
+  const expected: MachineInstallationBindingPayloadV1 = {
+    v: 1, homeId: binding.serverIdentityId, accountId: binding.custodianAccountId,
+    machineId: binding.machineId, installationId: binding.installationId,
+    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
+  };
+  const { verifyAccountPqCurrentBinding } = await import('../../crypto/accountPqCurrentBinding.js');
+  const custodian = await verifyAccountPqCurrentBinding(custodianRecipient.signedXWingRecipient, {
+    homeId: expected.homeId, accountId: expected.accountId, ed25519Pk: custodianRecipient.recipientEd25519Pk,
+  });
+  if (!custodian) return null;
+  const { verifyMachineInstallationBindingV1 } = await import('../../machines/identity/machineInstallationBindingV1.js');
+  const accountMlDsa65Pk = custodian.binding.mlDsa65Pk;
+  if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk })) return null;
+  return { binding: installationBinding, expected, accountMlDsa65Pk };
+}
+
+export async function sealRestrictedSpawnSessionDataKeyV1(input: RestrictedSpawnRecipientInput & Readonly<{
+  dataKey: Uint8Array;
+  sessionId: string;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<Uint8Array<ArrayBuffer> | null> {
+  const verified = await verifyRestrictedSpawnSessionRecipientV1(input);
+  if (!verified) return null;
+  const { sealMachineInstallationDataKeyEnvelopeV1 } = await import('../../machines/identity/machineInstallationDataKeyV1.js');
+  return sealMachineInstallationDataKeyEnvelopeV1({
+    ...verified, dataKey: input.dataKey, scope: { purpose: 'session', sessionId: input.sessionId }, randomBytes: input.randomBytes,
+  });
+}
+
+/** Project only revision-pinned resources that can be delivered to an installed Session. */
+export function readRestrictedSpawnSavedSecretSelectionV1(overlay: SecretReferenceOverlayV1) {
+  const selected: { name: string; ref: string; resourceId: string; revision: number }[] = [];
+  for (const name of listSecretReferenceOverlayV1BindingNames(overlay)) {
+    const reference = readSecretReferenceOverlayV1Reference(overlay, name);
+    if (!reference || reference.revision === undefined) return null;
+    const parsed = parseSavedSecretRefV1(reference.ref);
+    if (parsed.kind !== 'shared_resource') return null;
+    selected.push({ name, ref: reference.ref, resourceId: parsed.resourceId, revision: reference.revision });
+  }
+  return selected;
+}
+
+/** Prepare the existing requester write for only this birth and its selected resources. */
+export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
+  binding: ExternalActionExecutionAuthorizationBindingV1;
+  installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+  sessionId: string;
+  selection: NonNullable<ReturnType<typeof readRestrictedSpawnSavedSecretSelectionV1>>;
+  readValue: (selection: Readonly<{ ref: string; resourceId: string; revision: number }>) => Promise<string | null>;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<Extract<SessionSecretGrantRequestV1, { operation: 'set' }> | null> {
+  const { binding, installation, sessionId } = input;
+  if (binding.actionId !== 'session.spawn_new' || binding.accountId === binding.custodianAccountId
+    || binding.installationId !== installation.installationId) return null;
+  const installationXWingPublicKey = decodeCanonicalBase64UrlFixedLength(installation.installationXWingPublicKey,
+    XWING_DRAFT11_PUBLIC_KEY_BYTES);
+  if (!installationXWingPublicKey) return null;
+  const target = { sessionId, machineId: binding.machineId, installationId: binding.installationId };
+  const { sealMachineSessionSecretGrantV1 } = await import('../../deployments/machineSessionSecretGrantV1.js');
+  const grants = [];
+  const published = new Map<string, number>();
+  for (const { ref, resourceId, revision } of input.selection) {
+    const existing = published.get(resourceId);
+    if (existing === revision) continue;
+    if (existing !== undefined) return null;
+    const value = await input.readValue({ ref, resourceId, revision });
+    if (value === null) return null;
+    grants.push(await sealMachineSessionSecretGrantV1({
+      issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
+      subject: { v: 1, kind: 'session', ...target, credential: { kind: 'savedSecret', resourceId, resourceRevision: revision } },
+      content: { kind: 'savedSecret', value }, installationXWingPublicKey, randomBytes: input.randomBytes,
+    }));
+    published.set(resourceId, revision);
+  }
+  return { operation: 'set', ...target, grants };
 }
 
 /** The admitted root reserves one Prepare child, retaining signed callers' existing creation namespaces. */

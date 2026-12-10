@@ -29,6 +29,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import type { SessionBroadcastContainer } from '@happier-dev/protocol/updates';
 import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
+import type { RestrictedSessionBirthPublished } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import type { forwardRpcCall, RpcForwardResult } from '@/app/api/socket/rpc/forwardRpcCall';
 import { cancelRpcTarget } from '@/app/api/socket/rpc/cancelRpcTarget';
 import { classifyLiveSessionDelivery, projectSessionDeliveryForSocket, socketConsumesSessionDelivery } from './sessionDeliveryProjection';
@@ -49,6 +50,7 @@ import {
     getApiTokenRevocationSocketRoom,
     getAccountSessionSocketRoom,
     getMachineBoundSessionSocketRoom,
+    getMachineInstallationSocketRoom,
     getMachineSocketRoom,
     getUserMachinesSocketRoom,
 } from "@/app/api/socketRooms";
@@ -213,6 +215,14 @@ class EventRouter {
         this.io = null;
         this.serverOwnedRpcForwarder = null;
         this.broadcastServerSideEvent = null;
+    }
+
+    emitRestrictedSessionBirthPublished(target: Readonly<{
+        custodianAccountId: string; machineId: string; installationId: string; sessionId: string;
+    }>): void {
+        const room = getMachineInstallationSocketRoom(target.custodianAccountId, target.machineId, target.installationId);
+        const payload: RestrictedSessionBirthPublished = { type: 'machine-session-birth-published', sessionId: target.sessionId };
+        this.io?.to(room).emit('ephemeral', payload);
     }
 
     /** Recovery enrolls peer deadlines without replaying content or heartbeat fanout. */

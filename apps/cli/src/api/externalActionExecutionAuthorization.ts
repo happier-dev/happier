@@ -54,7 +54,7 @@ import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkf
 import { projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1, projectDeploymentPreparationAdmissionV1,
   projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentReadCarrierAdmissionV1, isTerminalDeploymentTelemetryReadAdmissionV1, projectDeploymentTelemetryReadAdmissionV1, readDeploymentDatabaseReadAccessBindingChildV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
-import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, sealManagedControllerActionCodecV1, type InstallationKeyPinV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
@@ -83,7 +83,13 @@ import { readHostAdmittedReviewedRootV1, readHostAdmittedReviewedChildHttpProofV
 import { deriveDeploymentPrepareSessionSpawnInputV1, DeploymentPrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { isSessionActionChildCreationRootV1, readSessionActionChildCreationRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationActionIdsV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
-import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
+  readRestrictedSpawnSavedSecretSelectionV1, sealRestrictedSpawnSelectedGrantsV1, sealRestrictedSpawnSessionDataKeyV1,
+  verifyRestrictedSpawnSessionRecipientV1,
+} from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantResultV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, MachineAccessClassV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import type { SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type WorkspaceSyncSourceWriterTargetRoutingV1,
@@ -122,6 +128,9 @@ import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMod
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { applyInitialSessionCreationFactsToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import { ExternalActionSignedAuthenticationV1Schema, type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -765,7 +774,7 @@ export const ExternalActionInstalledMachineUnavailableSchema = z.strictObject({
     'installation_missing', 'installation_revoked', 'installation_replaced']),
 });
 type InstalledMachine = z.infer<typeof ExternalActionMachineBootstrapV1Schema>
-  & Readonly<{ installationId: string; installationPublicKey?: string | null }>;
+  & Readonly<{ installationId: string; installationPublicKey?: string | null; accessClass?: MachineAccessClassV1 }>;
 
 /** Fresh authenticated installation publication; offline is not revocation. */
 export async function readExternalActionInstalledMachineResult(input: Readonly<{
@@ -791,6 +800,7 @@ function projectExternalActionInstalledMachineResult(machineId: string,
   const raw = publication.data && typeof publication.data === 'object' && 'machine' in publication.data
     ? publication.data.machine : null;
   const installed = z.looseObject({ ...ExternalActionMachineBootstrapV1Schema.shape,
+    accessClass: z.optional(MachineAccessClassV1Schema),
     installationPublicKey: z.nullish(z.string().check(z.base64())),
   }).safeParse(raw);
   if (publication.status < 200 || publication.status >= 300)
@@ -1510,8 +1520,10 @@ async function prepareOriginalAccountAction(
     input = { ...input, target, ...(workflowPlacement.retainedRoot ? { requestId: workflowPlacement.retainedRoot.binding.requestId } : {}) };
     if (workflowPlacement.controllerAccess) scopedController = { ...controller, ...workflowPlacement.controllerAccess };
   }
+  const installedPublicationHeaders = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    ? { ...headers, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : headers;
   const readInstalledPublication = (machineId: string) => phase('installed_machine', () => readExternalActionInstalledMachine({
-    serverHttpBaseUrl: homeUrl, machineId, headers, ...(input.signal ? { signal: input.signal } : {}),
+    serverHttpBaseUrl: homeUrl, machineId, headers: installedPublicationHeaders, ...(input.signal ? { signal: input.signal } : {}),
   }));
   // These passive reads already have the exact target and authenticated requester. Join them
   // before interpreting mode/ownership, minting authority or disclosing material.
@@ -1521,7 +1533,7 @@ async function prepareOriginalAccountAction(
   const needsInstalled = receiverMachineId && requiresMachineProof && input.serverIdentityId && !workflow && !scopedController && !telemetryRead;
   const publicationRead = receiverMachineId && needsInventory && needsInstalled
     ? phase('installed_machine', () => readExternalActionMachinePublication({ serverHttpBaseUrl: homeUrl,
-      machineId: receiverMachineId, headers, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
+      machineId: receiverMachineId, headers: installedPublicationHeaders, ...(input.signal ? { signal: input.signal } : {}) })) : undefined;
   const [modeRead, inventoryRead, installedRead] = await Promise.allSettled([
     workflowMode ?? (workflowBinding ? (workflowBinding.accountEncryptionMode
       ? { kind: 'resolved' as const, mode: workflowBinding.accountEncryptionMode } : { kind: 'unavailable' as const })
@@ -1567,6 +1579,21 @@ async function prepareOriginalAccountAction(
       foreign = selected.foreign;
     }
   }
+  const readInstalledMachine = async (observed: CurrentAccountMachineInventoryItem) => {
+    const isOriginalTarget = observed.id === receiverMachineId && requiresMachineProof;
+    if (isOriginalTarget && installedRead.status === 'rejected') throw installedRead.reason;
+    const installed = isOriginalTarget && installedRead.status === 'fulfilled' ? installedRead.value
+      : await readInstalledPublication(observed.id);
+    if (!installed || installed.access?.accessState !== 'ready'
+      || installed.access.custodian.accountId !== observed.access?.custodian.accountId
+      || installed.access.resourceMode !== observed.access?.resourceMode || !await isCurrent()) return null;
+    return installed;
+  };
+  const foreignDirectSpawn = foreign && !scopedController && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && machine;
+  const spawnInstallation = foreignDirectSpawn ? await readInstalledMachine(foreignDirectSpawn) : null;
+  if (foreignDirectSpawn && !spawnInstallation?.accessClass) return fail('requester_account_material_unavailable');
+  const restrictedSpawn = spawnInstallation?.accessClass === 'restricted';
+  const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
   const stepReplay = workflow?.context.approvedActionReplay;
   const workflowActionOrigin = workflow && workflowCaller?.kind === 'workflowRun'
     ? { runId: workflowCaller.runId, requestId: input.requestId,
@@ -1576,7 +1603,7 @@ async function prepareOriginalAccountAction(
         ? { stepApprovalArtifactId: stepReplay.artifactId } : {}),
       ...(workflowCaller.authorization.reviewedChild ? { reviewedChild: workflowCaller.authorization.reviewedChild } : {}) }
     : undefined;
-  const controllerMaterial = (telemetryRead || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
+  const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
     ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
   let actionCrypto: Readonly<{ material: ExternalActionEncryptionMaterialV2; writePolicy: AdmittedAccountWritePolicy | 'invocation' }> | undefined;
@@ -1746,17 +1773,7 @@ async function prepareOriginalAccountAction(
   } else if (telemetryRead && input.target.kind === 'machine' || linkCarrierDispatch && input.target.kind === 'machine' || scopedController || machine && access && (foreign || requiresMachineProof)) {
     const serverIdentityId = input.serverIdentityId;
     if (!serverIdentityId) return homeIdentityUnavailable('dispatch.machine_home_identity');
-    const readInstalledMachine = async (observed: CurrentAccountMachineInventoryItem) => {
-      const isOriginalTarget = observed.id === receiverMachineId && requiresMachineProof;
-      if (isOriginalTarget && installedRead.status === 'rejected') throw installedRead.reason;
-      const installed = isOriginalTarget && installedRead.status === 'fulfilled' ? installedRead.value
-        : await readInstalledPublication(observed.id);
-      if (!installed || installed.access?.accessState !== 'ready'
-        || installed.access.custodian.accountId !== observed.access?.custodian.accountId
-        || installed.access.resourceMode !== observed.access?.resourceMode || !await isCurrent()) return null;
-      return installed;
-    };
-    const installedPublication = scopedController || !machine ? null : await readInstalledMachine(machine);
+    const installedPublication = spawnInstallation ?? (scopedController || !machine ? null : await readInstalledMachine(machine));
     const installed = scopedController ?? installedPublication;
     if (!installed && !telemetryRead && !linkCarrierDispatch) return fail('admission_unavailable', 'dispatch.machine_installation');
     const destinationId = scopedController?.machineId ?? (input.target.kind === 'machine' ? input.target.machineId : machine!.id);
@@ -1811,7 +1828,36 @@ async function prepareOriginalAccountAction(
         || root.managedContinuation.expectedIntentRevision !== input.managedContinuation.expectedIntentRevision
         : root.managedContinuation !== undefined)
       || !await isCurrent()) return fail('admission_unavailable', 'dispatch.machine_authorization');
-    const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, ...signedAuthorization } = minted.authorization;
+    const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = minted.authorization;
+    if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
+      || restrictedSpawn && (!sessionSpawnInstallation || sessionSpawnInstallation.installationId !== root.installationId
+        || signedAuthorization.managedFiniteWake)) return fail('admission_unavailable', 'dispatch.restricted_spawn_installation');
+    let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
+    let restrictedInstallationKey: Uint8Array | undefined;
+    let restrictedSessionDataKey: Uint8Array | undefined;
+    if (encryptedRestrictedSpawn && sessionSpawnInstallation) {
+      const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
+      if (!verified || !sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
+      restrictedInstallationKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
+      try {
+        const account = await phase('account_write_currentness', readAccountStorage);
+        if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot || !await isCurrent()) {
+          return fail('requester_account_material_unavailable');
+        }
+        const key = await resolveSessionEncryptionContext(input.credentials, 'session');
+        const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
+          credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+          metadata: applyInitialSessionCreationFactsToMetadata({}, sessionInput.data), agentState: null, ...account.writePolicy,
+          encryptionKey: key.encryptionKey, encryptionVariant: key.encryptionVariant,
+        });
+        if (ownerMetadata.t !== 'encrypted' || !key.dataEncryptionKey) return fail('requester_account_material_unavailable');
+        restrictedSessionDataKey = key.encryptionKey;
+        restrictedSessionBirth = { ownerMetadata, dataEncryptionKey: encodeBase64(key.dataEncryptionKey),
+          sessionDataKey: encodeBase64(key.encryptionKey) };
+      } catch (error) {
+        return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
+      }
+    }
     const prepareDelivery = async (invocation = input.invocation, signal = input.signal): Promise<Exclude<OriginalAccountActionPreparation, null>> => {
       if (signal?.aborted) return fail('cancelled');
       let authorization = signedAuthorization;
@@ -1819,7 +1865,9 @@ async function prepareOriginalAccountAction(
       try {
         if (controllerMaterial) {
           const key = telemetryRead ? telemetryReadInstallationPublicKey : installed?.installationPublicKey;
-          if (!key || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
+          const installationPublicKey = restrictedInstallationKey
+            ?? (key ? decodeBase64(key, telemetryRead || scopedController ? 'base64url' : 'base64') : undefined);
+          if (!installationPublicKey || authorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.controller_codec');
           try {
             // The sealing owner refuses a Home-delivered key its Environment content does not pin.
             const collectorKeyPins = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(authorization.binding)
@@ -1832,13 +1880,14 @@ async function prepareOriginalAccountAction(
             authorization = sealManagedControllerActionCodecV1({ authorization, material: controllerMaterial,
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
               ...(invocation ? { invocation } : {}),
-              installationPublicKey: decodeBase64(key, telemetryRead || scopedController ? 'base64url' : 'base64'), randomBytes });
+              ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
+              installationPublicKey, randomBytes });
           } catch (error) {
             const refused = parseActionExecuteFailure(error);
             if (refused) return refused;
             throw error;
           }
-        } else if (foreign || input.invocation) {
+        } else if (!restrictedSpawn && (foreign || input.invocation)) {
           const recipientPublicKey = linkCarrierDispatch ? deploymentReadCarrierInstallationPublicKey : installed?.installationPublicKey;
           if (!recipientPublicKey) return fail('admission_unavailable', 'dispatch.requester_installation_key');
           if (foreign && !retainedRequester && !pendingSessionResume) {
@@ -1854,7 +1903,7 @@ async function prepareOriginalAccountAction(
             installationPublicKey: decodeBase64(recipientPublicKey, linkCarrierDispatch || scopedController ? 'base64url' : 'base64'), randomBytes });
         }
         const wake = authorization.managedFiniteWake;
-        if (wake) {
+        if (wake && !restrictedSpawn) {
           const wakeController = wake.target.controller;
           if (!wakeController) return fail('admission_unavailable', 'dispatch.wake_controller');
           // Home already admitted this exact controller and key. Guest Use need
@@ -1894,7 +1943,70 @@ async function prepareOriginalAccountAction(
         const wakeTarget = authorization.managedFiniteWake?.target;
         const deliverToMachine = () => input.observeManagedWake && wakeTarget?.controller
           ? input.observeManagedWake({ ...wakeTarget, controller: wakeTarget.controller }, deliver) : deliver();
-        return input.withMachineDelivery ? input.withMachineDelivery(authorization, deliverToMachine) : deliverToMachine();
+        const delivered = input.withMachineDelivery ? input.withMachineDelivery(authorization, deliverToMachine) : deliverToMachine();
+        if (!restrictedSpawn || !sessionSpawnInstallation) return delivered;
+        return delivered.then(async result => {
+          if (!result.ok) return result;
+          const receipt = SessionSpawnNewResultV1Schema.safeParse(result.result);
+          if (!receipt.success || receipt.data.type !== 'pending' || receipt.data.outcome !== 'accepted' || !receipt.data.sessionId) return result;
+          const sessionId = receipt.data.sessionId;
+          const checkCurrent = async () => {
+            signal?.throwIfAborted();
+            if (!await isCurrent()) throw new Error('Requester Account binding changed');
+          };
+          try {
+            await checkCurrent();
+            const overlay = sessionInput?.success ? sessionInput.data.secretReferenceOverlay : undefined;
+            const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
+            if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
+            const { withExactSavedSecretResourceForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
+            const selectedGrants = await sealRestrictedSpawnSelectedGrantsV1({ binding: root,
+              installation: sessionSpawnInstallation, sessionId, selection, randomBytes,
+              readValue: async ({ resourceId, revision }) => {
+                await checkCurrent();
+                const value = await withExactSavedSecretResourceForOperation({ credentials: input.credentials,
+                  serverHttpBaseUrl: homeUrl, resourceId, expectedRevision: revision, signal,
+                  isCurrent: () => !signal?.aborted }, material => material.revision === revision ? material.value : null);
+                await checkCurrent();
+                return value;
+              },
+            });
+            if (!selectedGrants) throw new Error('Selected Session grants are unavailable');
+            await checkCurrent();
+            const url = `${homeUrl}/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(destinationId)}`;
+            const config = { headers: deliveryHeaders, signal, maxRedirects: 0, validateStatus: () => true };
+            const machineEnvelope = restrictedSessionDataKey ? await sealRestrictedSpawnSessionDataKeyV1({
+              binding: root, installation: sessionSpawnInstallation, sessionId, dataKey: restrictedSessionDataKey, randomBytes,
+            }) : null;
+            if (root.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw new Error('Session Machine recipient unavailable');
+            const envelopeFields = machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {};
+            await checkCurrent();
+            const key = await axios.post<{ success?: unknown; error?: unknown }>(url,
+              { data: `session-machine-control:${encodeBase64(randomBytes(16), 'base64url')}`, ...envelopeFields }, config);
+            await checkCurrent();
+            if (!(key.status === 200 && key.data?.success === true) && !(key.status === 409 && key.data?.error === 'Access key already exists'))
+              throw new Error(`Session Machine access-key publication failed (${key.status})`);
+            if (key.status === 409 && machineEnvelope) {
+              const repair = await axios.put<{ success?: unknown; error?: unknown }>(`${url}/machine-envelope`, envelopeFields, config);
+              await checkCurrent();
+              if (!(repair.status === 200 && repair.data?.success === true)
+                && !(repair.status === 409 && repair.data?.error === 'machine-envelope-already-set')) {
+                throw new Error(`Session Machine key envelope publication failed (${repair.status})`);
+              }
+            }
+            const grants = await axios.post<unknown>(`${homeUrl}/v1/sessions/${encodeURIComponent(sessionId)}/machine-secret-grants`,
+              selectedGrants, { ...config, headers: { ...deliveryHeaders, [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: authorization.token } });
+            await checkCurrent();
+            const parsed = SessionSecretGrantResultV1Schema.safeParse(grants.data);
+            if (grants.status !== 200 || !parsed.success || !parsed.data.ok)
+              throw new Error(`Selected Session grant publication failed (${grants.status})`);
+            return result;
+          } catch (error) {
+            signal?.throwIfAborted();
+            return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', requestId: root.requestId,
+              failureCause: projectActionFailureCauseV1(error, 'external_action.session_birth.publish') };
+          }
+        });
       } };
     };
     if (pendingSessionResume) return prepareDelivery();

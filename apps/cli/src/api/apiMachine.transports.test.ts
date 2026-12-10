@@ -125,6 +125,31 @@ describe('ApiMachineClient transports', () => {
     await rm(transportHome, { recursive: true, force: true });
   });
 
+  it('wakes only the named Restricted birth on a content-free Machine notice', async () => {
+    const machine: Machine = { id: 'machine-1', encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+    const socket = createApiSessionSocketStub();
+    bindApiSessionSocketMock(mockIo, socket);
+    const recheck = vi.fn();
+    const client = new ApiMachineClient('token', machine);
+    const unsubscribe = client.onRestrictedSessionBirthReadiness('accepted-session', recheck);
+    client.connect();
+    try {
+        await vi.waitFor(() => expect(socket.connect).toHaveBeenCalled());
+        const hint = { type: 'machine-session-birth-published', sessionId: 'accepted-session' };
+        socket.trigger('ephemeral', { ...hint, sessionId: 'unrelated-session' });
+        socket.trigger('ephemeral', { ...hint, content: 'must-not-be-accepted' });
+        socket.trigger('ephemeral', hint);
+        expect(recheck).toHaveBeenCalledExactlyOnceWith('publication');
+        unsubscribe();
+        socket.trigger('ephemeral', hint);
+        expect(recheck).toHaveBeenCalledTimes(1);
+    } finally {
+        unsubscribe();
+        await client.shutdown();
+    }
+  });
+
   it('publishes only safe retained Machine content and refuses new private peer flow fields before encryption', async () => {
     const key = new Uint8Array(32).fill(3);
     const published: unknown[] = [];
