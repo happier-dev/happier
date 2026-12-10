@@ -56,7 +56,7 @@ it('offers only the return notification without a last report and fills the glob
         [{ ...machine, active: true, activeAt: Date.now() }]));
     await act(async () => list().props.onFill({ prompt: 'Inspect the current report', placement: { serverId, machineId: machine.id } }));
     const host: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
-    expect(host.params.prompt).toBe('Inspect the current report');
+    expect(host.params.suggestedPrompt).toBe('Inspect the current report');
     expect(host.params.machineId).toBe(machine.id);
     await screen.unmount();
 });
@@ -256,7 +256,7 @@ it('keeps the presented Ask launch model quiet across unrelated resource publica
     expect(screen.root.findByType(NewSessionEmbeddedHostProvider).props.host).toBe(host);
     await act(async () => list().props.onFill({ prompt: 'Check the disk', placement: { serverId, machineId: machine.id } }));
     const draftHost: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
-    expect(draftHost.params.prompt).toBe('Check the disk');
+    expect(draftHost.params.suggestedPrompt).toBe('Check the disk');
     expect(sessionIntent).toHaveBeenCalledTimes(1);
     const [intentSignal] = sessionIntent.mock.calls[0]!;
     await screen.update(askSurface(false));
@@ -436,7 +436,7 @@ it('uses warmed Storage and Processes facts without extra reads and suppresses u
     const suggestion = list().props.suggestions.find((entry: { kind: string }) => entry.kind === 'leftBehind');
     await screen.pressByTestIdAsync(`hub-composer.suggestion.${suggestion.id}`);
     const host: NewSessionEmbeddedHost = screen.root.findByType(NewSessionEmbeddedHostProvider).props.host;
-    expect(host.params.prompt).toBe(suggestion.fill.text);
+    expect(host.params.suggestedPrompt).toBe(suggestion.fill.text);
     expect(host.params.machineId).toBe(machine.id);
     expect(host.demanded).toBe(true);
     // Filling is explicit composer intent: it may load capabilities/catalogs, never resource facts or send a Session.
@@ -608,7 +608,7 @@ it('opens the one composer in place from the Overview’s compact line or a chip
     await byChip.pressByTestIdAsync(`hub-composer.suggestion.${chip.id}`);
     expect(composers(byChip)).toHaveLength(1);
     const host: NewSessionEmbeddedHost = byChip.root.findByType(NewSessionEmbeddedHostProvider).props.host;
-    expect(host.params.prompt).toBe(chip.fill.text);
+    expect(host.params.suggestedPrompt).toBe(chip.fill.text);
     expect(host.params.machineId).toBe(machine.id);
     expect(storage.getState().sessions).toEqual({});
     await byChip.unmount();

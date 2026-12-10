@@ -157,7 +157,7 @@ const AskComposer = React.memo(function AskComposer(
   const fill = React.useCallback(
     (suggestion: HomeComposerSuggestionFill) => {
       const params = {
-        prompt: suggestion.prompt,
+        suggestedPrompt: suggestion.prompt,
         spawnServerId: suggestion.placement?.serverId ?? props.serverId,
         machineId: suggestion.placement?.machineId ?? props.machineId,
         ...(suggestion.placement?.directory

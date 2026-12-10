@@ -4,15 +4,16 @@ import type { NewSessionRouteDto } from '@/components/appShell/workspace/promptL
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { getTempData, peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 
-// These fields carry placement and its Home/Account context. Other route edits
-// keep flowing while the existing creation owner reviews a replacement.
+// These fields carry placement and its Home/Account context. The local
+// suggestion travels with that placement so declining a move also drops its text.
+type TargetEntryParams = NewSessionRouteDto & Readonly<{ suggestedPrompt?: string }>;
 const targetRouteKeys = [
     'machineId', 'machinePoolId', 'spawnServerId', 'draftServerId', 'draftAccountId',
-    'directory', 'directoryKind', 'path', 'worktree', 'dataId',
-] as const satisfies readonly (keyof NewSessionRouteDto)[];
-type TargetRouteParams = Pick<NewSessionRouteDto, typeof targetRouteKeys[number]>;
+    'directory', 'directoryKind', 'path', 'worktree', 'dataId', 'suggestedPrompt',
+] as const satisfies readonly (keyof TargetEntryParams)[];
+type TargetRouteParams = Pick<TargetEntryParams, typeof targetRouteKeys[number]>;
 
-function readTargetRequest(params: NewSessionRouteDto, data: NewSessionData | null) {
+function readTargetRequest(params: TargetEntryParams, data: NewSessionData | null) {
     const request = Object.fromEntries(targetRouteKeys.map(key => [key, params[key]])) as TargetRouteParams;
     const hasTempTarget = data?.executionTarget !== undefined || data?.managedMachineSelection !== undefined
         || data?.machineId !== undefined;
@@ -24,10 +25,10 @@ function readTargetRequest(params: NewSessionRouteDto, data: NewSessionData | nu
 
 /** Hold a picker-return request before any Home, draft or placement consumer sees it. */
 export function useNewSessionTargetRequest(
-    params: NewSessionRouteDto,
+    params: TargetEntryParams,
     releaseFailedCreationThen: React.RefObject<(apply: () => void) => Promise<void>>,
     setParams: (params: TargetRouteParams) => void,
-): Readonly<{ params: NewSessionRouteDto; tempSessionData: NewSessionData | null }> {
+): Readonly<{ params: TargetEntryParams; tempSessionData: NewSessionData | null }> {
     const data = React.useMemo(() => params.dataId ? peekTempData<NewSessionData>(params.dataId) : null, [params.dataId]);
     const [accepted, setAccepted] = React.useState(() => readTargetRequest(params, data));
     const request = readTargetRequest(params, params.dataId === accepted.params.dataId ? accepted.data : data);

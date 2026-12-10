@@ -4311,6 +4311,7 @@ describe('multi-Home Session creation composition', () => {
         routeBoundary.params = {};
         const { NewSessionEmbeddedHostProvider, mergeNewSessionHostParams } = await import('../navigation/newSessionHost');
         const hostWrites: Array<Readonly<Record<string, unknown>>> = [];
+        let fillSuggestion: ((text: string) => void) | undefined;
         function EmbeddedHost(props: Readonly<{ children?: React.ReactNode }>) {
             const [params, setParamsState] = React.useState<Record<string, string | string[] | undefined>>({
                 machineId: 'machine-b',
@@ -4327,6 +4328,7 @@ describe('multi-Home Session creation composition', () => {
                 onHandedOff: () => undefined,
                 demanded: true,
             }), [params]);
+            fillSuggestion = (text) => host.setParams({ suggestedPrompt: text });
             return <NewSessionEmbeddedHostProvider host={host}>{props.children}</NewSessionEmbeddedHostProvider>;
         }
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -4353,6 +4355,14 @@ describe('multi-Home Session creation composition', () => {
             expect(placed.simpleProps.targetServerId).toBe(homeBScopeId);
             expect(placed.simpleProps.selectedMachineId).toBe('machine-b');
             expect(placed.simpleProps.selectedPath).toBe('/embedded/project');
+            const suggestion = 'Find Happier storage I can safely review';
+            await act(async () => fillSuggestion?.(suggestion));
+            expect(placed.simpleProps.promptStore.getPrompt()).toBe(suggestion);
+            await act(async () => placed.simpleProps.setSessionPrompt('Review local caches only'));
+            await createHook.rerender();
+            expect(placed.simpleProps.promptStore.getPrompt()).toBe('Review local caches only');
+            await act(async () => fillSuggestion?.(suggestion));
+            expect(placed.simpleProps.promptStore.getPrompt()).toBe(suggestion);
 
             // Choosing a Machine is a placement write: it lands in the host, and the route stays untouched.
             const model = createHook.getCurrent();

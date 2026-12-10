@@ -80,7 +80,7 @@ type HubComposerFill = (suggestion: HomeComposerSuggestionFill) => void;
 /** The draft's params for a suggestion: an explicit fill that replaces what is typed, never a send. */
 function suggestionParams(suggestion: HomeComposerSuggestionFill) {
     return {
-        prompt: suggestion.prompt,
+        suggestedPrompt: suggestion.prompt,
         ...(suggestion.placement
             ? {
                 spawnServerId: suggestion.placement.serverId ?? undefined,

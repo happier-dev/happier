@@ -623,9 +623,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const simpleNewSessionSidePadding = screenWidth < 420 ? 16 : 24;
     const simpleNewSessionBottomPadding = 8;
     const { params: requestedRouteParams, promptLink: linkedPrompt } = useNewSessionHostEntry();
+    const hostSuggestedPrompt = embeddedHost?.params.suggestedPrompt;
     const releaseFailedCreationThenRef = React.useRef<(apply: () => void) => Promise<void>>(async (apply) => apply());
     const { params: routeParams, tempSessionData } = useNewSessionTargetRequest(
-        requestedRouteParams, releaseFailedCreationThenRef, router.setParams,
+        typeof hostSuggestedPrompt === 'string'
+            ? { ...requestedRouteParams, suggestedPrompt: hostSuggestedPrompt }
+            : requestedRouteParams,
+        releaseFailedCreationThenRef, router.setParams,
     );
     const promptLinkBanner = usePromptLinkComposerBanner(linkedPrompt);
     const expandedPromptLink = newSessionLayoutPresented && !promptLinkBanner.collapsed ? promptLinkBanner.offer : null;
@@ -2643,6 +2647,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
             return true;
         },
     });
+
+    const suggestedPrompt = routeParams.suggestedPrompt;
+    const draftConflict = input?.draftConflict === true;
+    const setEmbeddedParams = embeddedHost?.setParams;
+    React.useEffect(() => {
+        if (!suggestedPrompt || !setEmbeddedParams || !newSessionLayoutPresented || draftConflict || !draftScope) return;
+        // The person chose this local suggestion. Edit the same authoring document as typing.
+        setSessionPrompt(suggestedPrompt);
+        setEmbeddedParams({ suggestedPrompt: undefined });
+    }, [suggestedPrompt, setEmbeddedParams, newSessionLayoutPresented, draftConflict, draftScope, setSessionPrompt]);
 
     const draftActions = useSessionDraftActions(newSessionComposerDocument.ref, draftScope);
     const setDraftSessionMode = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>((next) => {
