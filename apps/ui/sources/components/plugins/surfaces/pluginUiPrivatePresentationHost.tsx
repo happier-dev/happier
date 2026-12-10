@@ -11,6 +11,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 import type { WorkflowActionCallerContext } from '@/sync/domains/workflows/callWorkflowAction';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
+import { PluginPageHostSection } from '../shared/PluginPageHostSection';
 import { createPluginUiActionBindingPresentation } from '@happier-dev/plugin-ui/advanced';
 import {
     PluginUiMarkdown, PluginUiPrivateDiffViewer, PluginUiPrivateChangedFilesReview, PluginUiPrivateMarkdownEditor, MarkdownEditModeToggle, CodeBlockView, ProseDiffViewer, QRCode,
@@ -979,10 +980,10 @@ export function createPluginUiPrivatePresentationHost(
             } satisfies HostDatabaseWorkbench,
             renderAutomationsSection(input: import('@happier-dev/plugin-ui/components').AutomationsSectionProps) {
                 const target = automations.context?.externalActionTarget;
-                return <React.Suspense fallback={null}>
+                return <PluginPageHostSection><React.Suspense fallback={null}>
                     <LazySubjectTriggersSection machineId={target?.kind === 'machine' ? target.machineId : undefined} subject={input.subject} subjectName={input.subjectName ?? ''} testID={input.testID}
                         accountLifetime={automations.isCurrent() ? automations.accountLifetime : null} />
-                </React.Suspense>;
+                </React.Suspense></PluginPageHostSection>;
             },
             renderWorkflowRunsForSubject(input: import('@happier-dev/plugin-ui/components').WorkflowRunsForSubjectProps) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
