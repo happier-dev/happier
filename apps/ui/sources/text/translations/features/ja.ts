@@ -8627,6 +8627,8 @@ const ja: typeof en = {
             noEndDate: '終了日なし',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} は ${date} に更新`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} は ${date} に終了`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} を ${date} まで付与`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} を付与（終了日なし）`,
             noPayer: 'サブスクリプションなし',
             unverified: '支払元は未確認',
             storeCancelOnly: ({ store }: { store: string }) => `解約できるのは本人だけです(${store} から)`,

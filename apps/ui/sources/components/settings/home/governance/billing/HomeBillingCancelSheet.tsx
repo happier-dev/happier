@@ -107,7 +107,12 @@ export function HomeBillingCancelSheet(
   const locale = getPreferredLanguage();
   const polar =
     person.providerPlans.find((entry) => entry.source === 'polar') ?? null;
-  const planId = target === 'polar' && polar ? polar.planId : person.effective.planId;
+  const grant = person.manualGrant ?? null;
+  // The plan this ends, and the plan that stays when it does: the other source's, or Cloud Free when there is none.
+  const planId = target === 'polar'
+    ? polar?.planId ?? person.effective.planId
+    : grant?.planId ?? person.effective.planId;
+  const remainingPlanId = target === 'polar' ? grant?.planId ?? null : polar?.planId ?? null;
   const plan = homeBillingPlanName(planId, subject.plans);
   const [timing, setTiming] = React.useState<'period_end' | 'now'>(
     target === 'polar' ? 'period_end' : 'now',
@@ -125,10 +130,12 @@ export function HomeBillingCancelSheet(
     () => homeBillingPlanChoices(subject.plans, locale),
     [locale, subject.plans],
   );
+  const fromPlanId = target === 'polar' ? planId : person.effective.planId;
   const currentPlan = plans.find(
-    (entry) => entry.id !== null && entry.id === planId,
+    (entry) => entry.id !== null && entry.id === fromPlanId,
   );
-  const cloudFree = plans.find((entry) => entry.id === null) ?? null;
+  const remainingPlan =
+    plans.find((entry) => entry.id === remainingPlanId) ?? null;
   const changesFrom =
     timing === 'period_end' && polar?.endsAt
       ? t('homeGovernance.billing.sheets.fromDate', {
@@ -306,10 +313,10 @@ export function HomeBillingCancelSheet(
           />
         </HappierField>
       ) : null}
-      {currentPlan && cloudFree ? (
+      {currentPlan && remainingPlan && remainingPlan.id !== currentPlan.id ? (
         <HomeBillingPlanChanges
           from={currentPlan}
-          to={cloudFree}
+          to={remainingPlan}
           toColumn={changesFrom}
           testID="home-billing-cancel-changes"
         />

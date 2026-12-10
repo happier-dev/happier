@@ -8682,6 +8682,8 @@ const de: typeof en = {
             noEndDate: 'Kein Enddatum',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} verlängert am ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} endet am ${date}`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} gewährt bis ${date}`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} gewährt, ohne Enddatum`,
             noPayer: 'Kein Abo',
             unverified: 'Zahler nicht bestätigt',
             storeCancelOnly: ({ store }: { store: string }) => `Nur die Person selbst kann kündigen, über ${store}`,

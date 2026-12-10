@@ -8587,6 +8587,8 @@ const zhHant: typeof en = {
             noEndDate: '無結束日期',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} 將於 ${date} 續訂`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} 將於 ${date} 結束`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} 授予至 ${date}`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} 已授予，無結束日期`,
             noPayer: '無訂閱',
             unverified: '付款方未驗證',
             storeCancelOnly: ({ store }: { store: string }) => `只有本人能在 ${store} 中取消`,

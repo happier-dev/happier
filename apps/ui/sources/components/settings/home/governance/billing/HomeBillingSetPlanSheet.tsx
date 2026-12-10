@@ -25,7 +25,7 @@ import {
   homeBillingSourceLabel,
 } from '../../billing/homeBillingPresentation';
 import {
-  homeBillingCancelTarget,
+  homeBillingCancelTargets,
   homeBillingNoCharge,
   homeBillingPlanChoices,
   homeBillingPlanRank,
@@ -58,7 +58,7 @@ type SetPlanMode =
   | Readonly<{ kind: 'grant' }>;
 
 function setPlanMode(person: HomeBillingPersonGetResultV1): SetPlanMode {
-  if (homeBillingCancelTarget(person) === 'polar') {
+  if (homeBillingCancelTargets(person).includes('polar')) {
     const polar = person.providerPlans.find((plan) => plan.source === 'polar');
     return { kind: 'polar', renewsAt: polar?.renews ? polar.endsAt : null };
   }

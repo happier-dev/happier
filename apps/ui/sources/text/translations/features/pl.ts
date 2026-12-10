@@ -8698,6 +8698,8 @@ const pl: typeof en = {
             noEndDate: 'Bez daty końca',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} odnawia się ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} kończy się ${date}`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} przyznany do ${date}`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} przyznany, bez daty końca`,
             noPayer: 'Brak subskrypcji',
             unverified: 'Płatnik niezweryfikowany',
             storeCancelOnly: ({ store }: { store: string }) => `Tylko ta osoba może ją anulować, w ${store}`,

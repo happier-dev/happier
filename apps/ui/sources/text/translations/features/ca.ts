@@ -8671,6 +8671,8 @@ const ca: typeof en = {
             noEndDate: 'Sense data de fi',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} es renova el ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} acaba el ${date}`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} concedit fins al ${date}`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} concedit, sense data de fi`,
             noPayer: 'Sense subscripció',
             unverified: 'Pagador no verificat',
             storeCancelOnly: ({ store }: { store: string }) => `Només la persona pot cancel·lar-la, a ${store}`,

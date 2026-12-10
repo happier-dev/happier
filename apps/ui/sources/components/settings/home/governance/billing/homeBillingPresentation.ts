@@ -20,6 +20,7 @@ import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlForm
 
 import {
   formatHomeBillingDay,
+  homeBillingPlanName,
   homeBillingPlanTitle,
   homeBillingSourceLabel,
 } from '../../billing/homeBillingPresentation';
@@ -178,6 +179,19 @@ export function homeBillingFacts(
   } else if (effective.planId !== null && !payer?.renews) {
     facts.push(t('homeGovernance.billing.person.noEndDate'));
   }
+  // A Home grant another source outranks still counts: it is what they fall back to, and the Home can end it.
+  const grant = person.manualGrant;
+  if (grant && effective.source !== 'manual') {
+    const plan = homeBillingPlanName(grant.planId, plans);
+    facts.push(
+      grant.endsAt === null
+        ? t('homeGovernance.billing.person.grantOpen', { plan })
+        : t('homeGovernance.billing.person.grantEnds', {
+            plan,
+            date: formatHomeBillingDay(grant.endsAt, locale),
+          }),
+    );
+  }
   if (!person.providerFactsVerified) {
     facts.push(t('homeGovernance.billing.person.unverified'));
     return facts;
@@ -218,17 +232,22 @@ export function homeBillingStorePayer(
   return store ? homeBillingSourceLabel(store) : null;
 }
 
-/** Who the cancel action reaches: Polar's subscription, a Home grant, or nobody this Home can cancel. */
-export function homeBillingCancelTarget(
+export type HomeBillingCancelTarget = 'polar' | 'grant';
+const CANCEL_POLAR: readonly HomeBillingCancelTarget[] = Object.freeze(['polar']);
+const CANCEL_GRANT: readonly HomeBillingCancelTarget[] = Object.freeze(['grant']);
+const CANCEL_BOTH: readonly HomeBillingCancelTarget[] = Object.freeze(['polar', 'grant']);
+const CANCEL_NONE: readonly HomeBillingCancelTarget[] = Object.freeze([]);
+
+/** What this Home can end for them: their Polar subscription and, separately, its own active grant. */
+export function homeBillingCancelTargets(
   person: HomeBillingPersonGetResultV1,
-): 'polar' | 'grant' | null {
-  if (
+): readonly HomeBillingCancelTarget[] {
+  const polar =
     person.effective.source === 'polar' ||
-    person.providerPlans.some((plan) => plan.source === 'polar')
-  )
-    return 'polar';
-  if (person.effective.source === 'manual') return 'grant';
-  return null;
+    person.providerPlans.some((plan) => plan.source === 'polar');
+  const grant = person.manualGrant != null;
+  if (polar) return grant ? CANCEL_BOTH : CANCEL_POLAR;
+  return grant ? CANCEL_GRANT : CANCEL_NONE;
 }
 
 const BILLING_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({

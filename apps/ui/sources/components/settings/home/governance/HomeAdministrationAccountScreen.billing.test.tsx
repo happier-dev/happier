@@ -493,6 +493,63 @@ describe('the billing sheets', () => {
     );
   });
 
+  it('shows a Home grant a Polar plan outranks, and ends only the grant (J08)', async () => {
+    const GRANT_ENDS = Date.UTC(2027, 0, 4);
+    const home = await addHome({
+      person: { ...polarPerson(), manualGrant: { planId: 'lite', endsAt: GRANT_ENDS } },
+    });
+    harness.answer(home, CANCEL_PATH, {
+      body: { kind: 'grant', revoked: 1, providerRecoveryNeeded: false },
+    });
+    const screen = await renderWithBilling(home);
+
+    // Both things this Home can end stand side by side, and the facts name the grant Pro hides.
+    expect(hasTestId(screen, 'home-billing-person-cancel')).toBe(true);
+    expect(JSON.stringify(screen.tree.toJSON())).toContain(
+      'homeGovernance.billing.person.grantEnds(',
+    );
+    await openSheet(
+      screen,
+      'home-billing-person-end-grant',
+      'home-billing-cancel-body',
+    );
+    // They keep the Pro they pay for, so nothing they have changes.
+    expect(hasTestId(screen, 'home-billing-cancel-changes')).toBe(false);
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-cancel-done')).toBe(true),
+    );
+    expect(
+      harness.requestsFor(CANCEL_PATH).map((request) => request.input),
+    ).toEqual([{ accountId: 'ada', target: 'grant', timing: 'now' }]);
+  });
+
+  it('says ending a grant drops someone to the Polar plan they pay for, not to Cloud Free (J08)', async () => {
+    const GRANT_ENDS = Date.UTC(2027, 0, 4);
+    const home = await addHome({
+      person: {
+        ...polarPerson(),
+        effective: { planId: 'pro', source: 'manual', endsAt: GRANT_ENDS },
+        manualGrant: { planId: 'pro', endsAt: GRANT_ENDS },
+        providerPlans: [
+          { planId: 'lite', source: 'polar', endsAt: RENEWS_AT, renews: true },
+        ],
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(
+      screen,
+      'home-billing-person-end-grant',
+      'home-billing-cancel-body',
+    );
+    const changes = screen.tree.root
+      .findAllByProps({ testID: 'home-billing-cancel-changes' })
+      .find((node) => node.props.to?.id !== undefined)!;
+    expect([changes.props.from.id, changes.props.to.id]).toEqual(['pro', 'lite']);
+  });
+
   it('adds voice minutes in seconds and keeps one key across a retry', async () => {
     const home = await addHome();
     harness.answer(home, CREDITS_PATH, {

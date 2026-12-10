@@ -58,7 +58,7 @@ import {
   homeBillingSourceLabel,
 } from '../../billing/homeBillingPresentation';
 import {
-  homeBillingCancelTarget,
+  homeBillingCancelTargets,
   homeBillingFacts,
   homeBillingSourceIcon,
   homeBillingStorePayer,
@@ -252,7 +252,7 @@ export function HomeBillingPersonView(
   );
 
   const held = person !== null && failure !== null;
-  const cancelTarget = person ? homeBillingCancelTarget(person) : null;
+  const cancelTargets = person ? homeBillingCancelTargets(person) : null;
   const store = person ? homeBillingStorePayer(person) : null;
   const sourceIcon = person
     ? homeBillingSourceIcon(person.effective.source)
@@ -396,18 +396,24 @@ export function HomeBillingPersonView(
               title={t('homeGovernance.billing.person.resetLimits')}
               onPress={() => showHomeBillingResetSheet({ subject })}
             />
-            {cancelTarget ? (
+            {cancelTargets?.includes('polar') ? (
               <RoundButton
                 testID="home-billing-person-cancel"
                 size="small"
                 display="secondary"
-                title={
-                  cancelTarget === 'grant'
-                    ? t('homeGovernance.billing.person.endGrant')
-                    : t('homeGovernance.billing.person.cancelSubscription')
-                }
+                title={t('homeGovernance.billing.person.cancelSubscription')}
                 disabled={held || plans === null}
-                onPress={() => showHomeBillingCancelSheet({ subject, target: cancelTarget })}
+                onPress={() => showHomeBillingCancelSheet({ subject, target: 'polar' })}
+              />
+            ) : null}
+            {cancelTargets?.includes('grant') ? (
+              <RoundButton
+                testID="home-billing-person-end-grant"
+                size="small"
+                display="secondary"
+                title={t('homeGovernance.billing.person.endGrant')}
+                disabled={held || plans === null}
+                onPress={() => showHomeBillingCancelSheet({ subject, target: 'grant' })}
               />
             ) : null}
           </SectionButtonRow>

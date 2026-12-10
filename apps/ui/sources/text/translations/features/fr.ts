@@ -8706,6 +8706,8 @@ const fr: typeof en = {
             noEndDate: 'Pas de date de fin',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} se renouvelle le ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} se termine le ${date}`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} accordé jusqu’au ${date}`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} accordé, sans date de fin`,
             noPayer: 'Aucun abonnement',
             unverified: 'Payeur non vérifié',
             storeCancelOnly: ({ store }: { store: string }) => `Seule la personne peut résilier, depuis ${store}`,

@@ -8567,6 +8567,8 @@ const zhHans: typeof en = {
             noEndDate: '无结束日期',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} 将于 ${date} 续订`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} 将于 ${date} 结束`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} 授予至 ${date}`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} 已授予，无结束日期`,
             noPayer: '无订阅',
             unverified: '付款方未验证',
             storeCancelOnly: ({ store }: { store: string }) => `只有本人能在 ${store} 中取消`,

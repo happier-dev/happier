@@ -8707,6 +8707,8 @@ const ru: typeof en = {
             noEndDate: 'Без даты окончания',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} продлевается ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} заканчивается ${date}`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} выдан до ${date}`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} выдан, без даты окончания`,
             noPayer: 'Нет подписки',
             unverified: 'Плательщик не подтверждён',
             storeCancelOnly: ({ store }: { store: string }) => `Отменить может только сам человек, в ${store}`,

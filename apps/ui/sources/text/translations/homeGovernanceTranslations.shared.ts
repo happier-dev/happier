@@ -692,6 +692,8 @@ export const en = {
             noEndDate: 'No end date',
             payerRenews: ({ source, date }: { source: string; date: string }) => `${source} renews ${date}`,
             payerEnds: ({ source, date }: { source: string; date: string }) => `${source} ends ${date}`,
+            grantEnds: ({ plan, date }: { plan: string; date: string }) => `${plan} granted until ${date}`,
+            grantOpen: ({ plan }: { plan: string }) => `${plan} granted, no end date`,
             noPayer: 'No subscription',
             unverified: 'Payer not verified',
             storeCancelOnly: ({ store }: { store: string }) => `Only they can cancel, in the ${store}`,
