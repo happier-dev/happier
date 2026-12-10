@@ -1943,6 +1943,20 @@ describe('CLI and MCP personal usage Account transport', () => {
       expect(refused.sources).toContainEqual(expect.objectContaining({ source: `quota:${createCanonicalJsonSigningInput(source)}`,
         status: 'error', errorCode: 'ownership_unproven' }));
       expect(quotaHeadReads).toEqual({ ...before, batch: before.batch + 3 });
+      ownershipRefusal = null;
+      const beforeMixedBatch = quotaHeadReads.batch;
+      const mixedBatch = await executor.execute('usage.query', { queries: [headQuery, query] }, { surface: 'cli', serverId: 'home' });
+      expect(mixedBatch.ok).toBe(true);
+      const mixedRows = UsageQueryBatchResultSchema.parse(mixedBatch.ok ? mixedBatch.result : undefined).results;
+      expect(mixedRows.find(result => result.key === batched.key)?.quota).toMatchObject([
+        { source, current: snapshot }, { source: healthySource, current: snapshot },
+      ]);
+      expect(mixedRows.find(result => result.key === batched.key)?.quota?.[0]?.history).toBeUndefined();
+      expect(mixedRows.find(result => result.key === batchedHistory.key)?.quota).toMatchObject([
+        { source, history: { entries: [{ id: 'history' }] } }, { source: healthySource, history: { entries: [{ id: 'history' }] } },
+      ]);
+      expect(quotaHeadReads.batch - beforeMixedBatch).toBe(1);
+      rangeHistoryReads = beforeHistory;
     } finally {
       ownershipRefusal = null;
       includeHealthyAccount = false;

@@ -22,6 +22,7 @@ export async function readCliUsageQuota(input: Readonly<{
     ReturnType<typeof createPendingResetStartsBatchReader>;
   readQuotaHeads?: (refs: Parameters<typeof readQualifiedProviderAccountUsageHeadsV4>[0]['refs'],
     range?: Parameters<typeof readQualifiedProviderAccountUsageHeadsV4>[0]['range']) => ReturnType<typeof readQualifiedProviderAccountUsageHeadsV4>;
+  includeDaySummariesInHeads?: boolean;
 }>): Promise<ReadonlyMap<string, UsageQuotaSourceSnapshot>> {
   const groups = new Map<string, { history?: NonNullable<Parameters<ReadQuota>[0]['history']>; queries: UsageQuery[] }>();
   for (const query of input.queries) {
@@ -52,10 +53,28 @@ export async function readCliUsageQuota(input: Readonly<{
     return descriptor ? descriptor.capabilities ?? [] : undefined;
   });
   const readPendingResetStarts = input.createPendingResetStartsBatchReader?.(accounts.map(({ ref }) => ({ bindingKind: 'account', ref })));
+  const refs = accounts.map(({ ref }) => ref);
+  const historyGroup = [...groups.values()].find(group => group.history);
+  const headReads = new Map<string, ReturnType<typeof readQualifiedProviderAccountUsageHeadsV4>>();
   const snapshots = await Promise.all([...groups.values()].map(async group => {
-    const heads = accounts.length > 1 && input.readQuotaHeads
-      ? await input.readQuotaHeads(accounts.map(({ ref }) => ref), group.history?.range).catch(reason => accounts.map(() => ({ status: 'rejected' as const, reason })))
-      : null;
+    // Head-only slices can use the current record in a ranged response.
+    // Only attach summaries to a slice that asked for that exact range.
+    const range = input.includeDaySummariesInHeads === false ? undefined : (group.history ?? historyGroup?.history)?.range;
+    let headRead: ReturnType<typeof readQualifiedProviderAccountUsageHeadsV4> | undefined;
+    if (refs.length > 0 && input.readQuotaHeads) {
+      const key = range ? `${range.startAtMs}:${range.endAtMs}` : 'head';
+      headRead = headReads.get(key);
+      if (!headRead) {
+        headRead = input.readQuotaHeads(refs, range).catch(reason => refs.map(() => ({ status: 'rejected' as const, reason })));
+        headReads.set(key, headRead);
+      }
+    }
+    const rangedHeads = await headRead;
+    // A summary refusal must not prevent a head-only sibling opening its record.
+    // Use the ordinary scalar path for only the rows whose ranged read refused.
+    const heads = !group.history && range
+      ? rangedHeads?.map(head => head.status === 'fulfilled' ? head : undefined)
+      : rangedHeads;
     const rows = await Promise.all(accounts.map(async ({ ref }, index): Promise<UsageQuotaCoverageRead> => {
       const source = { bindingKind: 'account' as const, ref };
       const result = await input.readQuota({ source, ...(group.history ? { history: group.history } : {}) }, input.context, heads?.[index], readPendingResetStarts);

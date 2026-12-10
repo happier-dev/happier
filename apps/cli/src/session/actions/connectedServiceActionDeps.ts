@@ -81,6 +81,12 @@ export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
   };
 }
 
+type ConnectedServiceAction = NonNullable<ActionExecutorDeps['connectedServiceAction']>;
+type ConnectedServiceActionInvocation = Parameters<ConnectedServiceAction>[0] & Readonly<{
+  quotaHead?: import('@/api/client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4;
+  readPendingResetStarts?: import('@/daemon/connectedServices/accountUsage/readQuota').ProviderAccountUsageReadOptions['readPendingResetStarts'];
+}>;
+
 export function createCliConnectedServiceAction(params: Readonly<{
   credentials: StoredCredentials;
   authenticationHost?: ConnectedAccountAuthenticationActionPorts;
@@ -91,15 +97,13 @@ export function createCliConnectedServiceAction(params: Readonly<{
   requirePublishedQuotaSource?: true;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   quotaAccountRead?: ReturnType<typeof createCliConnectedServiceQuotaAccountRead>;
-  quotaHead?: import('@/api/client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4;
-  readPendingResetStarts?: import('@/daemon/connectedServices/accountUsage/readQuota').ProviderAccountUsageReadOptions['readPendingResetStarts'];
   readHomeDomainAction?(): ActionExecutorDeps['homeDomainAction'];
   resolveHeaders(context: ActionExecutorContext, actionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null;
   callMachineAction(input: Readonly<{ machineId: string; serverId?: string; method: string; request: unknown; signal?: AbortSignal; timeoutMs?: number | null;
     authority?: ActionExecutorContext['authority']; authorization?: ActionExecutorContext['rpcSessionAuthorization'];
     context?: ActionExecutorContext; effectActionId?: string; exactMachine?: true }>): Promise<unknown>;
-}>): NonNullable<ActionExecutorDeps['connectedServiceAction']> {
-  const invoke = async ({ actionId, input, context, signal }: Parameters<NonNullable<ActionExecutorDeps['connectedServiceAction']>>[0], prepare: boolean) => {
+}>): ConnectedServiceAction & ((args: ConnectedServiceActionInvocation) => ReturnType<ConnectedServiceAction>) {
+  const invoke = async ({ actionId, input, context, signal, quotaHead, readPendingResetStarts }: ConnectedServiceActionInvocation, prepare: boolean) => {
     const { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } = await import("@/api/client/serverHttpBaseUrl");
     const serverHttpBaseUrl = params.operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
     const run = async () => {
@@ -475,9 +479,9 @@ export function createCliConnectedServiceAction(params: Readonly<{
           await assertReadCurrent();
           return await readProviderAccountUsageQuotaV4(input, {
             credentials: params.credentials, accountMode: admitted.mode,
-            ...(params.quotaHead ? { head: params.quotaHead } : {}),
+            ...(quotaHead ? { head: quotaHead } : {}),
             readHistoryWitness: admitted.readHistoryWitness,
-            ...(params.readPendingResetStarts ? { readPendingResetStarts: params.readPendingResetStarts } : {}),
+            ...(readPendingResetStarts ? { readPendingResetStarts } : {}),
             ...(params.requirePublishedQuotaSource ? { requirePublishedQuotaSource: true } : {}),
             targets: admitted.targets,
             readEnteredMonthlyPrice: () => admitted.readEnteredMonthlyPrice(input.source.ref, { assertCurrent: assertReadCurrent, authorizeRequest }),
@@ -550,6 +554,6 @@ export function createCliConnectedServiceAction(params: Readonly<{
     };
     return runWithServerHttpBaseUrl(serverHttpBaseUrl, run);
   };
-  const execute: NonNullable<ActionExecutorDeps['connectedServiceAction']> = args => invoke(args, false);
+  const execute = (args: ConnectedServiceActionInvocation) => invoke(args, false);
   return Object.assign(execute, { prepareInput: (args: Parameters<NonNullable<NonNullable<ActionExecutorDeps['connectedServiceAction']>['prepareInput']>>[0]) => invoke(args, true) });
 }

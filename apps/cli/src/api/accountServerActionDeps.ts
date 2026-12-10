@@ -612,7 +612,9 @@ export function createAccountServerActionDeps(input: Readonly<{
     return null;
   };
   const createQuotaReader = (requirePublishedQuotaSource?: true, quotaAccountRead?: ReturnType<
-    typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceQuotaAccountRead']>) => async (
+    typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceQuotaAccountRead']>) => {
+    let quotaAction: Promise<ReturnType<typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceAction']>> | undefined;
+    return async (
       request: Parameters<NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>>[0], context: ActionExecutorContext,
       head?: PromiseSettledResult<import('./client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4>,
       readPendingResetStarts?: ReturnType<typeof import('./session/pendingQueueV2Transport').createPendingResetStartsBatchReader>,
@@ -621,12 +623,9 @@ export function createAccountServerActionDeps(input: Readonly<{
         try {
           context.signal?.throwIfAborted();
           if (head?.status === 'rejected') throw head.reason;
-          const { createCliConnectedServiceAction } = await import('@/session/actions/connectedServiceActionDeps');
-          const quotaAction = createCliConnectedServiceAction({
+          const runQuota = await (quotaAction ??= import('@/session/actions/connectedServiceActionDeps').then(({ createCliConnectedServiceAction }) => createCliConnectedServiceAction({
             ...(requirePublishedQuotaSource ? { requirePublishedQuotaSource } : {}),
             ...(quotaAccountRead ? { quotaAccountRead } : {}),
-            ...(head ? { quotaHead: head.value } : {}),
-            ...(readPendingResetStarts ? { readPendingResetStarts } : {}),
             credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
             serverId, serverHttpBaseUrl,
             resolveHeaders: (caller, actionId, read) => {
@@ -635,9 +634,10 @@ export function createAccountServerActionDeps(input: Readonly<{
             },
             // This adapter invokes only quota.get, which has no Machine-control effect.
             callMachineAction: async () => { throw new Error('usage_quota_read_has_no_machine_effect'); },
-          });
-          const result = await quotaAction({ actionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, input: request,
-            context, ...(context.signal ? { signal: context.signal } : {}) });
+          })));
+          const result = await runQuota({ actionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, input: request, context,
+            ...(head ? { quotaHead: head.value } : {}), ...(readPendingResetStarts ? { readPendingResetStarts } : {}),
+            ...(context.signal ? { signal: context.signal } : {}) });
           context.signal?.throwIfAborted();
           if (typeof result === 'object' && result !== null && 'ok' in result) {
             const refused = ActionExecuteFailureSchema.safeParse(result);
@@ -655,6 +655,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           return failure('usage_quota_read_failed');
         }
       };
+  };
   const coachSuppressions = (context: ActionExecutorContext,
     effectActionId = context.externalActionExecutionAuthorization?.binding.actionId ?? USAGE_COACH_DISMISS_ACTION_ID,
     readStorage?: Awaited<ReturnType<typeof resolveCliAccountStorageContext>>): UsageCoachSuppressionPort => {
@@ -1043,12 +1044,13 @@ export function createAccountServerActionDeps(input: Readonly<{
             return await readCliUsageQuota({ queries: userQueries, nowMs: accountingNowMs, context,
               readQuota: createQuotaReader(true, quotaAccountRead), accounts: profile.connectedAccountsV4,
               ...(pendingBatch ? { createPendingResetStartsBatchReader: sources => pendingBatch(sources, authorizeQuotaRead) } : {}),
+              includeDaySummariesInHeads: !signed,
               readQuotaHeads: async (refs, range) => {
                 const { readQualifiedProviderAccountUsageHeadsV4 } = await import('./client/qualifiedConnectedAccountApi');
                 return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedProviderAccountUsageHeadsV4({
                   refs, token: credentials.token, signal: context.signal,
                   // Signed quota admission allows batch current records and scalar history/coverage proofs.
-                  ...(!signed && range ? { range } : {}),
+                  ...(range ? { range } : {}),
                   dispatch: dispatchQuotaRead,
                 }));
               },
