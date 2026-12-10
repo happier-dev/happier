@@ -6,6 +6,8 @@ import { createLegendListModuleMock, createModalModuleMock, flushHookEffects, re
 import type { StorageState } from '@/sync/store/types';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { getCachedWorkspaceRepositoryDirectoryEntries, setCachedWorkspaceRepositoryDirectoryEntries } from '@/sync/domains/workspaces/files/workspaceRepositoryDirectory';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -209,7 +211,8 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
         latestWorkspaceRepositoryTreeListProps.rootLoading = false;
         transferHookState.uploadState = { status: 'idle' } as any;
         transferHookState.downloadState = { status: 'idle' } as any;
-        machineState.current = { id: 'm1', active: true, activeAt: Date.now() } as any;
+        machineState.current = createMachineFixture({ id: 'm1', activeAt: Date.now() });
+        publishMachineActivityForTest([machineState.current]);
         const { getStorage } = await import('@/sync/domains/state/storage');
         const fixtureStore = getStorage();
         previousMachineState = {
@@ -281,18 +284,12 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
             searchQuery: 'needle',
         });
 
-        await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 250));
-            await settle();
-        });
-
-        expect(machineWorkspaceFileListSpy).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(machineWorkspaceFileListSpy).toHaveBeenCalledTimes(1));
         expect(machineWorkspaceFileListSpy.mock.calls[0]).toEqual([
             'm1', expect.objectContaining({ rootPath: '/repo' }),
             expect.objectContaining({ serverId: secondServerId, signal: expect.any(AbortSignal) }),
         ]);
-        expect(screen.getTextContent()).toContain('needle.ts');
-        expect(screen).toBeTruthy();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('needle.ts'));
     });
 
     /**
@@ -325,11 +322,7 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
         }
 
         await renderScreen(<UnstableScopeHost />);
-        await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 250));
-            await settle();
-        });
-        expect(machineWorkspaceFileListSpy).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(machineWorkspaceFileListSpy).toHaveBeenCalledTimes(1));
 
         // Three more host renders, three more fresh-but-equal scope literals.
         for (let i = 0; i < 3; i++) {

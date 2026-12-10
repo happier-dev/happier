@@ -6,7 +6,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { sync as syncInstance } from '@/sync/sync';
 import { createDeferred, renderScreen } from '@/dev/testkit';
-import { Modal } from '@/modal';
+import type { Modal } from '@/modal';
 import * as serverScopedMachineRpc from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { t } from '@/text';
 import {
@@ -366,6 +366,11 @@ function createAttachedBrowserContextState(options: Readonly<{ stale?: boolean }
 }
 
 installSessionActionsCommonModuleMocks({
+    text: () => vi.importActual<typeof import('@/text')>('@/text'),
+    modal: async () => {
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+        return createModalModuleMock({ spies: { alert: modalAlertSpy } }).module;
+    },
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -476,9 +481,7 @@ describe('SessionParticipantComposer', () => {
     beforeEach(() => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: secureStorageBoundary.invoke });
         resetSessionActionsCommonModuleMockState();
-        // Presentation imports acquire these platform boundaries before the shared
-        // module factories run. Attach the spies to the instances the composer uses.
-        vi.spyOn(Modal, 'alert').mockImplementation(modalAlertSpy);
+        // Presentation imports this RPC module before the shared factories run.
         vi.spyOn(serverScopedMachineRpc, 'machineRpcWithServerScope')
             .mockImplementation(params => machineRpcWithServerScopeSpy(params) as never);
         agentInputSpy.mockClear();
@@ -2108,10 +2111,7 @@ describe('SessionParticipantComposer', () => {
                         vendorPluginRef: 'plugin://gmail@openai-curated',
                         label: 'Gmail',
                     }],
-                }),
-                happierBrowserContext: expect.objectContaining({
-                    kind: 'browser_context.v1',
-                    payload: expect.objectContaining({
+                    browserContext: expect.objectContaining({
                         contexts: [expect.objectContaining({
                             kind: 'browserPageReference',
                             url: 'https://preview.localhost.test/dashboard',
@@ -2247,8 +2247,18 @@ describe('SessionParticipantComposer', () => {
             'Use the browser page',
             undefined,
             expect.objectContaining({
-                happierBrowserContext: expect.objectContaining({
-                    kind: 'browser_context.v1',
+                happierStructuredInputV1: expect.objectContaining({
+                    v: 1,
+                    browserContext: expect.objectContaining({
+                        contexts: [expect.objectContaining({
+                            kind: 'browserPageReference',
+                            url: 'https://preview.localhost.test/dashboard',
+                        })],
+                        attachments: [expect.objectContaining({
+                            attachmentId: 'attachment_1',
+                            state: 'available',
+                        })],
+                    }),
                 }),
             }),
             expect.objectContaining({
