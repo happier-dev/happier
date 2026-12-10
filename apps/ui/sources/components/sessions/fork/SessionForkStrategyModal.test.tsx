@@ -69,6 +69,8 @@ const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { SessionForkStrategyModal } = await import('./SessionForkStrategyModal');
+// The presenter loads its review lazily on the first Ask; load it here so a press is judged on the review, not on a cold module transform.
+await import('@/components/approvals/ActionConfirmationReview');
 const originalState = storage.getState();
 let serverId = '';
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -165,18 +167,42 @@ describe('SessionForkStrategyModal', () => {
         expect(forkSessionMock).not.toHaveBeenCalled();
     });
 
-    it('presents the existing approval notice instead of an unknown fork and keeps routes inert', async () => {
+    it.each([
+        { confirmed: true, description: 'asks the present user before forking and forks only after they confirm' },
+        { confirmed: false, description: 'returns quietly to the choices when the present user declines' },
+    ])('$description', async ({ confirmed }) => {
         await homes.requireUiApproval(serverId, 'session.fork');
+        const { Modal } = await import('@/modal');
+        // The executor presents its prepared review through the modal host.
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('fork-review');
+        forkSessionMock.mockResolvedValue({ ok: true, childSessionId: 'child_1' });
         const { screen, onClose, navigate } = await renderModal();
-        await act(async () => { screen.findByTestId('session-fork-strategy-replay')?.props.onPress(); });
-        await vi.waitFor(() => expect(screen.findByTestId('session-fork-strategy-approval')).toBeTruthy());
-        expect(screen.findByTestId('session-fork-strategy-check')).toBeNull();
-        expect(screen.findByTestId('session-fork-strategy-native')?.props.disabled).toBe(true);
-        expect(screen.findByTestId('session-fork-strategy-replay')?.props.disabled).toBe(true);
-        expect(screen.findByTestId('session-fork-strategy-configure')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('session-fork-strategy-replay');
+        await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+        const [review] = show.mock.calls[0]!;
+        expect(review).toMatchObject({
+            chrome: { testID: 'actions.confirmation-review.modal' },
+            props: { actionId: 'session.fork', actionArgs: { sessionId: REQUEST.parentSessionId, strategy: 'replay' }, serverId },
+        });
         expect(outgoing).toEqual([]);
-        expect(navigate).not.toHaveBeenCalled();
-        expect(onClose).not.toHaveBeenCalled();
+        expect(forkSessionMock).not.toHaveBeenCalled();
+        const answer: unknown = review.props?.onAnswer;
+        if (typeof answer !== 'function') throw new Error('The review host did not receive a decision callback');
+        await act(async () => { answer(confirmed); });
+
+        if (confirmed) {
+            await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+            expect(forkSessionMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ strategy: 'replay' }));
+        } else {
+            await vi.waitFor(() => expect(screen.findByTestId('session-fork-strategy-replay')?.props.disabled).toBe(false));
+            expect(screen.findByTestId('session-fork-strategy-failure')).toBeNull();
+            expect(screen.findByTestId('session-fork-strategy-check')).toBeNull();
+            expect(forkSessionMock).not.toHaveBeenCalled();
+            expect(navigate).not.toHaveBeenCalled();
+            expect(onClose).not.toHaveBeenCalled();
+        }
+        expect(show).toHaveBeenCalledTimes(1);
+        expect(homes.artifacts(serverId).list()).toEqual([]);
     });
 
     it('keeps a long source quotation bounded so the strategy choices stay above the fold', async () => {
