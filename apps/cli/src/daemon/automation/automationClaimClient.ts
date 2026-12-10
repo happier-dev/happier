@@ -1,5 +1,6 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
+import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationV3WorkerClaimRequest,
@@ -179,7 +180,9 @@ export function createAutomationClaimClient(params: {
     const headers = await workerHeaders({ method: 'GET', path: assignmentsPath, body: null });
     signal?.throwIfAborted();
     return axios.get<unknown>(`${readBaseUrl()}${assignmentsPath}`, {
-      headers, params: query, signal, timeout: 15_000,
+      headers: { ...headers, ...requestOriginHeaders({ owner: 'automation-worker', purpose: 'read-assignments',
+        callSite: 'daemon/automation/automationClaimClient.ts#readAssignments' }) },
+      params: query, signal, timeout: 15_000,
     });
   }
 

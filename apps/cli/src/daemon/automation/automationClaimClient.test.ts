@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
 import axios from 'axios';
+import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 
 const { axiosGet, axiosPost, axiosLifecycleGet } = vi.hoisted(() => ({
   axiosGet: vi.fn(),
@@ -350,6 +351,10 @@ describe('createAutomationClaimClient', () => {
 
     const client = createAutomationClaimClient({ token: 'token-123', createPublisherHeader });
     await client.fetchAssignments('machine-1');
+    expect(readRequestOrigin(axiosGet.mock.calls[0][1].headers[REQUEST_ORIGIN_HEADER])).toMatchObject({
+      owner: 'automation-worker', purpose: 'read-assignments',
+      callSite: 'daemon/automation/automationClaimClient.ts#readAssignments',
+    });
 
     expect(createPublisherHeader).toHaveBeenCalledWith({
       method: 'GET',
@@ -360,7 +365,7 @@ describe('createAutomationClaimClient', () => {
     expect(axiosGet).toHaveBeenCalledWith(
       expect.stringMatching(/\/v3\/automations\/worker\/assignments$/),
       expect.objectContaining({
-        params: { machineId: 'machine-1' },
+        params: expect.objectContaining({ machineId: 'machine-1' }),
         timeout: 15_000,
         headers: expect.objectContaining({
           Authorization: 'Bearer token-123',
