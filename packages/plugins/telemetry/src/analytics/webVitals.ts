@@ -1,16 +1,11 @@
-import { defineProtocolLiteral, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
-import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import type { ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
 import type { AnalyticsWindow } from './types.js';
 
-export const webVitalEvent = '$web_vital';
-const metrics = ['LCP', 'INP', 'CLS', 'TTFB', 'FCP'] as const;
-export type WebVitalMetric = typeof metrics[number];
-const [lcp, inp, ...otherMetrics] = metrics;
-export const webVitalMetricSchema = defineProtocolUnion([
-    defineProtocolLiteral(lcp), defineProtocolLiteral(inp), ...otherMetrics.map(metric => defineProtocolLiteral(metric)),
-]);
+const { metrics, metric: webVitalMetricSchema, maximumPageSize, hostedInput, result } = TELEMETRY_ANALYTICS_SCHEMAS_V1.webVitals;
 export const webVitalMetricSql = metrics.map(metric => `'${metric}'`).join(', ');
-export const webVitalPageSize = limits.maximumResultRows - 1;
+export const webVitalPageSize = maximumPageSize;
+export const webVitalEvent = '$web_vital';
 const ratings = ['good', 'needs-improvement', 'poor'];
 const devices = ['desktop', 'mobile', 'tablet'];
 
@@ -28,20 +23,16 @@ export function isWebVitalSample(properties: Record<string, string | number | bo
         && (navigationType === undefined || typeof navigationType === 'string' && navigationType.trim() !== '');
 }
 
-export type WebVitalsQuery = AnalyticsWindow & {
-    bucketMs: number;
-    metric?: WebVitalMetric;
-    limit?: number;
-    offset?: number;
-};
-export type WebVitalsRow = {
-    at: number;
-    metric: WebVitalMetric;
-    path: string | null;
-    deploymentId: string | null;
-    p75: number;
-    samples: number;
-};
+export type WebVitalsQuery = AnalyticsWindow & Omit<ProtocolSchemaInput<typeof hostedInput>, 'serverId' | 'environmentId'>;
+export type WebVitalsRow = ReturnType<typeof result.parse>['rows'][number];
+
+export function selectWebVitalSamples({ path, filters, ...window }: WebVitalsQuery): AnalyticsWindow & { event: string } {
+    return {
+        ...window,
+        event: webVitalEvent,
+        filters: path === undefined ? filters : [...(filters ?? []), { kind: 'path', operator: 'is', value: path }],
+    };
+}
 
 export function projectWebVitalsPage(rows: readonly WebVitalsRow[], limit: number) {
     return { rows: rows.slice(0, limit), hasMore: rows.length > limit };

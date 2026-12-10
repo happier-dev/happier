@@ -546,24 +546,72 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—Bing—');
   });
 
-  it('shows measured referrals when Search Console cannot be read', async () => {
+  it('shows measured Hosted Analytics referrals when Search Console cannot be read', async () => {
     const boundary = handlers(false, []);
-    const executeAction = async (call: { action: unknown }) => {
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList)
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment' }] });
       if (localId === SEO_ACTION_IDS.gscReport)
         throw new PluginError({ code: 'seo_history_machine_unavailable' });
-      if (localId === 'events/referral-channels')
-        return json({ rows: [{ channel: 'ai_referrals', entries: 17 }] });
+      if (call.action === 'deployments.environments.analytics.query')
+        return json({
+          ok: true, result: { rows: [
+            { channel: 'ai_referrals', entries: 17 },
+            { channel: 'social_referrals', entries: 5 },
+          ] },
+        });
       return boundary.executeAction(call);
-    };
+    });
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
-    await settle(mounted, '17');
-    expect(mounted.byTestId('seo-referrals-ai')?.textContent).toContain('17');
+    await vi.waitFor(() => {
+      expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17');
+      expect(mounted!.byTestId('seo-referrals-social')?.textContent).toContain('5');
+    });
     expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'deployments.environments.analytics.query',
+      input: { operation: 'referralChannels', input: {
+        serverId: SITES[0]!.serverId, environmentId: 'referral-environment',
+        since: expect.any(Number), until: expect.any(Number),
+      } },
+    }));
+  });
+
+  it('shows the latest Hosted Analytics Web Vitals result across pages for the selected path', async () => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, baseUrl: 'https://example.test/guide', environmentId: 'vitals-environment' };
+    const day = 86_400_000;
+    const offsets: number[] = [];
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
+      if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
+      if (call.action === 'deployments.environments.analytics.query') {
+        expect(call.input).toMatchObject({ operation: 'webVitals', input: {
+          serverId: site.serverId, environmentId: site.environmentId, path: '/guide', bucketMs: day,
+        } });
+        const { until, offset } = (call.input as { input: { until: number; offset: number } }).input;
+        offsets.push(offset);
+        return json({
+          ok: true, result: {
+            rows: [{
+              at: until - (offset === 0 ? 2 : 1) * day, metric: 'LCP', path: '/guide', deploymentId: null,
+              p75: offset === 0 ? 780 : 1500, samples: offset === 0 ? 11 : 6,
+            }],
+            hasMore: offset === 0,
+          },
+        });
+      }
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-rum')?.textContent).toContain('1.5 s'));
+    expect(offsets).toEqual([0, 1]);
+    expect(mounted.text()).toContain('17 visits');
   });
 
   it.each([false, true])('discovers DataForSEO without paying for a request (available %s)', async (available) => {
@@ -595,8 +643,9 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const desktop = { ...LAB_RUN, id: 'desktop-run', url: SITES[0]!.baseUrl, strategy: 'desktop' };
     let saved = false;
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
-      const { pluginId, localId } = call.action as { pluginId?: string; localId?: string };
-      if (pluginId === 'happier.telemetry') throw new PluginError({ code: 'plugin_action_unavailable' });
+      const { localId } = call.action as { localId?: string };
+      if (call.action === 'deployments.environments.analytics.query')
+        throw new PluginError({ code: 'hosted_analytics_not_configured' });
       if (localId === SEO_ACTION_IDS.cwvRead) {
         const { formFactor } = call.input as { formFactor: string };
         return json({ ...CWV, lab: saved && formFactor === 'DESKTOP' ? [desktop] : [] });
@@ -626,8 +675,9 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const boundary = handlers(false, []);
     const labCalls: unknown[] = [];
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
-      const { pluginId, localId } = call.action as { pluginId?: string; localId?: string };
-      if (pluginId === 'happier.telemetry') throw new PluginError({ code: 'plugin_action_unavailable' });
+      const { localId } = call.action as { localId?: string };
+      if (call.action === 'deployments.environments.analytics.query')
+        throw new PluginError({ code: 'hosted_analytics_not_configured' });
       if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
       if (localId === SEO_ACTION_IDS.cwvLabRun) {
         labCalls.push(call.input);
@@ -658,8 +708,9 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const syncs: unknown[] = [];
     let reads = 0;
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
-      const { pluginId, localId } = call.action as { pluginId?: string; localId?: string };
-      if (pluginId === 'happier.telemetry') throw new PluginError({ code: 'plugin_action_unavailable' });
+      const { localId } = call.action as { localId?: string };
+      if (call.action === 'deployments.environments.analytics.query')
+        throw new PluginError({ code: 'hosted_analytics_not_configured' });
       if (localId === SEO_ACTION_IDS.cwvRead) { reads += 1; return json(CWV); }
       if (localId === SEO_ACTION_IDS.cwvSync) {
         syncs.push(call.input);
@@ -769,8 +820,9 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   it('reads Speed without running a lab audit, and inspects a URL read-only only when it is opened', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
-      const { pluginId, localId } = call.action as { pluginId?: string; localId?: string };
-      if (pluginId === 'happier.telemetry') throw new PluginError({ code: 'plugin_action_unavailable' });
+      const { localId } = call.action as { localId?: string };
+      if (call.action === 'deployments.environments.analytics.query')
+        throw new PluginError({ code: 'hosted_analytics_not_configured' });
       if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
       if (localId === SEO_ACTION_IDS.keywordsList)
         return json({ nextCursor: null, items: [{ id: 'core', name: 'Core product', terms: [

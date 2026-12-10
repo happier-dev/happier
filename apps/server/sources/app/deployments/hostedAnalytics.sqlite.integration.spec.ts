@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
@@ -221,6 +222,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(sql).toContain('FINAL');
                 return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: selected.length, actors: 0 }));
             }
+            if (sql.includes('quantileExactInclusive')) {
+                expect(input.searchParams.get('param_filter0')).toBe('/pricing');
+                return new Response(JSON.stringify({ at: 0, metric: 'LCP', path: '/pricing', deploymentId: 'blue', p75: 55, samples: 4 }));
+            }
+            if (sql.includes('GROUP BY channel')) {
+                return new Response(JSON.stringify({ channel: 'social_referrals', entries: 2 }));
+            }
             if (sql.includes('GROUP BY key ORDER BY events DESC, key')) return new Response('');
             if (sql.includes('SELECT toUnixTimestamp64Milli(analytics_events.at)')) {
                 return new Response(selected.length ? JSON.stringify({ at: 1 }) : '');
@@ -251,6 +259,37 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     function usage(f: Fixture) {
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
+
+    it.each([
+        {
+            operation: 'webVitals',
+            selection: { bucketMs: 86_400_000, path: '/pricing', limit: 1 },
+            result: { rows: [{ at: 0, metric: 'LCP', path: '/pricing', deploymentId: 'blue', p75: 55, samples: 4 }], hasMore: false },
+        },
+        {
+            operation: 'referralChannels',
+            selection: {},
+            result: { rows: [{ channel: 'social_referrals', entries: 2 }] },
+        },
+    ])('serves $operation through the admitted hosted query', async ({ operation, selection, result }) => {
+        await start();
+        const owner = await fixture(false);
+        const outsider = await fixture(false);
+        expect((await query(owner)).statusCode).toBe(200);
+        const read = (caller: Fixture, until: number) => app.inject({
+            method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${caller.token}` },
+            payload: { operation, input: { serverId, environmentId: owner.environmentId, since: 0, until, ...selection } },
+        });
+        const response = await read(owner, 86_400_000);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(HostedAnalyticsQueryResultV1Schema.parse(response.json())).toEqual({ ok: true, result });
+        expect(HostedAnalyticsQueryInputV1Schema.safeParse({
+            operation, input: { serverId, environmentId: owner.environmentId, since: 0, until: 86_400_000, ...selection },
+        }).success).toBe(true);
+        expect((await read(outsider, 86_400_000)).statusCode).toBe(404);
+        expect((await read(owner, 0)).json()).toMatchObject({ ok: false, code: 'invalid_analytics_query' });
+        expect(await usage(owner)).toBeNull();
+    });
 
     it('serves the Product overview trends and initial breakdowns in one admitted HTTP request', async () => {
         await start();

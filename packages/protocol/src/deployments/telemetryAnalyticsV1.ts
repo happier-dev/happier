@@ -48,8 +48,17 @@ export type AnalyticsEventV1 = ReturnType<typeof AnalyticsIngestBatchV1Schema.pa
 const address = { serverId: text, environmentId: text };
 const time = { since: integer, until: integer };
 const selection = { ...time, filters: z.optional(z.array(AnalyticsFilterV1Schema)) };
-const page = { limit: positive.check(z.maximum(PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1)), offset: z.optional(integer) };
+const maximumPageSize = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1;
+const page = { limit: positive.check(z.maximum(maximumPageSize)), offset: z.optional(integer) };
 const range = <T extends { since: number; until: number }>() => z.refine<T>(value => value.since < value.until);
+const webVitalMetrics = ['LCP', 'INP', 'CLS', 'TTFB', 'FCP'] as const;
+const webVitalMetric = z.enum(webVitalMetrics);
+const referralChannels = ['organic_search', 'ai_referrals', 'social_referrals'] as const;
+const webVitalsInput = {
+    ...address, ...time, bucketMs: positive, metric: z.optional(webVitalMetric),
+    limit: z.optional(page.limit), offset: page.offset,
+};
+const referralChannelsInput = z.strictObject({ ...address, ...time });
 export const HostedAnalyticsOverviewInputV1Schema = projectZodProtocolSchema(
     z.strictObject({ ...address, ...selection, bucketMs: positive, limit: page.limit })
         .check(range(), z.refine(({ since, until }) => since - (until - since) >= 0)),
@@ -139,6 +148,28 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         propertyKeys: z.array(text), hasMore: z.boolean(),
     })) },
     trend: { input: projectZodProtocolSchema(trendInput), result: projectZodProtocolSchema(trendResult) },
+    webVitals: {
+        metrics: webVitalMetrics,
+        metric: projectZodProtocolSchema(webVitalMetric),
+        maximumPageSize,
+        input: projectZodProtocolSchema(z.strictObject(webVitalsInput)),
+        hostedInput: projectZodProtocolSchema(z.strictObject({ ...webVitalsInput, path: z.optional(boundedPath) }).check(range())),
+        result: projectZodProtocolSchema(z.strictObject({
+            rows: z.array(z.strictObject({
+                at: integer, metric: webVitalMetric, path: z.nullable(z.string()), deploymentId: z.nullable(z.string()),
+                p75: z.number().check(z.nonnegative()), samples: positive,
+            })),
+            hasMore: z.boolean(),
+        })),
+    },
+    referralChannels: {
+        channels: referralChannels,
+        input: projectZodProtocolSchema(referralChannelsInput),
+        hostedInput: projectZodProtocolSchema(referralChannelsInput.check(range())),
+        result: projectZodProtocolSchema(z.strictObject({
+            rows: z.array(z.strictObject({ channel: z.enum(referralChannels), entries: positive })),
+        })),
+    },
     breakdown: { input: projectZodProtocolSchema(breakdownInput), result: projectZodProtocolSchema(breakdownResult) },
     retention: { input: projectZodProtocolSchema(retentionInput), result: projectZodProtocolSchema(retentionResult) },
     live: { input: projectZodProtocolSchema(liveInput), result: projectZodProtocolSchema(liveResult) },

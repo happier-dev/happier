@@ -1,4 +1,10 @@
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+
 export const pageview = '$pageview';
+
+const { channels, result } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels;
+type ReferralChannel = typeof channels[number];
+export type ReferralChannelRow = ReturnType<typeof result.parse>['rows'][number];
 
 // Keep the classification policy in the reader so edits also affect retained entries.
 const channelHosts = {
@@ -7,13 +13,10 @@ const channelHosts = {
     ai_referrals: ['chatgpt.com', 'perplexity.ai', 'claude.ai', 'gemini.google.com', 'copilot.microsoft.com'],
     social_referrals: ['x.com', 't.co', 'twitter.com', 'linkedin.com', 'bsky.app', 'instagram.com', 'facebook.com',
         'threads.net', 'mastodon.social', 'mastodon.online', 'dev.to'],
-} as const;
-export type ReferralChannel = keyof typeof channelHosts;
-export type ReferralChannelRow = { channel: ReferralChannel; entries: number };
-export const referralChannels = Object.keys(channelHosts) as ReferralChannel[];
+} satisfies Record<ReferralChannel, readonly string[]>;
 export function projectReferralChannels(rows: readonly ReferralChannelRow[]) {
     const counts = new Map(rows.map(row => [row.channel, row.entries]));
-    return { rows: referralChannels.flatMap(channel => {
+    return { rows: channels.flatMap(channel => {
         const entries = counts.get(channel);
         return entries ? [{ channel, entries }] : [];
     }) };

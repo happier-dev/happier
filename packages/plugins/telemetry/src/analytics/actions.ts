@@ -1,15 +1,12 @@
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { databaseActionMetadata, type ActionInputFieldHint, type PluginActionDefinition, type PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString,
-    defineProtocolUnion, projectNativeJsonValueForTransport, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
+import { projectNativeJsonValueForTransport, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground } from '../background.js';
 import type { CaptureSourceAdmission } from '../actions.js';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import { editFunnelList, selectFunnel } from './funnels.js';
 import { analyticsReadActionIds, type AnalyticsReadActionId } from './actionIds.js';
-import { referralChannels } from './attribution.js';
-import { webVitalMetricSchema, webVitalPageSize } from './webVitals.js';
 
 const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
 type Address = { serverId: string; environmentId: string };
@@ -18,34 +15,6 @@ const inputFields: readonly ActionInputFieldHint[] = [
     { path: 'serverId', title: 'Home', widget: 'text' },
     { path: 'environmentId', title: 'Environment', widget: 'text' },
 ];
-const text = defineProtocolString({ minLength: 1 });
-const integer = defineProtocolNumber({ integer: true, minimum: 0 });
-const positive = defineProtocolNumber({ integer: true, minimum: 1 });
-const nullableText = defineProtocolUnion([defineProtocolString(), defineProtocolLiteral(null)]);
-const closed = { policy: 'closed' } as const;
-const windowShape = { serverId: text, environmentId: text, since: integer, until: integer };
-const webVitalsSchemas = {
-    input: defineProtocolObject({
-        ...windowShape, bucketMs: positive, metric: webVitalMetricSchema.optional(),
-        limit: defineProtocolNumber({ integer: true, minimum: 1, maximum: webVitalPageSize }).optional(),
-        offset: integer.optional(),
-    }, closed),
-    result: defineProtocolObject({
-        rows: defineProtocolArray(defineProtocolObject({
-            at: integer, metric: webVitalMetricSchema, path: nullableText, deploymentId: nullableText,
-            p75: defineProtocolNumber({ minimum: 0 }), samples: positive,
-        }, closed)),
-        hasMore: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
-    }, closed),
-};
-const referralChannelSchemas = {
-    input: defineProtocolObject(windowShape, closed),
-    result: defineProtocolObject({
-        rows: defineProtocolArray(defineProtocolObject({
-            channel: defineProtocolString({ pattern: `^(?:${referralChannels.join('|')})$` }), entries: positive,
-        }, closed)),
-    }, closed),
-};
 
 export function requireProductEvents(capabilities: { events?: boolean } | undefined): void {
     if (capabilities?.events !== true) throw new PluginError({ code: 'events_disabled' });
@@ -111,11 +80,11 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
     const bucketWidth = { path: 'bucketMs', title: 'Bucket width (ms)', widget: 'integer' } as const;
     return {
         [analyticsReadActionIds.webVitals]:
-            windowRead(analyticsReadActionIds.webVitals, 'Read Web Vitals', webVitalsSchemas,
+            windowRead(analyticsReadActionIds.webVitals, 'Read Web Vitals', schemas.webVitals,
                 [...windowFields, bucketWidth, { path: 'metric', title: 'Metric', widget: 'text' }, ...pageFields],
                 (input, { store, partition }) => store.queryWebVitals({ ...input, partition })),
         [analyticsReadActionIds.referralChannels]:
-            windowRead(analyticsReadActionIds.referralChannels, 'Read Referral Channels', referralChannelSchemas, windowFields,
+            windowRead(analyticsReadActionIds.referralChannels, 'Read Referral Channels', schemas.referralChannels, windowFields,
                 (input, { store, partition }) => store.queryReferralChannels({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1, schemas.names, [...windowFields, ...pageFields],

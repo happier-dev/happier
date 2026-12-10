@@ -25,6 +25,8 @@ const querySchemas = {
   names: asQuerySchemas(analytics.names),
   properties: asQuerySchemas(analytics.properties),
   trend: asQuerySchemas(analytics.trend),
+  webVitals: asQuerySchemas({ input: analytics.webVitals.hostedInput, result: analytics.webVitals.result }),
+  referralChannels: asQuerySchemas({ input: analytics.referralChannels.hostedInput, result: analytics.referralChannels.result }),
   breakdown: asQuerySchemas(analytics.breakdown),
   retention: asQuerySchemas(analytics.retention),
   live: asQuerySchemas(analytics.live),
@@ -39,6 +41,7 @@ const queryClause = <const K extends HostedAnalyticsQueryOperationV1>(operation:
 export const HostedAnalyticsQueryInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   queryClause('names'), queryClause('properties'), queryClause('trend'), queryClause('breakdown'),
   queryClause('retention'), queryClause('live'), queryClause('funnel'), queryClause('overview'),
+  queryClause('webVitals'), queryClause('referralChannels'),
 ]));
 export type HostedAnalyticsQueryInputV1 = z.infer<typeof HostedAnalyticsQueryInputV1Schema>;
 

@@ -7,7 +7,7 @@ import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_I
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
-import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import {
   createDeploymentEnvironmentHeaderV1,
 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -2213,7 +2213,7 @@ describe('Environment Telemetry capability views', () => {
           { key: 'signup', events: 3, uniqueActors: 2 }], hasMore: false },
         browser: { ...initial.browser, hasMore: true },
       } : compared ? { ...initial, browser: breakdown('Chrome') } : initial;
-      const answers = {
+      const answers: Partial<Record<HostedAnalyticsQueryOperationV1, unknown>> = {
         trend,
         breakdown: 'dimension' in request.input
           ? initial[request.input.dimension.kind as keyof typeof initial] ?? breakdown('other')
@@ -2424,7 +2424,7 @@ describe('Environment Telemetry capability views', () => {
       }
       const trend = { totalEvents: 42, uniqueActors: 42, buckets: [{ at: now - 60_000, events: 42, uniqueActors: 42 }] };
       const breakdown = { rows: [{ key: '/pricing', events: 42, uniqueActors: 42 }], hasMore: false };
-      const fallback = {
+      const fallback: Partial<Record<HostedAnalyticsQueryOperationV1, unknown>> = {
         trend,
         breakdown,
         overview: { trend, previous: trend, pageviews: trend, breakdowns: {

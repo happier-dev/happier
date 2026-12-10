@@ -1,6 +1,6 @@
 /**
  * Referrals as mounted: Google clicks from the site's Search Console report, Bing clicks from `seo/search/report`
- * when a Bing property is set, and AI and Social referrals from Happier Analytics `events/referral-channels` when the
+ * when a Bing property is set, and AI and Social referrals from Hosted Analytics when the
  * site names a deployment environment. Each number keeps its source; a source that cannot answer says why.
  */
 import * as React from 'react';
@@ -14,18 +14,11 @@ import {
   optionalFailure,
   unknown,
   type SeoMeasure,
-  type SeoOptional,
 } from './sources.js';
 import { useSeoRead } from './useSeoRead.js';
 
 const DAY = 86_400_000;
 const WINDOW_DAYS = 28;
-const ANALYTICS = {
-  pluginId: 'happier.telemetry',
-  localId: 'events/referral-channels',
-};
-
-type Channel = 'organic_search' | 'ai_referrals' | 'social_referrals';
 type DailyClicks = readonly Readonly<{ date: string; clicks: number }>[];
 
 const clicksSince = (daily: DailyClicks, since: string) =>
@@ -68,41 +61,42 @@ export function SeoSiteReferrals(
   );
   const [channelRead] = useSeoRead(
     environmentId
-      ? (signal) =>
-          host.executeAction(
-            ANALYTICS,
+      ? async (signal) => {
+          const { result } = await host.executeAction(
+            'deployments.environments.analytics.query',
             {
-              serverId: site.serverId,
-              environmentId,
-              since: today - WINDOW_DAYS * DAY,
-              until: today + DAY,
-            } as never,
+              operation: 'referralChannels',
+              input: {
+                serverId: site.serverId,
+                environmentId,
+                since: today - WINDOW_DAYS * DAY,
+                until: today + DAY,
+              },
+            },
             { signal },
-          ) as Promise<{
-            rows: readonly { channel: Channel; entries: number }[];
-          }>
+          );
+          if (!Array.isArray(result.rows) || 'hasMore' in result) {
+            throw new Error('Hosted Analytics returned an unexpected referral result.');
+          }
+          // Referral channels are the Action's unpaginated row result.
+          const rows = result.rows as Extract<typeof result, { rows: { channel: string }[] }>['rows'];
+          return {
+            ai: rows.find((row) => row.channel === 'ai_referrals')?.entries ?? 0,
+            social: rows.find((row) => row.channel === 'social_referrals')?.entries ?? 0,
+          };
+        }
       : null,
     [host, site.serverId, environmentId, today],
+    true,
   );
-  const channels: SeoOptional<ReadonlyMap<Channel, number>> = !environmentId
-    ? {
-        kind: 'unavailable',
-        reason: 'notConnected',
-        code: 'seo_site_environment_missing',
-      }
+  const channels = !environmentId
+    ? { kind: 'unavailable' as const, reason: 'notConnected' as const }
     : channelRead.kind === 'failed'
       ? optionalFailure({ code: channelRead.code })
-      : channelRead.kind === 'loading'
-        ? channelRead
-        : {
-            kind: 'ready',
-            value: new Map(
-              channelRead.value.rows.map((row) => [row.channel, row.entries]),
-            ),
-          };
-  const analytics = (channel: Channel): SeoMeasure =>
+      : channelRead;
+  const analytics = (column: 'ai' | 'social'): SeoMeasure =>
     channels.kind === 'ready'
-      ? { kind: 'measured', value: channels.value.get(channel) ?? 0 }
+      ? { kind: 'measured', value: channels.value[column] }
       : channels.kind === 'unavailable'
         ? unknown('analytics', channels.reason)
         : unknown('analytics', 'noData');
@@ -140,7 +134,7 @@ export function SeoSiteReferrals(
       id: 'ai',
       title: 'AI referrals',
       line: 'Visits from AI answers and assistants',
-      total: analytics('ai_referrals'),
+      total: analytics('ai'),
       unit: 'visits',
       rows: [],
       signups,
@@ -149,7 +143,7 @@ export function SeoSiteReferrals(
       id: 'social',
       title: 'Social referrals',
       line: 'Visits from posts and profiles',
-      total: analytics('social_referrals'),
+      total: analytics('social'),
       unit: 'visits',
       rows: [],
       signups,

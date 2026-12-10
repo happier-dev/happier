@@ -100,8 +100,8 @@ const TELEMETRY_ANALYTICS_ACTION_IDS = {
   deleteActor: TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1,
   funnelRead: TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
   funnelSet: TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
-} as const satisfies Record<keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1, string>;
-export type TelemetryAnalyticsRead = keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1;
+} as const satisfies Partial<Record<keyof typeof TELEMETRY_ANALYTICS_SCHEMAS_V1, string>>;
+export type TelemetryAnalyticsRead = keyof typeof TELEMETRY_ANALYTICS_ACTION_IDS;
 /** One analytics Action's operand without the Environment address the reads add, and its parsed result. */
 export type TelemetryAnalyticsInput<K extends TelemetryAnalyticsRead> =
   Omit<ReturnType<(typeof TELEMETRY_ANALYTICS_SCHEMAS_V1)[K]['input']['parse']>, 'serverId' | 'environmentId'>;

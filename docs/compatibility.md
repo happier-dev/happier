@@ -12512,6 +12512,13 @@ independently unavailable breakdown card returns null and can be retried
 through the existing breakdown operation. Load matching 0.3 App, Protocol,
 and Home on this cut. Released 0.2 has no Hosted Analytics query.
 
+Unreleased 0.3 adds `webVitals` and `referralChannels` to the same Hosted
+Analytics query. Web Vitals returns paged p75 and sample counts by time bucket,
+metric, pathname, and deployment. The optional pathname filters the samples
+before pagination. Referral Channels counts each matching pageview once under
+the shared Telemetry classifier. The new operations require matching 0.3
+caller and Home builds. Existing operations and stored events keep their shapes.
+
 Unreleased 0.3 Telemetry accepts optional `evidence: "application"` on
 `capture/trace/get` and `kind: "log"` on `capture/query/get`. These selections
 keep application detail reads within ordinary source admission. Requests that

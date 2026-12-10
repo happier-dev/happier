@@ -1,9 +1,4 @@
-/**
- * The Speed tab as mounted: Chrome users and lab runs through `seo/cwv/read`, real users through Happier Analytics
- * `events/web-vitals` when the site names a deployment environment, a lab run through `seo/cwv/lab-run` and a fresh
- * CrUX pull through `seo/cwv/sync` only when the person presses them. A missing Analytics plugin or environment keeps
- * the other lanes and says so in place.
- */
+/** Speed reads hosted Web Vitals for a linked deployment environment and keeps Chrome field data and lab runs independent. */
 import * as React from 'react';
 import {
   ErrorState,
@@ -33,10 +28,6 @@ import { useSeoRead } from './useSeoRead.js';
 
 const DAY = 86_400_000;
 const WINDOW_DAYS = 28;
-const ANALYTICS = {
-  pluginId: 'happier.telemetry',
-  localId: 'events/web-vitals',
-};
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 
 function optional<T>(
@@ -125,28 +116,43 @@ export function SeoSiteSpeed(
           const rows: SeoRumRow[] = [];
           const path = pathOf(start.page);
           for (let offset = 0; ;) {
-            const page = (await host.executeAction(
-              ANALYTICS,
+            signal.throwIfAborted();
+            const { result } = await host.executeAction(
+              'deployments.environments.analytics.query',
               {
-                serverId: site.serverId,
-                environmentId,
-                since: today - WINDOW_DAYS * DAY,
-                until: today + DAY,
-                bucketMs: DAY,
-                offset,
-              } as never,
+                operation: 'webVitals',
+                input: {
+                  serverId: site.serverId,
+                  environmentId,
+                  since: today - WINDOW_DAYS * DAY,
+                  until: today + DAY,
+                  bucketMs: DAY,
+                  path,
+                  offset,
+                },
+              },
               { signal },
-            )) as {
-              rows: readonly (SeoRumRow & { path: string | null })[];
-              hasMore: boolean;
-            };
-            rows.push(...page.rows.filter((row) => row.path === path));
-            if (!page.hasMore) return rows;
-            offset += page.rows.length;
+            );
+            const { rows: resultRows, hasMore } = result;
+            if (!Array.isArray(resultRows) || typeof hasMore !== 'boolean'
+              || (hasMore && !resultRows.length)) {
+              throw new Error('Hosted Analytics returned an unexpected Web Vitals result.');
+            }
+            // The Action validates the result union. Check the row field that selects its Web Vitals arm.
+            type WebVitalsRow = Extract<typeof result, { rows: { p75: number }[] }>['rows'][number];
+            for (const row of resultRows) {
+              if (row === null || typeof row !== 'object' || !('p75' in row)) {
+                throw new Error('Hosted Analytics returned an unexpected Web Vitals row.');
+              }
+              rows.push(row as WebVitalsRow);
+            }
+            if (!hasMore) return rows;
+            offset += resultRows.length;
           }
         }
       : null,
     [host, site.serverId, environmentId, start.page, today],
+    true,
   );
   const rum: SeoOptional<readonly SeoRumRow[]> = environmentId
     ? optional(rumRead)

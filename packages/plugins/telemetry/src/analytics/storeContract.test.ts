@@ -142,6 +142,13 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(await store.queryWebVitals({ ...input, metric: 'LCP', limit: 1, offset: 1 })).toEqual({
             hasMore: true, rows: [{ at: start, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 55, samples: 4 }],
         });
+        const selectedPage = { ...input, path: '/shop', metric: 'LCP' as const, limit: 1 };
+        expect(await store.queryWebVitals(selectedPage)).toEqual({
+            hasMore: true, rows: [{ at: start, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 55, samples: 4 }],
+        });
+        expect(await store.queryWebVitals({ ...selectedPage, offset: 1 })).toEqual({
+            hasMore: true, rows: [{ at: start, metric: 'LCP', path: '/shop', deploymentId: 'green', p75: 16, samples: 1 }],
+        });
     });
 
     it('classifies historical and new referral hosts at read time and counts a dual-signal entry once', async () => {

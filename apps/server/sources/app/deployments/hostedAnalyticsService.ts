@@ -518,6 +518,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                     return { trend, previous, pageviews, breakdowns: { device, service, path, referrer, event, browser } };
                 });
                 case 'trend': return await run(schemas.trend.input, input => clickhouse.queryTrend({ ...input, signal }));
+                case 'webVitals': return await run(schemas.webVitals.hostedInput, input => clickhouse.queryWebVitals({ ...input, signal }));
+                case 'referralChannels': return await run(schemas.referralChannels.hostedInput, input => clickhouse.queryReferralChannels({ ...input, signal }));
                 case 'breakdown': return await run(schemas.breakdown.input, input => clickhouse.queryBreakdown({ ...input, signal }));
                 case 'retention': return await run(schemas.retention.input, input => clickhouse.queryRetention({ ...input, signal }));
                 case 'live': return await run(schemas.live.input, ({ partition }) => clickhouse.queryLive({ partition, until: Date.now() + 1 }));

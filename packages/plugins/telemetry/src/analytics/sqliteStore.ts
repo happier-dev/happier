@@ -6,7 +6,7 @@ import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
-import { projectWebVitalsPage, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
+import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 
 export const analyticsDatabaseDefinition = {
     migrations: [{ version: 1, id: 'analytics-events', async up(tx: DaemonDatabaseMigrationTransaction) {
@@ -147,7 +147,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             return { totalEvents: total!.events, uniqueActors: distinctActors(total!.actors), buckets };
         },
         async queryWebVitals(input) {
-            const { where, params } = selection({ ...input, event: webVitalEvent });
+            const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
             const rows = await database.query<WebVitalsRow>(`
                 WITH samples AS (

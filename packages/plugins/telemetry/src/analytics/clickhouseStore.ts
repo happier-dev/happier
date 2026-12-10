@@ -2,7 +2,7 @@ import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWind
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { pageview, projectReferralChannels, referralChannelSql, type ReferralChannelRow } from './attribution.js';
-import { projectWebVitalsPage, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
+import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 
 const minute = 60_000;
 const liveMinutes = 30;
@@ -346,7 +346,7 @@ export function createClickHouseAnalyticsStore(options: {
         },
         queryTrend: trend,
         async queryWebVitals(input) {
-            const { where, params } = selection({ ...input, event: webVitalEvent });
+            const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
             const rows = await query<WebVitalsRow>(`
                 SELECT bucket AS at, metric, path, deploymentId, count() AS samples,
@@ -362,7 +362,7 @@ export function createClickHouseAnalyticsStore(options: {
                     AND ({metric:String} = '' OR metric = {metric:String})
                 GROUP BY bucket, metric, path, deploymentId
                 ORDER BY bucket, metric, path NULLS LAST, deploymentId NULLS LAST LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
-            { ...params, bucketMs: input.bucketMs, metric: input.metric ?? '', limit: limit + 1, offset: input.offset ?? 0 });
+            { ...params, bucketMs: input.bucketMs, metric: input.metric ?? '', limit: limit + 1, offset: input.offset ?? 0 }, input.signal);
             return projectWebVitalsPage(rows, limit);
         },
         async queryReferralChannels(input) {
@@ -374,7 +374,7 @@ export function createClickHouseAnalyticsStore(options: {
                             referrer, concat('https://', referrer))))) AS host
                         FROM analytics_events FINAL WHERE ${where}
                     )
-                ) WHERE channel != '' GROUP BY channel`, params);
+                ) WHERE channel != '' GROUP BY channel`, params, input.signal);
             return projectReferralChannels(rows);
         },
         queryBreakdown: breakdown,
