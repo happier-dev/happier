@@ -12236,9 +12236,17 @@ Home verifies the selected Telegram bot with the scoped Saved Secret, rechecks
 the lease and consent, then sends a new message to the selected endpoint.
 
 The existing Run settlement stores a nullable hosted alert outcome of
-`delivered` or `cooldown`. Cooldown compares this Automation's prior delivered
-Run timestamps with the current scheduled time and the authored cooldown.
-Earlier Runs have a null outcome. The additive column carries the outcome alone.
+`delivered` or `cooldown`. Hosted and Machine Workflows apply the same rule to the
+latest complete period for each schedule and condition. For hosted alerts, the
+successful Run records the observation in a private, Home-sealed Run event.
+A repeat of an observed period is skipped. A complete normal period records
+recovery so a later anomaly can deliver immediately. While the signal remains
+active, cooldown runs from the last confirmed delivery. Earlier hosted Runs
+without an observation event start with no retained observation. A retryable
+Channels outcome returns the same Run to the existing dispatch queue at the
+Channels retry deadline. The next lease uses the retained alert observation
+and the original Channels payload. Ambiguous provider outcomes require
+resolution through Channels custody.
 
 In unreleased 0.3, the observation-only `workflow.trigger.add` request and
 the `workflow.trigger.update` patch accept an optional `cloudDataView` pin.

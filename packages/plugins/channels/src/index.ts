@@ -7,6 +7,7 @@ export {
   deliverConversationOutwardDelivery,
   deriveConversationOutwardDeliveryCustodyId,
   projectHostedChannelsConnectionCustody,
+  redriveConversationOutwardDelivery,
   type ConversationOutwardDeliveryObligation,
   type ConversationOutwardDeliveryAuthority,
 } from './outwardDelivery.js';

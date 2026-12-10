@@ -23,6 +23,8 @@ import { settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsa
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { decideWorkflowMetricAlertObservation, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewAlertInTx } from './automationArmingGrant';
 
@@ -412,6 +414,9 @@ export async function readActiveCloudDataViewLeaseInTx(tx: Tx, input: CloudDataV
 }
 
 const hostedViewCustodyRequired = { kind: 'refused', code: 'offline_delivery_requires_home_custody' } as const;
+const hostedAlertRetryEvent = 'hosted_data_view_alert_retry';
+const hostedAlertRetryKeyPath = (accountId: string, runId: string) =>
+    ['storage', 'dataViews', accountId, 'alert-retry', runId];
 
 export async function readHostedDataViewAlertForClaim(input: Readonly<{ claim: CloudDataViewClaim; workerId: string }>) {
     const { claim } = input;
@@ -428,39 +433,64 @@ export async function readHostedDataViewAlertForClaim(input: Readonly<{ claim: C
         if (fence.status !== 'ready') return hostedViewCustodyRequired;
 
         const { templateVersion, templateCiphertext } = run.automation;
-        if (fence.account.currentness.encryptionMode === 'plain') {
-            const alert = parseAutomationObservationOnlyDefinitionV1(templateCiphertext)?.hostedDataViewAlert;
-            if (!alert) return { kind: 'sourceOnly' } as const;
-            const ready = await readCurrentPlainHostedDataViewAlertInTx(tx, {
-                accountId, target: { dataViewId, revision: dataViewRevision }, alert,
-            });
-            return ready ? { kind: 'ready' as const, templateVersion, ...ready } : hostedViewCustodyRequired;
-        }
-        const binding = await readHostedDataViewDeliveryBindingInTx(tx, { accountId, dataViewId, dataViewRevision });
-        if (!binding) return { kind: 'sourceOnly' } as const;
-        const arm = await readCurrentHostedChannelsArmInTx(tx, { accountId, automationId, dataViewId, dataViewRevision, now });
-        return arm?.custody
-            ? { kind: 'ready' as const, templateVersion, condition: arm.condition, destination: arm.destination }
-            : hostedViewCustodyRequired;
+        const ready = await (async () => {
+            if (fence.account.currentness.encryptionMode === 'plain') {
+                const alert = parseAutomationObservationOnlyDefinitionV1(templateCiphertext)?.hostedDataViewAlert;
+                return alert ? readCurrentPlainHostedDataViewAlertInTx(tx, {
+                    accountId, target: { dataViewId, revision: dataViewRevision }, alert,
+                }) : { kind: 'sourceOnly' } as const;
+            }
+            const binding = await readHostedDataViewDeliveryBindingInTx(tx, { accountId, dataViewId, dataViewRevision });
+            if (!binding) return { kind: 'sourceOnly' } as const;
+            const arm = await readCurrentHostedChannelsArmInTx(tx, { accountId, automationId, dataViewId, dataViewRevision, now });
+            return arm?.custody ? { condition: arm.condition, destination: arm.destination } : null;
+        })();
+        if (!ready) return hostedViewCustodyRequired;
+        if ('kind' in ready) return ready;
+
+        const priorAttempt = claim.attempt > 1 ? await tx.automationRunEvent.findFirst({
+            where: { runId, type: hostedAlertRetryEvent }, select: { payload: true },
+        }) : null;
+        const retry = priorAttempt ? WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(
+            hostedAlertRetryKeyPath(accountId, runId), decodeBase64(z.object({ sealed: z.string() }).parse(priorAttempt.payload).sealed),
+        ))) : undefined;
+        return { kind: 'ready' as const, templateVersion, ...ready, retry };
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-view-alert' });
 }
 
 export type ArmedHostedDataViewAlert = Extract<Awaited<ReturnType<typeof readHostedDataViewAlertForClaim>>, { kind: 'ready' }>;
 
-export async function hasHostedDataViewAlertCooldown(input: Readonly<{
+const hostedAlertObservationEvent = 'hosted_data_view_alert_observation';
+const hostedAlertObservationKeyPath = (accountId: string, runId: string) =>
+    ['storage', 'dataViews', accountId, 'alert-observation', runId];
+
+export async function decideHostedDataViewAlertObservation(input: Readonly<{
     claim: CloudDataViewClaim;
-    cooldownMs: number;
-}>): Promise<boolean> {
-    const { claim, cooldownMs } = input;
-    if (cooldownMs === 0) return false;
-    return inReadSnapshot(async tx => {
-        const previous = await tx.automationRun.findFirst({ where: {
-            accountId: claim.requesterAccountId, automationId: claim.automationId, cloudJobKind: claim.jobKind,
-            hostedDataViewDeliveryOutcome: 'delivered',
-            scheduledAt: { gt: new Date(claim.causeScheduledFor - cooldownMs), lt: new Date(claim.causeScheduledFor) },
-        }, select: { id: true } });
-        return previous !== null;
-    }, { transactionClass: 'automation-cloud-view-alert-cooldown', singleStatementRead: true });
+    condition: ArmedHostedDataViewAlert['condition'];
+    evaluation: MetricAnomalyEvaluation;
+    periodTo?: number;
+}>) {
+    const { claim, evaluation, periodTo } = input;
+    if (periodTo === undefined || (evaluation.kind !== 'anomaly' && evaluation.kind !== 'normal')) {
+        return { kind: 'skip' } as const;
+    }
+    const previous = await db.automationRun.findFirst({
+        where: {
+            accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
+            cloudJobKind: claim.jobKind, state: 'succeeded',
+            events: { some: { type: hostedAlertObservationEvent } },
+        },
+        orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true, events: { where: { type: hostedAlertObservationEvent }, select: { payload: true }, take: 1 } },
+    });
+    let prior: WorkflowAlertConditionStateV1 | null = null;
+    if (previous) {
+        const { sealed } = z.object({ sealed: z.string() }).parse(previous.events[0]?.payload);
+        prior = WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(
+            hostedAlertObservationKeyPath(claim.requesterAccountId, previous.id), decodeBase64(sealed),
+        )));
+    }
+    return decideWorkflowMetricAlertObservation({ ...input, prior, now: Date.now() });
 }
 
 export async function heartbeatCloudAutomationRun(params: { runId: string; workerId: string; attempt: number }): Promise<boolean> {
@@ -484,8 +514,10 @@ export async function startCloudAutomationRun(params: { runId: string; workerId:
 }
 
 export type CloudAutomationRunOutcome =
-    | Readonly<{ kind: 'succeeded'; errorCode?: string; deliveryOutcome?: HostedDataViewDeliveryOutcome }>
-    | Readonly<{ kind: 'failed' | 'outcome_uncertain'; errorCode?: string }>;
+    | Readonly<{ kind: 'succeeded'; errorCode?: string; deliveryOutcome?: HostedDataViewDeliveryOutcome;
+        alertObservation?: WorkflowAlertConditionStateV1 }>
+    | Readonly<{ kind: 'failed' | 'outcome_uncertain'; errorCode?: string }>
+    | Readonly<{ kind: 'retry'; dueAt: number; alertObservation?: WorkflowAlertConditionStateV1; errorCode?: never }>;
 
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
     outcome: CloudAutomationRunOutcome;
@@ -522,6 +554,27 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 id: run.cloudDataViewId, accountId: run.accountId, revision: run.cloudDataViewRevision,
                 runStartedAt: run.startedAt,
             });
+        if (params.outcome.kind === 'retry') {
+            if (run.cloudJobKind !== 'data_view_run') return false;
+            const deferred = await tx.automationRun.updateMany({
+                where: { id: params.runId, accountId: run.accountId, state: 'running', revision: run.revision,
+                    leaseExpiresAt: workerLeaseActiveWhere(new Date()) },
+                data: { state: 'queued', claimedByWorkerId: null, leaseExpiresAt: null, revision: { increment: 1 },
+                    dueAt: new Date(params.outcome.dueAt),
+                    ...(retainProjection && params.projection ? {
+                        dataViewResultCiphertext: new Uint8Array(params.projection.ciphertext),
+                        dataViewResultRowCount: params.projection.rowCount,
+                    } : {}) },
+            });
+            if (deferred.count !== 1) return false;
+            if (params.outcome.alertObservation) await tx.automationRunEvent.create({
+                data: { runId: params.runId, ts: now, type: hostedAlertRetryEvent, payload: { sealed: encodeBase64(encryptString(
+                    hostedAlertRetryKeyPath(run.accountId, params.runId), JSON.stringify(params.outcome.alertObservation),
+                )) } },
+            });
+            afterTx(tx, () => publishHomeWorkerWake('growth'));
+            return true;
+        }
         let outcome = socialReceipt
             ? socialReceipt.outcome.status === 'published' ? { kind: 'succeeded' as const }
                 : { kind: 'outcome_uncertain' as const, errorCode: socialReceipt.outcome.status === 'partial'
@@ -544,6 +597,13 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             deliveryOutcome: run.cloudJobKind === 'data_view_run' && outcome.kind === 'succeeded'
                 && params.outcome.kind === 'succeeded' ? params.outcome.deliveryOutcome : undefined });
         if (!settled && params.crawl) throw new Error('Cloud crawl lost its Run while settling');
+        if (settled && run.cloudJobKind === 'data_view_run' && outcome.kind === 'succeeded'
+            && params.outcome.kind === 'succeeded' && params.outcome.alertObservation) {
+            await tx.automationRunEvent.create({ data: { runId: params.runId, ts: now,
+                type: hostedAlertObservationEvent, payload: { sealed: encodeBase64(encryptString(
+                    hostedAlertObservationKeyPath(run.accountId, params.runId), JSON.stringify(params.outcome.alertObservation),
+                )) } } });
+        }
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
         return settled;
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-settle' });

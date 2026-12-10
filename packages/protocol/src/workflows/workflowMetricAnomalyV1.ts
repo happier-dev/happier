@@ -1,4 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import type { WorkflowAlertConditionStateV1 } from './workflowProgressV1.js';
 import type { WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
 
 /** Complete, ordered UTC periods supplied by the Data View series Action. */
@@ -206,6 +209,39 @@ export function evaluateWorkflowMetricSeries(
   if (!series.provenance.completeness.complete || series.truncatedTail || series.missingPeriods?.some(period =>
     periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
   return { evaluation: evaluateMetricAnomaly(series.periods, policy, series.incompleteCurrentPeriod), periodTo };
+}
+
+/** Decide what a scheduled alert observes from its latest complete period. */
+export function decideWorkflowMetricAlertObservation(input: Readonly<{
+  condition: Readonly<{ cooldownMs: number }>;
+  evaluation: MetricAnomalyEvaluation;
+  periodTo?: number;
+  prior: WorkflowAlertConditionStateV1 | null;
+  now: number;
+}>):
+  | Readonly<{ kind: 'skip' }>
+  | Readonly<{ kind: 'recovery' | 'cooldown' | 'deliver'; state: WorkflowAlertConditionStateV1 }> {
+  const { condition, evaluation, periodTo, prior, now } = input;
+  if (periodTo === undefined || (evaluation.kind !== 'anomaly' && evaluation.kind !== 'normal')) {
+    return { kind: 'skip' };
+  }
+
+  const conditionFingerprint = computeSha256HexDigest(createCanonicalJsonSigningInput(condition));
+  const previous = prior?.conditionFingerprint === conditionFingerprint ? prior : null;
+  if (previous && previous.lastObservedPeriodTo >= periodTo) return { kind: 'skip' };
+  if (evaluation.kind === 'normal') {
+    return { kind: 'recovery', state: {
+      conditionFingerprint, signal: 'recovered', lastObservedPeriodTo: periodTo,
+      lastDeliveredAt: previous?.lastDeliveredAt ?? null,
+    } };
+  }
+  if (previous?.signal === 'active' && previous.lastDeliveredAt !== null
+    && now - previous.lastDeliveredAt < condition.cooldownMs) {
+    return { kind: 'cooldown', state: { ...previous, lastObservedPeriodTo: periodTo } };
+  }
+  return { kind: 'deliver', state: {
+    conditionFingerprint, signal: 'active', lastObservedPeriodTo: periodTo, lastDeliveredAt: null,
+  } };
 }
 
 /** Preview a selected range against earlier complete periods in the supplied series. */

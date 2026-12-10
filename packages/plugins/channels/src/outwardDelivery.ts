@@ -1247,6 +1247,10 @@ export async function resolveConversationOutwardDeliveryCustodyInAccountCollecti
   };
 }
 
+type SelectedConversationOutwardDeliveryStore = ConversationOutwardDeliveryStore & Readonly<{
+  lookupSelected(custodyId: string): Promise<ConversationOutwardDeliveryLookup>;
+}>;
+
 /**
  * Constructs the only Collection-backed custody store. Logical source identity
  * is HMAC-addressed with the private connection routing key; raw source and
@@ -1254,13 +1258,13 @@ export async function resolveConversationOutwardDeliveryCustodyInAccountCollecti
  */
 export function createConversationOutwardDeliveryCollectionStore(
   input: SelectedConversationDeliveryCollectionStoreInput,
-): ConversationOutwardDeliveryStore;
+): SelectedConversationOutwardDeliveryStore;
 export function createConversationOutwardDeliveryCollectionStore(
   input: ConversationOutwardDeliveryCollectionStoreInput,
 ): ConversationOutwardDeliveryStore;
 export function createConversationOutwardDeliveryCollectionStore(
   input: ConversationOutwardDeliveryCollectionStoreInput | SelectedConversationDeliveryCollectionStoreInput,
-): ConversationOutwardDeliveryStore {
+): SelectedConversationOutwardDeliveryStore {
   const now = input.now ?? Date.now;
   const readDelivery = async (readInput: Readonly<{
     collections: ConversationCollectionsModule;
@@ -1295,6 +1299,13 @@ export function createConversationOutwardDeliveryCollectionStore(
       };
     }
   };
+
+  function acceptsSelectedObligation(obligation: ConversationOutwardDeliveryObligation): boolean {
+    return 'selectedConnection' in input
+      && obligation.connectionId === input.selectedConnection.connectionId
+      && obligation.bindingId === undefined
+      && input.selectedConnection.accepts(obligation);
+  }
 
   /** Creation facts a live connection still supplies for an absent obligation. */
   type ExistingCustodyCreation = Readonly<{
@@ -1400,8 +1411,7 @@ export function createConversationOutwardDeliveryCollectionStore(
     }
     let routingIdentityKey: string;
     if ('selectedConnection' in input) {
-      if (obligation.connectionId !== input.selectedConnection.connectionId || obligation.bindingId !== undefined
-        || !input.selectedConnection.accepts(obligation)) {
+      if (!acceptsSelectedObligation(obligation)) {
         return { kind: 'invalid', reason: 'invalidRow' };
       }
       routingIdentityKey = input.selectedConnection.routingIdentityKey;
@@ -1445,6 +1455,17 @@ export function createConversationOutwardDeliveryCollectionStore(
   };
 
   return {
+    async lookupSelected(custodyId) {
+      if (!('selectedConnection' in input)) return { kind: 'invalid', reason: 'invalidRow' };
+      const collections = await loadConversationCollectionsModule();
+      const existing = await readDelivery({ collections, custodyId, signal: input.signal });
+      if (existing.kind === 'unavailable') return existing;
+      if (existing.kind === 'missing') return { kind: 'absent' };
+      if (existing.kind === 'invalid' || !acceptsSelectedObligation(existing.record.obligation)) {
+        return { kind: 'invalid', reason: 'invalidRow' };
+      }
+      return { kind: 'rejoined', record: existing.record };
+    },
     async lookup(obligation) {
       const existing = await resolveExisting(obligation);
       return existing.kind === 'absent' ? { kind: 'absent' } : existing;

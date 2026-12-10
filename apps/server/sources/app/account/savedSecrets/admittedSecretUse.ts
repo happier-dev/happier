@@ -388,6 +388,7 @@ type HostedChannelsDeliveryResult =
         connectionRevision: number;
         outboundTextLimit: import('@happier-dev/channels-protocol/v1').ConversationOutboundTextLimitV1 | undefined;
         store: ReturnType<typeof import('@happier-dev/plugins-channels').createConversationOutwardDeliveryCollectionStore>;
+        readRetained: () => ReturnType<ReturnType<typeof import('@happier-dev/plugins-channels').createConversationOutwardDeliveryCollectionStore>['lookup']>;
         authority: import('@happier-dev/plugins-channels').ConversationOutwardDeliveryAuthority;
         openCredential: () => Promise<string | null>;
     }>;
@@ -542,6 +543,7 @@ export async function acquireHostedChannelsDelivery(
 
     return {
         kind: 'admitted' as const, connection, destination, connectionRevision, outboundTextLimit, store, authority,
+        readRetained: () => store.lookupSelected(rowId),
         openCredential: () => useCurrentScope(async (tx, current) => {
             const admitted = createAdmittedSecretUse({
                 resourceId: current.resourceId, expectedRevision: current.expectedRevision,

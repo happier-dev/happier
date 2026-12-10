@@ -231,6 +231,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         outcome: { kind: 'failed', errorCode: alert.code } });
                     return;
                 }
+                if (alert.kind === 'ready' && alert.retry) {
+                    const outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert, signal });
+                    if (!signal.aborted) await settleCloudAutomationRun({
+                        runId: claim.runId, workerId, attempt: claim.attempt, outcome,
+                    });
+                    return;
+                }
                 const alertSeries = alert.kind === 'ready'
                     ? { scheduledFor: claim.causeScheduledFor, seasonality: alert.condition.seasonality } : undefined;
                 let result;

@@ -17,7 +17,7 @@ import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBloc
 import { workflowBlockOrdinalV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { decideWorkflowMetricAlertObservation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
@@ -2065,35 +2065,21 @@ async function executeBlock(
       && isWorkflowSeriesCondition(block.onlyWhen)) {
       const condition = block.onlyWhen;
       const observation = await evaluateWorkflowAnomalyCondition(condition, runtime);
-      const durable = context.automationCause?.kind === 'trigger';
-      const root = durable ? await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
-        blockId: '$root', scope: [], attempt: 0 })) : undefined;
-      if (durable && !root) throw new WorkflowInputResolutionError('invalid_condition');
-      const fingerprint = createHash('sha256').update(createCanonicalJsonSigningInput(condition)).digest('hex');
-      const prior = root?.alertConditionStates?.[block.id] ?? null;
-      const sameCondition = prior?.conditionFingerprint === fingerprint ? prior : null;
-      const periodTo = observation.periodTo;
-      const alreadyObserved = periodTo !== undefined && sameCondition !== null
-        && sameCondition.lastObservedPeriodTo >= periodTo;
-      if (observation.evaluation.kind === 'normal' && durable && periodTo !== undefined && !alreadyObserved) {
-        await context.deps.store.commitFact({ key: root!.key, lifecycle: root!.lifecycle, alertConditionStates: { [block.id]: {
-          conditionFingerprint: fingerprint, signal: 'recovered',
-          lastDeliveredAt: sameCondition?.lastDeliveredAt ?? null, lastObservedPeriodTo: periodTo,
-        } } });
+      if (context.automationCause?.kind !== 'trigger') {
+        matched = observation.evaluation.kind === 'anomaly';
+      } else {
+        const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
+          blockId: '$root', scope: [], attempt: 0 }));
+        if (!root) throw new WorkflowInputResolutionError('invalid_condition');
+        const decision = decideWorkflowMetricAlertObservation({ ...observation, condition,
+          prior: root.alertConditionStates?.[block.id] ?? null, now: Date.now() });
+        matched = decision.kind === 'deliver';
+        if (decision.kind === 'deliver') deliveredAlertState = decision.state;
+        else if (decision.kind !== 'skip') {
+          await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+            alertConditionStates: { [block.id]: decision.state } });
+        }
       }
-      matched = observation.evaluation.kind === 'anomaly' && !alreadyObserved
-        && (!durable || sameCondition?.signal !== 'active'
-          || sameCondition.lastDeliveredAt === null
-          || Date.now() - sameCondition.lastDeliveredAt >= condition.cooldownMs);
-      if (durable && observation.evaluation.kind === 'anomaly' && !matched && !alreadyObserved
-        && sameCondition && periodTo !== undefined) {
-        await context.deps.store.commitFact({ key: root!.key, lifecycle: root!.lifecycle,
-          alertConditionStates: { [block.id]: { ...sameCondition, lastObservedPeriodTo: periodTo } } });
-      }
-      if (matched && durable && periodTo !== undefined) deliveredAlertState = {
-        conditionFingerprint: fingerprint, signal: 'active', lastDeliveredAt: null,
-        lastObservedPeriodTo: periodTo,
-      };
     } else matched = await evaluateWorkflowCondition(block.onlyWhen, runtime);
     if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
       const message = block.input.message;

@@ -11,6 +11,9 @@ import { backfillPluginCollectionUsageTotalsInTx } from '@/app/plugins/data/coll
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openPluginCollectionPrivatePayloadV1, PluginCollectionContentEnvelopeV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import http from 'node:http';
+import { Readable } from 'node:stream';
 import { prismaRuntime } from '@/storage/prisma';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -65,7 +68,7 @@ import { resolveAutomationWorkflowAcceptedSnapshot } from '@/app/workflows/workf
 import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { bindPresetAcquiredMachineToAutomationRunInTx } from '@/app/machines/managed/managedWake';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
-import { initEncrypt, readSealedKeyId } from '@/modules/encrypt';
+import { encryptString, initEncrypt, readSealedKeyId } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
@@ -94,6 +97,13 @@ import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachi
 import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
+import { startGrowthWorker } from './growthWorker';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { runAutomationNow } from '@/app/automations/automationCrudService';
+import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
 
 const writerSelection = vi.hoisted(() => ({ enabled: false }));
 const readyPlacementReads = vi.hoisted(() => ({ count: 0 }));
@@ -237,7 +247,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const destinationDigest = computeSha256HexDigest(createCanonicalJsonSigningInput(destination));
         const condition = {
             kind: 'percent_change', series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] },
-            cooldownMs: 1_000, direction: 'increase', percentThreshold: 25, minAbsoluteChange: 1, minPercentChange: 0, seasonality: 'none',
+            cooldownMs: 15 * 60_000, direction: 'increase', percentThreshold: 25, minAbsoluteChange: 1, minPercentChange: 0, seasonality: 'none',
         } as const;
         const connection = {
             v: 1, connectionId, providerConnectionKey: 'telegram-bot:123', providerConfigVersion: 1,
@@ -439,6 +449,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
             const providerRequests: unknown[] = [];
             const providerMethods: string[] = [];
+            let retryOnFirstSend = mode === 'plain';
+            let retryResponseAt = 0;
             const fetchTelegram: typeof fetch = async (url, init) => {
                 const endpoint = new URL(String(url));
                 expect(endpoint.origin).toBe('https://api.telegram.org');
@@ -449,8 +461,138 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 });
                 expect(method).toBe('sendMessage');
                 providerRequests.push(await new Response(init?.body).json());
+                if (retryOnFirstSend) {
+                    retryOnFirstSend = false;
+                    retryResponseAt = Date.now();
+                    return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 1 } }, { status: 429 });
+                }
                 return Response.json({ ok: true, result: { message_id: 123 } });
             };
+            if (mode === 'plain') {
+                const bucketMs = 60_000;
+                const due = Math.floor((Date.now() - 1_000) / bucketMs) * bucketMs;
+                const viewSource = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+                    serverId: homeId, requestKey: randomUUID(), name: 'Alert analytics source', audience: [],
+                }));
+                if (!viewSource.ok) throw new Error(viewSource.error);
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: 'offline' } });
+                const content = await db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'fixture', bodyVersion: 1,
+                    header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'fixture' })),
+                    body: decodeBase64(encodePlainArtifactStoredContent({})),
+                    dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                } });
+                const environment = await db.deploymentEnvironment.create({ data: {
+                    contentArtifactId: content.id, contentHeaderVersion: 1, contentBodyVersion: 1, projectSourceId: viewSource.source.id,
+                    createdByAccountId: accountId, controllerMachineId: machine.id, purpose: 'standard', protection: 'nonProduction',
+                    deployerMode: 'managers', telemetryEventsEnabled: true,
+                } });
+                const until = due;
+                const since = until - 2 * bucketMs;
+                await db.dataView.update({ where: { id: view.id }, data: {
+                    hostedSourceCiphertext: encryptString(['storage', 'dataViews', accountId, view.id], JSON.stringify({
+                        operation: 'trend', measure: 'events', input: { serverId: homeId, environmentId: environment.id, since, until, bucketMs },
+                    })),
+                } });
+                vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', 'http://clickhouse.test:8123');
+                vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1));
+                await db.account.update({ where: { id: accountId }, data: { plan: 'pro', planSource: 'manual' } });
+                const crawlOwner = await db.account.create({ data: {
+                    publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro', planSource: 'manual',
+                } });
+                const siteId = randomUUID();
+                expect(await createHostedGrowthStore(crawlOwner.id).createPlacement(siteId, { kind: 'cloud' })).toMatchObject({ ok: true });
+                const crawl = await db.automation.create({ data: { accountId: crawlOwner.id, name: 'Held crawl',
+                    templateCiphertext: 'opaque-seo-definition', templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
+                    cloudGrowthTarget: { jobKind: 'seo_crawl', siteId, baseUrl: 'http://93.184.216.34', maxPages: 1 },
+                } });
+                const crawlRun = await runAutomationNow({ accountId: crawlOwner.id, automationId: crawl.id });
+                if (!crawlRun) throw new Error('Expected the crawl to be admitted');
+                let releaseCrawl!: () => void;
+                const heldCrawl = new Promise<void>(resolve => { releaseCrawl = resolve; });
+                let crawlEntered = false;
+                const crawlNetwork = vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions, receive: (result: unknown) => void) =>
+                    Object.assign(new EventEmitter(), { end() {
+                        crawlEntered = true;
+                        void heldCrawl.then(() => receive(Object.assign(Readable.from(
+                            options.path === '/' ? [Buffer.from('<title>Held crawl</title>')] : []), {
+                            statusCode: options.path === '/' ? 200 : 404, headers: {},
+                        })));
+                    } })) as typeof http.request);
+                let analyticsReads = 0;
+                vi.stubGlobal('fetch', async (url: URL | RequestInfo, init?: RequestInit) => {
+                    const address = new URL(String(url));
+                    if (address.origin === 'https://api.telegram.org') return fetchTelegram(url, init);
+                    expect(address.origin).toBe('http://clickhouse.test:8123');
+                    const sql = String(address.searchParams.get('query') ?? init?.body).trim();
+                    if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+                    expect(sql).toContain('grouping(bucket)');
+                    analyticsReads++;
+                    return new Response([
+                        { isTotal: 1, bucket: 0, events: 30, actors: 0 },
+                        { isTotal: 0, bucket: since, events: 10, actors: 0 },
+                        { isTotal: 0, bucket: since + bucketMs, events: 20, actors: 0 },
+                    ].map(row => JSON.stringify(row)).join('\n'));
+                });
+                const dispatch = startGrowthWorker({ env: { ...process.env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '1' } });
+                try {
+                    await vi.waitFor(() => expect(crawlEntered).toBe(true));
+                    // Use a fresh schedule so the earlier direct claim used for custody checks stays independent.
+                    const dispatchedId = randomUUID();
+                    const scheduled = await app.inject({ method: 'POST', url: '/v3/automations',
+                        headers: { 'x-test-user-id': accountId }, payload: {
+                            automationId: dispatchedId, name: 'Dispatched alert', enabled: true,
+                            cloudDataView: { dataViewId: view.id, revision: view.revision },
+                            observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: { destination, condition } },
+                            triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                                schedule: { kind: 'once', scheduledAt: due } } }],
+                        } });
+                    expect(scheduled.statusCode, scheduled.body).toBe(200);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    const run = await db.automationRun.findFirstOrThrow({ where: { automationId: dispatchedId } });
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+                        state: 'queued', claimedByWorkerId: null, attempt: 0,
+                        accountId, occurrenceKey: expect.any(String),
+                    });
+                    expect(analyticsReads).toBe(0);
+                    expect(providerMethods).toEqual([]);
+
+                    releaseCrawl();
+                    const deferred = await vi.waitFor(async () => {
+                        const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                        expect(current.attempt).toBe(1);
+                        expect(current.state).toBe('queued');
+                        return current;
+                    }, { timeout: 3_000 });
+                    expect(deferred).toMatchObject({ finishedAt: null, occurrenceKey: run.occurrenceKey });
+                    expect(deferred.dueAt.getTime()).toBeGreaterThanOrEqual(retryResponseAt + 1_000);
+                    expect(providerMethods).toEqual(['getMe', 'sendMessage']);
+                    const settled = await vi.waitFor(async () => {
+                        const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                        expect(current.finishedAt).not.toBeNull();
+                        return current;
+                    }, { timeout: 5_000 });
+                    expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, attempt: 2,
+                        hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: 2,
+                    });
+                    expect((await db.automationRun.findUniqueOrThrow({ where: { id: crawlRun.id } })).state).toBe('succeeded');
+                    await runAutomationScheduleWorkerPass({ now: new Date() });
+                    expect(await db.automationRun.count({ where: { automationId: dispatchedId } })).toBe(1);
+                    expect(await db.automationRunEvent.count({ where: { runId: run.id, type: 'run_succeeded' } })).toBe(1);
+                    expect(analyticsReads).toBe(1);
+                    expect(providerMethods.splice(0)).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage']);
+                    const [firstRequest, retryRequest] = providerRequests.splice(0);
+                    expect(firstRequest).toMatchObject({ chat_id: destination.endpoint.id });
+                    expect(retryRequest).toEqual(firstRequest);
+                } finally {
+                    releaseCrawl();
+                    await dispatch.stop();
+                    crawlNetwork.mockRestore();
+                    vi.unstubAllGlobals();
+                    vi.unstubAllEnvs();
+                }
+            }
+
             const input = { claim, workerId, ...request, text: obligation.content.text };
             const delivered = { kind: 'settled', custody: { state: 'delivered' } };
             expect(await runHostedDataViewAlertDelivery(input, fetchTelegram)).toMatchObject(delivered);
@@ -460,7 +602,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 chat_id: destination.endpoint.id, text: obligation.content.text, link_preview_options: { is_disabled: true },
             }]);
 
-            const observedPeriodEnd = Math.floor(scheduledFor / 3_600_000) * 3_600_000;
+            const observedPeriodEnd = (Math.floor(scheduledFor / 3_600_000) - 3) * 3_600_000;
             const series = {
                 provenance: { queryRef: { dataViewId: view.id, revision: view.revision }, completeness: { complete: true } },
                 periods: [
@@ -468,22 +610,70 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     { period: { from: observedPeriodEnd - 3_600_000, to: observedPeriodEnd }, value: 20 },
                 ],
             };
-            for (const [offset, expected] of [[100, 'delivered'], [300, 'cooldown'], [1_500, 'delivered']] as const) {
+            for (const [offset, period, value, expected] of [
+                [100, 0, 20, 'delivered'],
+                [300, 1, 20, 'cooldown'],
+                [400, 2, 10, undefined],
+                [500, 3, 20, 'delivered'],
+                [1_500, 3, 20, undefined],
+            ] as const) {
                 const occurrence = await startOccurrence(scheduledFor + offset);
                 const alert = await readHostedDataViewAlertForClaim({ claim: occurrence, workerId });
                 if (alert.kind !== 'ready') throw new Error('Expected the current leased alert');
                 const result = await runArmedHostedDataViewAlert({
-                    claim: occurrence, workerId, alert, series, signal: request.signal,
+                    claim: occurrence, workerId, alert, series: {
+                        ...series,
+                        periods: series.periods.map((point, index) => ({
+                            period: { from: point.period.from + period * 3_600_000, to: point.period.to + period * 3_600_000 },
+                            value: index === 1 ? value : point.value,
+                        })),
+                    }, signal: request.signal,
                 }, fetchTelegram);
-                expect(result).toEqual({ kind: 'succeeded', deliveryOutcome: expected });
+                expect(result).toMatchObject({ kind: 'succeeded' });
+                expect(result.kind === 'succeeded' && result.deliveryOutcome, `offset ${offset}`).toBe(expected);
                 expect(await settleCloudAutomationRun({
                     runId: occurrence.runId, workerId, attempt: occurrence.attempt, outcome: result,
                 })).toBe(true);
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: occurrence.runId } }))
-                    .toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: expected });
+                    .toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: expected ?? null });
             }
             expect(providerMethods).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage', 'getMe', 'sendMessage']);
             expect(providerRequests).toHaveLength(3);
+
+            if (mode === 'plain') {
+                const independent = { automationId: randomUUID(), triggerId: randomUUID() };
+                const second = { automationId: randomUUID(), triggerId: randomUUID() };
+                for (const target of [independent, second]) {
+                    const scheduled = await app.inject({ method: 'POST', url: '/v3/automations',
+                        headers: { 'x-test-user-id': accountId }, payload: {
+                            automationId: target.automationId, name: 'Independent schedule', enabled: true,
+                            cloudDataView: { dataViewId: view.id, revision: view.revision },
+                            observationOnly: { kind: 'observationOnly', templateVersion: 1,
+                                hostedDataViewAlert: { destination, condition: { ...condition, cooldownMs: 0 } } },
+                            triggers: [{ triggerId: target.triggerId, trigger: { kind: 'schedule',
+                                enabled: true, schedule: { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null },
+                            } }],
+                        } });
+                    expect(scheduled.statusCode, scheduled.body).toBe(200);
+                }
+                for (const [offset, target, expected] of [
+                    [1_600, independent, 'delivered'], [1_700, independent, undefined], [1_800, second, 'delivered'],
+                ] as const) {
+                    const occurrence = await startOccurrence(scheduledFor + offset, target);
+                    const alert = await readHostedDataViewAlertForClaim({ claim: occurrence, workerId });
+                    if (alert.kind !== 'ready') throw new Error('Expected the current leased alert');
+                    const outcome = await runArmedHostedDataViewAlert({
+                        claim: occurrence, workerId, alert, series, signal: request.signal,
+                    }, fetchTelegram);
+                    expect(outcome).toMatchObject({ kind: 'succeeded' });
+                    expect(outcome.kind === 'succeeded' && outcome.deliveryOutcome).toBe(expected);
+                    expect(await settleCloudAutomationRun({
+                        runId: occurrence.runId, workerId, attempt: occurrence.attempt, outcome,
+                    })).toBe(true);
+                }
+                expect(providerMethods.splice(6)).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage']);
+                expect(providerRequests.splice(3)).toHaveLength(2);
+            }
 
             await db.pluginCollectionRow.update({ where: { id: connectionRow.id }, data: { revision: { increment: 1 } } });
             expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);
