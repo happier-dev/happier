@@ -13,7 +13,7 @@ import { createUsageHistoryEvidenceAdmission, openCurrentUsageHistoryRecords, op
     parseUsageHistoryHttpErrorBody, readUsageHistoryHttpFailure, readUsageHistoryTranscript, UsageHistoryEntry, type UsageHistorySummaryAvailability } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { readUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { getUsageSessionFactKinds } from '@happier-dev/protocol/usage/usageSessionFactKinds';
-import { createUsageSessionEvidenceStreamDecoder, USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema,
+import { createUsageSessionEvidenceStreamDecoder, USAGE_SESSION_EVIDENCE_PATH, USAGE_SESSION_EVIDENCE_STREAM_ACCEPT, UsageSessionEvidenceRequestSchema,
     UsageSessionEvidenceResponseSchema, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
@@ -155,7 +155,7 @@ async function readCliUsageHistory(
         const path = USAGE_SESSION_EVIDENCE_PATH;
         const response = await axios.post<Readable>(`${serverUrl}${path}`, body, { signal,
             headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers({ method: 'POST', path, body }),
-                'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+                'Content-Type': 'application/json', Accept: compact ? USAGE_SESSION_EVIDENCE_STREAM_ACCEPT : 'application/x-ndjson' },
             timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true, responseType: 'stream' });
         try {
             const result: UsageSessionEvidenceResponse = { requests: [], results: [] };
@@ -251,7 +251,7 @@ async function readCliUsageHistory(
                 } });
             if (!evidence.complete || !evidence.detail) return false;
             return persistUsageHistoryFacts({ session, detail: evidence.detail, signal,
-                seal: async payload => sealSessionStoredContent({ ...crypto, payload }),
+                seal: async (payload, contentVersion) => sealSessionStoredContent({ ...crypto, payload, contentVersion }),
                 write: async request => { await upsertSessionSystemRecordV1({ token: credentials.token,
                     serverUrl, sessionId: session.id, request, signal, resolveAuthorizationHeaders: headers }); },
             });

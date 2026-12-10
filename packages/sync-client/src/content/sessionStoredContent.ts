@@ -6,7 +6,7 @@ import type { StrictJsonValue, StrictSessionStoredMessageContentEnvelope } from 
 const SessionStoredMessageContentReadSchema = createStoredReadSchema(StrictSessionStoredMessageContentEnvelopeSchema);
 
 export type SessionContentEncryption = Readonly<{
-  encryptRaw(payload: unknown): Promise<string>;
+  encryptRaw(payload: unknown, contentVersion?: 1): Promise<string>;
   decryptRaw(ciphertext: string): Promise<unknown | null>;
   deriveDiscussionMutationEqualityTagV1?(canonicalIntent: string): string;
 }>;
@@ -44,11 +44,13 @@ export async function openSessionStoredContent(context: SessionStoredContentCont
 export type SealSessionStoredContentResult =
   | Readonly<{ status: 'ready'; content: StrictSessionStoredMessageContentEnvelope }>
   | Readonly<{ status: 'locked' }>;
-export async function sealSessionStoredContent(context: SessionStoredContentContext | null, payload: StrictJsonValue): Promise<SealSessionStoredContentResult> {
+export async function sealSessionStoredContent(
+  context: SessionStoredContentContext | null, payload: StrictJsonValue, contentVersion?: 1,
+): Promise<SealSessionStoredContentResult> {
   if (!context) return { status: 'locked' };
   if (context.mode === 'plain') return { status: 'ready', content: { t: 'plain', v: payload } };
   if (!context.encryption) return { status: 'locked' };
-  return { status: 'ready', content: { t: 'encrypted', c: await context.encryption.encryptRaw(payload) } };
+  return { status: 'ready', content: { t: 'encrypted', c: await context.encryption.encryptRaw(payload, contentVersion) } };
 }
 
 /** Session metadata/state fields use raw JSON strings in Plain mode, ciphertext in E2EE. */

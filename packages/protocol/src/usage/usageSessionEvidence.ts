@@ -11,6 +11,16 @@ import { UsageSessionFactKindV1Schema, getUsageSessionFactKinds } from './usageS
 import { createUsageNdjsonFramer } from './usageNdjson.js';
 
 export const USAGE_SESSION_EVIDENCE_PATH = '/v2/usage/session-evidence';
+const NDJSON = 'application/x-ndjson';
+const WORK_ACCESS_DICTIONARY = 'work-access=dictionary';
+export const USAGE_SESSION_EVIDENCE_STREAM_ACCEPT = `${NDJSON}; ${WORK_ACCESS_DICTIONARY}`;
+
+export function readUsageSessionEvidenceStreamFormat(accept: string | undefined): 'legacy' | 'work-access' | undefined {
+    const parameters = accept?.split(',').map(value => value.split(';').map(part => part.trim()))
+        .filter(parts => parts[0] === NDJSON);
+    if (parameters?.some(parts => parts.includes(WORK_ACCESS_DICTIONARY))) return 'work-access';
+    if (parameters?.length) return 'legacy';
+}
 const UsageWorkFactRevisionsSchema = lazyZodSchema(() => z.strictObject({
     work: z.nullable(SessionSystemRecordRevisionSchema), coach: z.nullable(SessionSystemRecordRevisionSchema),
 }));
@@ -49,20 +59,22 @@ export const UsageSessionEvidenceRequestSchema = lazyZodSchema(() => z.strictObj
 }));
 export type UsageSessionEvidenceRequest = z.infer<typeof UsageSessionEvidenceRequestSchema>;
 
+const UsageSessionEvidenceWorkFactsSchema = lazyZodSchema(() => z.strictObject({
+    session: z.strictObject({ id: Id, seq: Time, createdAt: Time, updatedAt: Time,
+        active: z.boolean(), metadataVersion: Time, agentStateVersion: Time, metadataLayoutVersion: Time,
+        encryptionMode: z.enum(['plain', 'e2ee']), dataEncryptionKey: z.nullable(z.string()),
+        viewerRole: z.enum(['owner', 'recipient']), access: SessionEffectiveAccessV1Schema }),
+    records: z.array(z.strictObject({ kind: UsageSessionFactKindV1Schema, content: z.nullable(SessionSystemRecordContentSchema) })),
+}));
 const UsageSessionEvidenceResultSchema = lazyZodSchema(() => z.safeExtend(SessionReadBatchResultV1Schema, {
-    workFacts: z.optional(z.strictObject({
-        session: z.strictObject({ id: Id, seq: Time, createdAt: Time, updatedAt: Time,
-            active: z.boolean(), metadataVersion: Time, agentStateVersion: Time, metadataLayoutVersion: Time,
-            encryptionMode: z.enum(['plain', 'e2ee']), dataEncryptionKey: z.nullable(z.string()),
-            viewerRole: z.enum(['owner', 'recipient']), access: SessionEffectiveAccessV1Schema }),
-        records: z.array(z.strictObject({ kind: UsageSessionFactKindV1Schema, content: z.nullable(SessionSystemRecordContentSchema) })),
-    })),
+    workFacts: z.optional(UsageSessionEvidenceWorkFactsSchema),
     workFactRevisions: z.optional(UsageWorkFactRevisionsSchema),
     stateEvidence: z.optional<z.ZodMiniType<UsageSessionStateEvidence>>(UsageSessionStateEvidenceSchema),
     messageEvidence: z.optional<z.ZodMiniType<UsageSessionMessageEvidence>>(UsageSessionMessageEvidenceSchema), messagesComplete: z.optional(z.boolean()),
 }));
 const UsageSessionEvidenceHeaderSchema = lazyZodSchema(() => z.strictObject({
     requests: z.array(z.strictObject({ query: UsageSessionEvidenceQuerySchema, sessionIds: z.array(Id) })),
+    workAccessDictionary: z.optional(z.literal(true)),
 }));
 /** Responses correspond positionally to requests, including repeated query identities. */
 export const UsageSessionEvidenceResponseSchema = lazyZodSchema(() => z.strictObject({
@@ -71,6 +83,27 @@ export const UsageSessionEvidenceResponseSchema = lazyZodSchema(() => z.strictOb
 }));
 export type UsageSessionEvidenceResponse = z.infer<typeof UsageSessionEvidenceResponseSchema>;
 
+const UsageSessionEvidenceDictionaryRowSchema = lazyZodSchema(() => z.extend(UsageSessionEvidenceResultSchema, {
+    workFacts: z.optional(z.extend(UsageSessionEvidenceWorkFactsSchema, { session: z.extend(
+        z.omit(UsageSessionEvidenceWorkFactsSchema.shape.session, { id: true }), {
+            access: z.union([SessionEffectiveAccessV1Schema, Time]),
+        }),
+    })),
+}));
+
+/** Index only already-admitted access projections. Ciphertexts and refused rows pass through. */
+export function* projectUsageSessionEvidenceStream(response: UsageSessionEvidenceResponse, dictionary: boolean) {
+    yield { requests: response.requests, ...(dictionary ? { workAccessDictionary: true } : {}) };
+    const accessIndices = new Map<string, number>();
+    for (const row of response.results) {
+        if (!dictionary || !row.workFacts) { yield row; continue; }
+        const { id: _id, access, ...session } = row.workFacts.session;
+        const key = JSON.stringify(access);
+        const index = accessIndices.get(key);
+        if (index === undefined) accessIndices.set(key, accessIndices.size);
+        yield { ...row, workFacts: { ...row.workFacts, session: { ...session, access: index ?? access } } };
+    }
+}
 
 export { USAGE_HISTORY_OPERATIONS, UsageHistoryReadInputSchema, UsageHistoryReadProgressSchema,
     UsageHistoryReadStateSchema } from '../inputs/usageQuery.js';
@@ -83,15 +116,26 @@ export function createUsageSessionEvidenceStreamDecoder(input: Readonly<{
 }>): Readonly<{ write: (text: string) => void; finish: () => void }> {
     let headerRead = false;
     let finished = false;
+    let accessDictionary: z.infer<typeof SessionEffectiveAccessV1Schema>[] | undefined;
     const framer = createUsageNdjsonFramer();
     const readLine = (line: string) => {
         if (!/\S/.test(line)) return;
         const value: unknown = JSON.parse(line);
         if (!headerRead) {
             const header = UsageSessionEvidenceHeaderSchema.parse(value);
+            if (header.workAccessDictionary) accessDictionary = [];
             headerRead = true;
             input.onRequests(header.requests);
-        } else input.onResult(UsageSessionEvidenceResultSchema.parse(value));
+        } else if (!accessDictionary) input.onResult(UsageSessionEvidenceResultSchema.parse(value));
+        else {
+            const { workFacts, ...row } = UsageSessionEvidenceDictionaryRowSchema.parse(value);
+            if (!workFacts) { input.onResult(row); return; }
+            const { access: entry, ...session } = workFacts.session;
+            const access = typeof entry === 'number' ? accessDictionary[entry] : entry;
+            if (!access) throw new Error('Invalid Usage Session evidence access reference');
+            if (typeof entry !== 'number') accessDictionary.push(entry);
+            input.onResult({ ...row, workFacts: { ...workFacts, session: { ...session, id: row.sessionId, access } } });
+        }
     };
     return {
         write(text) {

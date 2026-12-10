@@ -394,12 +394,12 @@ export class SessionEncryption {
     /**
      * Encrypt raw data using session-specific encryption
      */
-    async encryptRaw(data: any): Promise<string> {
+    async encryptRaw(data: unknown, contentVersion?: 1): Promise<string> {
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.session.encryptRaw',
             { items: 1 },
             async () => {
-                const encrypted = await this.encryptor.encrypt([data]);
+                const encrypted = await this.encryptor.encrypt([data], contentVersion === 1 ? { contentCodec: 'session-message' } : undefined);
                 return encodeBase64(encrypted[0], 'base64');
             },
         );

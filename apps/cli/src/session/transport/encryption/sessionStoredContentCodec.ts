@@ -44,11 +44,13 @@ type SessionContentSealParams = SessionStoredContentCryptoContext & Readonly<{
   idempotencyKey?: string;
 }>;
 
-export function sealSessionStoredContent(params: SessionContentSealParams): StrictSessionStoredMessageContentEnvelope {
-  return sealSessionContent(params, encryptSessionPayload);
+export function sealSessionStoredContent(
+  params: SessionContentSealParams & Readonly<{ contentVersion?: 1 }>,
+): StrictSessionStoredMessageContentEnvelope {
+  return sealSessionContent(params, params.contentVersion === 1 ? encryptSessionMessagePayload : encryptSessionPayload);
 }
 
-/** Only fresh transcript writes activate the content-byte frame. */
+/** Fresh transcript writes use the content-byte frame. */
 export function sealSessionMessageContent(params: SessionContentSealParams): StrictSessionStoredMessageContentEnvelope {
   return sealSessionContent(params, encryptSessionMessagePayload);
 }

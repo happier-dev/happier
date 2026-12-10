@@ -47,6 +47,17 @@ describe('Usage Session evidence demand', () => {
         expect(headers).toEqual([[]]);
     });
 
+    it('refuses an access index before its grant has been admitted', () => {
+        const decoder = evidence.createUsageSessionEvidenceStreamDecoder({
+            onRequests() {}, onResult() { throw new Error('Unadmitted result'); },
+        });
+        decoder.write('{"requests":[],"workAccessDictionary":true}\n');
+        const row = { sessionId: 'private', workFacts: { session: { seq: 1, createdAt: 0, updatedAt: 0,
+            active: false, metadataVersion: 0, agentStateVersion: 0, metadataLayoutVersion: 1,
+            encryptionMode: 'e2ee', dataEncryptionKey: null, viewerRole: 'owner', access: 0 }, records: [] } };
+        expect(() => decoder.write(JSON.stringify(row) + '\n')).toThrow('Invalid Usage Session evidence access reference');
+    });
+
     it('delivers aggregate results incrementally and propagates consumer failures', () => {
         let count = 0;
         const decoder = evidence.createUsageSessionEvidenceStreamDecoder({ onRequests: () => {}, onResult: () => { count += 1; } });

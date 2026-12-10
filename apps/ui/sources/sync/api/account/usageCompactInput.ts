@@ -111,8 +111,8 @@ async function writeUsageCompactInput(input: UsageCompactInputWrite,
     let contentContext: ReturnType<typeof openContentContext> | undefined;
     return persistUsageHistoryFacts({
         session, detail: input.value.detail, signal: input.signal, kinds,
-        seal: async payload => {
-            const sealed = await sealSessionStoredContent(await (contentContext ??= openContentContext()), payload);
+        seal: async (payload, contentVersion) => {
+            const sealed = await sealSessionStoredContent(await (contentContext ??= openContentContext()), payload, contentVersion);
             if (sealed.status !== 'ready') throw Object.assign(new Error('Usage Session fact cannot be sealed'), { code: 'encryption_material_unavailable' });
             return sealed.content;
         },

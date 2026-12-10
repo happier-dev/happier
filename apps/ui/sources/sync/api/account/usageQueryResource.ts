@@ -67,7 +67,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { projectUsageAccountingSessionMembership, readUsageAccountingSessionMembership, projectSessionUsageWorkEvidence, hasUsageActivitySessionPopulation,
     type UsageSessionMessageEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
-    createUsageSessionEvidenceStreamDecoder,
+    createUsageSessionEvidenceStreamDecoder, USAGE_SESSION_EVIDENCE_STREAM_ACCEPT,
     type UsageSessionEvidenceResponse, type UsageWorkFactRevisions } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { getUsageSessionFactKinds, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
@@ -961,7 +961,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             readWorkFacts: true, workFactKinds: factKinds,
         } : {}), requests: [{ query, ...(sessionIds ? { sessionIds } : {}),
             ...(candidateSessionIds ? { candidateSessionIds } : {}) }] });
-        const init = { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson',
+        const init = { method: 'POST', headers: { 'Content-Type': 'application/json',
+            Accept: factKinds ? USAGE_SESSION_EVIDENCE_STREAM_ACCEPT : 'application/x-ndjson',
             ...(finishedFacts && factKinds ? { [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } : {}) },
             body: JSON.stringify(input), signal: phaseSignal };
         const observeAdmission = sessionInputs.beginDetailAdmission(origin);

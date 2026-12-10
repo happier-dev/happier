@@ -829,7 +829,8 @@ describe('usage query captured Resource adapter', () => {
     expect(batch.results[0]?.howYouWork?.intervals?.lanes.map(lane => lane.workId).sort()).toEqual(ids.map(id => JSON.stringify([id, turnId])));
     expect(batch.results[0]?.howYouWork?.inputs).toMatchObject({ acceptedCount: 2, steeringCount: 2 });
     expect(home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
-      .every(request => request.headers.get('Accept') === 'application/x-ndjson')).toBe(true);
+      .every(request => request.headers.get('Accept') === (UsageSessionEvidenceRequestSchema.parse(request.body).readWorkFacts
+        ? usageSessionEvidence.USAGE_SESSION_EVIDENCE_STREAM_ACCEPT : 'application/x-ndjson'))).toBe(true);
     expect(home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
       .flatMap(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests)
       .filter(demand => demand.sessionIds === undefined)).toHaveLength(transport === 'truncated' ? 2 : 1);

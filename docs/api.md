@@ -1391,7 +1391,7 @@ Each query keeps its period and filters; optional `sessionIds` carry the account
 owner's selected historical membership. Otherwise, `candidateSessionIds` narrows
 the canonical window/access selection to those candidates.
 
-With `readWorkFacts: true`, successful rows contain `workFacts: {session, content}`
+With `readWorkFacts: true`, successful rows contain `workFacts: {session, records}`
 and optional turns, without `detail`, full Session metadata or transcript reads.
 Rows with stored fact content omit redundant turns. The client checks fact
 currentness after opening the envelope and acquires ordinary summary evidence
@@ -1405,7 +1405,13 @@ reuses canonical Session access and validates stored envelopes against Session m
 Failures retain typed `detail` results. A missing or unopened record is unknown
 private evidence, never proof of zero activity. The encrypted record can carry
 How-you-work and Coach facts plus their narrow Session context without exposing
-that context as plaintext accounting. See [Encryption](encryption.md#session-system-records-in-the-ui).
+that context as plaintext accounting. Fresh encrypted Usage facts use the existing
+authenticated Session content frame. The opener also accepts previously saved
+records. Readers can request `application/x-ndjson; work-access=dictionary` to
+reference repeated, already-admitted effective access projections within a
+response. Each reader recovers the full typed projection before opening a record.
+Older readers receive the existing JSON or NDJSON shape.
+See [Encryption](encryption.md#session-system-records-in-the-ui).
 
 Requests that omit `readWorkFacts` retain the existing detail/evidence contract.
 The reader selects window-relevant Sessions before detail hydration and returns

@@ -4,10 +4,13 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { createUsageSessionEvidenceStreamDecoder, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { persistUsageHistoryFacts } from '@happier-dev/protocol/usage/usageHistoryRead';
 import { getUsageSessionFactRecordAddress, type UsageSessionFactKindV1 } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { createUsageSessionFactRecordsV1, createUsageSessionWorkFactsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { openSessionStoredContent, sealSessionStoredContent } from '../../../../../../packages/sync-client/src/content/sessionStoredContent';
 import { decryptWithDataKey, encryptWithDataKey } from '../../../../../cli/src/api/encryption';
+import { sealSessionStoredContent as sealCliSessionStoredContent } from '../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
 import { LegacyHostSessionSystemRecordSchema, LegacyHostSessionSystemRecordPageResponseSchema,
     SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { db } from '@/storage/db';
@@ -113,6 +116,41 @@ describe('Usage compact work-facts evidence', () => {
             expect(legacy.json()).toMatchObject({ records: [{ id: memory.id, namespace: 'memory', kind: 'synopsis.v1' }],
                 hasNext: false, nextCursor: null });
             expect(legacy.body).not.toContain('compact-private-fact');
+        });
+    });
+
+    it('sends one access projection for retained encrypted Sessions with identical grants', async () => {
+        const owner = await account();
+        const other = await account();
+        const subjects = Array.from({ length: 32 }, () => ({ id: randomUUID(), accountId: owner.id,
+            tag: randomUUID(), encryptionMode: 'e2ee' as const, metadata: 'opaque' }));
+        await db.session.createMany({ data: subjects });
+        await Promise.all(subjects.map(({ id }) => record(owner.id, id, { t: 'encrypted', c: randomBytes(384).toString('base64') })));
+        const denied = await session(other.id);
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const read = (accept: string) => app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
+                headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders, accept,
+                    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE },
+                payload: { nowMs: 400, readWorkFacts: true, requests: [{ sessionIds: [...subjects.map(row => row.id), denied.id],
+                    query: normalizeUsageQuery({ includeSessionEvidence: false, includeWorkEvidence: false }), }] } });
+            const legacy = await read('application/x-ndjson');
+            const projected = await read('application/x-ndjson; work-access=dictionary');
+            const decode = (body: string) => {
+                const result: UsageSessionEvidenceResponse = { requests: [], results: [] };
+                const decoder = createUsageSessionEvidenceStreamDecoder({ onRequests: requests => { result.requests = requests; },
+                    onResult: row => result.results.push(row) });
+                decoder.write(body);
+                decoder.finish();
+                return result;
+            };
+            expect(legacy.statusCode).toBe(200);
+            expect(projected.statusCode).toBe(200);
+            const admitted = decode(legacy.body);
+            expect(admitted.results.filter(row => row.workFacts)).toHaveLength(subjects.length);
+            expect(admitted.results.at(-1)).toMatchObject({ sessionId: denied.id, detail: { status: 404 } });
+            expect(decode(projected.body)).toEqual(admitted);
+            expect(projected.body.match(/"capabilities":/g)).toHaveLength(1);
+            expect(projected.rawPayload.byteLength).toBeLessThan(legacy.rawPayload.byteLength * 0.8);
         });
     });
 
@@ -297,6 +335,48 @@ describe('Usage compact work-facts evidence', () => {
                 id: subject.id, encryptionMode: 'plain', dataEncryptionKey: null, viewerRole: 'owner',
             }, records: [{ kind: 'work', content: null }] }, turns: { status: 200, body: { sessionId: subject.id, turns: [] } } });
             expect(response.body).not.toContain('unshipped-legacy-facts');
+        });
+    });
+
+    it('reuses the compact Session content frame for new encrypted Usage facts and keeps old facts readable', async () => {
+        const owner = await account();
+        const subject = await session(owner.id);
+        const key = randomBytes(32);
+        const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key, encryptionVariant: 'dataKey' as const } };
+        const witness = { id: subject.id, seq: subject.seq, metadata: null, agentState: null };
+        const detail = { status: 'available' as const, phaseEvents: Array.from({ length: 20 }, (_, index) => ({
+            evidenceId: `event-${index}`, sessionId: subject.id, turnId: 'native-turn', observedAtMs: 100 + index,
+            kind: 'read' as const, method: 'tool_classification' as const,
+        })) };
+        const full = createUsageSessionWorkFactsV1(witness, detail);
+        const legacy = sealCliSessionStoredContent({ ...crypto, payload: full });
+        await record(owner.id, subject.id, legacy);
+        const writeAuthentication = { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined };
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const read = async () => {
+                const result = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
+                    headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { nowMs: 400, readWorkFacts: true, requests: [{ sessionIds: [subject.id],
+                        query: normalizeUsageQuery({ includeSessionEvidence: false, includeWorkEvidence: false }) }] } });
+                expect(result.statusCode).toBe(200);
+                const content: { t: 'encrypted'; c: string } = result.json().results[0].workFacts.records[0].content;
+                expect(content.t).toBe('encrypted');
+                expect(decryptWithDataKey(decodeBase64(content.c), key)).toEqual(full);
+                return content.c.length;
+            };
+            const previousBytes = await read();
+            const seal = (payload: Parameters<typeof sealCliSessionStoredContent>[0]['payload'], contentVersion?: 1) => {
+                const options = { ...crypto, payload, contentVersion };
+                return Promise.resolve(sealCliSessionStoredContent(options));
+            };
+            await expect(persistUsageHistoryFacts({ session: witness, detail, kinds: ['work'], seal,
+                write: async ({ address, content }) => {
+                    await expect(upsertSessionSystemRecordV1({ actorUserId: owner.id, sessionId: subject.id,
+                        authentication: writeAuthentication, address, content })).resolves.toMatchObject({ ok: true });
+                },
+            })).resolves.toBe(true);
+            const nextBytes = await read();
+            expect(nextBytes).toBeLessThan(previousBytes / 2);
         });
     });
 

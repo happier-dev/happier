@@ -1,5 +1,6 @@
 import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema,
+    projectUsageSessionEvidenceStream, readUsageSessionEvidenceStreamFormat,
     type UsageSessionEvidenceRequest, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { getUsageSessionFactKinds, getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -124,11 +125,12 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
         const sendEvidence = (results: UsageSessionEvidenceResponse['results']) => {
             reply.header('Cache-Control', 'no-store');
             if (reply.raw.destroyed) { reply.hijack(); return; }
-            if (request.headers.accept?.split(',').some(value => value.trim().split(';')[0] === 'application/x-ndjson')) {
+            const format = readUsageSessionEvidenceStreamFormat(request.headers.accept);
+            if (format) {
                 // Serialize one admitted Session at a time; opaque histories can exceed one V8 string.
                 async function* lines() {
-                    yield JSON.stringify({ requests: selected }) + '\n';
-                    for (const result of results) yield JSON.stringify(result) + '\n';
+                    for (const frame of projectUsageSessionEvidenceStream({ requests: selected, results },
+                        format === 'work-access' && request.body.readWorkFacts === true)) yield JSON.stringify(frame) + '\n';
                 }
                 return reply.type('application/x-ndjson').send(Readable.from(lines()));
             }
