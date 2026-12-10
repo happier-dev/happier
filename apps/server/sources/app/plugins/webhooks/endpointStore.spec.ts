@@ -75,6 +75,7 @@ function endpointRow(overrides: Record<string, unknown> = {}) {
         revokedAt: null,
         releasedAt: null,
         providerConfirmedAt: null,
+        routingPolicy: null,
         targetMachineId: target.machineId,
         targetMachineInstallationId: "install-1",
         targetMaterializationId: target.materializationId,
