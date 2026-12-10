@@ -10634,7 +10634,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       serverCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: "Home", plural: "Homes" })}`,
       useCanonicalServerUrlTitle: "Utiliser l’adresse canonique du Home ?",
     useCanonicalServerUrlBody:
-      "Ce Home annonce une adresse canonique qui devrait fonctionner depuis d’autres appareils. L’utiliser à la place de celle que tu as saisie ?",
+      ({ entered, canonical }) =>
+      `Tu as saisi ${entered}. Ce Home annonce ${canonical}, qui devrait fonctionner depuis d’autres appareils. L’utiliser à la place ?`,
     insecureHttpUrlTitle: "Adresse de Home non sécurisée",
     insecureHttpUrlBody:
       "Cette URL utilise http:// et risque de ne pas fonctionner depuis ton téléphone ou hors de ton réseau local. Utilise HTTPS si possible. Continuer quand même ?",

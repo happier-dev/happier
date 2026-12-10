@@ -7193,6 +7193,7 @@ const homeAddTranslations = { ca: {
         addressIsSignInService: 'Aquesta adreça és un servei d’inici de sessió. Inicia-hi la sessió per trobar els teus Homes.',
         mixedContent: 'Aquest navegador no pot connectar-se a un Home HTTP des d’una pàgina HTTPS. Obre Happier amb HTTP o fes servir una adreça HTTPS per al Home.',
         connectedToHome: ({ home }) => `${home} està connectat a aquest dispositiu.`,
+        keptAddressNote: ({ address }) => `Els altres dispositius fan servir aquesta adreça. Aquest dispositiu es connecta mitjançant ${address}.`,
         openHome: ({ home }) => `Obre ${home}`,
         showAllHomes: 'Mostra tots els Homes',
         otherSignInService: 'Un altre servei d’inici de sessió',

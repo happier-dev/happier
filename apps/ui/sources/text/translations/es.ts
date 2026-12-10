@@ -10794,7 +10794,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       serverCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: "Home", plural: "Homes" })}`,
       useCanonicalServerUrlTitle: "¿Usar la dirección canónica del Home?",
     useCanonicalServerUrlBody:
-      "Este Home anuncia una dirección canónica que debería funcionar desde otros dispositivos. ¿Quieres usarla en lugar de la que introdujiste?",
+      ({ entered, canonical }) =>
+      `Introdujiste ${entered}. Este Home anuncia ${canonical}, que debería funcionar desde otros dispositivos. ¿Quieres usarla en su lugar?`,
     insecureHttpUrlTitle: "Dirección de Home insegura",
     insecureHttpUrlBody:
       "Esta URL usa http:// y puede que no funcione desde tu teléfono o fuera de tu LAN. Usa HTTPS si es posible. ¿Continuar de todos modos?",

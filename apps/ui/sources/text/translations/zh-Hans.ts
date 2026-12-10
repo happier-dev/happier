@@ -10460,7 +10460,8 @@ export const zhHans: TranslationStructure = {
     serverCount: ({ count }: { count: number }) => `${count} 个 Home`,
     useCanonicalServerUrlTitle: "使用 Home 的规范地址？",
     useCanonicalServerUrlBody:
-      "此 Home 提供了一个规范地址，其他设备也应能使用。要用它替换你输入的地址吗？",
+      ({ entered, canonical }) =>
+      `你输入的是 ${entered}。此 Home 提供的规范地址是 ${canonical}，其他设备也应能使用。要改用它吗？`,
     insecureHttpUrlTitle: "不安全的 Home 地址",
     insecureHttpUrlBody:
       "此 URL 使用 http://，可能无法在手机或局域网外正常工作。建议尽量使用 HTTPS。仍要继续吗？",

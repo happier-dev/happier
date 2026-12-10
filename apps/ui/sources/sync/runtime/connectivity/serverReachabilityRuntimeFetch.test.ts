@@ -8,6 +8,7 @@ import {
     recordAccountStoredContentServerRequirements,
     withAccountStoredContentCompatibilityRequestDeclaration,
 } from '@/sync/http/accountStoredContentCompatibility';
+import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { runtimeFetchWithServerReachability } from './serverReachabilityRuntimeFetch';
@@ -19,6 +20,7 @@ import {
 } from './serverReachabilitySupervisorPool';
 
 afterEach(async () => {
+    resetServerProfilesRuntimeForTests();
     delete process.env.EXPO_PUBLIC_HAPPIER_SERVER_REACHABILITY_WAIT_TIMEOUT_MS;
     resetRuntimeFetch();
     await resetServerReachabilitySupervisors();
@@ -26,6 +28,31 @@ afterEach(async () => {
 });
 
 describe('runtimeFetchWithServerReachability', () => {
+    it('reaches a Home at the address the person kept for the readiness probe and the request', async () => {
+        const advertised = 'https://home.tailnet.example.ts.net:53443';
+        const kept = 'http://127.0.0.1:53288';
+        const identity = 'srv_kept_transport';
+        await adoptHomeProfile({
+            descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: identity },
+            source: 'url',
+            addressSelection: { serverIdentityId: identity, enteredUrl: kept, canonicalServerUrl: advertised, useCanonical: false },
+        });
+        const requested: string[] = [];
+        setRuntimeFetch(vi.fn(async (input: RequestInfo | URL) => {
+            requested.push(String(input));
+            return Response.json({ ok: true });
+        }));
+
+        await runtimeFetchWithServerReachability({
+            serverUrl: advertised, token: 'token-a',
+            url: `${advertised}/v2/session-organization?projectionVersion=2`, init: { method: 'GET' },
+        });
+
+        expect(requested.length).toBeGreaterThan(0);
+        expect(requested.filter((url) => url.startsWith(advertised))).toEqual([]);
+        expect(requested).toContain(`${kept}/v2/session-organization?projectionVersion=2`);
+    });
+
     it('consumes a successful response without a caller signal', async () => {
         const runtimeFetchMock = vi.fn(async () => new Response(JSON.stringify({ accountId: 'account-a' }), {
             status: 200,

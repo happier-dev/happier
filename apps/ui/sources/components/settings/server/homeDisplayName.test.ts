@@ -187,3 +187,26 @@ describe('resolveHomeDisplayAddress', () => {
         expect(resolveHomeDisplayLabel(advertisedHome(false), 'srv_kept', 'home-a')).toBe(entered);
     });
 });
+
+describe('resolveDirectoryHomeDisplayAddress', () => {
+    const advertised = 'https://home.tailnet.example.ts.net:53443';
+    const kept = 'http://127.0.0.1:53288';
+    const identity = 'srv_directory_kept';
+
+    afterEach(async () => {
+        const { resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+        resetServerProfilesRuntimeForTests();
+    });
+
+    it('reads a saved Home at the kept address and an unsaved one at its advertised address', async () => {
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { resolveDirectoryHomeDisplayAddress } = await import('./homeDisplayName');
+        expect(resolveDirectoryHomeDisplayAddress(identity, advertised)).toBe(advertised);
+        await adoptHomeProfile({
+            descriptor: { serverUrl: advertised, canonicalServerUrl: advertised, homeServerIdentityId: identity },
+            source: 'url',
+            addressSelection: { serverIdentityId: identity, enteredUrl: kept, canonicalServerUrl: advertised, useCanonical: false },
+        });
+        expect(resolveDirectoryHomeDisplayAddress(identity, advertised)).toBe(kept);
+    });
+});

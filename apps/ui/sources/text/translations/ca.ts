@@ -10147,7 +10147,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           serverCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'Home', plural: 'Homes' })}`,
           useCanonicalServerUrlTitle: 'Vols utilitzar l’adreça canònica del Home?',
         useCanonicalServerUrlBody:
-            'Aquest Home anuncia una adreça canònica que hauria de funcionar des d’altres dispositius. Vols utilitzar-la en lloc de la que has introduït?',
+            ({ entered, canonical }) =>
+      `Has introduït ${entered}. Aquest Home anuncia ${canonical}, que hauria de funcionar des d’altres dispositius. Vols utilitzar-la en lloc d’aquesta?`,
         insecureHttpUrlTitle: 'Adreça de Home insegura',
         insecureHttpUrlBody:
             'Aquesta URL utilitza http:// i potser no funcionarà des del teu telèfon o fora de la LAN. Utilitza HTTPS si és possible. Vols continuar igualment?',

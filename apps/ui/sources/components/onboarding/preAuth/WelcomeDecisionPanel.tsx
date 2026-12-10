@@ -9,6 +9,7 @@ import { createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/a
 import { onboardingAuthHistoryState, useLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { formatAccountServiceHost } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { presentUseServiceAsHomeSheet } from '@/components/homes/journeys/serviceHome/UseServiceAsHomeSheet';
 import { resolveReverseQrTargetProfileId } from '@/components/onboarding/restore/loginWays';
@@ -97,7 +98,8 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const accountServiceEntry = props.accountServiceEntry;
     const requestedHomeTarget = options.requestedHomeTarget;
     const homeTarget = options.homeTarget;
-    const shownHomeAddress = options.homeAddress ?? options.serverUrlForCopy;
+    // One display format for a Home's address, decided by `resolveHomeDisplayAddress`; this panel never re-formats it.
+    const shownHomeAddress = options.homeAddress ?? toServerUrlDisplay(options.serverUrlForCopy);
     const customHomeUrl = requestedHomeTarget && !isHappierCloudServerUrl(options.serverUrlForCopy)
         ? canonicalizeServerUrl(shownHomeAddress) : null;
     // A build without a default Home has nothing to report on: status lines about "this Home" would
@@ -158,7 +160,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         homeMethods,
         catalogFirstLoad,
         homePairingAvailable: options.homePairingAvailable,
-        selectedHomeAddress: customHomeUrl ? new URL(customHomeUrl).host : undefined,
+        selectedHomeAddress: customHomeUrl ? shownHomeAddress : undefined,
         ...(homeTarget && homeMethods.length > 0 && accountServiceEntry
             && createServerUrlComparableKey(accountServiceEntry.endpoint.url) === createServerUrlComparableKey(options.serverUrlForCopy)
             && (!accountServiceEntry.endpoint.serverIdentityId || accountServiceEntry.endpoint.serverIdentityId === options.observedHomeServerIdentityId)
@@ -204,7 +206,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const viewModel = model ? projectWelcomeEntryViewModel(model, {
         options: retrying && blockedVerdict.current ? blockedVerdict.current.options : options,
         retrying,
-        ...(hasHome ? { homeAddress: readHomeAddress(shownHomeAddress) } : {}),
+        ...(hasHome && shownHomeAddress ? { homeAddress: shownHomeAddress } : {}),
         showGreeting: !props.restoreWays && props.showGreeting !== false,
         terminalWaiting,
         returningGreeting,
@@ -272,14 +274,3 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         policySupportUrl: policyLock?.supportUrl,
     }} />;
 });
-
-/** A Home's host and port, how it is named when it has no label ("127.0.0.1:19978"). */
-function readHomeAddress(serverUrl: string): string | undefined {
-    const canonical = canonicalizeServerUrl(serverUrl);
-    if (!canonical) return undefined;
-    try {
-        return new URL(canonical).host || undefined;
-    } catch {
-        return undefined;
-    }
-}

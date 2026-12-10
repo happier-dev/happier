@@ -174,7 +174,7 @@ describe('Add a Home as a flow sheet', () => {
     await screen.unmount();
   });
 
-  async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }>) {
+  async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }> & Readonly<Record<string, unknown>>) {
     const { HomeAddFlowSheet, useAddHomeSheetSlots } = await import('./HomeAddFlowSheet');
     const { useAddHomeFlow } = await import('./useAddHomeFlow');
     const saved = { ...profile, createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
@@ -204,6 +204,24 @@ describe('Add a Home as a flow sheet', () => {
     expect(screen.findAllByTestId('add-home.address:copy').length).toBeGreaterThan(0);
     const showAll = screen.findAllByTestId('add-home.show-all-homes').find((node) => typeof node.props.title === 'string');
     expect(showAll?.props).toMatchObject({ title: 'Show all Homes', display: 'secondary' });
+    await screen.unmount();
+  });
+
+  it('keeps the shareable address in the field and says which address this device uses after a Keep', async () => {
+    const advertised = 'https://kept.tailnet.example.ts.net:53443';
+    const { screen } = await renderResult({
+      id: 'kept-home', name: 'Studio', serverUrl: advertised, canonicalServerUrl: advertised, serverIdentityId: 'srv_kept_result',
+      addressSelection: { serverIdentityId: 'srv_kept_result', enteredUrl: 'http://127.0.0.1:53288', canonicalServerUrl: advertised, useCanonical: false },
+    });
+    const address = screen.findAllByTestId('add-home.address').find((node) => typeof node.props.value === 'string');
+    expect(address?.props.value).toContain('kept.tailnet.example.ts.net');
+    expect(screen.getTextContent()).toContain('This device connects through http://127.0.0.1:53288.');
+    await screen.unmount();
+  });
+
+  it('adds no note when the person did not keep another address', async () => {
+    const { screen } = await renderResult({ id: 'plain-home', name: 'Studio', serverUrl: 'https://plain.example.test:53443' });
+    expect(screen.findAllByTestId('add-home.kept-address-note')).toHaveLength(0);
     await screen.unmount();
   });
 

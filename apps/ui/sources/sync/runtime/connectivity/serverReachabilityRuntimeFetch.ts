@@ -19,6 +19,7 @@ import {
     waitForServerReachable,
 } from './serverReachabilitySupervisorPool';
 import { classifyEndpointResponse } from './classifyEndpointResponse';
+import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 
 function tryParseUrl(raw: string, base?: string): URL | null {
     try {
@@ -26,6 +27,12 @@ function tryParseUrl(raw: string, base?: string): URL | null {
     } catch {
         return null;
     }
+}
+
+/** The same request, addressed to `origin` in place of the Home's URL it was built against. */
+function rebaseOntoOrigin(url: string, serverUrl: string, origin: string): string {
+    const base = serverUrl.replace(/\/+$/, '');
+    return url.startsWith(base) ? `${origin.replace(/\/+$/, '')}${url.slice(base.length)}` : url;
 }
 
 function redactUrlForError(raw: string): string {
@@ -107,8 +114,13 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
     const headers = compatibility?.status === 'available'
         ? compatibility.headers
         : stripAccountStoredContentCompatibilityHeader(params.init.headers);
-    const transportOrigin = tryParseUrl(params.runtimeOrigin ?? params.serverUrl);
-    writeHomeRequestOrigin(headers, tryParseUrl(params.url, params.runtimeOrigin ?? params.serverUrl),
+    // A caller that knows only the Home's URL reaches it where this device reaches it (a kept address), not at
+    // the canonical URL. The reachability owner still selects the transport; this only places the request.
+    const savedRuntimeOrigin = params.runtimeOrigin ? null : resolveSavedHomeRuntimeOrigin(params.serverUrl);
+    const requestUrl = savedRuntimeOrigin ? rebaseOntoOrigin(params.url, params.serverUrl, savedRuntimeOrigin) : params.url;
+    const requestTransportOrigin = params.runtimeOrigin ?? savedRuntimeOrigin ?? params.serverUrl;
+    const transportOrigin = tryParseUrl(requestTransportOrigin);
+    writeHomeRequestOrigin(headers, tryParseUrl(requestUrl, requestTransportOrigin),
         transportOrigin, params.requestOrigin, params.requestTraceId);
     normalizeRequestBodyHeaders(headers, params.init.body);
     const explicitAuthHeader = headers.get('Authorization') ?? '';
@@ -125,8 +137,8 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
     const hasAuth = Boolean(effectiveToken) || explicitAuthHeader.trim().length > 0;
     if (hasAuth) {
         const server = tryParseUrl(params.serverUrl);
-        const target = tryParseUrl(params.url, params.runtimeOrigin ?? params.serverUrl);
-        const allowedTransport = tryParseUrl(params.runtimeOrigin ?? params.serverUrl);
+        const target = tryParseUrl(requestUrl, requestTransportOrigin);
+        const allowedTransport = tryParseUrl(requestTransportOrigin);
         if (!server || !target || !allowedTransport) {
             const logSafeRequestUrl = redactUrlForError(params.url);
             const logSafeServerUrl = redactUrlForError(params.serverUrl);
@@ -180,7 +192,7 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
         };
         let response: Response;
         try {
-            response = await fetchWithCredentialRedirectRefusal(params.url, { ...params.init, headers, signal },
+            response = await fetchWithCredentialRedirectRefusal(requestUrl, { ...params.init, headers, signal },
                 (url, init) => runtimeFetchManualResponse(url, init, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
         } catch (error) {
             if (issued && !signal?.aborted) reportServerUnreachable(params.serverUrl, error, effectiveToken);

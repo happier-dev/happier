@@ -15,7 +15,7 @@ import { AppState, Platform } from 'react-native';
 import { probeAuthenticatedServerAuthPingEndpoint } from '@/sync/api/capabilities/probeAuthenticatedServerAuthPingEndpoint';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
-import { doesHomeUrlRequireSelectedTransport } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { doesHomeUrlRequireSelectedTransport, resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { retireNativeRuntimeFetchConnections, runtimeFetch } from '@/utils/system/runtimeFetch';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -281,7 +281,7 @@ function getOrCreateEntry(serverUrlRaw: string, token: string | null = null): Re
         probeBeforeInitialConnect: true,
         createTransport: createReadinessTransport,
         probeReadiness: async () => probeServerReadiness({
-            endpoint: entry.runtimeOrigin ?? entry.serverUrl,
+            endpoint: entry.runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(entry.serverUrl) ?? entry.serverUrl,
             token: entry.token,
             homeCarrier: entry.homeCarrier,
             signal: entry.probeLifetime.signal,
@@ -582,7 +582,7 @@ async function recheckOnlineEntry(entry: ReachabilitySupervisorEntry): Promise<v
     if (!scope) return;
     const { runtimeOrigin, homeCarrier, token, probeLifetime } = entry;
     const probe = await probeServerReadiness({
-        endpoint: runtimeOrigin ?? entry.serverUrl,
+        endpoint: runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(entry.serverUrl) ?? entry.serverUrl,
         token,
         homeCarrier,
         signal: probeLifetime.signal,

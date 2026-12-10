@@ -11022,7 +11022,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       serverCount: ({ count }: { count: number }) => `${count} Home`,
       useCanonicalServerUrlTitle: "Usare l’indirizzo canonico dell’Home?",
     useCanonicalServerUrlBody:
-      "Questo Home annuncia un indirizzo canonico che dovrebbe funzionare da altri dispositivi. Vuoi usarlo invece di quello inserito?",
+      ({ entered, canonical }) =>
+      `Hai inserito ${entered}. Questo Home annuncia ${canonical}, che dovrebbe funzionare da altri dispositivi. Vuoi usarlo invece?`,
     insecureHttpUrlTitle: "Indirizzo Home non sicuro",
     insecureHttpUrlBody:
       "Questo URL usa http:// e potrebbe non funzionare dal telefono o fuori dalla LAN. Usa HTTPS se possibile. Continuare comunque?",

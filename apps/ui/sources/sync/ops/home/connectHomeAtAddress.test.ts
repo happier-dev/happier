@@ -523,6 +523,13 @@ describe('connectHomeAtAddress', () => {
         expect(reloaded.profiles.resolveSavedServerProfileByUrl(enteredUrl)).toMatchObject({ kind: 'resolved', profile: { id: existing.id } });
     });
 
+    it('asks the Keep/Use question with the address entered and the address the Home advertises', async () => {
+        const { operation } = await owner();
+        const confirmCanonicalUrl = vi.fn(async () => true);
+        expect((await operation.connectHomeAtAddress(input({ confirmCanonicalUrl }))).kind).toBe('connected');
+        expect(confirmCanonicalUrl).toHaveBeenCalledWith(undefined, { enteredUrl, canonicalUrl });
+    });
+
     it.each([false, true])('remembers the canonical address answer %s across a cold reload', async (answer) => {
         const { operation, profiles } = await owner();
         const confirmCanonicalUrl = vi.fn(async (change?: { previousUrl: string; nextUrl: string }) => change ? true : answer);

@@ -11,7 +11,8 @@ import {
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { readHomeAddressSelection } from '@/sync/domains/server/homeAddressSelection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
 import { FactStrip } from '@/components/ui/lists/FactStrip';
@@ -415,6 +416,9 @@ function AddHomeSheetResult(
   const address = toServerUrlDisplay(
     profile.canonicalServerUrl ?? profile.serverUrl,
   );
+  // After a Keep, this device connects somewhere else than the field says: say so once, under the field.
+  const keptSelection = readHomeAddressSelection(profile);
+  const connectionAddress = keptSelection && !keptSelection.useCanonical ? resolveHomeDisplayAddress(profile) : null;
   const { opening } = actions;
   // The Home by its name; an unnamed Home is "your Home", and its address appears once, in the field.
   const name = useHomeDisplayName(profile);
@@ -472,6 +476,11 @@ function AddHomeSheetResult(
         value={address}
         accessibilityLabel={t('setupOnboarding.homeAddressStep.title')}
       />
+      {connectionAddress ? (
+        <Text testID="add-home.kept-address-note" variant="body" style={{ color: theme.colors.text.secondary }}>
+          {t('homeAdd.keptAddressNote', { address: connectionAddress })}
+        </Text>
+      ) : null}
       {facts.length > 0 ? (
         <FactStrip testID="add-home.facts" facts={facts} layout="columns" />
       ) : null}

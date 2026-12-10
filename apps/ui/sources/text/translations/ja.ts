@@ -11095,7 +11095,8 @@ localTailscale: {
       serverCount: ({ count }: { count: number }) => `${count} 件の Home`,
       useCanonicalServerUrlTitle: "Home の正規アドレスを使用しますか？",
     useCanonicalServerUrlBody:
-      "この Home は他のデバイスからも使える正規アドレスを提示しています。入力したアドレスの代わりに使用しますか？",
+      ({ entered, canonical }) =>
+      `入力したアドレスは ${entered} です。この Home は他のデバイスからも使える ${canonical} を提示しています。代わりに使用しますか？`,
     insecureHttpUrlTitle: "安全でない Home アドレス",
     insecureHttpUrlBody:
       "このURLは http:// を使用しており、スマホやLAN外からは動作しない可能性があります。可能であればHTTPSを使用してください。それでも続行しますか？",

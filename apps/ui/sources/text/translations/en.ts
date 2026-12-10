@@ -11858,7 +11858,8 @@ const enServer = {
     `${count} ${plural({ count, singular: 'Home', plural: 'Homes' })}`,
   useCanonicalServerUrlTitle: 'Use canonical Home address?',
   useCanonicalServerUrlBody:
-    'This Home advertises a canonical address that should work from other devices. Use it instead of the one you entered?',
+    ({ entered, canonical }: { entered: string; canonical: string }) =>
+      `You entered ${entered}. This Home advertises ${canonical}, which should work from other devices. Use it instead?`,
   insecureHttpUrlTitle: 'Insecure Home address',
   insecureHttpUrlBody:
     'This URL uses http:// and may not work from your phone or outside your LAN. Use HTTPS if possible. Continue anyway?',

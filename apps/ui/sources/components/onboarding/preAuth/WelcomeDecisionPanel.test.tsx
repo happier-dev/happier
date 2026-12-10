@@ -95,8 +95,8 @@ it('renders the same display model live and in an inert opening replica', async 
     const [published] = publish.mock.calls[0] ?? [];
     expect(published).toBeDefined();
     const serialized = JSON.stringify(published);
-    expect(serialized).not.toMatch(/home-a|https:\/\/relay\.example\.test|authority|execution|profileRef/);
-    expect(published?.selfHosting?.display.title).toBe('relay.example.test');
+    expect(serialized).not.toMatch(/home-a|authority|execution|profileRef/);
+    expect(published?.selfHosting?.display.title).toBe('https://relay.example.test');
     const replica = await renderScreen(<WelcomeEntryView
         model={JSON.parse(serialized)} compact={false}
     />);
@@ -120,7 +120,7 @@ it('names the Home by the address the person kept, not the one the Home advertis
         </FirstOpenWelcomeModelContext.Provider>,
     );
     const [published] = publish.mock.calls[0] ?? [];
-    expect(published?.selfHosting?.display.title).toBe('127.0.0.1:53288');
+    expect(published?.selfHosting?.display.title).toBe('http://127.0.0.1:53288');
     expect(JSON.stringify(published)).not.toContain('tailnet');
 });
 
@@ -324,8 +324,8 @@ describe('WelcomeDecisionPanel', () => {
     it.each([
         ['unavailable', 'its name', { homeName: 'Home A' }, () => t('welcome.homeUnreachableTitle', { home: 'Home A' })],
         // The label owner calls the current unnamed Home "This Home"; as the subject of this page it is its address.
-        ['unavailable', 'its address', { homeName: undefined, homeLabel: t('settingsAccount.thisHomeTitle') }, () => t('welcome.homeUnreachableTitle', { home: 'relay.example.test' })],
-        ['incompatible', 'its address', { homeName: undefined, homeLabel: undefined }, () => t('welcome.homeIncompatibleTitle', { home: 'relay.example.test' })],
+        ['unavailable', 'its address', { homeName: undefined, homeLabel: t('settingsAccount.thisHomeTitle') }, () => t('welcome.homeUnreachableTitle', { home: 'https://relay.example.test' })],
+        ['incompatible', 'its address', { homeName: undefined, homeLabel: undefined }, () => t('welcome.homeIncompatibleTitle', { home: 'https://relay.example.test' })],
     ] as const)('names the %s default Home by %s', async (serverAvailability, _name, overrides, title) => {
         const { screenPromise } = renderPanel({ serverAvailability, requestedHomeTarget: undefined, authenticationActions: [], showAuthActions: false, ...overrides });
         const screen = await screenPromise;

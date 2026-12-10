@@ -1,5 +1,5 @@
 import type { ActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { getSavedHomeConnectionSnapshot, getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 
@@ -17,6 +17,17 @@ export function doesHomeUrlRequireSelectedTransport(serverUrl: string): boolean 
     const canonical = canonicalizeServerUrl(serverUrl);
     return !!canonical && listServerProfiles().some((profile) => !!profile.homeConnectionDescriptor
         && [profile.serverUrl, profile.canonicalServerUrl].some((url) => !!url && canonicalizeServerUrl(url) === canonical));
+}
+
+/**
+ * The origin this device reaches a saved Home at, by its canonical URL, when that is not the canonical URL
+ * itself: the address the person kept, or the origin the web app was opened from. Null when the Home is
+ * reached at its canonical URL. Requests and readiness probes that know only a Home's URL, before any
+ * transport owner has published a runtime origin, consume this instead of dialling the canonical URL.
+ */
+export function resolveSavedHomeRuntimeOrigin(serverUrl: string): string | null {
+    const canonical = canonicalizeServerUrl(serverUrl);
+    return canonical ? getSavedHomeConnectionSnapshot({ canonicalServerUrl: canonical })?.runtimeOrigin ?? null : null;
 }
 
 /** Resolves the ephemeral data-plane origin without changing the stable Home identity. */

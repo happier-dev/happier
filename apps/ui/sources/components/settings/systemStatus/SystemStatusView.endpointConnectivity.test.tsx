@@ -157,6 +157,23 @@ async function prepareHome(publicServerUrl?: string | null, serverUrl = 'https:/
 }
 
 describe('SystemStatusView (endpoint connectivity)', () => {
+    it('names the Home by the address the person kept and leaves the canonical address to its labelled row', async () => {
+        const canonical = 'https://legacy.example.test';
+        const kept = 'http://127.0.0.1:53288';
+        await prepareHome(undefined, canonical);
+        const identity = `srv_${new URL(canonical).hostname}`;
+        await adoptHomeProfile({
+            descriptor: { serverUrl: canonical, canonicalServerUrl: canonical, homeServerIdentityId: identity },
+            source: 'url',
+            addressSelection: { serverIdentityId: identity, enteredUrl: kept, canonicalServerUrl: canonical, useCanonical: false },
+        });
+        const joined = (await renderScreen(<SystemStatusView />)).getTextContent();
+        expect(joined.split(kept).length - 1).toBeGreaterThanOrEqual(2);
+        // Only the labelled canonical-address row still says the advertised address.
+        expect(joined.split(canonical).length - 1).toBe(1);
+        expect(joined).toContain(`connectionStatus.labels.canonicalAddress ${canonical}`);
+    });
+
     it('subscribes to active Home diagnostics and separates effective carrier from last-known Iroh path', async () => {
         await prepareHome('https://legacy.example.test');
         if (!activeHomeId) throw new Error('Missing active Home');

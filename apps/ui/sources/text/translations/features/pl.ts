@@ -7216,6 +7216,7 @@ const homeAddTranslations = { pl: {
         addressIsSignInService: 'Ten adres należy do usługi logowania. Zaloguj się przez nią, aby znaleźć swoje Home.',
         mixedContent: 'Ta przeglądarka nie może połączyć się z Home przez HTTP ze strony HTTPS. Otwórz Happier przez HTTP lub użyj adresu HTTPS dla Home.',
         connectedToHome: ({ home }) => `${home} jest połączony z tym urządzeniem.`,
+        keptAddressNote: ({ address }) => `Inne urządzenia używają tego adresu. To urządzenie łączy się przez ${address}.`,
         openHome: ({ home }) => `Otwórz ${home}`,
         showAllHomes: 'Pokaż wszystkie Home',
         otherSignInService: 'Inna usługa logowania',

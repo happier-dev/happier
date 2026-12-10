@@ -27,6 +27,15 @@ export function resolveHomeDisplayAddress(profile: HomeDisplayProfile): string {
 }
 
 /**
+ * The address for a Home listed by the Account directory: the one this device connects at when the
+ * Home is saved here, else the address the directory advertises.
+ */
+export function resolveDirectoryHomeDisplayAddress(homeServerIdentityId: string, advertisedUrl: string): string {
+    const saved = resolveServerProfileForPortableIdentity(homeServerIdentityId);
+    return saved.kind === 'resolved' ? resolveHomeDisplayAddress(saved.profile) : toServerUrlDisplay(advertisedUrl);
+}
+
+/**
  * How the app names a Home to a person: the name the Home itself publishes (`homePresentation`, set
  * in its Home settings, so every device says the same), else the name this device gave it, else
  * "Personal Home" for this device's Personal Home, else null. It never offers the Home's address as

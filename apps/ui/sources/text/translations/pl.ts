@@ -10632,7 +10632,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     serverCount: ({ count }: { count: number }) => `${count} Home`,
     useCanonicalServerUrlTitle: "Użyć kanonicznego adresu Home?",
     useCanonicalServerUrlBody:
-      "Ten Home ogłasza kanoniczny adres, który powinien działać z innych urządzeń. Użyć go zamiast wpisanego?",
+      ({ entered, canonical }) =>
+      `Wpisano ${entered}. Ten Home ogłasza adres ${canonical}, który powinien działać z innych urządzeń. Użyć go zamiast tego?`,
     insecureHttpUrlTitle: "Niezabezpieczony adres Home",
     insecureHttpUrlBody:
       "Ten adres URL używa http:// i może nie działać z telefonu lub spoza Twojej sieci LAN. Jeśli to możliwe, użyj HTTPS. Kontynuować mimo to?",

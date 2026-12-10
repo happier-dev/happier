@@ -7149,6 +7149,7 @@ const homeAddTranslations = { ja: {
         addressIsSignInService: 'このアドレスはサインインサービスです。このサービスにサインインして、あなたのHomeを見つけてください。',
         mixedContent: 'このブラウザーでは、HTTPSページからHTTPのHomeに接続できません。HappierをHTTPで開くか、HomeのHTTPSアドレスを使用してください。',
         connectedToHome: ({ home }) => `${home}がこのデバイスに接続されました。`,
+        keptAddressNote: ({ address }) => `他のデバイスはこのアドレスを使います。このデバイスは${address}経由で接続します。`,
         openHome: ({ home }) => `${home}を開く`,
         showAllHomes: 'すべてのHomeを表示',
         otherSignInService: '別のサインインサービス',

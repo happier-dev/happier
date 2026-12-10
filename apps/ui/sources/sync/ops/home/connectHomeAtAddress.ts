@@ -22,6 +22,8 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string }>;
+/** The two addresses the Keep/Use choice is between: the one entered and the one the Home advertises. */
+export type CanonicalAddressChoice = Readonly<{ enteredUrl: string; canonicalUrl: string }>;
 
 export type ConnectHomeAtAddressInput = Readonly<{
     serverUrl: string;
@@ -29,7 +31,7 @@ export type ConnectHomeAtAddressInput = Readonly<{
     source?: 'manual' | 'url' | 'notification';
     signal?: AbortSignal;
     confirmInsecureHttp: () => Promise<boolean>;
-    confirmCanonicalUrl: (addressChange?: HomeAddressChangeConfirmation) => Promise<boolean>;
+    confirmCanonicalUrl: (addressChange?: HomeAddressChangeConfirmation, choice?: CanonicalAddressChoice) => Promise<boolean>;
 }>;
 
 export type ConnectHomeAtAddressResult =
@@ -127,7 +129,7 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
             useCanonical = previousSelection?.enteredUrl === enteredUrl
                 && previousSelection.canonicalServerUrl === advertisedUrl
                 ? previousSelection.useCanonical
-                : await input.confirmCanonicalUrl();
+                : await input.confirmCanonicalUrl(undefined, { enteredUrl, canonicalUrl: advertisedUrl });
         }
         throwIfAborted(input.signal);
     }

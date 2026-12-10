@@ -8982,7 +8982,8 @@ export const ru: TranslationStructure = {
     serverCount: ({ count }: { count: number }) => `${count} Home`,
     useCanonicalServerUrlTitle: "Использовать канонический адрес Home?",
     useCanonicalServerUrlBody:
-      "Этот Home сообщает канонический адрес, который должен работать с других устройств. Использовать его вместо введённого?",
+      ({ entered, canonical }) =>
+      `Вы ввели ${entered}. Этот Home сообщает адрес ${canonical}, который должен работать с других устройств. Использовать его вместо этого?`,
     insecureHttpUrlTitle: "Небезопасный адрес Home",
     insecureHttpUrlBody:
       "Этот URL использует http:// и может не работать с телефона или вне вашей LAN. По возможности используйте HTTPS. Продолжить всё равно?",

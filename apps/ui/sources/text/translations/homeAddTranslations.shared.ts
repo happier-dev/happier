@@ -4,6 +4,8 @@ export type HomeAddTranslation = Readonly<{
     addressIsSignInService: string;
     mixedContent: string;
     connectedToHome: (params: Readonly<{ home: string }>) => string;
+    /** Under the canonical address on the result step, once this device kept the address it entered. */
+    keptAddressNote: (params: Readonly<{ address: string }>) => string;
     openHome: (params: Readonly<{ home: string }>) => string;
     showAllHomes: string;
     otherSignInService: string;
@@ -17,6 +19,7 @@ export const en: HomeAddTranslation = {
     addressIsSignInService: 'This address is a sign-in service. Sign in through it to find your Homes.',
     mixedContent: 'This browser cannot connect to an HTTP Home from an HTTPS page. Open Happier over HTTP or use an HTTPS Home address.',
     connectedToHome: ({ home }) => `${home} is connected to this device.`,
+    keptAddressNote: ({ address }) => `Other devices use this address. This device connects through ${address}.`,
     openHome: ({ home }) => `Open ${home}`,
     showAllHomes: 'Show all Homes',
     otherSignInService: 'Another sign-in service',

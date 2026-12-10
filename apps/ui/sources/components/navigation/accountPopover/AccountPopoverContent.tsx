@@ -13,7 +13,7 @@ import type { MachineConnectionSummary } from '@/components/navigation/connectio
 import { AccountServiceMark } from '@/components/settings/account/AccountServiceMark';
 import { ThisComputerServersMenuSection } from '@/components/settings/machines/localControl/ThisComputerServersMenuSection';
 import { useServerAuthStatusByServerId } from '@/components/settings/server/hooks/useServerAuthStatusByServerId';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { AccountAvatar } from '@/components/account/AccountAvatar';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -41,7 +41,6 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { useMachineListStatusByServerId, useProfile } from '@/sync/domains/state/storage';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { t } from '@/text';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -369,7 +368,7 @@ function AccountStep(props: Readonly<{
                     id: `account-directory-home-${home.homeServerIdentityId}`,
                     testID: `connection-popover-account-directory-home-${home.homeServerIdentityId}`,
                     label: home.label,
-                    subtitle: toServerUrlDisplay(home.canonicalServerUrl),
+                    subtitle: resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl),
                     icon: <HomeMark serverUrl={home.canonicalServerUrl} />,
                 }))}
             />

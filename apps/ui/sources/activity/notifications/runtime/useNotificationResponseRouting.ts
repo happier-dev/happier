@@ -219,8 +219,8 @@ export function useNotificationResponseRouting(params: Readonly<{
                             if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
                             return accepted;
                         },
-                        confirmCanonicalUrl: async (addressChange) => {
-                            const accepted = await confirmCanonicalHomeUrl(addressChange);
+                        confirmCanonicalUrl: async (addressChange, choice) => {
+                            const accepted = await confirmCanonicalHomeUrl(addressChange, choice);
                             // Keep/Use both choose an address; a mismatch Cancel grants nothing.
                             if ((accepted || !addressChange) && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
                             return accepted;

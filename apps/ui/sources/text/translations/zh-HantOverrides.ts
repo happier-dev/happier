@@ -8866,7 +8866,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         addServerSubtitle: '新增 Home',
         notificationAddServerHint: '此 Home 尚未儲存在此裝置上。請在下方新增以繼續。',
         useCanonicalServerUrlTitle: '使用 Home 的標準位址？',
-        useCanonicalServerUrlBody: '此 Home 提供了一個標準位址，其他裝置也應能使用。要用它取代你輸入的位址嗎？',
+        useCanonicalServerUrlBody: ({ entered, canonical }) =>
+      `你輸入的是 ${entered}。此 Home 提供的標準位址是 ${canonical}，其他裝置也應能使用。要改用它嗎？`,
         insecureHttpUrlTitle: '不安全的 Home 位址',
         insecureHttpUrlBody: '此 URL 使用 http://，可能無法在手機或區域網路外正常運作。建議盡量使用 HTTPS。仍要繼續嗎？',
         addServerGroupTitle: '新增 Home 集合',

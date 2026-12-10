@@ -14,7 +14,7 @@ import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { getServerProfileById, listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { t } from '@/text';
 
 const styles = StyleSheet.create(() => ({
@@ -43,7 +43,7 @@ function SessionHomeChooser(props: Readonly<{
             options: props.candidateServerIds.map((serverId) => {
                 const profile = getServerProfileById(serverId);
                 const label = resolveHomeDisplayLabel(profile, serverId);
-                const address = profile?.serverUrl;
+                const address = profile ? resolveHomeDisplayAddress(profile) : '';
                 return {
                     id: serverId,
                     label,

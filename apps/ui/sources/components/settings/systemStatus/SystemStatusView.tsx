@@ -75,7 +75,7 @@ import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRo
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SYSTEM_STATUS_SETTINGS } from '@/components/settings/systemStatus/systemStatusSettings';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { resolveThisComputerConnection } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -305,6 +305,8 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
     candidate.id === activeServerSnapshot.serverId
     || candidate.serverIdentityId === activeServerSnapshot.serverId
   )) ?? null, [activeServerSnapshot.serverId, serverProfiles]);
+  // The Home is named by the address this device reaches it through; its canonical address keeps its own labelled row.
+  const activeHomeAddress = activeHomeProfile ? resolveHomeDisplayAddress(activeHomeProfile) : activeServerUrl;
   const activeTransportDiagnostics = homeTransportDiagnostics.find((candidate) => (
     candidate.homeServerIdentityId === (activeHomeProfile?.serverIdentityId ?? activeServerSnapshot.serverId)
   )) ?? null;
@@ -412,7 +414,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
           <SettingRow
             setting={SYSTEM_STATUS_SETTINGS.settings.activeHomeHealth}
             icon={<Icon name="hard-drives" />}
-            subtitle={<Text style={{ color: theme.colors.text.secondary }}>{activeServerUrl || UNKNOWN_VALUE}</Text>}
+            subtitle={<Text style={{ color: theme.colors.text.secondary }}>{activeHomeAddress || UNKNOWN_VALUE}</Text>}
             detail={t(resolveHomeConnectionSummary({ healthKind: activeHomeHealth.kind }).statusLabelKey)}
             onPress={() => router.push('/settings/server')}
           />
@@ -496,7 +498,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
             <Item
               key={p.id}
               title={resolveServerProfileLabel(p)}
-              subtitle={<Text style={{ color: theme.colors.text.secondary }}>{sanitizeBugReportUrl(p.serverUrl) ?? p.serverUrl}</Text>}
+              subtitle={<Text style={{ color: theme.colors.text.secondary }}>{resolveHomeDisplayAddress(p)}</Text>}
               detail={p.id === activeHomeProfile?.id ? t('systemStatus.servers.active') : undefined}
               icon={<Icon name="hard-drives" size={24} color={theme.colors.text.secondary} />}
               copy

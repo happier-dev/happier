@@ -7228,6 +7228,7 @@ const homeAddTranslations = { fr: {
         addressIsSignInService: 'Cette adresse correspond à un service de connexion. Connecte-toi à ce service pour retrouver tes Homes.',
         mixedContent: 'Ce navigateur ne peut pas se connecter à un Home HTTP depuis une page HTTPS. Ouvre Happier en HTTP ou utilise une adresse HTTPS pour le Home.',
         connectedToHome: ({ home }) => `${home} est connecté à cet appareil.`,
+        keptAddressNote: ({ address }) => `Les autres appareils utilisent cette adresse. Cet appareil se connecte via ${address}.`,
         openHome: ({ home }) => `Ouvrir ${home}`,
         showAllHomes: 'Afficher tous les Homes',
         otherSignInService: 'Autre service de connexion',
