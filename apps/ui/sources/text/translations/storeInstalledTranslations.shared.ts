@@ -10,6 +10,7 @@ export type Labels = Readonly<{
   status: string;
   /** The present-tense line: what is managed, and on how many Machines when that is known. */
   present: (params: Count) => string;
+  presentLoaded: (params: Count) => string;
   presentAcross: (
     params: Readonly<{ count: number; machines: number }>,
   ) => string;
@@ -45,6 +46,8 @@ export type Labels = Readonly<{
   browse: string;
   noMatch: (params: Readonly<{ query: string }>) => string;
   noMatchFilters: string;
+  noMatchLoaded: string;
+  searchRest: string;
   clear: string;
   unavailable: string;
   machineTitle: string;
@@ -67,6 +70,7 @@ export const storeInstalledTranslations = {
       count === 1
         ? 'Happier manages 1 thing for you.'
         : `Happier manages ${count} things for you.`,
+    presentLoaded: ({ count }) => `${count === 1 ? '1 managed item' : `${count} managed items`} loaded so far.`,
     presentAcross: ({ count, machines }) =>
       `Happier manages ${count === 1 ? '1 thing' : `${count} things`} across ${machines === 1 ? '1 Machine' : `${machines} Machines`}.`,
     needYou: ({ count }) =>
@@ -99,6 +103,8 @@ export const storeInstalledTranslations = {
     browse: 'Browse the Store',
     noMatch: ({ query }) => `Nothing matches “${query}”`,
     noMatchFilters: 'Nothing matches these filters',
+    noMatchLoaded: 'No matches in the items loaded so far',
+    searchRest: 'More items may match. Load more below to search the rest.',
     clear: 'Clear',
     unavailable: 'Installed can’t be shown for this account right now.',
     machineTitle: 'What’s on this machine',

@@ -98,10 +98,10 @@ it('gives Installed browser extensions their own section, with refusing Machines
   expect(state.rows.map((entry) => entry.key)).toEqual(['ext-row']);
 });
 
-it('says an empty browser-extensions section holds nothing yet and leads to the kind page, never an All over no rows', async () => {
+it('keeps an unanswered empty browser family in coverage without a second empty section', async () => {
   const { ManagedInventoryDirectory } = await import('./ManagedInventoryDirectory');
   const { ItemList } = await import('@/components/ui/lists/ItemList');
-  // No answering Machine holds an extension yet; one Machine has not answered, so the family stays shown.
+  // An unanswered Machine makes the inventory incomplete, not proof that no extensions exist.
   const browserExtension = {
     rows: [],
     coverage: { partial: [{ machineId: 'machine-b', reason: { kind: 'action' as const, code: 'target_unavailable' } }] },
@@ -123,7 +123,10 @@ it('says an empty browser-extensions section holds nothing yet and leads to the 
       )}
     </ManagedInventorySections>,
   );
-  expect(screen.getTextContent()).toContain('Nothing yet.');
-  expect(screen.findAllByTestId('installed.section.browserExtension.browse').length).toBeGreaterThan(0);
+  const failure = screen.findAllByTestId('installed.coverage.incomplete').find(node => node.props.kind === 'unavailable');
+  expect(failure).toBeDefined();
+  expect(failure?.props.action.onPress).toBeTypeOf('function');
+  expect(screen.findHostByTestId('installed.section.browserExtension')).toBeNull();
+  expect(screen.findAllByTestId('installed.section.browserExtension.browse')).toHaveLength(0);
   expect(screen.findAllByTestId('installed.section.browserExtension.all')).toHaveLength(0);
 });

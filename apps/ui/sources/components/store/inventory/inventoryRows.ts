@@ -19,6 +19,11 @@ import type { ManagedInventoryRow as InstalledRow } from './useManagedInventory'
 import { t } from '@/text';
 import type { ManagedInventoryAttention } from './inventoryAttention';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
+import { formatServiceCheckPeriod, readServiceCheckFacts, serviceCheckShownDefinition, serviceCheckStatusWord,
+    serviceCheckTitle } from '@/components/projects/deployments/serviceCheckPresentation';
+import { isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isPluginEventAutomationTrigger } from '@/sync/domains/automations/automationTypes';
 
 export const inventoryColumnAdapter = defineSettingsCollectionAdapter(['kind', 'status', 'machine', 'project']);
 export type ManagedInventoryField = typeof inventoryColumnAdapter.fields[number];
@@ -68,6 +73,12 @@ export type InventoryMachineNames = Readonly<{
  */
 export function inventoryWhereWords(presentation: ManagedInventoryRowPresentation | undefined, input: StoreInstalledInput,
     names: InventoryMachineNames): string | null {
+    // Checks always say where the probe runs, including Home and a fleet with just one Machine.
+    if (presentation?.row.kind === 'configuredCheck' && !input.machine) {
+        if (presentation.machines?.length === 0) return t('common.home');
+        const observer = presentation.machines?.[0];
+        return observer ? names.byId.get(observer.machineId) ?? t('storeInstalled.machineFallback') : null;
+    }
     // On this Machine's page, or with one Machine in the fleet, where says nothing new: quiet.
     if (!presentation || input.machine || names.byId.size < 2) return null;
     const machines = presentation.machines;
@@ -177,7 +188,7 @@ function presentInventoryRowInternal(
     let included = false;
     let machines: readonly MachineAdministrationTargetV1[] | null = input.machine ? [input.machine] : null;
     // A scoped row was admitted by the native Project/reach owner. All does not infer Projects from checkouts.
-    const projects = row.kind === 'app' || row.kind === 'configuredBackup' ? row.projectKeys : input.projectKey ? [input.projectKey] : row.kind === 'provider' || row.kind === 'plugin' || row.kind === 'theme'
+    const projects = row.kind === 'app' || row.kind === 'configuredBackup' ? row.projectKeys : input.projectKey ? [input.projectKey] : row.kind === 'provider' || row.kind === 'plugin' || row.kind === 'theme' || row.kind === 'configuredCheck'
         || row.kind === 'asset' || row.kind === 'agent' && row.subject === 'definition' ? [] : null;
     switch (row.kind) {
         case 'asset':
@@ -220,13 +231,25 @@ function presentInventoryRowInternal(
             href = machinePageHref({ door: 'rail', target: { serverId: row.scope.serverId, machineId: row.machineId }, tab: { id: 'setup' } });
             machines = portable(row.machineId) ? [portable(row.machineId)!] : null;
             break;
-        case 'configuredCheck':
-            title = row.native.name;
-            context = row.native.description ?? null;
-            // A switched-off Check files under the same Off every other kind uses; never-run says nothing and stays listed.
+        case 'configuredCheck': {
+            const shown = serviceCheckShownDefinition(row.definitionFacts, null);
+            const definition = shown.kind === 'available' ? shown.definition : null;
+            title = serviceCheckTitle(definition, row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined).title;
+            const health = readServiceCheckFacts(row.lastResults);
+            context = [row.native.enabled ? serviceCheckStatusWord(health.status) : t('projects.deployments.services.paused'),
+                definition?.name,
+                definition ? t('projects.deployments.services.checkEveryAnywhere', { period: formatServiceCheckPeriod(definition.periodMs) }) : null,
+                definition?.targetLabel,
+            ].filter(Boolean).join(' · ');
+            // A switched-off Check files under the same Off filter every other kind uses.
             statuses = row.native.enabled ? null : ['off'];
-            href = `/automations/${row.automationId}`;
+            href = buildServiceCheckHref({ automationId: row.automationId, triggerId: row.triggerId });
+            const trigger = row.native.triggers.find(candidate => candidate.id === row.triggerId);
+            const home = trigger && isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger);
+            const observer = row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null;
+            machines = home ? [] : observer && portable(observer) ? [portable(observer)!] : null;
             break;
+        }
         case 'software':
             title = row.presentation.title; context = row.presentation.description ?? null;
             href = machinePageHref({ door: 'rail', target: { serverId: row.scope.serverId,

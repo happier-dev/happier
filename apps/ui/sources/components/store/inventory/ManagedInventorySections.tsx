@@ -6,6 +6,7 @@ import type { StoreInstalledInput } from '../catalog/storeKinds';
 import type { ManagedInventoryView, ManagedInventoryRow as InstalledRow } from './useManagedInventory';
 import { inventoryColumnAdapter, inventoryMachineKey, matchesInventoryQuery, presentInventoryAttention, presentInventoryRows,
     type ManagedInventoryField, type ManagedInventoryRowPresentation } from './inventoryRows';
+import { inventoryFamilyPageContinuation } from './inventoryCoverage';
 
 export type ManagedInventoryGroupBy = 'kind' | 'machine' | 'project';
 type AllFamilies = ManagedInventoryView['families'] & ManagedInventoryView['operationalFamilies'];
@@ -15,7 +16,7 @@ export type ManagedInventorySectionsState = Readonly<{
     presentations: ReadonlyMap<string, ManagedInventoryRowPresentation>;
     /** Empty unavailable/loading/partial families remain present, with their original reason and continuation. */
     families: readonly FamilySection[];
-    groups: readonly Readonly<{ key: string; rows: readonly InstalledRow[] }>[];
+    groups: readonly Readonly<{ key: string; rows: readonly InstalledRow[]; families: readonly FamilySection[] }>[];
     collection: ReturnType<typeof useHappierCollection<InstalledRow>>;
     attention: ManagedInventoryView['attention'];
     noticeSource: ManagedInventoryView['noticeSource'];
@@ -66,22 +67,30 @@ export function ManagedInventorySections(props: SectionsProps): React.ReactNode 
             skill: { kind: 'skill', result: native.skill }, provider: { kind: 'provider', result: native.provider },
             plugin: { kind: 'plugin', result: native.plugin },
         } satisfies { [Kind in keyof AllFamilies]: Extract<FamilySection, { kind: Kind }> };
-        return Object.values(sections).filter(section => section.result.coverage !== 'available' || section.result.rows.length > 0
-            || section.result.continuation !== undefined);
+        return Object.values(sections).filter(section => section.result.coverage !== 'available' || section.result.rows.length > 0);
     }, [props.inventory.families, props.inventory.operationalFamilies]);
     const groups = React.useMemo(() => {
-        const groups = new Map<string, InstalledRow[]>();
-        for (const row of rows) {
+        const groups = new Map<string, { rows: InstalledRow[]; kinds: Set<InstalledRow['kind']> }>();
+        const visible = new Set(rows.map(keyOf));
+        // Placement belongs to the loaded inventory, before search. An unsearched page still belongs to that
+        // group when none of its held rows match, and its continuation stays beside the rows it extends.
+        for (const row of props.inventory.rows) {
             const native = presentations.get(row.key)!;
             const keys = props.groupBy === 'kind' ? [row.kind] : props.groupBy === 'machine'
                 ? native.machines?.map(machine => inventoryMachineKey(row.scope, machine)) ?? null : native.projects;
             for (const key of keys === null ? ['unassigned'] : keys.length ? keys : ['account']) {
-                const members = groups.get(key);
-                if (members) members.push(row); else groups.set(key, [row]);
+                let group = groups.get(key);
+                if (!group) { group = { rows: [], kinds: new Set() }; groups.set(key, group); }
+                group.kinds.add(row.kind);
+                if (visible.has(row.key)) group.rows.push(row);
             }
         }
-        return [...groups].map(([key, rows]) => ({ key, rows }));
-    }, [presentations, props.groupBy, rows]);
+        return [...groups].flatMap(([key, group]) => {
+            const groupFamilies = families.filter(family => group.kinds.has(family.kind));
+            return group.rows.length > 0 || groupFamilies.some(family => inventoryFamilyPageContinuation(family.result))
+                ? [{ key, rows: group.rows, families: groupFamilies }] : [];
+        });
+    }, [families, presentations, props.groupBy, props.inventory.rows, rows]);
     const keys = new Set(rows.map(keyOf));
     const attention = props.inventory.attention.filter(entry => {
         const row = 'row' in entry ? entry.row : undefined;

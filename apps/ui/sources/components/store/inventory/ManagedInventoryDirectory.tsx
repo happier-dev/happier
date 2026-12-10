@@ -22,15 +22,10 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { StoreItemMark } from '../catalog/StoreItemMark';
 import { useStoreRegistryIdentity } from '../catalog/StoreRegistryIdentity';
 import { StoreDiscoverRegistryIdentityScope } from '../catalog/StoreDiscoverRegistryIdentityScope';
-import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
-import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
-import { useStoreProjectScope } from '@/components/settings/plugins/model/useStoreProjectScope';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { PageDirectoryRowsContext } from '@/components/ui/lists/listPresentation';
-import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { PROVIDER_CONNECTION_STATUS_KEY } from '@/providers/connection/presentation';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -39,11 +34,7 @@ import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import {
-  STORE_KIND_ORDER,
-  type StoreInstalledInput,
-  type StoreKind,
-} from '../catalog/storeKinds';
+import type { StoreInstalledInput } from '../catalog/storeKinds';
 import type { ManagedInventoryRow as InstalledRow } from './useManagedInventory';
 import { groupManagedInventoryAttention, type ManagedInventoryAttention, type ManagedInventoryAttentionLine } from './inventoryAttention';
 import {
@@ -60,7 +51,7 @@ import type {
   ManagedInventorySectionsState,
 } from './ManagedInventorySections';
 import { ManagedInventoryCoverage } from './ManagedInventoryCoverage';
-import { partialInventoryCoverageState } from './inventoryCoverage';
+import { inventoryFamilyPageContinuation } from './inventoryCoverage';
 import { showStoreSoftwareRemovalReview } from '../StoreSoftwareReview';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -80,6 +71,8 @@ type Section = Readonly<{
   rows: readonly InstalledRow[];
   /** Native family facts for a kind section; Machine/Project groups mix families and carry none. */
   family?: ManagedInventorySectionsState['families'][number];
+  /** Group membership and coverage are projected before search by the grouping owner. */
+  families?: ManagedInventorySectionsState['families'];
   action?: React.ReactNode;
 }>;
 
@@ -145,9 +138,8 @@ export function ManagedInventoryDirectory(
         || (state.presentations.get(row.key)?.facts.title ?? row.key).toLocaleLowerCase().includes(needle);
       return kindSections.flatMap((entry) => {
         const rows = added.filter((row) => entry.kinds.includes(row.kind) && matches(row));
-        const loading = needle.length === 0 && state.families.some((family) => entry.kinds.includes(family.kind) && family.result.coverage === 'loading');
-        if (rows.length === 0 && !loading) return [];
         const family = entry.kinds.length === 1 ? state.families.find((candidate) => candidate.kind === entry.kinds[0]) : undefined;
+        if (rows.length === 0 && !inventoryFamilyPageContinuation(family?.result)) return [];
         return [{ key: entry.key, title: entry.title, ...(entry.description ? { description: entry.description } : {}),
           ...(entry.descriptionPlacement ? { descriptionPlacement: entry.descriptionPlacement } : {}),
           ...(entry.action ? { action: entry.action } : {}), rows, ...(family ? { family } : {}) }];
@@ -166,9 +158,7 @@ export function ManagedInventoryDirectory(
       return state.families.flatMap((family) => {
         const kind = family.kind;
         const rows = byKind.get(kind) ?? [];
-        if (!family && rows.length === 0) return [];
-        // Everything of this kind ships with Happier: it lives in the included group, not under an empty header.
-        if (rows.length === 0 && included.some(row => row.kind === kind) && !inventoryPageContinuation(family.result)) return [];
+        if (rows.length === 0 && !inventoryFamilyPageContinuation(family.result)) return [];
         return [
           {
             key: kind,
@@ -190,7 +180,7 @@ export function ManagedInventoryDirectory(
     }
     return state.groups.flatMap((group) => {
       const rows = own(group.rows);
-      return rows.length === 0 ? [] : [{ ...group, rows }];
+      return rows.length === 0 && !group.families.some(family => inventoryFamilyPageContinuation(family.result)) ? [] : [{ ...group, rows }];
     }).map((group) =>
       group.key === 'account'
         ? {
@@ -198,6 +188,7 @@ export function ManagedInventoryDirectory(
             title: t('storeInstalled.accountGroup'),
             description: t('storeInstalled.accountGroupBody'),
             rows: group.rows,
+            families: group.families,
           }
         : group.key === 'unassigned'
           ? {
@@ -205,6 +196,7 @@ export function ManagedInventoryDirectory(
               title: t(groupBy === 'project' ? 'storeInstalled.noProjectGroup' : 'storeInstalled.unassignedGroup'),
               description: t(groupBy === 'project' ? 'storeInstalled.noProjectGroupBody' : 'storeInstalled.unassignedGroupBody'),
               rows: group.rows,
+              families: group.families,
             }
           : {
               key: group.key,
@@ -212,6 +204,7 @@ export function ManagedInventoryDirectory(
                 ? projectNames.get(group.key) ?? t('storeInstalled.noProjectGroup')
                 : names.byKey.get(group.key) ?? t('storeInstalled.machineFallback'),
               rows: group.rows,
+              families: group.families,
             },
     );
   }, [added, groupBy, included, kindSections, names.byKey, needle, projects, state.families, state.groups, state.presentations, state.rows]);
@@ -274,12 +267,9 @@ export function ManagedInventoryDirectory(
           columns={props.columns}
           preview={props.preview}
           testID={`${props.testIDPrefix}.section.${section.key}`}
+          testIDPrefix={props.testIDPrefix}
         />
       ))}
-      {groupBy !== 'kind' ? state.families.map(family => (
-        <InventoryPaging key={family.kind} title={inventoryKindTitle(family.kind)}
-          loadMore={inventoryPageContinuation(family.result)} testID={`${props.testIDPrefix}.section.${family.kind}`} />
-      )) : null}
       {included.length > 0 && !kindSections ? (
         <InventorySection
           section={{
@@ -300,6 +290,7 @@ export function ManagedInventoryDirectory(
           // A few are simply shown; many sit behind the closed line, as on the Plugins page.
           preview={included.length <= PREVIEW_ROWS ? null : 0}
           testID={`${props.testIDPrefix}.section.included`}
+          testIDPrefix={props.testIDPrefix}
         />
       ) : null}
     </StoreDiscoverRegistryIdentityScope></CorePluginUiPresentationScope>
@@ -428,6 +419,7 @@ function InventorySection(
     columns: 1 | 2;
     preview: number | null;
     testID: string;
+    testIDPrefix: string;
   }>,
 ) {
   const { section, state } = props;
@@ -435,8 +427,11 @@ function InventorySection(
   const [expanded, setExpanded] = React.useState(false);
   const family = section.family?.result;
   const coverage = family?.coverage;
-  const continuation = family?.continuation as (() => unknown) | undefined;
-  const known = coverage === undefined || coverage === 'available';
+  const known = section.families
+    ? section.families.every(entry => entry.result.coverage === 'available')
+    : coverage === undefined || coverage === 'available';
+  const pageFamilies = (section.families ?? (section.family ? [section.family] : []))
+    .filter(entry => inventoryFamilyPageContinuation(entry.result));
   const limit = props.preview !== null && !expanded ? props.preview : Infinity;
   const shown =
     section.rows.length > limit ? section.rows.slice(0, limit) : section.rows;
@@ -444,34 +439,21 @@ function InventorySection(
   // A family read in native pages (Apps) moves by page, Previous and Next under its rows; All never fetches its next page.
   // The native page order is the producer's, so the words name no direction in time.
   const paging = family && 'navigation' in family ? family.navigation : undefined;
-  const canContinue = typeof continuation === 'function' && !(typeof coverage === 'object' && 'unavailable' in coverage) && !paging;
+  const canContinue = pageFamilies.length > 0;
   const fewer = expanded && props.preview !== null && section.rows.length > props.preview;
-  const pageContinuation = inventoryPageContinuation(family);
-  const loadMore = pageContinuation && !hidden
+  const loadMore = canContinue && !hidden
     && (expanded || props.preview === null || section.rows.length === 0);
-  // A kind section that holds nothing yet (some Machines haven't answered) says so, and leads to that kind's page,
-  // where an item is added; an "All" over no rows would open nothing.
-  const { project } = useStoreProjectScope();
-  const machine = useStoreMachineScope();
-  const browsableKind = section.family && (STORE_KIND_ORDER as readonly string[]).includes(section.family.kind)
-    ? section.family.kind as StoreKind : null;
-  const none = section.rows.length === 0 && coverage !== 'loading' && browsableKind !== null;
-  const all = none ? (
-    <SectionActionButton
-      testID={`${props.testID}.browse`}
-      title={t('storeInstalled.browseKind')}
-      destination
-      onPress={() => props.go(buildPluginsHomeRoute('app', { view: 'kind', kind: browsableKind, project, machine }) as Href)}
-    />
-  ) : hidden || (canContinue && !expanded && !loadMore) ? (
+  const all = hidden || (canContinue && !expanded && !loadMore) ? (
     // All shows the rest in place and follows the family's own next page on intent (never on open).
     <SectionActionButton
       testID={`${props.testID}.all`}
       title={known && !canContinue ? t('storeInstalled.all', { count: section.rows.length }) : t('storeInstalled.allUnknown')}
-      destination
       onPress={() => {
         setExpanded(true);
-        if (canContinue) continuation();
+        for (const entry of pageFamilies) {
+          const next = inventoryFamilyPageContinuation(entry.result);
+          fireAndForget(Promise.resolve(next?.()), { tag: 'ManagedInventoryDirectory.all' });
+        }
       }}
     />
   ) : fewer ? (
@@ -479,7 +461,7 @@ function InventorySection(
   ) : undefined;
   // The page rail moves only from a fully open page: under the preview, Next would skip this page's unseen rows.
   const rail = paging && !hidden && (paging.hasPreviousPage || paging.hasNextPage) ? paging : undefined;
-  if (section.rows.length === 0 && coverage !== 'loading' && !canContinue) return null;
+  if (section.rows.length === 0 && !canContinue) return null;
   // A section of names alone (Agents) is a genuinely title-only collection: compact rows, not the described floor
   // its columns would otherwise stand at; one described row keeps its peers on the catalog floor (S10 §5.2).
   const titleOnly = shown.every((row) => !state.presentations.get(row.key)?.facts.context);
@@ -518,10 +500,6 @@ function InventorySection(
       actionLayout="trailing"
       surface="none"
     >
-      {coverage === 'loading' && section.rows.length === 0 ? <SkeletonRows rows={2} testID={`${props.testID}.loading`} /> : null}
-      {none ? (
-        <Item testID={`${props.testID}.none`} title={t('storeInstalled.sectionNone')} titleStyle={styles.noneTitle} mode="info" showChevron={false} showDivider={false} />
-      ) : null}
       {/* Installed is a page directory: its rows stand on the section's edges, as Discover's do. */}
       <PageDirectoryRowsContext.Provider value>
         <List items={shown} keyForItem={row => row.key} renderItem={renderRow}
@@ -533,41 +511,45 @@ function InventorySection(
             rowGapPx: props.columns > 1 ? theme.space.s16 : 0,
           }} />
       </PageDirectoryRowsContext.Provider>
-      <InventoryPaging navigation={rail} loadMore={loadMore ? pageContinuation : undefined}
-        fewer={fewer ? () => setExpanded(false) : undefined} testID={props.testID} />
+      <InventoryPaging navigation={rail}
+        fewer={fewer ? () => setExpanded(false) : undefined} testID={props.testID}
+        pages={loadMore ? pageFamilies : undefined} testIDPrefix={props.testIDPrefix} />
     </ItemGroup>
   );
-}
-
-/** Coverage decides which continuation is another page; recovery stays with the coverage line. */
-function inventoryPageContinuation(family: NonNullable<Section['family']>['result'] | undefined): (() => unknown) | undefined {
-  const coverage = family?.coverage;
-  return family && !('navigation' in family) && typeof family.continuation === 'function'
-    && typeof coverage === 'object' && 'partial' in coverage && partialInventoryCoverageState(coverage.partial) === 'paged'
-    ? family.continuation as () => unknown : undefined;
 }
 
 /** Native page moves and additive continuations share the directory's end-of-list rail. */
 function InventoryPaging(props: Readonly<{
   navigation?: Extract<NonNullable<Section['family']>['result'], { navigation: unknown }>['navigation'];
-  loadMore?: () => unknown;
+  pages?: ManagedInventorySectionsState['families'];
   fewer?: () => void;
   testID: string;
-  title?: string;
+  testIDPrefix: string;
 }>) {
   const rail = props.navigation;
-  if (!props.loadMore && !rail?.hasPreviousPage && !rail?.hasNextPage) return null;
-  const controls = <View style={styles.paging}>
+  if (!props.pages?.length && !props.fewer && !rail?.hasPreviousPage && !rail?.hasNextPage) return null;
+  return <View style={styles.paging}>
     {rail?.hasPreviousPage ? <SectionActionButton testID={`${props.testID}.previous`} title={t('projects.deployments.pagePrevious')}
       icon="caret-left" onPress={rail.previousPage} /> : null}
     {props.fewer ? <SectionActionButton icon="caret-up" testID={`${props.testID}.paging.fewer`} title={t('storeInstalled.fewer')}
       onPress={props.fewer} /> : null}
     {rail?.hasNextPage ? <SectionActionButton testID={`${props.testID}.next`} title={t('projects.deployments.pageNext')}
       destination onPress={() => rail.nextPage()} /> : null}
-    {props.loadMore ? <SectionActionButton testID={`${props.testID}.more`} title={t('capabilities.store.loadMore')}
-      destination onPress={() => props.loadMore?.()} /> : null}
+    {props.pages?.map(family => <InventoryMore key={family.kind}
+      loadMore={inventoryFamilyPageContinuation(family.result)!} testID={`${props.testIDPrefix}.section.${family.kind}.more`} />)}
   </View>;
-  return props.title ? <ItemGroup title={props.title} surface="none">{controls}</ItemGroup> : controls;
+}
+
+/** Progress follows the native continuation's promise, without a second paging lifecycle. */
+function InventoryMore(props: Readonly<{ loadMore: () => unknown; testID: string }>) {
+  const [loading, setLoading] = React.useState(false);
+  const next = async () => {
+    setLoading(true);
+    try { await props.loadMore(); } finally { setLoading(false); }
+  };
+  return <SectionActionButton testID={props.testID} title={t('capabilities.store.loadMore')}
+    loading={loading} disabled={loading}
+    onPress={() => fireAndForget(next(), { tag: 'ManagedInventoryDirectory.more' })} />;
 }
 
 /**
@@ -731,8 +713,6 @@ function AttentionRow(
 
 const styles = StyleSheet.create((theme) => ({
   nestedTitle: { color: theme.colors.text.secondary },
-  // An empty section's line is a quiet note, not a row title.
-  noneTitle: { color: theme.colors.text.secondary },
   // The native collection's own page controls (the Deployments rail's Previous / Next), centred under the rows.
   paging: { flexDirection: 'row', justifyContent: 'center', gap: theme.space.s8, paddingVertical: theme.space.s8 },
 }));

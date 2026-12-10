@@ -2,6 +2,14 @@ import type { ManagedInventoryView } from './useManagedInventory';
 
 type Families = ManagedInventoryView['families'] & ManagedInventoryView['operationalFamilies'];
 
+/** Only an additive page is a continuation; refresh/recovery and native page navigation keep their own controls. */
+export function inventoryFamilyPageContinuation(family: Families[keyof Families] | undefined): (() => unknown) | undefined {
+    const coverage = family?.coverage;
+    return family && !('navigation' in family) && typeof family.continuation === 'function'
+        && typeof coverage === 'object' && 'partial' in coverage && partialInventoryCoverageState(coverage.partial) === 'paged'
+        ? family.continuation as () => unknown : undefined;
+}
+
 /** Preserve native diagnostic codes for the shared disclosure; never put payloads in failure copy. */
 export function inventoryFamilyDiagnosticCode(coverage: Families[keyof Families]['coverage']): string | undefined {
     if (typeof coverage !== 'object') return undefined;

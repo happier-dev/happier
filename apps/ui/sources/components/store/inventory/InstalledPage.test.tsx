@@ -28,6 +28,7 @@ const { renderHook } = await import('@/dev/testkit');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { refreshMcpServerCatalog } = await import('@/sync/engine/settings/mcpServerCatalogEngine');
 const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 function Boundary({ children }: React.PropsWithChildren) { return <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary>; }
 
@@ -303,7 +304,8 @@ it('keeps a native failed-family reason and recovery beside retained rows and no
         expect(page.findByTestId(`store.installed.section.${section}.row.${serverAccountScopedResourceKey(scope, 'mcpServer', 'retained')}`)).not.toBeNull();
     }
     await act(async () => { page.changeTextByTestId('store.installed.search', 'no matching resource'); });
-    expect(page.findByTestId('store.installed.noMatch')).not.toBeNull();
+    expect(page.findByTestId('store.installed.noMatch')).toBeNull();
+    expect(page.findByTestId('store.installed.searchPartial')).not.toBeNull();
     expect(page.findByTestId('store.installed.coverage.unavailable')).not.toBeNull();
     account.home.answer(home.serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, available);
     const failure = page.findAllByTestId('store.installed.coverage.unavailable').find(node => node.props.diagnosticCode);
@@ -361,13 +363,13 @@ it('moves the App family by its native pages and keeps each Environment home rea
     expect(page.findByTestId('store.installed.section.app.next')).toBeNull();
 });
 
-it.each(['all', 'search', 'grouped-search'] as const)('keeps every saved Check page reachable after All (%s)', async mode => {
+it.each(['all', 'search', 'machine-search', 'project-search'] as const)('keeps every saved Check page reachable after All (%s)', async mode => {
     const { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema } = await import('@happier-dev/protocol/automations/automationApiV3');
     const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
-    const check = (id: string, name: string) => AutomationDefinitionDetailSchema.parse({
+    const check = (id: string, name: string, createdAt = 1) => AutomationDefinitionDetailSchema.parse({
         id, name, description: null, enabled: true, targetType: null, existingSessionId: null,
         observationOnly: { kind: 'observationOnly', templateVersion: 1 }, templateVersion: 1,
-        lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+        lastRunAt: null, createdAt, updatedAt: createdAt, assignments: [],
         triggers: [{ id: '33333333-3333-4333-8333-333333333333', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
             kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor,
             sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
@@ -377,43 +379,78 @@ it.each(['all', 'search', 'grouped-search'] as const)('keeps every saved Check p
                     intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
         }],
     });
-    const first = check('first', 'First Check');
-    const second = check('second', 'Second Check');
+    const first = check('first', 'First Check', 7);
+    const second = check('second', 'Second Check', 2);
     const last = check('last', 'Final Check');
     const unrelated = { ...second, id: 'unrelated', name: 'Nightly report', triggers: [] };
     const pages = {
-        first: { automations: [first], nextCursor: 'second' },
+        first: { automations: [first, ...Array.from({ length: 4 }, (_, i) => check(`peer-${i}`, `Peer ${i}`, 6 - i))], nextCursor: 'second' },
         second: { automations: [unrelated, second], nextCursor: 'last' },
         last: { automations: [last], nextCursor: null },
     };
     await account.restore({ serverIdentityId: `srv_installed_check_pages_${mode}`, machines: [], httpAnswers: {
-        'POST /v3/automations/query': { select: input => ({ body: pages[(input as { cursor?: keyof typeof pages }).cursor ?? 'first'] }) },
+        'POST /v3/automations/query': { select: input => {
+            const query = input as { cursor?: keyof typeof pages; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean };
+            return { body: query.managedTargetUnindexed || query.legacySessionLifecycleSelections
+                ? { automations: [], legacySessionLifecycleSelections: [], nextCursor: null }
+                : pages[query.cursor ?? 'first'] };
+        } },
     } });
     const scope = storage.getState().settingsScope!;
     await act(async () => { storage.setState({ isDataReady: true }); });
-    const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    const page = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+        <PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>
+    </AppShellColumnContext.Provider>);
     let section = 'configuredCheck';
     const row = (definition: typeof first) => `store.installed.section.${section}.row.${serverAccountScopedResourceKey(scope,
         'configured-check', definition.id, definition.triggers[0]!.id)}`;
-    const queries = () => account.home.requests.filter(request => request.path === '/v3/automations/query');
+    const queries = () => account.home.requests.filter(request => {
+        if (request.path !== '/v3/automations/query') return false;
+        const query = request.input as { managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean };
+        return !query.managedTargetUnindexed && !query.legacySessionLifecycleSelections;
+    });
     await vi.waitFor(() => expect(page.findHostByTestId(row(first))).not.toBeNull());
     expect(queries()).toHaveLength(1);
+    if (mode === 'all') {
+        expect(page.getTextContent()).not.toContain(t('storeInstalled.present', { count: 5 }));
+        expect(page.getTextContent()).toMatch(/loaded|so far/i);
+    }
     await page.pressByTestIdAsync('store.installed.section.configuredCheck.all');
     await vi.waitFor(() => expect(page.findHostByTestId(row(second))).not.toBeNull());
     expect(queries()).toHaveLength(2);
-    if (mode === 'grouped-search') {
-        await page.pressByTestIdAsync('store.installed.group.machine');
-        section = 'unassigned';
+    if (mode === 'machine-search' || mode === 'project-search') {
+        await page.pressByTestIdAsync(`store.installed.group.${mode === 'machine-search' ? 'machine' : 'project'}`);
+        section = 'account';
+        const heading = page.findAllByTestId(`store.installed.section.${section}`).find(node => typeof node.props.title === 'string');
+        expect(heading?.props.titleAccessory).toBeUndefined();
+        expect(page.getTextContent()).not.toContain(t('storeInstalled.all', { count: 6 }));
     }
     if (mode !== 'all') {
-        await act(async () => page.changeTextByTestId('store.installed.search', 'Final Check'));
+        await act(async () => page.changeTextByTestId('store.installed.search', 'last.example/ready'));
         expect(page.findHostByTestId(row(first))).toBeNull();
         expect(page.findHostByTestId(row(second))).toBeNull();
         expect(queries()).toHaveLength(2);
+        expect(page.findHostByTestId('store.installed.noMatch')).toBeNull();
+        expect(page.findHostByTestId('store.installed.searchPartial')).not.toBeNull();
+        expect(page.findHostByTestId('store.installed.section.browserExtension')).toBeNull();
+        expect(page.findHostByTestId('store.installed.section.skill')).toBeNull();
     }
     expect(page.findByTestId('store.installed.section.configuredCheck.more')).not.toBeNull();
+    const more = page.findAllByTestId('store.installed.section.configuredCheck.more').find(node => 'destination' in node.props);
+    expect(more?.props.destination).not.toBe(true);
+    if (mode.endsWith('-search')) {
+        const node = page.findHostByTestId('store.installed.section.configuredCheck.more');
+        let parent = node?.parent;
+        while (parent && parent.props.testID !== `store.installed.section.${section}`) parent = parent.parent;
+        expect(parent).not.toBeNull();
+    }
     await page.pressByTestIdAsync('store.installed.section.configuredCheck.more');
     await vi.waitFor(() => expect(page.findHostByTestId(row(last))).not.toBeNull());
     expect(queries().map(request => (request.input as { cursor?: string }).cursor)).toEqual([undefined, 'second', 'last']);
     expect(page.findByTestId('store.installed.section.configuredCheck.more')).toBeNull();
+    if (mode === 'all') {
+        expect(page.findHostByTestId('store.installed.section.configuredCheck.paging.fewer')).not.toBeNull();
+        await page.pressByTestIdAsync('store.installed.section.configuredCheck.paging.fewer');
+        expect(page.findHostByTestId(row(last))).toBeNull();
+    }
 });

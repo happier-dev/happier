@@ -15,8 +15,6 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
-import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -36,6 +34,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { storeKinds } from '../catalog/storeKinds';
 import type { StoreInstalledInput } from '../catalog/storeKinds';
 import { InstalledScreen } from './InstalledScreen';
+import { partialInventoryCoverageState } from './inventoryCoverage';
 import { StoreProjectScopeChip } from '../StoreProjectScopeChip';
 import { StoreDirectoryUnavailable } from '../StoreDirectoryUnavailable';
 import { ContributedStoreKindSections, useContributedStoreKinds } from '../StoreKindSurface';
@@ -251,6 +250,8 @@ function InstalledBody(
   const partial = families.some(
     (family) => typeof family.coverage === 'object',
   );
+  const paged = families.some(family => typeof family.coverage === 'object' && 'partial' in family.coverage
+    && partialInventoryCoverageState(family.coverage.partial) === 'paged');
   const allLoaded = state.families.every(
     (family) => family.result.coverage !== 'loading',
   );
@@ -288,7 +289,9 @@ function InstalledBody(
     added === 0
       ? null
       : [
-          machines.size > 0
+          loading || partial
+            ? t('storeInstalled.presentLoaded', { count: added })
+            : machines.size > 0
             ? t('storeInstalled.presentAcross', {
                 count: added,
                 machines: machines.size,
@@ -383,23 +386,20 @@ function InstalledBody(
         </>
       ) : filtering && total === 0 && state.attention.length === 0 ? (
         <>{props.hasContributedKinds ? null : <EmptyState
-          testID="store.installed.noMatch"
+          testID={loading || partial ? 'store.installed.searchPartial' : 'store.installed.noMatch'}
           layout="inline"
           iconName="magnifying-glass"
           title={
-            draft.query.trim()
+            loading || partial
+              ? t('storeInstalled.noMatchLoaded')
+              : draft.query.trim()
               ? t('storeInstalled.noMatch', { query: draft.query.trim() })
               : t('storeInstalled.noMatchFilters')
           }
+          subtitle={loading ? t('storeInstalled.partial') : paged ? t('storeInstalled.searchRest')
+            : partial ? t('storeInstalled.sectionIncomplete') : undefined}
           primaryAction={{ label: t('storeInstalled.clear'), onPress: clear }}
         />}{inventoryDirectory}</>
-      ) : unfiltered === 0 && loading ? (
-        <ItemGroup
-          title={t('capabilities.store.kinds.mcpServer.title')}
-          surface="none"
-        >
-          <SkeletonRows rows={3} testID="store.installed.loading" />
-        </ItemGroup>
       ) : (
         inventoryDirectory
       )}

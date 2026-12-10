@@ -105,6 +105,7 @@ it.each([1, 2] as const)('windows all installed theme listings in the physical p
   const mounted = () => rows.filter(row => screen.findAllHostsByTestId(id(row.key)).length > 0);
   expect(mounted()).toHaveLength(4);
   await screen.pressByTestIdAsync('themes.section.theme.all');
+  expect(screen.findHostByTestId('themes.section.theme.paging.fewer')).not.toBeNull();
   await reportCollectionLayout(screen.root, 'themes.section.theme.rows', { width: 900, height: 240 });
   expect(mounted()).toHaveLength(columns === 1 ? 5 : 8);
   const lastLine = Math.floor((rows.length - 1) / columns);
@@ -115,4 +116,64 @@ it.each([1, 2] as const)('windows all installed theme listings in the physical p
   await act(async () => { window = { top: 0, bottom: 240 }; listeners.forEach(listener => listener()); });
   await screen.pressByTestIdAsync('themes.section.theme.fewer');
   expect(mounted()).toHaveLength(4);
+});
+
+it('does not reserve empty family sections while the cold inventory is unknown or after it settles', async () => {
+  const scope = { serverId: 'cold-inventory', accountId: 'viewer' };
+  const input = { scope, machine: null, projectKey: null };
+  const empty = { rows: [], coverage: 'available' } as const;
+  const navigation: InstalledAppsResult['navigation'] = { hasNextPage: false, hasPreviousPage: false,
+    nextPage() {}, previousPage() {}, refresh: async () => {} };
+  const inventory = (loading: boolean): ManagedInventoryView => ({
+    families: { app: { ...empty, navigation },
+      theme: { rows: [], coverage: loading ? 'loading' : 'available', appliesToScope: true },
+      asset: { rows: [], coverage: loading ? 'loading' : 'available', appliesToScope: true },
+      browserExtension: { ...empty, continuation: async () => {} },
+      mcpServer: empty, skill: empty, agent: empty, provider: empty, plugin: empty, software: empty },
+    operationalFamilies: { watchedService: empty, setup: empty, configuredCheck: empty, configuredBackup: { ...empty, navigation } },
+    rows: [], coverage: loading ? 'partial' : 'complete', loading, attention: [], noticeSource: null,
+  });
+  const render = (loading: boolean) => <ManagedInventorySections inventory={inventory(loading)} input={input}
+    groupBy="kind" openKey={null} onOpenChange={() => {}}>
+    {state => <ItemList><ManagedInventoryDirectory state={state} input={input} groupBy="kind" columns={2}
+      preview={4} testIDPrefix="cold" /></ItemList>}
+  </ManagedInventorySections>;
+  const screen = await renderScreen(render(true));
+  for (const kind of ['theme', 'asset', 'browserExtension']) {
+    expect(screen.findHostByTestId(`cold.section.${kind}`)).toBeNull();
+  }
+  await screen.update(render(false));
+  for (const kind of ['theme', 'asset', 'browserExtension']) {
+    expect(screen.findHostByTestId(`cold.section.${kind}`)).toBeNull();
+  }
+});
+
+it('keeps an additive continuation in place and shows progress until its page settles', async () => {
+  const scope = { serverId: 'pending-inventory-page', accountId: 'viewer' };
+  const input = { scope, machine: null, projectKey: null };
+  const empty = { rows: [], coverage: 'available' } as const;
+  const navigation: InstalledAppsResult['navigation'] = { hasNextPage: false, hasPreviousPage: false,
+    nextPage() {}, previousPage() {}, refresh: async () => {} };
+  let settle!: () => void;
+  const pending = new Promise<void>(resolve => { settle = resolve; });
+  const inventory: ManagedInventoryView = {
+    families: { app: { ...empty, navigation }, theme: { ...empty, appliesToScope: true }, asset: { ...empty, appliesToScope: true },
+      browserExtension: empty, mcpServer: empty, skill: empty, agent: empty, provider: empty, plugin: empty, software: empty },
+    operationalFamilies: { watchedService: empty, setup: empty,
+      configuredCheck: { rows: [], coverage: { partial: 'automation_page' }, continuation: () => pending },
+      configuredBackup: { ...empty, navigation } },
+    rows: [], coverage: 'partial', loading: false, attention: [], noticeSource: null,
+  };
+  const screen = await renderScreen(<ManagedInventorySections inventory={inventory} input={input}
+    groupBy="kind" openKey={null} onOpenChange={() => {}}>
+    {state => <ItemList><ManagedInventoryDirectory state={state} input={input} groupBy="kind" columns={2}
+      preview={4} testIDPrefix="pending" /></ItemList>}
+  </ManagedInventorySections>);
+  const more = () => screen.findAllByTestId('pending.section.configuredCheck.more').find(node => 'title' in node.props)!;
+  expect(more().props.destination).not.toBe(true);
+  await act(async () => { more().props.onPress(); });
+  expect(more().props.loading).toBe(true);
+  expect(more().props.disabled).toBe(true);
+  await act(async () => { settle(); });
+  expect(more().props.loading).toBe(false);
 });
