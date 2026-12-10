@@ -2,9 +2,15 @@ import { definePlugin, type PluginContributionRef } from '@happier-dev/plugin-sd
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
-import { AnalyticsViewArtifactIdV1Schema, AnalyticsViewWidgetInputV1Schema, createAnalyticsViewActions } from './viewActions.js';
-import { analyticsViewDocumentResource } from './viewWidget.js';
+import {
+    ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_ID, ANALYTICS_VIEW_DETAIL_RENDERER_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID,
+    ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID,
+    ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_OPEN_ACTION_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID,
+} from './actionIds.js';
+import { createAnalyticsViewActions } from './viewActions.js';
+import { openAnalyticsViewAction } from './viewDetail.js';
+import { AnalyticsViewArtifactIdV1Schema, AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
+import { analyticsViewDetailResource, analyticsViewDocumentResource } from './viewWidget.js';
 
 const renderer = 'saved-view-document';
 const savedViewInputType = 'saved-view-reference';
@@ -24,7 +30,8 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
         displayName: 'Analytics Views',
         description: 'Read saved queries and place results on existing work boards.',
         entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
-        actions: createAnalyticsViewActions(queryReadAction, connectionReadAction),
+        actions: { ...createAnalyticsViewActions(queryReadAction, connectionReadAction),
+            [ANALYTICS_VIEW_OPEN_ACTION_ID]: openAnalyticsViewAction },
         inputTypes: {
             [savedViewInputType]: { title: artifactInput.title, semantic: 'analytics-view',
                 valueSchema: savedViewIdSchema, options: { resource: savedViewOptions } },
@@ -34,6 +41,9 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 id: renderer, kind: 'declarative',
                 root: { kind: 'text', text: 'Choose a saved view.' },
                 documentSource: { kind: 'resource', resourceId: ANALYTICS_VIEW_DOCUMENT_ID },
+            }, {
+                id: ANALYTICS_VIEW_DETAIL_RENDERER_ID, kind: 'reactNative', artifact: ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID,
+                requiredHostMethods: ['readResource', 'watchResource', 'openSideChat', 'publishCurrentUiContext'],
             }],
             views: [{
                 id: ANALYTICS_VIEW_WIDGET_ID, container: 'widget', target: { kind: 'app' },
@@ -45,10 +55,14 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                     { path: 'parameters', title: 'Query parameters', widget: 'json' },
                 ] },
                 inputSchema: widgetInputSchema,
+            }, {
+                id: ANALYTICS_VIEW_DETAIL_ID, container: 'appPage', target: { kind: 'app' },
+                title: 'Saved view', renderer: ANALYTICS_VIEW_DETAIL_RENDERER_ID,
             }],
         },
         resources: {
             [ANALYTICS_VIEW_DOCUMENT_ID]: analyticsViewDocumentResource,
+            [ANALYTICS_VIEW_DETAIL_RESOURCE_ID]: analyticsViewDetailResource,
             [savedViewOptions]: {
                 source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global',
                 execution: { target: 'daemon' }, optionsAction: listViews.localId,

@@ -16,12 +16,13 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
 import {
-    AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema, AnalyticsViewParametersV1Schema, AnalyticsViewRangeV1Schema,
+    AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema,
     AnalyticsViewSeriesInputV1Schema, AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
     isDatabaseQueryAnalyticsViewV1,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
+import { analyticsViewInputFields, AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
 import { readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { observeAnalyticsView } from './viewObservation.js';
@@ -35,14 +36,9 @@ type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs'> & {
 
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
-export const AnalyticsViewArtifactIdV1Schema = text;
 const artifactRef = { artifactId: AnalyticsViewArtifactIdV1Schema };
-const viewInputs = {
-    ...artifactRef, parameters: AnalyticsViewParametersV1Schema.optional(), range: AnalyticsViewRangeV1Schema.optional(),
-};
-export const AnalyticsViewWidgetInputV1Schema = defineProtocolObject(viewInputs, closed);
 export const AnalyticsViewReadInputV1Schema = defineProtocolObject({
-    ...viewInputs,
+    ...analyticsViewInputFields,
     includeTrust: defineProtocolLiteral(true).optional(),
 }, closed);
 

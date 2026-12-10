@@ -1,0 +1,51 @@
+import type { PluginClientApi } from '@happier-dev/plugin-sdk';
+import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
+import {
+    defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
+    projectNativeJsonValueForTransport, type ProtocolSchemaOutput,
+} from '@happier-dev/plugin-sdk/protocol';
+import type { PluginUiContextEnrichmentV1 } from '@happier-dev/plugin-sdk/ui';
+
+import {
+    ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_ID, ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID, ANALYTICS_VIEW_OPEN_ACTION_ID,
+} from './actionIds.js';
+import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
+import { AnalyticsViewRangeV1Schema } from './viewContract.js';
+
+export const AnalyticsViewDetailSchema = defineProtocolObject({
+    sourceKind: defineProtocolUnion([defineProtocolLiteral('database-query'), defineProtocolLiteral('product-analytics')]),
+    dimensions: defineProtocolArray(defineProtocolString()),
+    period: AnalyticsViewRangeV1Schema.optional(),
+}, { policy: 'closed' });
+export type AnalyticsViewDetail = ProtocolSchemaOutput<typeof AnalyticsViewDetailSchema>;
+
+export const openAnalyticsViewAction = {
+    scopes: ['global'], surfaces: ['ui'], personOnly: true, dangerLevel: 'safe', title: 'Open saved view',
+    inputSchema: AnalyticsViewWidgetInputV1Schema,
+    execution: { target: 'client', platforms: ['web', 'ios', 'android'], client: {
+        artifactId: ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID, exportName: 'activate',
+    } },
+} as const satisfies PluginActionDefinition;
+
+export function activateAnalyticsViewDetail(api: PluginClientApi): void {
+    api.actions.register(ANALYTICS_VIEW_OPEN_ACTION_ID, async (raw, { ui, signal }) => {
+        const input = AnalyticsViewWidgetInputV1Schema.parse(raw);
+        await ui.openSurface(ANALYTICS_VIEW_DETAIL_ID, projectNativeJsonValueForTransport(input), { signal });
+        return null;
+    });
+}
+
+export function analyticsViewContext(
+    input: ReturnType<typeof AnalyticsViewWidgetInputV1Schema.parse>,
+    detail: AnalyticsViewDetail,
+): PluginUiContextEnrichmentV1 {
+    return {
+        recordRef: { kind: 'analytics-view', id: input.artifactId },
+        detail: { viewId: input.artifactId, sourceKind: detail.sourceKind, dimensions: [...detail.dimensions],
+            ...(detail.period ? { period: detail.period } : {}) },
+        commands: [{ title: 'Read this saved view', command: {
+            kind: 'executeAction', action: ANALYTICS_VIEW_ACTION_IDS.read,
+            input: projectNativeJsonValueForTransport(input),
+        } }],
+    };
+}

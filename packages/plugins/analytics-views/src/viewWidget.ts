@@ -9,9 +9,11 @@ import {
     PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
     type PluginUiDeclarativeNodeV2,
 } from '@happier-dev/plugin-sdk/ui';
-import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
-import { AnalyticsViewWidgetInputV1Schema } from './viewActions.js';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_OPEN_ACTION_ID } from './actionIds.js';
+import { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
 import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
+import type { AnalyticsViewDetail } from './viewDetail.js';
+import type { readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { projectDatabaseViewChartRows } from './viewSeries.js';
 
 const columnKey = (index: number) => `c${index}`;
@@ -82,12 +84,22 @@ function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart
         bytesRemaining -= bytes;
     }
     if (!chart.hasMore && rows.length === chart.rows.length) children.splice(children.indexOf(more), 1);
-    return JSON.stringify(definePluginDeclarativeDocumentV1(document));
+    return definePluginDeclarativeDocumentV1(document);
 }
 
-const runtime: PluginDynamicResourceRuntime = {
-    async read({ context, readAction: read, signal }) {
+type ProductChart = Extract<Awaited<ReturnType<typeof readProductAnalyticsChart>>, { chart: AnalyticsViewChart }>;
+
+function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
+    const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
         const input = AnalyticsViewWidgetInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
+        const { parameters, ...viewBinding } = input;
+        const openView: PluginUiDeclarativeNodeV2[] = detailPage ? [] : [{
+            kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: 'Open saved view', variant: 'secondary',
+            input: { ...viewBinding, ...(parameters === undefined ? {} : { parameters: [...parameters] }) },
+        }];
+        function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail) {
+            return JSON.stringify(detailPage ? { document, detail } : document);
+        }
         const outcome = await read(readAction, { ...input, includeTrust: true }, { signal });
         if (!outcome.ok) {
             throw new PluginError({
@@ -103,12 +115,20 @@ const runtime: PluginDynamicResourceRuntime = {
             const failure = value as DatabaseFailureV1;
             throw new PluginError({ code: failure.code, details: failure });
         }
-        if (value && typeof value === 'object' && 'chart' in value && 'title' in value && typeof value.title === 'string') {
-            const { chart, measure } = value as { chart: AnalyticsViewChart; measure: 'events' | 'uniqueActors' };
-            return renderChart([
+        if (value && typeof value === 'object' && 'chart' in value && 'title' in value
+            && 'source' in value && 'measure' in value && typeof value.title === 'string') {
+            const { chart, measure, source } = value as ProductChart;
+            const document = renderChart([
                 { kind: 'text', text: value.title },
                 { kind: 'text', text: 'Source: Product Analytics' },
+                ...openView,
             ], measure === 'events' ? 'Events' : 'Unique visitors', chart);
+            if (!detailPage) return JSON.stringify(document);
+            const { query } = source;
+            return resourceContent(document, {
+                sourceKind: source.kind, dimensions: query.operation === 'trend' ? ['period'] : [query.input.dimension.kind],
+                period: { from: query.input.since, to: query.input.until },
+            });
         }
         if (!value || typeof value !== 'object' || !('result' in value) || !('title' in value) || typeof value.title !== 'string') {
             throw new PluginError({ code: 'analytics_view_invalid_source_result' });
@@ -120,6 +140,7 @@ const runtime: PluginDynamicResourceRuntime = {
         const children: PluginUiDeclarativeNodeV2[] = [
             { kind: 'text', text: value.title },
             { kind: 'text', text: 'Source: Database query' },
+            ...openView,
         ];
         if ('trustStatus' in value && typeof value.trustStatus === 'string') {
             const status = value.trustStatus;
@@ -136,9 +157,10 @@ const runtime: PluginDynamicResourceRuntime = {
             if ('unavailable' in points) {
                 throw new PluginError({ code: 'analytics_view_invalid_source_result', details: { reason: points.unavailable } });
             }
-            return renderChart(children, mapping.measureColumn, {
+            const document = renderChart(children, mapping.measureColumn, {
                 style: 'line', rows: points.rows, hasMore: !statement.completeness.complete && result.completeness?.complete !== false,
             });
+            return resourceContent(document, { sourceKind: 'database-query', dimensions: ['period'], period: input.range });
         }
         const displayed: Array<{ table: Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>; rows: Array<Record<string, string>>; statement: typeof result.results[number] }> = [];
         for (const statement of result.results) {
@@ -183,15 +205,26 @@ const runtime: PluginDynamicResourceRuntime = {
             // An omitted flag saves bytes while preserving source and presentation incompleteness.
             if (statement.completeness.complete && rows.length === statement.rows.length) delete table.incomplete;
         }
-        return JSON.stringify(definePluginDeclarativeDocumentV1(document));
-    },
-    observe(invalidate, { context, observeAction, signal }) {
-        const input = AnalyticsViewWidgetInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
-        return observeAction(readAction, { ...input, includeTrust: true }, invalidate, { signal });
-    },
-};
+        return resourceContent(definePluginDeclarativeDocumentV1(document), {
+            sourceKind: 'database-query', dimensions: [], period: input.range,
+        });
+    };
+    return {
+        read: readResource,
+        observe(invalidate, { context, observeAction, signal }) {
+            const input = AnalyticsViewWidgetInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
+            return observeAction(readAction, { ...input, includeTrust: true }, invalidate, { signal });
+        },
+    };
+}
 
 export const analyticsViewDocumentResource = {
     source: 'dynamic', kind: 'config', contentType: PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
-    maxBytes: MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1, scope: 'surface', execution: { target: 'daemon' }, runtime,
+    maxBytes: MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1, scope: 'surface', execution: { target: 'daemon' },
+    runtime: renderAnalyticsViewResource(false),
+} as const;
+
+export const analyticsViewDetailResource = {
+    source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
+    runtime: renderAnalyticsViewResource(true),
 } as const;
