@@ -33,16 +33,20 @@ import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
-import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SESSION_BIRTH_PROJECT_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+export type RestrictedMachineSessionPlacement = Readonly<{
+    accountId: string; homeId: string; machineId: string; installationId: string; tag: string;
+}>;
+
 export type RestrictedMachineSessionAdmission =
     | Readonly<{ kind: "birth" }>
     | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string }>
-    | Readonly<{ kind: "runtime-detail"; accountId: string; homeId: string; machineId: string; installationId: string; tag: string }>;
+    | Readonly<{ kind: "runtime-detail" | "runtime-socket" } & RestrictedMachineSessionPlacement>;
 
 type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 
@@ -63,7 +67,7 @@ const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMe
 
 /** Admit one exact foreign spawn relay, its native birth, and the newly born Session's first reads. */
 export async function admitRestrictedMachineActionRoute(
-    installation: VerifiedRequestPrincipal | undefined,
+    installation: Pick<VerifiedRequestPrincipal, "kind" | "accountId" | "signIn" | "restrictedMachine"> | undefined,
     action: Pick<VerifiedExternalActionExecutionRequest, "binding" | "restrictedMachineSpawn" | "restrictedMachineSpawnPhysical" | "admittedRootRelay"
         | "boundMachineSigned" | "currentnessResponse" | "effectActionId" | "target">,
     request: AuthenticatedRouteRequest,
@@ -108,8 +112,9 @@ export async function admitRestrictedMachineActionRoute(
     const sessionId = params.sessionId;
     if (typeof sessionId !== "string") return false;
     const encodedSessionId = encodeURIComponent(sessionId);
-    if (sessionRoute === "runtime-detail") {
-        if (request.body !== undefined || request.url !== `/v2/sessions/${encodedSessionId}`) return false;
+    if (sessionRoute === "runtime-detail" || sessionRoute === "runtime-socket") {
+        const path = sessionRoute === "runtime-detail" ? `/v2/sessions/${encodedSessionId}` : bindRestrictedSessionSocketSigningPathV1(sessionId);
+        if (request.method !== "GET" || request.body !== undefined || request.url !== path) return false;
         return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, tag };
     }
     if (sessionRoute === "envelope") {
@@ -295,21 +300,30 @@ export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
     const sessionId = readRecord(request.params)?.sessionId;
     if (!scope || typeof sessionId !== "string") return undefined;
 
+    const session = await readRestrictedMachineSessionPlacementInTx(tx, scope, sessionId);
+    if (!session || (!signed && session.publisherGeneration === 0n)) return undefined;
+
+    const envelope = await readSessionMachineEnvelopeInTx(tx, {
+        accountId: session.accountId, machineId: scope.machineId, sessionId,
+    });
+    if (signed && session.encryptionMode !== "plain" && !envelope) return undefined;
+    return { accountId: session.accountId, machineEnvelope: envelope ? encodeBase64(envelope) : null, signedRuntime: Boolean(signed) };
+}
+
+export async function readRestrictedMachineSessionPlacementInTx(
+    tx: Tx,
+    scope: RestrictedMachineSessionPlacement | NonNullable<VerifiedAuthToken["restrictedMachine"]>,
+    sessionId: string,
+) {
     const session = await tx.session.findUnique({
-        where: { id: sessionId, ...(signed ? { accountId: signed.accountId, tag: signed.tag } : {}) },
+        where: { id: sessionId, ...("tag" in scope ? { accountId: scope.accountId, tag: scope.tag } : {}) },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true,
             publisherGeneration: true, encryptionMode: true },
     });
-    if (!session || (!signed && session.publisherGeneration === 0n)) return undefined;
+    if (!session) return undefined;
     const target = readStoredCommittedSessionInputMachineTarget(session);
-    if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
-        || target.installationId !== scope.installationId) return undefined;
-
-    const envelope = await readSessionMachineEnvelopeInTx(tx, {
-        accountId: target.accountId, machineId: scope.machineId, sessionId,
-    });
-    if (signed && session.encryptionMode !== "plain" && !envelope) return undefined;
-    return { accountId: target.accountId, machineEnvelope: envelope ? encodeBase64(envelope) : null, signedRuntime: Boolean(signed) };
+    return target && target.homeId === scope.homeId && target.machineId === scope.machineId
+        && target.installationId === scope.installationId ? session : undefined;
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize";

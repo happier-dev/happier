@@ -31,9 +31,13 @@ export async function recheckSocketAdmittedUnderOlderSignInPolicy(socket: LiveSo
 async function disconnectSignInIneligibleSockets(sockets: Iterable<LiveSocket>): Promise<void> {
     const byAccount = new Map<string, LiveSocket[]>();
     for (const socket of [...sockets]) {
-        const accountId = (socket.data as { userId?: unknown } | undefined)?.userId;
-        if (typeof accountId !== "string") continue;
-        byAccount.set(accountId, [...(byAccount.get(accountId) ?? []), socket]);
+        const data = socket.data as { userId?: unknown; signedCredential?: { accountId?: unknown } } | undefined;
+        if (typeof data?.userId !== "string") continue;
+        byAccount.set(data.userId, [...(byAccount.get(data.userId) ?? []), socket]);
+        const credentialAccountId = data.signedCredential?.accountId;
+        if (typeof credentialAccountId === "string" && credentialAccountId !== data.userId) {
+            byAccount.set(credentialAccountId, [...(byAccount.get(credentialAccountId) ?? []), socket]);
+        }
     }
     for (const [accountId, accountSockets] of byAccount) {
         const eligibility = await enforceLoginEligibility({ accountId, readEnv: readHomeLoginEligibilityEnv });

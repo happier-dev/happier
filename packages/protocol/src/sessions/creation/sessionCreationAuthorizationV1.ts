@@ -16,6 +16,11 @@ import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediati
 import type { MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
 import type { SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 
+/** Logical GET purpose signed by the placed Session socket. */
+export function bindRestrictedSessionSocketSigningPathV1(sessionId: string): string {
+  return `/socket.io/restricted-sessions/${encodeURIComponent(sessionId)}`;
+}
+
 /** The foreign spawn and its first installed reads share one Home-owned Session birth identity. */
 export function deriveRestrictedSpawnSessionCreationTagV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
   'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>): string {

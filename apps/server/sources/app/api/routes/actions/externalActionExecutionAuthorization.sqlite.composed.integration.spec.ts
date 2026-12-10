@@ -3428,7 +3428,7 @@ describe("external Action execution authorization", () => {
         });
         const { accessKeysRoutes } = await import('@/app/api/routes/accessKeys/accessKeysRoutes');
         const { registerSessionSecretGrantRoutes } = await import('@/app/api/routes/session/registerSessionSecretGrantRoutes');
-        const { deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+        const { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
         const { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, sealMachineSessionSecretGrantV1,
             SessionSecretGrantResultV1Schema } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
         const { createSavedSecretResourceInTx } = await import('@/app/account/savedSecrets/savedSecretResourceService');
@@ -3439,6 +3439,7 @@ describe("external Action execution authorization", () => {
         const { sealMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
         const { signMachineInstallationProof } = await import('@happier-dev/protocol');
         const { app, dispatchedPrincipals } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            startSocket(routes);
             registerSessionCreateOrLoadRoute(routes);
             accessKeysRoutes(routes);
             registerSessionSecretGrantRoutes(routes);
@@ -3584,6 +3585,30 @@ describe("external Action execution authorization", () => {
                         ...(id === sessionId ? { machineEnvelope } : {}) } });
                 expect(bind.statusCode, bind.body).toBe(200);
             }
+            const serverUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const attach = (id: string, signed: boolean) => {
+                const path = bindRestrictedSessionSocketSigningPathV1(id);
+                const proof = machineHeaders({
+                    authorizationToken: executionAuthorization.token, effectActionId: actionId, method: 'GET', path, body: undefined,
+                    privateKey: fixture.keyPair.secretKey,
+                });
+                const client = connectSocket(serverUrl, {
+                    path: '/v1/updates', transports: ['websocket'], reconnection: false, timeout: 5000,
+                    auth: { token: installedBearer, clientType: 'session-scoped', sessionId: id, machineId,
+                        ...(signed ? { restrictedSessionExecution: proof } : {}) },
+                });
+                return new Promise<{ connected: boolean; refusal?: string }>(resolve => {
+                    client.once('connect', () => {
+                        client.timeout(5000).emit('ping', (error: Error | null) => {
+                            resolve(error ? { connected: false, refusal: error.message } : { connected: true });
+                        });
+                    });
+                    client.once('connect_error', error => resolve({ connected: false, refusal: error.message }));
+                }).finally(() => client.close());
+            };
+            expect(await attach(sessionId, false)).toMatchObject({ connected: false });
+            expect(await attach(sibling.id, true)).toMatchObject({ connected: false });
+            expect(await attach(sessionId, true)).toEqual({ connected: true });
             const envelopePath = `/v1/access-keys/${sessionId}/${machineId}`;
             const key = await installed('GET', envelopePath);
             expect(key.statusCode, key.body).toBe(200);

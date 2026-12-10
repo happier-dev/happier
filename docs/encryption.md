@@ -4655,7 +4655,11 @@ For first attach, the installed daemon signs `GET /v2/sessions/:sessionId`
 with the same spawn authorization and its installed bearer. Home binds the
 Session's creation tag, requester Account and current committed placement to
 that spawn. The response carries `restrictedRuntimeAdmission: { v: 1 }` and
-the installation envelope for an E2EE Session.
+the installation envelope for an E2EE Session. The first Socket.IO connection
+signs the separate bodyless logical GET `/socket.io/restricted-sessions/{sessionId}`.
+Home checks the same tagged placement and the existing Session-bound publisher
+tuple before admitting Session rooms and runtime packets. The installed
+credential's sign-in stays the revocation authority for the live connection.
 
 An enrolled Restricted installation can read an existing Session at
 `GET /v2/sessions/:sessionId` after publisher registration when the committed

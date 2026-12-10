@@ -110,6 +110,8 @@ import { isMachineScopedSocketAdmissionCurrent, reconfirmMachineScopedSocketAdmi
 import { confirmSessionScopedMachineAccess, readSessionScopedSocketBinding, reconfirmSessionScopedMachineAccess,
     resolveSessionScopedSocketBinding, resolveSocketResourceIdentity, watchSessionScopedMachineAccess } from "./socket/sessionScopedBinding";
 import {
+    isRestrictedSessionSocketAdmissionCurrent,
+    resolveRestrictedSessionSocketAdmission,
     resolveRestrictedSocketAdmission,
     type RestrictedSocketAdmission,
 } from "./socket/restrictedSocketAdmission";
@@ -574,9 +576,14 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 observeHandshakeStage('error');
                 return rejectHandshake({ statusCode: 401, error: 'invalid-token' });
             }
-            ephemeralRunnerAdmission = verified.authTokenKind === "ephemeral_session_runner"
-                || verified.authTokenKind === "api_token" || verified.authTokenKind === "restricted_machine"
-                ? resolveRestrictedSocketAdmission({
+            const restrictedSessionExecution: unknown = socket.handshake.auth.restrictedSessionExecution;
+            if (restrictedSessionExecution !== undefined) {
+                ephemeralRunnerAdmission = await resolveRestrictedSessionSocketAdmission({
+                    credential: verified, proof: restrictedSessionExecution, clientType, sessionId, machineId,
+                });
+            } else if (verified.authTokenKind === "ephemeral_session_runner" || verified.authTokenKind === "api_token"
+                || verified.authTokenKind === "restricted_machine") {
+                ephemeralRunnerAdmission = resolveRestrictedSocketAdmission({
                     principal: verified.ephemeralSessionRunnerPrincipal,
                     apiTokenPrincipal: verified.apiTokenPrincipal,
                     restrictedMachine: verified.restrictedMachine,
@@ -584,9 +591,9 @@ export function startSocket(app: Fastify): () => Promise<void> {
                     clientType,
                     ...(sessionId ? { sessionId } : {}),
                     ...(machineId ? { machineId } : {}),
-                })
-                : null;
-            if (isRestrictedAuthTokenKind(verified.authTokenKind) && !ephemeralRunnerAdmission) {
+                });
+            }
+            if ((restrictedSessionExecution !== undefined || isRestrictedAuthTokenKind(verified.authTokenKind)) && !ephemeralRunnerAdmission) {
                 observeHandshakeStage("error");
                 return rejectHandshake({ statusCode: 401, error: 'invalid-token' });
             }
@@ -707,10 +714,12 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 observeHandshakeStage("ok");
             }
 
+            const sessionAccountId = ephemeralRunnerAdmission?.kind === "restricted-session"
+                ? ephemeralRunnerAdmission.scope.accountId : verified.userId;
             if (clientType === 'session-scoped' && sessionId) {
                 setHandshakeStage("session-binding");
                 const binding = await resolveSessionScopedSocketBinding({
-                    userId: verified.userId,
+                    userId: sessionAccountId,
                     sessionId,
                     machineId,
                 });
@@ -722,13 +731,13 @@ export function startSocket(app: Fastify): () => Promise<void> {
 
                 activityCache.seedSessionValidity({
                     sessionId: binding.binding.sessionId,
-                    userId: verified.userId,
+                    userId: sessionAccountId,
                     active: binding.cacheWarmState.session.active,
                 });
                 socket.data.sessionScopedBinding = binding.binding;
             }
 
-            socket.data.userId = verified.userId;
+            socket.data.userId = sessionAccountId;
             socket.data.tokenEpoch = verified.tokenEpoch;
             socket.data.authTokenKind = verified.authTokenKind;
             socket.data.signInId = verified.signIn?.id ?? verified.terminalCredential?.signInId;
@@ -745,7 +754,10 @@ export function startSocket(app: Fastify): () => Promise<void> {
             };
             socket.data.signIn = verified.signIn;
             socket.data.authTokenLegacy = verified.legacy;
-            socket.data.authAuthority = narrowCredentialAuthority(verified.authority, socket.handshake.auth.authorityCeiling);
+            socket.data.authAuthority = narrowCredentialAuthority(
+                ephemeralRunnerAdmission?.kind === "restricted-session" ? "session_runtime" : verified.authority,
+                socket.handshake.auth.authorityCeiling,
+            );
             socket.data.authTokenAuthenticationEvidence = verified.authenticationEvidence;
             socket.data.clientType = clientType;
             socket.data.clientPurpose = clientPurpose;
@@ -768,7 +780,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
             // handshake. The client can emit its first replacement as soon as
             // it receives `connect`; registering later in the async connection
             // callback races that packet and can silently lose the declaration.
-            if (clientType === "user-scoped" || clientType === "session-scoped") {
+            if (clientType === "user-scoped" || clientType === "session-scoped" && ephemeralRunnerAdmission?.kind !== "restricted-session") {
                 registerSessionHumanPresenceSocketHandlers({
                     presence: humanPresence,
                     socket,
@@ -902,6 +914,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
             sessionId,
             machineId,
             ...(handshakeEphemeralRunnerAdmission?.kind === "session-runtime" || handshakeEphemeralRunnerAdmission?.kind === "api-token-session-viewer"
+                || handshakeEphemeralRunnerAdmission?.kind === "restricted-session"
                 ? { includeUserRoomForSessionScoped: false }
                 : {}),
             ...(handshakeEphemeralRunnerAdmission?.kind === "machine-runtime"
@@ -970,8 +983,10 @@ export function startSocket(app: Fastify): () => Promise<void> {
         };
         try {
             const revocationRooms: string[] = [getAccountRevocationSocketRoom(userId)];
+            const credentialAccountId = socket.data.signedCredential?.accountId ?? userId;
+            if (credentialAccountId !== userId) revocationRooms.push(getAccountRevocationSocketRoom(credentialAccountId));
             if (socket.data.signInId) {
-                revocationRooms.push(getSignInRevocationSocketRoom(userId, socket.data.signInId));
+                revocationRooms.push(getSignInRevocationSocketRoom(credentialAccountId, socket.data.signInId));
             }
             if (socket.data.signedCredential?.legacySignIn) {
                 revocationRooms.push(getLegacySignInRevocationSocketRoom(userId));
@@ -1015,6 +1030,10 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 && !await verifyCurrentMaterializedRunnerPrincipal(admission.principal)) {
                 await rejectPostConnectAdmission(); return;
             }
+            if (admission?.kind === "restricted-session" && !await isRestrictedSessionSocketAdmissionCurrent(admission)) {
+                await rejectPostConnectAdmission();
+                return;
+            }
             await socket.join(protectedRooms);
             if (clientType === 'session-scoped') {
                 await confirmSessionScopedMachineAccess({ socket, accountId: userId });
@@ -1031,7 +1050,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
             releaseSessionHumanPresenceHoldAfterFinalCurrentness(socket);
             if (socket.data.signIn) {
                 void recordAccountSignInLastSeen({
-                    accountId: userId,
+                    accountId: credentialAccountId,
                     signIn: socket.data.signIn,
                     label: socket.data.rpcDeviceLabel,
                 }).catch(() => log({ module: "auth", level: "warn" }, "Device last-seen update failed"));
