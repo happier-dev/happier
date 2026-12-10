@@ -30,8 +30,8 @@ export function resolveHappierModalCardFooterNoteLines(
 /** One short-form footer: quiet dismissal first, primary last; phone sheets keep only full-width actions. */
 export function HappierModalCardFooterActions(props: HappierModalCardFooterActionsProps) {
   const surfaceBinding = useThemeSurfaceBinding({ surface: 'dialog', part: 'footer' });
+  const actions = React.Children.toArray(props.children);
   if (props.phoneSheet) {
-    const actions = React.Children.toArray(props.children);
     // Callers declare the primary last for wide footers; a phone pair stacks primary first.
     const stacked = actions.length > 1;
     if (actions.length === 2) actions.reverse();
@@ -42,8 +42,10 @@ export function HappierModalCardFooterActions(props: HappierModalCardFooterActio
   }
   return <View {...{ dataSet: surfaceBinding.dataSet }} style={[styles.row, { gap: props.gap }, surfaceBinding.style]}>
     <View style={styles.lead}>{props.note}</View>
-    {React.Children.toArray([props.cancel, props.children]).map((action, index) => (
-      <View key={React.isValidElement(action) ? action.key : index} style={styles.wideAction}>{action}</View>
+    {props.cancel ? <View style={styles.fixedAction}>{props.cancel}</View> : null}
+    {actions.map((action, index) => (
+      <View key={React.isValidElement(action) ? action.key : index}
+        style={index === actions.length - 1 ? styles.primaryAction : styles.fixedAction}>{action}</View>
     ))}
   </View>;
 }
@@ -51,7 +53,8 @@ export function HappierModalCardFooterActions(props: HappierModalCardFooterActio
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center' },
   lead: { flex: 1, minWidth: 0 },
-  wideAction: { flexShrink: 1, minWidth: 0 },
+  fixedAction: { flexShrink: 0 },
+  primaryAction: { flexShrink: 1, minWidth: 0 },
   phoneRow: { flexDirection: 'row' },
   phoneStack: { flexDirection: 'column', alignItems: 'stretch' },
   phoneAction: { flex: 1 },

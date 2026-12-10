@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { View } from 'react-native';
+import { Text, View } from 'react-native';
 import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
@@ -31,6 +31,31 @@ function mountFooter(children: ReactNode, phoneSheet: boolean) {
 
 // R19-D5: a typed save refusal rendered at the foot of a long form sat below the fold, so Add looked dead.
 describe('ModalCardFooterActions note', () => {
+  it('gives a long Environment update the remaining room while Cancel and Back keep their full labels', () => {
+    const title = 'Update QA Delta Deploy Core 1209 QA PostgreSQL Restore 1209 with its new Environment settings';
+    const mount = mountThroughReactNativeWeb(<View style={{ width: 280, paddingHorizontal: 20 }}>
+      <HappierModalCardFooterActions gap={8} cancel={<Text testID="cancel" numberOfLines={1}>Cancel</Text>}>
+        <Text testID="back" numberOfLines={1}>Back</Text>
+        <Text testID="primary" numberOfLines={1}>{title}</Text>
+      </HappierModalCardFooterActions>
+    </View>);
+    try {
+      const cancel = mount.container.querySelector('[data-testid="cancel"]')!;
+      const back = mount.container.querySelector('[data-testid="back"]')!;
+      const primary = mount.container.querySelector('[data-testid="primary"]')!;
+      // jsdom exposes the browser styles. Live Chromium checks the actual label and footer bounds.
+      expect(cancel.textContent).toBe('Cancel');
+      expect(back.textContent).toBe('Back');
+      expect(getComputedStyle(cancel.parentElement!).flexShrink).toBe('0');
+      expect(getComputedStyle(back.parentElement!).flexShrink).toBe('0');
+      expect(primary.textContent).toBe(title);
+      const wrapper = getComputedStyle(primary.parentElement!);
+      expect(wrapper.flexShrink).toBe('1');
+      expect(wrapper.minWidth).toBe('0px');
+      expect(getComputedStyle(primary).textOverflow).toBe('ellipsis');
+    } finally { mount.unmount(); }
+  });
+
   it.each([[true, true], [false, true], [false, false]])('keeps dismissal after the expanding note (note=%s, primary=%s)', (withNote, withPrimary) => {
     const mount = mountThroughReactNativeWeb(<HappierModalCardFooterActions gap={8}
       note={withNote ? <View testID="note" /> : null} cancel={<View testID="cancel" />}>
