@@ -433,6 +433,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
     });
 
     it("refuses a reserved seat until the owner buys it and a verified webhook reconciles the Team", async () => {
+        await harness.resetDbTables([() => db.planSubscriberOccupancy.deleteMany()]);
         const team = await db.team.create({ data: { name: "Team billing" } });
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const [owner, teammate, applicant] = await Promise.all([account(), account(), account()]);
