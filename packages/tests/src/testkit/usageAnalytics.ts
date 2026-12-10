@@ -33,10 +33,17 @@ import { createSessionWithCiphertexts } from './sessions';
 import { runStressTaskCountWithConcurrencyLimit } from './stress/scenarios/runStressTasksWithConcurrencyLimit';
 import { seedUsageQaQuota } from './usageQa/seedUsageQaQuota';
 
+// inputSpread sets how far one Session's input tokens wander. The wide spread drifts slowly, so weekly totals rise and
+// fall; `steady` keeps them level, which is what a River needs before its inline labels can fit their bands.
 export const USAGE_QA_PRESETS = {
-  small: { days: 14, sessions: 16, outsideSessions: 4 },
-  scale: { days: 84, sessions: 800, outsideSessions: 200 },
+  small: { days: 14, sessions: 16, outsideSessions: 4, inputSpread: 60_000 },
+  scale: { days: 84, sessions: 800, outsideSessions: 200, inputSpread: 60_000 },
+  steady: { days: 84, sessions: 800, outsideSessions: 200, inputSpread: 4_000 },
 } as const;
+
+export function isUsageQaPreset(value: string): value is keyof typeof USAGE_QA_PRESETS {
+  return Object.hasOwn(USAGE_QA_PRESETS, value);
+}
 
 const DAY = 86_400_000;
 const MINUTE = 60_000;
@@ -189,7 +196,7 @@ export async function seedUsageQaAccount(input: Readonly<{
         });
         if (imported.imported !== messages.length) throw new Error('Usage QA transcript import was incomplete');
       }
-      const inputTokens = 700 + (ordinal * 371) % 60_000;
+      const inputTokens = 700 + (ordinal * 371) % preset.inputSpread;
       const output = 100 + (ordinal * 137) % 5_000;
       const cacheRead = ordinal % 5 === 0 ? 500 : 0;
       const total = inputTokens + output + cacheRead;
@@ -224,7 +231,7 @@ export async function seedUsageQaAccount(input: Readonly<{
   const quota = await seedUsageQaQuota({ request, material, nowMs });
   return {
     auth, accountMode: account.mode, recoveryKey, quota, sampleSessionId: sampleSession.sessionId, sampleWorkDurationMs: sampleSession.duration,
-    counts: { ...preset, events: events.length, tokens: events.reduce((sum, event) => sum + event.total, 0) },
+    counts: { days: preset.days, sessions: preset.sessions, outsideSessions: preset.outsideSessions, events: events.length, tokens: events.reduce((sum, event) => sum + event.total, 0) },
   };
 }
 

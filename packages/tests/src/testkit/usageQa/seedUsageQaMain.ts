@@ -2,7 +2,7 @@ import { mkdir, open } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { seedUsageQaAccount, USAGE_QA_PRESETS } from '../usageAnalytics';
+import { isUsageQaPreset, seedUsageQaAccount, USAGE_QA_PRESETS } from '../usageAnalytics';
 
 async function main() {
   const { values } = parseArgs({
@@ -15,7 +15,7 @@ async function main() {
   const baseUrl = values['server-url'];
   const keyFile = values['key-file'];
   const preset = values.preset;
-  if (!baseUrl || !keyFile || (preset !== 'small' && preset !== 'scale')) {
+  if (!baseUrl || !keyFile || !isUsageQaPreset(preset)) {
     process.stderr.write(`Usage: seedUsageQaMain.ts --server-url <disposable QA Home URL> --key-file <new private path> --preset <${Object.keys(USAGE_QA_PRESETS).join('|')}>\n`);
     process.exitCode = 2;
     return;
