@@ -854,6 +854,8 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
     });
 
     it("routes Voice mint through readHostedAccountLimitsInTx with subscription provenance and fail-closed config", async () => {
+        process.env.VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX = "10";
+        process.env.VOICE_PROVIDER_USD_PER_MINUTE = "0.1";
         const now = new Date();
         const account = await db.account.create({
             data: {
