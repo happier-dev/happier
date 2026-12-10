@@ -7,7 +7,6 @@ import { machinePageHref } from '@/components/settings/machines/collection/machi
 import { useMachineDirectConnectionSummary } from '@/components/settings/connections/DirectConnectionSettings';
 import { useSettingsSelector } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { resolveTerminalHost } from '@/sync/domains/settings/terminalSettings';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
@@ -19,7 +18,6 @@ import {
     describeMachineComputerUse,
     describeMachineDoctorSummary,
     describeMachineDetailsSummary,
-    describeMachineTerminalHost,
 } from './machineThisMachineSummaries';
 import type { MachineThisMachinePageId } from './machineSubPages';
 
@@ -38,10 +36,9 @@ export function useMachineThisMachineSummaries(props: Readonly<{
     const door = useMachinesDoor();
     const machineId = props.machine.id;
     const agents = useMachineAgents({ serverId: props.serverId, machineId, load: false });
-    const { terminalHost, computerUse } = useSettingsSelector(settings => ({
-        terminalHost: resolveTerminalHost({ settings, machineId }),
+    const { computerUse } = useSettingsSelector(settings => ({
         computerUse: readComputerUseSettingsForMachine(settings, machineId),
-    }), ['sessionTerminalHost', 'sessionUseTmux', 'sessionTmuxByMachineId', 'sessionTerminalHostByMachineId', 'computerUseByMachineId']);
+    }), ['computerUseByMachineId']);
     const connection = useMachineDirectConnectionSummary(machineId);
     const doctor = React.useMemo(() => readCachedMachineDoctorSnapshot({ serverId: props.serverId, machineId }), [machineId, props.serverId]);
     const agentsReady = React.useMemo(
@@ -53,9 +50,8 @@ export function useMachineThisMachineSummaries(props: Readonly<{
 
     // Plan 10 MPG-10: a summary is a fact already held (cached or in settings), never a description. A row with no
     // fact yet is its title alone, and the line appears when the cache has state; nothing here fetches.
-    const summaries: Readonly<Record<MachineThisMachinePageId, string | undefined>> = {
+    const summaries: Readonly<Record<Exclude<MachineThisMachinePageId, 'terminal'>, string | undefined>> = {
         agents: agentsReady ?? undefined,
-        terminal: describeMachineTerminalHost(terminalHost),
         computer: describeMachineComputerUse(computerUse),
         connection,
         doctor: describeMachineDoctorSummary(doctor),

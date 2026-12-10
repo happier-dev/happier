@@ -11032,7 +11032,6 @@ const machineDetailPageTranslations = { ja: translated({
                 details: "詳細",
             },
             summaries: {
-                terminalDirect: "セッションは直接開きます",
                 sharedByOwner: ({ owner }) => `${owner} が共有`,
                 sharedWithYou: "共有されています",
                 agentReady: ({ agent }) => `${agent} は使用可能です`,

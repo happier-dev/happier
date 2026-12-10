@@ -11078,7 +11078,6 @@ const machineDetailPageTranslations = { ca: translated({
                 details: "Detalls",
             },
             summaries: {
-                terminalDirect: "Les sessions s’obren directament",
                 sharedByOwner: ({ owner }) => `Compartida amb tu per ${owner}`,
                 sharedWithYou: "Compartida amb tu",
                 agentReady: ({ agent }) => `${agent} està a punt`,

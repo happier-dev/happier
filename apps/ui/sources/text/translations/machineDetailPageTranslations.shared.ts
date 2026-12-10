@@ -832,7 +832,6 @@ export const english = {
             details: "Details",
         },
         summaries: {
-            terminalDirect: "Sessions open directly",
             sharedByOwner: ({ owner }: { owner: string }) => `Shared with you by ${owner}`,
             sharedWithYou: "Shared with you",
             agentReady: ({ agent }: { agent: string }) => `${agent} is ready`,

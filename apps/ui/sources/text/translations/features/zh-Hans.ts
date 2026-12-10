@@ -10972,7 +10972,6 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 details: "详细信息",
             },
             summaries: {
-                terminalDirect: "会话直接打开",
                 sharedByOwner: ({ owner }) => `${owner} 与你共享`,
                 sharedWithYou: "已与你共享",
                 agentReady: ({ agent }) => `${agent} 已就绪`,

@@ -11121,7 +11121,6 @@ const machineDetailPageTranslations = { ru: translated({
                 details: "Сведения",
             },
             summaries: {
-                terminalDirect: "Сессии открываются напрямую",
                 sharedByOwner: ({ owner }) => `${owner} поделился с вами`,
                 sharedWithYou: "Доступно вам",
                 agentReady: ({ agent }) => `${agent} готов`,

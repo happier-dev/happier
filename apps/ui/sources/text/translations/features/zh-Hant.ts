@@ -10992,7 +10992,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 details: "詳細資料",
             },
             summaries: {
-                terminalDirect: "工作階段直接開啟",
                 sharedByOwner: ({ owner }) => `${owner} 與你共享`,
                 sharedWithYou: "已與你共享",
                 agentReady: ({ agent }) => `${agent} 已就緒`,

@@ -11112,7 +11112,6 @@ const machineDetailPageTranslations = { pl: translated({
                 details: "Szczegóły",
             },
             summaries: {
-                terminalDirect: "Sesje otwierają się bezpośrednio",
                 sharedByOwner: ({ owner }) => `Udostępnione Ci przez ${owner}`,
                 sharedWithYou: "Udostępnione Tobie",
                 agentReady: ({ agent }) => `${agent} jest gotowy`,

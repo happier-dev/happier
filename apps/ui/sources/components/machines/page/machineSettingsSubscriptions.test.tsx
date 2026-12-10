@@ -193,7 +193,7 @@ describe('Machine settings subscriptions', () => {
         expect(commits).toBe(0);
         await act(async () => {
             const settings = storage.getState().settings;
-            storage.getState().applySettingsLocal(kind === 'computer'
+            storage.getState().applySettingsLocal(kind === 'computer' || kind === 'summary'
                 ? { computerUseByMachineId: { ...settings.computerUseByMachineId,
                     [machine.id]: { enabledProviders: ['cua', 'agent-desktop'], defaultProvider: 'cua' } } }
                 : kind === 'installables'
@@ -202,7 +202,7 @@ describe('Machine settings subscriptions', () => {
                     : { sessionTerminalHostByMachineId: { ...settings.sessionTerminalHostByMachineId, [machine.id]: 'herdr' } });
         });
         expect(commits).toBe(1);
-        if (kind === 'summary') expect(summarized?.summaries.terminal).toBe('Herdr');
+        if (kind === 'summary') expect(summarized?.summaries.computer).toBe(t('computerUse.providers.summaryPair', { first: 'Cua', second: 'Agent Desktop' }));
         if (kind === 'terminal') {
             expect(screen.findAllByType(SegmentedChoiceItem)[0]?.props.value).toBe('herdr');
             let release!: () => void;
@@ -254,9 +254,11 @@ describe('Machine settings subscriptions', () => {
         await act(async () => { storage.setState({ settings: { ...storage.getState().settings, analyticsOptOut: !storage.getState().settings.analyticsOptOut } }); });
         expect(commits).toBe(0);
         await act(async () => { storage.setState({ settings: { ...storage.getState().settings,
-            ...(kind === 'summary' ? { sessionTerminalHost: 'legacy' as const, sessionUseTmux: true } : { sessionWindowsRemoteSessionLaunchMode: 'console' as const }),
+            ...(kind === 'summary'
+                ? { computerUseByMachineId: { [machine.id]: { enabledProviders: ['cua' as const], defaultProvider: 'cua' as const } } }
+                : { sessionWindowsRemoteSessionLaunchMode: 'console' as const }),
         } }); });
         expect(commits).toBe(1);
-        if (kind === 'summary') expect(summarized?.summaries.terminal).toBe('tmux');
+        if (kind === 'summary') expect(summarized?.summaries.computer).toBe('Cua');
     });
 });
