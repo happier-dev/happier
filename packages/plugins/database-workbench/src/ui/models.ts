@@ -97,9 +97,10 @@ export interface WorkbenchClient {
     /** Refresh the connection setup facts only when explicitly requested. */
     releaseReadDemand?(target: DatabaseTargetV1): void;
     access(target: DatabaseTargetV1, signal: AbortSignal): Promise<WorkbenchAccess>;
-    /** Existing R4 demand subscription. No second own-write channel. */
+    /** One selected R4 demand carries own writes and optional Worktree access updates. */
     subscribeOwnWrites(listener: (change: Readonly<{ target: DatabaseTargetV1; relation?: DatabaseRelationV1 }>
-        | import('../resources.js').DatabaseStatisticsEnabled) => void): () => void;
+        | import('../resources.js').DatabaseStatisticsEnabled) => void,
+        onWorktreeAccess?: (target: DatabaseTargetV1, policy: Extract<WorkbenchAccess, { setBy: 'machine' }>) => void): () => void;
     /** Uses the existing page navigation owner; never rediscover an Environment target. */
     observePageLocation?(subPath: string | undefined): void;
     navigate(location: WorkbenchLocation, signal?: AbortSignal): Promise<void>;

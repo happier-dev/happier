@@ -84,7 +84,7 @@ export function createHostWorkbenchClient(
     const oneTimeConnection = isOneTimeConnectionTarget(input.target) ? options.oneTimeConnection?.() : undefined;
     return oneTimeConnection ? { ...input, oneTimeConnection } : input;
   }
-  const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>[0]>();
+  const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>>();
   const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; subscriptionId(): string; dispose(): void }>>();
   function demand(target: DatabaseTargetV1) {
     const targetKey = workbenchTargetKey(target);
@@ -141,17 +141,22 @@ export function createHostWorkbenchClient(
       const before = previous;
       previous = next;
       if (subscriptionId) resolveReady(next);
+      const { access } = next.descriptor;
+      if (access && next.worktreeAgentAccess !== undefined && next.worktreeAgentAccess !== before?.worktreeAgentAccess) {
+        const policy = { setBy: 'machine' as const, agentAccess: next.worktreeAgentAccess, access };
+        for (const [, onWorktreeAccess] of listeners) onWorktreeAccess?.(target, policy);
+      }
       if (!before) return;
       const lastWrite = next.relationRevisions[0];
       const beforeRevision = before.relationRevisions[0]?.revision ?? 0;
       if (before.ownWriteRevision !== next.ownWriteRevision) {
-        for (const listener of listeners) listener({ target });
+        for (const [listener] of listeners) listener({ target });
       } else if (lastWrite && lastWrite.revision !== beforeRevision) {
         const change = lastWrite.revision === beforeRevision + 1 ? { target, relation: lastWrite.relation } : { target };
-        for (const listener of listeners) listener(change);
+        for (const [listener] of listeners) listener(change);
       }
       if (before.statisticsRevision !== next.statisticsRevision) {
-        for (const listener of listeners) listener({ target, statisticsEnabled: true });
+        for (const [listener] of listeners) listener({ target, statisticsEnabled: true });
       }
     }
     const unsubscribe = selected.subscribe(changed, true);
@@ -224,7 +229,7 @@ export function createHostWorkbenchClient(
       // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
       return result as DatabaseAccessReadResultV1;
     },
-    subscribeOwnWrites(listener) {
+    subscribeOwnWrites(...listener) {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);

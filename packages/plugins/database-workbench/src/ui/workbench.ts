@@ -121,7 +121,11 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 for (const held of statistics) held.resource.invalidate();
             } else invalidate(targetKey, change.relation, true);
         },
+        (target, policy) => accessResource(workbenchTargetKey(target)).accept(policy),
     );
+    function accessResource(targetKey: string) {
+        return resource(key(['access', targetKey]), () => client.access(target(targetKey).target, reads.signal), targetKey, { kind: 'access' });
+    }
     const draftOff = drafts.subscribeDirty(dirty => { void client.setUnsavedChanges(dirty); });
     function structure(targetKey: string, relation: DatabaseRelationV1) {
         return resource(key(['structure', targetKey, relation]), async () => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, reads.signal), 'relation.structure').structure, targetKey, { relation, kind: 'structure' });
@@ -411,7 +415,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 }
             }, location.targetKey, { relation, kind: 'rows' });
         },
-        access(targetKey: string) { return resource(key(['access', targetKey]), () => client.access(target(targetKey).target, reads.signal), targetKey, { kind: 'access' }); },
+        access: accessResource,
         console(targetKey: string): WorkbenchConsole {
             let held = consoles.get(targetKey);
             if (!held) { held = createConsole(instance, targetKey); consoles.set(targetKey, held); }

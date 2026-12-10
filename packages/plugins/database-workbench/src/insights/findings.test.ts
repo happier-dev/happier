@@ -90,7 +90,7 @@ describe('selected native finding identity', () => {
                     })) } };
                 } } };
         };
-        const admit = async () => {};
+        const admit = async () => ({ access: { canRead: true, canWrite: true } });
         const runtime = createDatabaseRuntime({ resolve, admit });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions({
             ...runtime,
@@ -138,7 +138,7 @@ describe('selected native finding identity', () => {
     it('reads one dismissal snapshot for 50 findings and keeps dismissals scoped to the requester and target', async () => {
         const native = await createNativeFindingFixture(50);
         const { entries, snapshots, storage } = createDismissalStorageFixture();
-        const admit = async () => {};
+        const admit = async () => ({ access: { canRead: true, canWrite: true } });
         let changedSize: string | undefined;
         const runtime = createDatabaseRuntime({ admit, async resolve() {
             const { descriptor, connection } = await native.resolve();
@@ -187,7 +187,7 @@ describe('selected native finding identity', () => {
 
     it.each(['tables', 'indexes'] as const)('retains selected %s identity through Action results and brief evidence', async group => {
         const native = await createNativeFindingFixture();
-        const admit = async () => {};
+        const admit = async () => ({ access: { canRead: true, canWrite: true } });
         const runtime = createDatabaseRuntime({ resolve: native.resolve, admit });
         const producers = createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(producers) });

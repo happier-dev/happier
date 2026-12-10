@@ -155,9 +155,11 @@ function MachineAgentAccess({ targetKey, level }: Readonly<{ targetKey: string; 
       }
       const reply = DatabaseAccessSetResultV1Schema.safeParse(result.result);
       if (reply.success) {
-        const resource = instance.access(targetKey);
-        const current = resource.get().data;
-        if (current?.setBy === 'machine') resource.accept({ ...current, agentAccess: reply.data.agentAccess });
+        if (instance.target(targetKey).target.kind !== 'worktree') {
+          const resource = instance.access(targetKey);
+          const current = resource.get().data;
+          if (current?.setBy === 'machine') resource.accept({ ...current, agentAccess: reply.data.agentAccess });
+        }
         setDraft(previous => previous === selected ? null : previous);
         setNotice(null);
         return;

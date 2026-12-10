@@ -36,7 +36,7 @@ async function fixture(native: Awaited<ReturnType<typeof createNativeFindingFixt
         const decision = decideDatabaseAccessV1({ operation: access, requester: 'person', agentAccess: 'none',
             person: { mayWrite: true, editingOff: false } });
         if (!decision.ok) throw new PluginError({ code: decision.refusal });
-        return decision;
+        return { access: { canRead: true, canWrite: true } };
     };
     const runtime = createDatabaseRuntime({ resolve, admit });
     const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions({

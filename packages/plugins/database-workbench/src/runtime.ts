@@ -4,6 +4,7 @@ import type { DatabaseConnectionRefV1 } from './databaseConnections.js';
 import type { DatabaseStatementV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseActionIdV1 } from '@happier-dev/database-protocol';
 import type {
+    DatabaseAccessSummaryV1,
     DatabaseDescriptorV1,
     DatabaseOperationClassV1,
     DatabaseOperationInputV1,
@@ -34,7 +35,7 @@ export type DatabaseOperationAdmission = (request: Readonly<{
     input: DatabaseOperationInputV1;
     context: PluginInvocationContext;
     access: DatabaseOperationClassV1;
-}>) => Promise<unknown>;
+}>) => Promise<Readonly<{ access: DatabaseAccessSummaryV1 }>>;
 
 type CompletedOperation = Readonly<{
     result: DatabaseOperationResultV1;
@@ -63,13 +64,16 @@ export function createDatabaseRuntime(options: Readonly<{
         let writeAudit: Readonly<Record<string, JsonValue>> | undefined;
         if (access === 'read' && input.subscriptionId) {
             // The demand was opened for whoever subscribed; this request is admitted for its own requester first.
-            await options.admit({ input, context, access });
+            const admitted = await options.admit({ input, context, access });
             // A host-owned demand validates its captured target and keeps its existing connection.
             // The same plugin's producer returns the result and placement of the held connection.
             const execution = await context.services.resources.invokeDemand({
                 subscriptionId: input.subscriptionId, resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1, input,
             }, { signal: context.signal }) as DatabaseOperationExecution;
             ({ result, sourceScope } = execution);
+            if (result.ok && result.operation === 'describe') {
+                result = { ...result, descriptor: { ...result.descriptor, access: admitted.access } };
+            }
             if (execution.cleanupFailureCode) {
                 context.services.logger.warn('Database connection cleanup failed', { code: execution.cleanupFailureCode });
             }

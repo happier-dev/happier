@@ -66,7 +66,7 @@ function accessFacts(target: DatabaseWorktreeTargetV1, requester: Request['reque
 /** P3 A1: a worktree database starts at Read & write (asks first); the executing daemon hands this level to
  * the approval applier (F10), so agent writes ask even over the person's Allow. Its owner changes it. */
 const DEFAULT_WORKTREE_AGENT_ACCESS: DatabaseAgentAccessV1 = 'readWriteAsk';
-function levelKey(target: DatabaseWorktreeTargetV1): string {
+export function worktreeAccessKey(target: DatabaseWorktreeTargetV1): string {
     // Both openings honor the same Machine preference for this file.
     const { source } = target;
     const policyTarget = source.kind === 'sqlite_file' && source.readOnly
@@ -83,7 +83,7 @@ function agentLevel(value: unknown): DatabaseAgentAccessV1 {
     return stored.success ? stored.data : DEFAULT_WORKTREE_AGENT_ACCESS;
 }
 async function readLevel(request: Request, target: DatabaseWorktreeTargetV1): Promise<DatabaseAgentAccessV1> {
-    return agentLevel(await levelStore(request).get(levelKey(target), { signal: request.signal }));
+    return agentLevel(await levelStore(request).get(worktreeAccessKey(target), { signal: request.signal }));
 }
 function worktreeTarget(target: DatabaseOperationInputV1['target']): DatabaseWorktreeTargetV1 {
     return target.kind === 'worktree' ? target : unavailable();
@@ -98,7 +98,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         agentAccess: DatabaseAgentAccessV1; access: ReturnType<typeof summarizeDatabaseAccessV1>;
     }>>;
     /** The one writer of a worktree database's agent level, admitted for the worktree's own Account. */
-    setAccess(request: Request & Readonly<{ target: DatabaseWorktreeTargetV1; agentAccess: DatabaseAgentAccessV1 }>): Promise<DatabaseAgentAccessV1>;
+    setAccess(request: Request & Readonly<{ target: DatabaseWorktreeTargetV1; agentAccess: DatabaseAgentAccessV1 }>): Promise<boolean>;
     resolve(request: AdmissionRequest): Promise<Readonly<{
         descriptor: DatabaseDescriptorV1; connection: DatabaseWorkbenchConnection;
     }>>;
@@ -246,7 +246,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 }).filter(item => item !== undefined) : [];
             const candidates = [...launched.map(item => item.selected), ...dotenv];
             const levels = request.requester === 'agent' && candidates.length > 0
-                ? await levelStore(request).getMany(candidates.map(candidate => levelKey(candidate.target)), { signal: request.signal })
+                ? await levelStore(request).getMany(candidates.map(candidate => worktreeAccessKey(candidate.target)), { signal: request.signal })
                 : [];
             return { targets: candidates.map((candidate, index) => ({ ...candidate,
                 access: summarizeDatabaseAccessV1(accessFacts(candidate.target, request.requester,
@@ -269,10 +269,9 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             request.signal?.throwIfAborted();
             const { source: _source, ...targetScope } = request.target;
             admittedScope({ ...targetScope, kind: 'worktree' }, request.identity);
-            if (await readLevel(request, request.target) !== request.agentAccess) {
-                await levelStore(request).set(levelKey(request.target), request.agentAccess, { signal: request.signal });
-            }
-            return request.agentAccess;
+            if (await readLevel(request, request.target) === request.agentAccess) return false;
+            await levelStore(request).set(worktreeAccessKey(request.target), request.agentAccess, { signal: request.signal });
+            return true;
         },
         async resolve(request) {
             const { target, readConnectionString, agentAccess } = await admitTarget(request);

@@ -4,17 +4,22 @@ import type { PluginDynamicResourceInvocationOptionsV1, PluginDynamicResourceRun
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import {
     DatabaseDescribeInputV1Schema,
+    type DatabaseAgentAccessV1,
     type DatabaseDescribeInputV1,
     type DatabaseDescriptorV1,
     type DatabaseFindingObservationV1,
     type DatabaseOperationInputV1,
     type DatabaseOperationResultV1,
     type DatabaseRelationV1,
+    type DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseDemandSnapshotV1, DatabaseOwnWriteV1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorkbenchConnection } from './connection.js';
 import { projectDatabaseDescriptor } from './descriptor.js';
 import { workbenchTargetKey } from './targetIdentity.js';
+import { worktreeAccessKey } from './worktreeTargets.js';
+
+export type DatabaseWorktreeAccessChange = Readonly<{ target: DatabaseWorktreeTargetV1; agentAccess: DatabaseAgentAccessV1 }>;
 
 export { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 
@@ -53,6 +58,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             }
             const input = DatabaseDescribeInputV1Schema.parse(context.context.launchInput);
             const targetKey = workbenchTargetKey(input.target);
+            const accessKey = input.target.kind === 'worktree' ? worktreeAccessKey(input.target) : undefined;
             const open = () => options.resolve({
                 input, requesterAccount, secrets, signal: context.signal,
                 ...(context.accountStorage ? { accountStorage: context.accountStorage } : {}),
@@ -81,6 +87,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             void opening.catch(() => {});
             let ownWriteRevision = 0;
             let statisticsRevision: number | undefined;
+            let worktreeAgentAccess: DatabaseAgentAccessV1 | undefined;
             // A level-triggered observer may skip snapshots. A consecutive revision
             // identifies one relation. A gap asks the reader to refresh the target.
             let lastRelationWrite: { relation: DatabaseRelationV1; revision: number } | undefined;
@@ -90,6 +97,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                     const { descriptor } = await opening;
                     const snapshot: DatabaseDemandSnapshotV1 = { descriptor, ownWriteRevision,
                         relationRevisions: lastRelationWrite ? [lastRelationWrite] : [],
+                        ...(worktreeAgentAccess === undefined ? {} : { worktreeAgentAccess }),
                         ...(statisticsRevision === undefined ? {} : { statisticsRevision }) };
                     return JSON.stringify(snapshot);
                 },
@@ -145,8 +153,14 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                         ...(cleanupFailureCode ? { cleanupFailureCode } : {}) } satisfies DatabaseOperationExecution;
                 },
                 notify(operand: JsonValue) {
-                    // Same-plugin notifyDemands carries the target/relation already admitted by the write Action.
-                    const change = operand as DatabaseOwnWriteV1 | DatabaseStatisticsEnabled;
+                    // Same-plugin notifications carry the admitted target and the result of the write.
+                    const change = operand as DatabaseOwnWriteV1 | DatabaseWorktreeAccessChange | DatabaseStatisticsEnabled;
+                    if ('agentAccess' in change) {
+                        if (accessKey === undefined || worktreeAccessKey(change.target) !== accessKey) return;
+                        worktreeAgentAccess = change.agentAccess;
+                        invalidate?.();
+                        return;
+                    }
                     if (workbenchTargetKey(change.target) !== targetKey) return;
                     if ('statisticsEnabled' in change) {
                         statisticsRevision = (statisticsRevision ?? 0) + 1;

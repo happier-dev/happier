@@ -12312,6 +12312,10 @@ worktree access owner enforces before any write. Addresses that omit the
 field keep their existing access. Load matching 0.3 SDK, manifest, client, and
 daemon readers together. The released 0.2 client has no matching contract.
 
+Unreleased 0.3 Workbench demand snapshots may carry the committed Worktree
+agent access level. The mounted reader updates that policy through the existing
+selected demand. The closed snapshot requires matching Workbench readers.
+
 An explicit `scope: 'plugin'` on a 0.3 development plugin device-draft read or
 write uses the shared Home, Account and plugin namespace. Requests without the
 field keep their contribution namespace. The host can copy the mounted

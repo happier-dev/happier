@@ -193,7 +193,7 @@ describe('semantic database Action runtime', () => {
             executeAdmittedTargetedOperation: unavailable, executeWithExecutionOrigin: unavailable,
             executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
         };
-        const runtime = createDatabaseRuntime({ async admit() {}, resolve: native.resolve });
+        const runtime = createDatabaseRuntime({ async admit() { throw new Error('No held demand'); }, resolve: native.resolve });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions,
             logger: { debug() {}, info() {}, error() {}, diagnostic() {}, warn(_message, fields) { warnings.push(fields); } },
@@ -460,6 +460,12 @@ describe('semantic database Action runtime', () => {
             try {
                 const read = { operation: 'statement.run', target: connection, subscriptionId: 'pane', mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } } satisfies JsonValue;
                 const heldAcquisitions = acquisitions;
+                const describe = { operation: 'describe', target: connection, subscriptionId: 'pane' };
+                expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), describe, invocation))
+                    .toMatchObject({ ok: true, descriptor: { access: { canRead: true, canWrite: true } } });
+                expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), describe,
+                    { ...invocation, agentCaller: true, sessionId: 'database-session' }))
+                    .toMatchObject({ ok: true, descriptor: { access: agentReadOnly } });
                 expect(await kit.invokeAction(runId, read, invocation)).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'before' }] }] }] });
                 expect(await kit.invokeAction(runId, read, invocation)).toMatchObject({ ok: true });
                 expect(acquisitions).toBe(heldAcquisitions);
@@ -514,6 +520,62 @@ describe('semantic database Action runtime', () => {
         } finally { await kit.dispose(); }
     });
 
+    it('publishes a changed Worktree access level only to its open database demand', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-worktree-access-'));
+        directories.push(directory);
+        const path = join(directory, 'selected.sqlite');
+        openSqliteDatabaseSync(path).close();
+        const selected = { kind: 'worktree', accountId: 'alice', installationId: 'installation',
+            projectKey: 'project', workspace, source: { kind: 'sqlite_file', path: 'selected.sqlite' } } as const;
+        const sibling = { ...selected, source: { ...selected.source, path: 'sibling.sqlite' } };
+        const { storage } = createMemoryDaemonStorageFixture();
+        const worktreeEnvironment = {
+            async resolveExistingFile() { return path; },
+            async readDotenv() { return undefined; },
+            async listDotenv() { return undefined; },
+        };
+        const person = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+            agentCaller: false, authority: 'present_user' as const };
+        const boundary = createTestResourceInvocationContext();
+        const opened: Array<Awaited<ReturnType<NonNullable<import('@happier-dev/plugin-sdk/resources').PluginDynamicResourceRuntime['createProducer']>>>> = [];
+        const resources: ResourcesService = { ...boundary.resources, async notifyDemands(input) {
+            for (const demand of opened) await demand.notify!(input.input);
+        } };
+        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin,
+            services: { storage, resources, worktreeEnvironment } });
+        const publications: Array<() => Promise<void>> = [];
+        try {
+            const runtime = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
+            const watches = [0, 0, 0];
+            const readOnly = { ...selected, source: { ...selected.source, readOnly: true } } as const;
+            const snapshots: Array<() => Promise<unknown>> = [];
+            for (const [index, target] of [selected, readOnly, sibling].entries()) {
+                const context = createTestResourceInvocationContext({ ...person, daemonStorage: storage.daemon, worktreeEnvironment,
+                    secrets: { async readSavedSecret() { throw new Error('Worktree SQLite needs no Saved Secret'); } },
+                    context: { kind: 'surface', mountInstanceKey: `device-${index}`, launchInput: { operation: 'describe', target } } });
+                const demand = await runtime.createProducer!(context);
+                opened.push(demand);
+                const watch = await demand.observe(() => { watches[index] = (watches[index] ?? 0) + 1; }, context);
+                publications.push(async () => { await watch.dispose(); });
+                snapshots.push(async () => JSON.parse(String(await demand.read(context))));
+            }
+            const set = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);
+            const access = { target: selected, agentAccess: 'read' } as const;
+            await expect(kit.invokeAction(set, access, person)).resolves.toEqual({ ok: true, agentAccess: 'read' });
+            expect(watches).toEqual([1, 1, 0]);
+            const [selectedSnapshot, readOnlySnapshot, siblingSnapshot] = await Promise.all(snapshots.map(read => read()));
+            expect(selectedSnapshot).toMatchObject({ worktreeAgentAccess: 'read' });
+            expect(readOnlySnapshot).toMatchObject({ worktreeAgentAccess: 'read' });
+            expect(siblingSnapshot).not.toHaveProperty('worktreeAgentAccess');
+            await expect(kit.invokeAction(set, access, person)).resolves.toEqual({ ok: true, agentAccess: 'read' });
+            expect(watches).toEqual([1, 1, 0]);
+        } finally {
+            await Promise.all(publications.map(dispose => dispose()));
+            await Promise.all(opened.map(demand => demand.dispose()));
+            await kit.dispose();
+        }
+    });
+
     const postgresBinaries = process.env.HAPPIER_TEST_POSTGRES_BIN ?? '/usr/lib/postgresql/16/bin';
     describe.skipIf(!existsSync(join(postgresBinaries, 'initdb')))('native PostgreSQL cleanup', () => {
         let directory: string;
@@ -555,7 +617,7 @@ describe('semantic database Action runtime', () => {
             const resources: ResourcesService = { ...context.resources, async invokeDemand(input, options) {
                 return producer.invoke!(input.input, { signal: options?.signal ?? context.signal });
             } };
-            const runtime = createDatabaseRuntime({ async admit() {}, async resolve({ context }) {
+            const runtime = createDatabaseRuntime({ async admit() { return { access: { canRead: true, canWrite: true } }; }, async resolve({ context }) {
                 standaloneOpenings++;
                 return { descriptor: pgDescriptor, connection: await open(context.signal) };
             } });
@@ -633,7 +695,7 @@ describe('semantic database Action runtime', () => {
                 executeWithExecutionOrigin: unexpectedActionCall,
                 executeAdmittedTargetedOperationWithExecutionOrigin: unexpectedActionCall,
             };
-            const runtime = createDatabaseRuntime({ async admit() {}, async resolve(input) {
+            const runtime = createDatabaseRuntime({ async admit() { throw new Error('No held demand'); }, async resolve(input) {
                 return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openDatabaseConnection({
                     connectionString: secretValue, access: input.access, signal: input.context.signal,
                 }) };
@@ -670,7 +732,7 @@ describe('semantic database Action runtime', () => {
         it('preserves native settlement when connection cleanup rejects', async () => {
             const warnings: unknown[] = [];
             let publications = 0;
-            const runtime = createDatabaseRuntime({ async admit() {}, async resolve(input) {
+            const runtime = createDatabaseRuntime({ async admit() { throw new Error('No held demand'); }, async resolve(input) {
                 return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openDatabaseConnection({
                     connectionString: secretValue, access: input.access, signal: input.context.signal,
                 }) };
@@ -742,7 +804,7 @@ describe('semantic database Action runtime', () => {
             async notifyDemands(input) { await producer.notify!(input.input); },
         };
         const resolvedAccesses: string[] = [];
-        const runtime = createDatabaseRuntime({ async admit() {}, async resolve(input) {
+        const runtime = createDatabaseRuntime({ async admit() { return { access: { canRead: true, canWrite: true } }; }, async resolve(input) {
             resolvedAccesses.push(input.access);
             const connection = await openDatabaseConnection({ connectionString: await input.context.services.secrets.readSavedSecret('selected'), access: input.access });
             openings++;

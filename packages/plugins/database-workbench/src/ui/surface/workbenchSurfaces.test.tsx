@@ -1705,17 +1705,24 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('confirms the selected machine policy on Save in the access sheet', async () => {
+  it('displays the watched machine policy even when a Worktree Save returns an older level', async () => {
     const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
     const setAccess = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);
     const daemon = daemonAnswers([descriptor]);
-    let agentAccess = 'readWriteAsk';
+    const agentAccess = 'readWriteAsk';
+    const watch = connectionResourceHandlers();
+    let readResource = watch.readResource;
+    let startSave!: () => void;
+    let finishSave!: () => void;
+    const saveStarted = new Promise<void>(resolve => { startSave = resolve; });
+    const saveReply = new Promise<void>(resolve => { finishSave = resolve; });
     let reviewedInput: JsonValue | undefined;
     const write = vi.fn(async (request: Parameters<Parameters<typeof createPluginUiActionControlTestHost>[0]>[0]) => {
       expect(request).toMatchObject({ action: setAccess, input: { target: descriptor.target, agentAccess: 'none' } });
       expect(reviewedInput).toEqual(request.input);
-      agentAccess = 'none';
-      return { ok: true as const, result: { ok: true, agentAccess } };
+      startSave();
+      await saveReply;
+      return { ok: true as const, result: { ok: true, agentAccess: 'none' } };
     });
     const control = createPluginUiActionControlTestHost(write);
     const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
@@ -1749,7 +1756,7 @@ describe('Database workbench surfaces', () => {
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(), executeAction, actionControl: control.handler },
+      handlers: { ...watch, readResource: () => readResource(), executeAction, actionControl: control.handler },
     });
     const reads = () => executeAction.mock.calls.map(([call]) => call).filter(call => call.action === readAccess);
     try {
@@ -1768,11 +1775,20 @@ describe('Database workbench surfaces', () => {
       await act(async () => fixture.press(agents!));
       await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'None' })));
       expect(write).not.toHaveBeenCalled();
-      await act(async () => fixture.press(await fixture.getByRole('button', { name: 'Save' })));
-      expect((await agentsField())!.name).toContain('None');
+      const save = await fixture.getByRole('button', { name: 'Save' });
+      let pressing!: ReturnType<typeof fixture.press>;
+      await act(async () => { pressing = fixture.press(save); await saveStarted; });
+      const text = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [], worktreeAgentAccess: 'read' });
+      const digest = `sha256:${computeSha256HexDigest(text)}`;
+      readResource = async () => ({ digest, contentType: 'application/json', bytes: new TextEncoder().encode(text) });
+      await act(async () => fixture.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, digest));
+      await settle(20);
+      await act(async () => { finishSave(); await pressing; });
+      expect((await agentsField())!.name).toBe('Agents: Read');
       expect(write).toHaveBeenCalledTimes(1);
       expect(reads()).toHaveLength(1);
     } finally {
+      finishSave();
       await fixture.dispose();
     }
   });

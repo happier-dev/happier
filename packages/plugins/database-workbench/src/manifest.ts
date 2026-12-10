@@ -26,7 +26,7 @@ import {
     resolveSavedDatabaseQueryStatementForRequester, saveSavedDatabaseQueryAction, savedDatabaseQueries, shareSavedDatabaseQueryAction,
 } from './savedQueries.js';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
-import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1 } from './resources.js';
+import { createDatabaseConnectionResourceRuntime, DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseWorktreeAccessChange } from './resources.js';
 import { createDatabaseRuntime, type DatabaseOperationAdmission } from './runtime.js';
 import { createDatabaseInsightProducers } from './insights/findings.js';
 import { createDatabaseWorkbenchPlacements } from './ui/placements.js';
@@ -80,7 +80,8 @@ function deploymentTargets(context: Pick<PluginInvocationContext['services'], 'd
 const admitDatabaseOperation: DatabaseOperationAdmission = async ({ input, context, access }) => {
     if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).admit(input, access);
     if (input.target.kind === 'worktree') return worktreeTargets.admit({ input, access, ...worktreeRequest(context) });
-    return admitConnection(input.target, access, connectionActionContext(context));
+    const admitted = await admitConnection(input.target, access, connectionActionContext(context));
+    return { access: summarizeDatabaseAccessV1(admitted.facts) };
 };
 
 const runtime = createDatabaseRuntime({
@@ -237,9 +238,21 @@ export const plugin = definePlugin({
                 agentAccess: admitted.agentAccess, access: summarizeDatabaseAccessV1(admitted.facts) };
         },
         async setAccess(input, context) {
-            const agentAccess = input.target.kind === 'worktree'
-                ? await worktreeTargets.setAccess({ target: input.target, agentAccess: input.agentAccess, ...worktreeRequest(context) })
-                : await updateConnectionAccess(input.target, input.agentAccess, context);
+            if (input.target.kind !== 'worktree') {
+                const agentAccess = await updateConnectionAccess(input.target, input.agentAccess, context);
+                return { ok: true, agentAccess };
+            }
+            const { target, agentAccess } = input;
+            if (await worktreeTargets.setAccess({ target, agentAccess, ...worktreeRequest(context) })) {
+                try {
+                    await context.services.resources.notifyDemands({ resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1,
+                        input: { target, agentAccess } satisfies DatabaseWorktreeAccessChange });
+                } catch (error) {
+                    context.services.logger.warn('Database access notification was not delivered', {
+                        code: error instanceof PluginError ? error.code : 'action_failed',
+                    });
+                }
+            }
             return { ok: true, agentAccess };
         },
         async attachReadAccess(input, context) {
