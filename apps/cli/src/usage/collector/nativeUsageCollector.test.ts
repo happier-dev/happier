@@ -65,6 +65,72 @@ describe('consented native accounting collector', () => {
         }
     });
 
+    it.each(['stop', 'scoped delete'] as const)('settles %s after the shared native observer cannot close', async effect => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-observer-close-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const source = { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' };
+        const agent = { pluginId: 'happier.agent.opencode', localId: 'opencode' };
+        const agentLifetime = new AbortController();
+        const resource = { pluginId: agent.pluginId, agentLocalId: agent.localId, occurrenceId: 'test-occurrence',
+            resourceKey: 'native-endpoint', retirementSignal: agentLifetime.signal };
+        let failedCleanup = false;
+        let observerSignal: AbortSignal | undefined;
+        const reconciler = createExternalSessionObservationReconciler({ acquireObserver: async ({ signal }) => {
+            observerSignal = signal;
+            return { dispose() {
+                if (failedCleanup) return;
+                failedCleanup = true;
+                throw new Error('Native observer failed to close');
+            } };
+        } });
+        const dateRange = { startMs: 10, endMs: 20 };
+        const deleted: unknown[] = [];
+        const collector = createNativeUsageCollector({ authority, storage, store, budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [{ agent, source, sourceKey: 'native-endpoint', root: null, supported: true }],
+            resolveRoot: async () => { throw new Error('Root override is unavailable for this source'); },
+            readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
+            subscribeSource: async (capture, onChange, signal) => reconciler.registerAccountingSource({
+                resource: { ...resource, retirementSignal: AbortSignal.any([signal, agentLifetime.signal]) },
+                source: capture.source, changeObservation: 'observe_resource', onChange: () => onChange(),
+            }),
+            publishNativeBatch: async () => { throw new Error('No observations'); },
+            deleteHistory: async (selected, range) => {
+                deleted.push({ sourceId: selected.sourceId, range, consented: selected.consented });
+                return { success: true, deletedEventCount: 2 };
+            },
+        });
+        try {
+            // A linked fallback uses the same generation resource without keeping
+            // its physical observer running once the accounting demand is gone.
+            await reconciler.reconcileLink({ resource,
+                link: { sessionId: 'linked', linkGeneration: 'link-1', linkKey: 'native', changeObservation: 'observe_resource',
+                    linkedSource: { source, remoteSessionId: 'native', linkData: {} } },
+                demand: { passiveEvent: false, persistedPolicy: false, fallbackDemand: true }, onFacts: () => {},
+            });
+            const [selected] = await collector.discover();
+            await collector.setConsent(selected.sourceId, true);
+            await collector.flushPending();
+            expect(observerSignal?.aborted).toBe(false);
+            if (effect === 'stop') {
+                await expect(collector.stop(selected.sourceId)).resolves.toMatchObject({ consent: 'disabled' });
+                expect(deleted).toEqual([]);
+            } else {
+                await expect(collector.deleteHistory(selected.sourceId, dateRange)).resolves.toEqual({ success: true, deletedEventCount: 2 });
+                expect(deleted).toEqual([{ sourceId: selected.sourceId, range: dateRange, consented: false }]);
+            }
+            expect((await store.load()).sources[0]?.consented).toBe(false);
+            expect(failedCleanup).toBe(true);
+            expect(observerSignal?.aborted).toBe(true);
+            expect(agentLifetime.signal.aborted).toBe(false);
+        } finally {
+            await collector.dispose();
+            await reconciler.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it.each(['replacement', 'discover', 'scoped delete', 'stop', 'consent'] as const)('keeps the old capture running when saving %s fails', async effect => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-root-replacement-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });

@@ -8,6 +8,7 @@ import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { AsyncLock } from '@/utils/lock';
 import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
 import { readHttpStatus } from '@/api/client/httpStatusError';
+import { logger } from '@/ui/logger';
 import { createNativeUsageAccountingIdentityCache } from './nativeUsageAccountingIdentity';
 import type { NativeUsageSourceDescriptor } from './nativeUsageSourceDiscovery';
 import { isDeepStrictEqual } from 'node:util';
@@ -516,7 +517,13 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         if (!life) return;
         active.delete(sourceId); life.controller.abort();
         await life.setup?.catch(() => {});
-        await life.subscription?.dispose();
+        try {
+            await life.subscription?.dispose();
+        } catch {
+            // The observer owner retains failed cleanup. The saved source effect
+            // and any remaining scoped Home delete still have to settle here.
+            logger.warn('[USAGE] Native accounting observation release failed');
+        }
         await life.task?.catch(() => {});
     }
     function projectSource(source: NativeUsageCaptureSource, reading: boolean): UsageSourceV1 {
