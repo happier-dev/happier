@@ -9,7 +9,7 @@ import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/socketRpc';
 import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -111,7 +111,7 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
   // preset; that signed child binding is the admitted fact restored here,
   // never a guest-side decision.
   const presetPrivateChild = isManagedPresetAcquireInputV1(acquired.data)
-    ? [...MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1, ...MANAGED_HTTP_EFFECT_ACTION_IDS_V1.setupPlanOrApply]
+    ? [...MANAGED_ENROLLMENT_POLICY_CHILD_ACTION_IDS_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1]
       .find(actionId => actionId === binding.actionId)
     : undefined;
   const children = presetPrivateChild && !declared.some(child => child.action === presetPrivateChild)
