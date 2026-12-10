@@ -17,7 +17,24 @@ export type {
     AgentModelConfig,
     AgentModelNonAcpApplyScope,
 } from '@happier-dev/agents';
-export type { ClaudeUnifiedTerminalResponseLocation } from '@happier-dev/protocol/agents/claude/settings-policy';
+export {
+    CLAUDE_REMOTE_DEBUG_CATEGORIES,
+    CLAUDE_SETTING_SOURCES_V2,
+    CLAUDE_UNIFIED_TERMINAL_HOSTS,
+    CLAUDE_UNIFIED_TERMINAL_RESPONSE_LOCATIONS,
+    CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES,
+    DEFAULT_CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE,
+    MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS,
+    isValidClaudeRemoteAdvancedOptionsJson,
+    normalizeClaudeRemoteAdvancedOptionsJson,
+    normalizeClaudeUnifiedTerminalHost,
+    normalizeClaudeUnifiedTerminalResumeChoice,
+} from '@happier-dev/protocol/agents/claude/settings-policy';
+export {
+    buildClaudePredecessorMessageMeta,
+    readClaudeSettingSourcesV2,
+} from '@happier-dev/protocol/agents/claude/predecessor-message-meta';
+export type { ClaudeUnifiedTerminalHost, ClaudeUnifiedTerminalResponseLocation, ClaudeUnifiedTerminalResumeChoice } from '@happier-dev/protocol/agents/claude/settings-policy';
 export type { AgentSessionRuntimeCapabilities } from './agentRuntime/session.js';
 
 export { BackendSurfaceOperationCatalogV1 as AgentSurfaceOperationCatalogV1 } from '@happier-dev/protocol/plugins/backend-surface-declaration';

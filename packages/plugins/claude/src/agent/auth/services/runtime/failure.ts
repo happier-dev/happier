@@ -1,4 +1,4 @@
-import { readClaudeOauthCredentialOrganizationId } from '@happier-dev/protocol/providers/claude/oauth-profile';
+import { readClaudeOauthCredentialOrganizationId } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readClaudeNativeAccountIdentity, reconcileClaudeNativeAccountConfig } from '../native/accountIdentity.js';
 import type {
     OauthCredentialRecord,

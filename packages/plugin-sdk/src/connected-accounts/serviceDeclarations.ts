@@ -1,6 +1,16 @@
 /** Public identity and environment facts for authors consuming contributed Connected Account services. */
 import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/protocol/agents/claude/connected-account-materialization';
 
+export {
+    CLAUDE_OAUTH_AUTHORIZE_URL,
+    CLAUDE_OAUTH_CALLBACK_URL,
+    CLAUDE_OAUTH_CLIENT_ID,
+    CLAUDE_OAUTH_TOKEN_URL,
+    normalizeClaudeOauthProfileEntitlement,
+    readClaudeOauthCredentialOrganizationId,
+    readClaudeOauthProfileSubscriptionStatus,
+} from '@happier-dev/protocol/providers/claude/oauth-profile';
+
 export { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigravity/oauth-profile';
 export { OPENAI_CODEX_OAUTH_PROFILE } from '@happier-dev/protocol/agents/codex/oauth-profile';
 

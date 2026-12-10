@@ -1,4 +1,4 @@
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export type OpenCodeRuntimeIssue = Readonly<{

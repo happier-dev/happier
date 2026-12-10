@@ -19,23 +19,6 @@ const ALLOWED_RELATIVE_IMPORT_EXTENSIONS = new Set([
 const DISALLOWED_FIRST_PARTY_RUNTIME_IMPORT_PREFIXES = [
   ['@happier-dev', 'protocol'].join('/'),
 ] as const;
-const CLAUDE_PROTOCOL_POLICY_ENTRYPOINTS = new Set([
-  '@happier-dev/protocol/agents/claude/settings-policy',
-  '@happier-dev/protocol/providers/claude/oauth-profile',
-]);
-
-function isCanonicalClaudeProtocolPolicyImport(node: ts.ImportDeclaration): boolean {
-  if (!ts.isStringLiteral(node.moduleSpecifier)) return false;
-  const specifier = node.moduleSpecifier.text;
-  if (CLAUDE_PROTOCOL_POLICY_ENTRYPOINTS.has(specifier)) return true;
-  // This exported compatibility reader is shared with the predecessor writer.
-  const clause = node.importClause;
-  const bindings = clause?.namedBindings;
-  return specifier === '@happier-dev/protocol/agents/claude/predecessor-message-meta'
-    && clause?.name === undefined && bindings !== undefined && ts.isNamedImports(bindings)
-    && bindings.elements.length === 1
-    && (bindings.elements[0]?.propertyName ?? bindings.elements[0]?.name)?.text === 'readClaudeSettingSourcesV2';
-}
 
 function isDisallowedFirstPartyRuntimeImport(specifier: string): boolean {
   return DISALLOWED_FIRST_PARTY_RUNTIME_IMPORT_PREFIXES.some(
@@ -55,31 +38,6 @@ function isCanonicalExternalSessionTranscriptWireTypeImport(
     && bindings.elements[0]?.name.text === 'ExternalSessionTranscriptRawMessageV1'
     && ts.isStringLiteral(node.moduleSpecifier)
     && node.moduleSpecifier.text === '@happier-dev/protocol';
-}
-
-function isCanonicalBuildTimePredecessorBridgeImport(
-  path: string,
-  sourceFile: ts.SourceFile,
-  node: ts.ImportDeclaration,
-): boolean {
-  // generateBundledPluginEntries.ts#loadPluginAgentPredecessorMessageMetaWriter
-  // reads defaults here and emits the Protocol writer, not a plugin runtime import.
-  const specifier = '@happier-dev/protocol/agents/claude/predecessor-message-meta';
-  const bindings = node.importClause?.namedBindings;
-  return path === join(SOURCE_ROOT, 'ui', 'predecessorMessageMeta.ts')
-    && ts.isStringLiteral(node.moduleSpecifier)
-    && node.moduleSpecifier.text === specifier
-    && sourceFile.statements.filter((statement) => (
-      (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement))
-      && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)
-      && statement.moduleSpecifier.text === specifier
-    )).length === 1
-    && node.importClause?.isTypeOnly === false
-    && node.importClause.name === undefined
-    && bindings !== undefined && ts.isNamedImports(bindings)
-    && bindings.elements.length === 1
-    && (bindings.elements[0]?.propertyName ?? bindings.elements[0]?.name)?.text
-      === 'buildClaudePredecessorMessageMeta';
 }
 
 function listProductionTypeScriptFiles(dir: string): string[] {
@@ -134,7 +92,7 @@ describe('Claude plugin ESM imports', () => {
     expect(violations).toEqual([]);
   });
 
-  it('limits production Protocol imports to canonical Claude policy and compatibility entrypoints', () => {
+  it('limits production Protocol imports to the transcript wire compatibility type', () => {
     const violations = listProductionTypeScriptFiles(SOURCE_ROOT).flatMap((path) => {
       const sourceText = readFileSync(path, 'utf8');
       const sourceFile = ts.createSourceFile(path, sourceText, ts.ScriptTarget.Latest, true);
@@ -146,9 +104,7 @@ describe('Claude plugin ESM imports', () => {
           && node.moduleSpecifier
           && ts.isStringLiteral(node.moduleSpecifier)
           && isDisallowedFirstPartyRuntimeImport(node.moduleSpecifier.text)
-          && !isCanonicalClaudeProtocolPolicyImport(node)
           && !isCanonicalExternalSessionTranscriptWireTypeImport(node)
-          && !isCanonicalBuildTimePredecessorBridgeImport(path, sourceFile, node)
         ) {
           importViolations.push(`${relative(SOURCE_ROOT, path)} -> ${node.moduleSpecifier.text}`);
         }

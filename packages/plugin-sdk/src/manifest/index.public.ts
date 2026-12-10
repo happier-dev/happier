@@ -1,4 +1,6 @@
 export { PluginJsonSchemaV2Schema } from './pluginJsonSchema.js';
+export { readBotTemplateReleaseV1 } from './botTemplateRelease.js';
+export type { BotTemplateReleaseSourceV1, ResolvedBotTemplateReleaseV1 } from './botTemplateRelease.js';
 
 export type { AgentUiBehaviorDeclarationV1 } from '../manifest.js';
 export type { AgentUiConditionV1 } from '../manifest.js';

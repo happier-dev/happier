@@ -51,11 +51,6 @@
       "types": "./dist/agents/claude/connectedAccountMaterialization.d.ts",
       "default": "./dist/agents/claude/connectedAccountMaterialization.js"
     },
-    "./agents/claude/oauth-profile": {
-      "happier-source": "./src/agents/claude/oauthProfile.ts",
-      "types": "./dist/agents/claude/oauthProfile.d.ts",
-      "default": "./dist/agents/claude/oauthProfile.js"
-    },
     "./agents/claude/predecessor-message-meta": {
       "happier-source": "./src/agents/claude/predecessorMessageMeta.ts",
       "types": "./dist/agents/claude/predecessorMessageMeta.d.ts",

@@ -1,4 +1,8 @@
-import { readBotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type ResolvedBotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import {
+    readBotTemplateReleaseV1,
+    type BotTemplateReleaseSourceV1,
+    type ResolvedBotTemplateReleaseV1,
+} from '@happier-dev/plugin-sdk/manifest';
 import releaseCaptain from '../resources/bots/release-captain.json' with { type: 'json' };
 import prReviewer from '../resources/bots/pr-reviewer.json' with { type: 'json' };
 import ciFixer from '../resources/bots/ci-fixer.json' with { type: 'json' };

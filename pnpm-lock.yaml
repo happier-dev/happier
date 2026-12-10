@@ -2867,9 +2867,6 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
     devDependencies:
       typescript:
         specifier: ^5.9.2
@@ -4362,9 +4359,6 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
       json5:
         specifier: ^2.2.3
         version: 2.2.3
@@ -4375,6 +4369,9 @@ importers:
       '@happier-dev/agents':
         specifier: 0.0.0
         version: link:../../agents
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
       typescript:
         specifier: ^5.9.2
         version: 5.9.3
@@ -4416,13 +4413,13 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
-      '@happier-dev/protocol':
-        specifier: 0.0.0
-        version: link:../../protocol
     devDependencies:
       '@happier-dev/agents':
         specifier: 0.0.0
         version: link:../../agents
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
       '@happier-dev/tests':
         specifier: 0.0.0
         version: link:../../tests

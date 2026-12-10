@@ -876,7 +876,6 @@
     "../../packages/protocol/src/actions/settings/scmDiffSummaryModels.ts",
     "../../packages/protocol/src/actions/targetActionApprovalDecision.ts",
     "../../packages/protocol/src/agents/antigravity/oauthProfile.ts",
-    "../../packages/protocol/src/agents/claude/oauthProfile.ts",
     "../../packages/protocol/src/agents/codex/nativeHomePolicy.ts",
     "../../packages/protocol/src/agents/codex/oauthProfile.ts",
     "../../packages/protocol/src/common/deadlineTimer.ts",

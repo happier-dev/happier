@@ -698,8 +698,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/agents/claude/connected-account-materialization',
     '@happier-dev/protocol/agents/claude/connectedAccountMaterialization',
     '@happier-dev/protocol/agents/claude/index',
-    '@happier-dev/protocol/agents/claude/oauth-profile',
-    '@happier-dev/protocol/agents/claude/oauthProfile',
     '@happier-dev/protocol/agents/claude/permissionRequestSource',
     '@happier-dev/protocol/agents/claude/predecessor-message-meta',
     '@happier-dev/protocol/agents/claude/predecessorMessageMeta',

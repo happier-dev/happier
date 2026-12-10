@@ -13,12 +13,10 @@ import {
   CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES,
   DEFAULT_CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE,
   MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS,
-  type ClaudeSettingSourceV2,
-  type ClaudeRemoteDebugCategory,
   type ClaudeUnifiedTerminalHost,
   type ClaudeUnifiedTerminalResponseLocation,
   type ClaudeUnifiedTerminalResumeChoice,
-} from '@happier-dev/protocol/agents/claude/settings-policy';
+} from '@happier-dev/plugin-sdk/agents';
 export {
   CLAUDE_SETTING_SOURCES_V2,
   CLAUDE_REMOTE_DEBUG_CATEGORIES,
@@ -27,12 +25,13 @@ export {
   CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES,
   DEFAULT_CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE,
   MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS,
-  type ClaudeSettingSourceV2,
-  type ClaudeRemoteDebugCategory,
   type ClaudeUnifiedTerminalHost,
   type ClaudeUnifiedTerminalResponseLocation,
   type ClaudeUnifiedTerminalResumeChoice,
-} from '@happier-dev/protocol/agents/claude/settings-policy';
+} from '@happier-dev/plugin-sdk/agents';
+
+export type ClaudeSettingSourceV2 = (typeof CLAUDE_SETTING_SOURCES_V2)[number];
+export type ClaudeRemoteDebugCategory = (typeof CLAUDE_REMOTE_DEBUG_CATEGORIES)[number];
 
 export const CLAUDE_UNIFIED_TERMINAL_WORKSPACE_TRUST_POLICIES = [
   'ask_every_time',

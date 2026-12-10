@@ -700,8 +700,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/agents/claude/connected-account-materialization': () => import('../../agents/claude/connectedAccountMaterialization.js'),
     '@happier-dev/protocol/agents/claude/connectedAccountMaterialization': () => import('../../agents/claude/connectedAccountMaterialization.js'),
     '@happier-dev/protocol/agents/claude/index': () => import('../../agents/claude/index.js'),
-    '@happier-dev/protocol/agents/claude/oauth-profile': () => import('../../agents/claude/oauthProfile.js'),
-    '@happier-dev/protocol/agents/claude/oauthProfile': () => import('../../agents/claude/oauthProfile.js'),
     '@happier-dev/protocol/agents/claude/permissionRequestSource': () => import('../../agents/claude/permissionRequestSource.js'),
     '@happier-dev/protocol/agents/claude/predecessor-message-meta': () => import('../../agents/claude/predecessorMessageMeta.js'),
     '@happier-dev/protocol/agents/claude/predecessorMessageMeta': () => import('../../agents/claude/predecessorMessageMeta.js'),

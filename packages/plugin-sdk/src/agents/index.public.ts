@@ -20,7 +20,22 @@ export type { AuthoredAgentCapabilitiesV2 } from '../agents.js';
 export type { AuthoredAgentCapabilitySurfaceV2 } from '../agents.js';
 export type { AuthoredAgentSessionCapabilitiesV2 } from '../agents.js';
 export type { AuthoredAgentSessionOpenRouteV2 } from '../agents.js';
-export type { ClaudeUnifiedTerminalResponseLocation } from '../agents.js';
+export {
+    CLAUDE_REMOTE_DEBUG_CATEGORIES,
+    CLAUDE_SETTING_SOURCES_V2,
+    CLAUDE_UNIFIED_TERMINAL_HOSTS,
+    CLAUDE_UNIFIED_TERMINAL_RESPONSE_LOCATIONS,
+    CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES,
+    DEFAULT_CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICE,
+    MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS,
+    isValidClaudeRemoteAdvancedOptionsJson,
+    normalizeClaudeRemoteAdvancedOptionsJson,
+    normalizeClaudeUnifiedTerminalHost,
+    normalizeClaudeUnifiedTerminalResumeChoice,
+    buildClaudePredecessorMessageMeta,
+    readClaudeSettingSourcesV2,
+} from '../agents.js';
+export type { ClaudeUnifiedTerminalHost, ClaudeUnifiedTerminalResponseLocation, ClaudeUnifiedTerminalResumeChoice } from '../agents.js';
 export type { EnvironmentVariable } from '../agents.js';
 export { PluginAgentCapabilitiesV1Schema } from '../agents.js';
 export type { PluginAgentCapabilitiesV2 } from '../agents.js';

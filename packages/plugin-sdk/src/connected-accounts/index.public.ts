@@ -4,6 +4,10 @@ export {
     ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
     ANTIGRAVITY_OAUTH_PROFILE,
     CLAUDE_CONNECTED_ACCOUNT_SERVICE,
+    CLAUDE_OAUTH_AUTHORIZE_URL,
+    CLAUDE_OAUTH_CALLBACK_URL,
+    CLAUDE_OAUTH_CLIENT_ID,
+    CLAUDE_OAUTH_TOKEN_URL,
     CLAUDE_SUBSCRIPTION_ACCESS_TOKEN_ENVIRONMENT_REQUEST_V1,
     CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
     CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1,
@@ -26,6 +30,11 @@ export {
     OPENAI_CONNECTED_ACCOUNT_SERVICE,
     OPENAI_SELECTED_API_KEY_ENV,
     XAI_SELECTED_API_KEY_ENV,
+} from './serviceDeclarations.js';
+export {
+    normalizeClaudeOauthProfileEntitlement,
+    readClaudeOauthCredentialOrganizationId,
+    readClaudeOauthProfileSubscriptionStatus,
 } from './serviceDeclarations.js';
 export { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connectedAccounts.js';
 export type { AuthCallbackCreateInput, ClaudeOauthCredentialMetadata } from '../connectedAccounts.js';

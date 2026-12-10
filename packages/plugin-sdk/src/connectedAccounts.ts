@@ -10,7 +10,6 @@ export { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigrav
  * single package-local boundary.
  */
 
-export { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from '@happier-dev/protocol/agents/claude/oauth-profile';
 export { CODEX_NATIVE_HOME, CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME } from '@happier-dev/protocol/agents/codex/native-home-policy';
 export { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1, CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1 } from '@happier-dev/protocol/agents/claude/connected-account-materialization';
 export { OPENAI_CODEX_OAUTH_PROFILE } from '@happier-dev/protocol/agents/codex/oauth-profile';

@@ -1,6 +1,5 @@
 {
   "./agents/claude/connected-account-materialization": "./src/agents/claude/connectedAccountMaterialization.ts",
-  "./agents/claude/oauth-profile": "./src/agents/claude/oauthProfile.ts",
   "./agents/codex/oauth-profile": "./src/agents/codex/oauthProfile.ts",
   "./agents/antigravity/oauth-profile": "./src/agents/antigravity/oauthProfile.ts",
   "./registries": "./src/registries/index.ts",

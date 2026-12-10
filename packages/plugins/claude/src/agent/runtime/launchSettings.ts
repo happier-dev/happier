@@ -1,7 +1,7 @@
 import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
-import { readClaudeSettingSourcesV2 } from '@happier-dev/protocol/agents/claude/predecessor-message-meta';
-import type { ClaudeSettingSourceV2 } from '@happier-dev/protocol/agents/claude/settings-policy';
+import { readClaudeSettingSourcesV2 } from '@happier-dev/plugin-sdk/agents';
+import type { ClaudeSettingSourceV2 } from '../../protocol/remoteSettings.js';
 import type { AgentLaunchEnvironment, AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';

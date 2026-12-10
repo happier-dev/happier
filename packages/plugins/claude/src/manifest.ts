@@ -54,7 +54,7 @@ import { claudeExternalSessionsContribution } from './agent/surfaces/sessions/ex
 import { claudeExternalSessionHooksContribution } from './agent/surfaces/sessions/external/hooks.js';
 import { claudeExternalSessionObservationContribution } from './agent/surfaces/sessions/external/observation.js';
 import { claudeExternalSessionTakeoverContribution } from './agent/surfaces/sessions/external/takeover.js';
-import { readClaudeSettingSourcesV2 } from '@happier-dev/protocol/agents/claude/predecessor-message-meta';
+import { readClaudeSettingSourcesV2 } from '@happier-dev/plugin-sdk/agents';
 import { CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS, CLAUDE_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { anthropicConnectedAccountRuntime, ANTHROPIC_API_KEY_INPUT_SCHEMA } from './connectedAccounts/anthropicRuntime.js';
 import {

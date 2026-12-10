@@ -1,4 +1,4 @@
-import { buildClaudePredecessorMessageMeta as buildCanonicalClaudePredecessorMessageMeta } from '@happier-dev/protocol/agents/claude/predecessor-message-meta';
+import { buildClaudePredecessorMessageMeta as buildCanonicalClaudePredecessorMessageMeta } from '@happier-dev/plugin-sdk/agents';
 import { CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS } from '../agentSettings/definition.js';
 
 export const CLAUDE_PREDECESSOR_MESSAGE_META_DEFAULTS = CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS;

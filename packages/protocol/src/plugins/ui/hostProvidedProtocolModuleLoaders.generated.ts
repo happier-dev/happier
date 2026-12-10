@@ -699,8 +699,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/agents/claude/connected-account-materialization': () => require('@happier-dev/protocol/agents/claude/connected-account-materialization'),
     '@happier-dev/protocol/agents/claude/connectedAccountMaterialization': () => require('@happier-dev/protocol/agents/claude/connectedAccountMaterialization'),
     '@happier-dev/protocol/agents/claude/index': () => require('@happier-dev/protocol/agents/claude/index'),
-    '@happier-dev/protocol/agents/claude/oauth-profile': () => require('@happier-dev/protocol/agents/claude/oauth-profile'),
-    '@happier-dev/protocol/agents/claude/oauthProfile': () => require('@happier-dev/protocol/agents/claude/oauthProfile'),
     '@happier-dev/protocol/agents/claude/permissionRequestSource': () => require('@happier-dev/protocol/agents/claude/permissionRequestSource'),
     '@happier-dev/protocol/agents/claude/predecessor-message-meta': () => require('@happier-dev/protocol/agents/claude/predecessor-message-meta'),
     '@happier-dev/protocol/agents/claude/predecessorMessageMeta': () => require('@happier-dev/protocol/agents/claude/predecessorMessageMeta'),

@@ -1,14 +1,16 @@
-import { normalizeClaudeRemoteAdvancedOptionsJson } from '@happier-dev/protocol/agents/claude/settings-policy';
+import { normalizeClaudeRemoteAdvancedOptionsJson } from '@happier-dev/plugin-sdk/agents';
 export {
   normalizeClaudeRemoteAdvancedOptionsJson,
   normalizeClaudeUnifiedTerminalHost,
   normalizeClaudeUnifiedTerminalResumeChoice,
   isValidClaudeRemoteAdvancedOptionsJson,
-} from '@happier-dev/protocol/agents/claude/settings-policy';
+} from '@happier-dev/plugin-sdk/agents';
 export {
   CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS,
   normalizeClaudeUnifiedTerminalWorkspaceTrustPolicy,
   type ClaudeUnifiedTerminalWorkspaceTrustPolicy,
+  type ClaudeSettingSourceV2,
+  type ClaudeRemoteDebugCategory,
 } from '../agentSettings/definition.js';
 export {
   CLAUDE_SETTING_SOURCES_V2,
@@ -16,11 +18,9 @@ export {
   CLAUDE_UNIFIED_TERMINAL_HOSTS,
   CLAUDE_UNIFIED_TERMINAL_RESUME_CHOICES,
   MAX_CLAUDE_REMOTE_ADVANCED_OPTIONS_JSON_CHARS,
-  type ClaudeSettingSourceV2,
-  type ClaudeRemoteDebugCategory,
   type ClaudeUnifiedTerminalHost,
   type ClaudeUnifiedTerminalResumeChoice,
-} from '@happier-dev/protocol/agents/claude/settings-policy';
+} from '@happier-dev/plugin-sdk/agents';
 
 type ClaudeLocalPluginOption = Readonly<{
   type: 'local';

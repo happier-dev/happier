@@ -2,7 +2,7 @@ import {
     normalizeClaudeOauthProfileEntitlement,
     readClaudeOauthCredentialOrganizationId,
     readClaudeOauthProfileSubscriptionStatus,
-} from '@happier-dev/protocol/providers/claude/oauth-profile';
+} from '@happier-dev/plugin-sdk/connected-accounts';
 import { resolveConnectedAccountPlanLabel } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CLAUDE_ACCOUNT_USAGE_PLAN_METADATA } from '../../../../connectedAccounts/planLabels.js';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/plugin-sdk/connected-accounts';

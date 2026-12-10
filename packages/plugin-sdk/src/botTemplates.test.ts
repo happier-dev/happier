@@ -4,7 +4,7 @@ import { botTemplateAuthoring } from '../examples/public-authoring/botTemplates.
 import { parsePluginManifest } from './manifest.js';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { PLUGIN_CONTRIBUTION_CATALOG_V2 } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { readBotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { readBotTemplateReleaseV1 } from '@happier-dev/plugin-sdk/manifest';
 
 it('round trips multiple public author descriptors into BT2 releases without runtime registration', async () => {
     const parsed = parsePluginManifest(botTemplateAuthoring.manifest);

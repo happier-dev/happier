@@ -1,4 +1,4 @@
-import type { ClaudeSettingSourceV2 } from '@happier-dev/protocol/agents/claude/settings-policy';
+import type { ClaudeSettingSourceV2 } from '../../protocol/remoteSettings.js';
 import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ClaudeRemoteAdvancedOptions } from '../../protocol/remoteSettings.js';
 import type { PluginJsonSchemaV2 } from '@happier-dev/plugin-sdk/actions';
