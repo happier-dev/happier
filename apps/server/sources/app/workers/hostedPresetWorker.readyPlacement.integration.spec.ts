@@ -85,11 +85,8 @@ import { signMachineInstallationBindingV1, verifyMachineInstallationBindingV1 } 
 import { auth } from '@/app/auth/auth';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
-import { reportManagedAcquire, reportManagedStoppedObservationInTx, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
-import { startHostedPresetWorker } from './hostedPresetWorker';
+import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
+import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
 
 const writerSelection = vi.hoisted(() => ({ enabled: false }));
@@ -602,7 +599,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const scopedPresetContent = {
             v: 1 as const, name: 'Private armed preset copy',
             launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
-                schemaVersion: 1, name: 'Private armed preset copy', choices: {} },
+                schemaVersion: 1, name: 'Private armed preset copy', choices: { templateId: 'base', timeoutSeconds: 300 } },
             hostedProviderSecretRef: { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
         };
         const recipientCensus = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
@@ -714,13 +711,10 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(await start(queued.run.id)).toMatchObject({
                 status: 'available', grant: { issuerMode: 'hosted_escrow', armingGrantId: scope.armingGrantId },
             });
-            const issue = (requestId: string, issuerMode?: 'hosted_escrow') => inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
-                homeId, requesterAccountId: account.accountId, requestId, presetId, issuerMode,
+            const issue = (requestId: string) => inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+                homeId, requesterAccountId: account.accountId, requestId, presetId,
             }));
-            const ordinaryJob = await issue(queued.run.id);
-            await expect(admitHostedPresetSandbox({ job: ordinaryJob })).rejects
-                .toMatchObject({ code: 'hosted_launch_requires_plain_preset' });
-            const job = await issue(queued.run.id, 'hosted_escrow');
+            const job = await issue(queued.run.id);
             expect(job.hostedEscrowArmingGrantId).toBe(scope.armingGrantId);
             const admission = await admitHostedPresetSandbox({ job });
             const allocated = await db.managedMachine.findUniqueOrThrow({ where: { id: admission.machine.id } });
@@ -778,29 +772,51 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             };
             if (!('presetContent' in admission)) throw new Error('Expected the opaque hosted launch');
             const { machine, presetContent } = admission;
-            if (!isManagedOpaquePresetMachineV1(machine)) throw new Error('Expected the opaque hosted Machine');
-            const launch = scopedPresetContent.launch;
-            const nativeResource = { id: 'opaque-fixture-resource' };
-            const nativeResult = { kind: 'bound' as const, resource: {
-                contributionRef: launch.provider, schemaVersion: 1, value: nativeResource, origin: 'created' as const,
-            } };
-            const openedCopyKey = decodeBase64(copyDataKey);
-            const report = prepareManagedOpaquePresetReportV1({
-                machine, content: presetContent.content, recipients: presetContent.recipients,
-                opened: { ...scopedPresetContent, launch }, dataKey: openedCopyKey,
-                accountId: account.accountId, randomBytes, nativeResult,
+            const { machineId, ...guestInstallation } = verifiedInstallation;
+            const sandboxId = 'arm-bound-sandbox';
+            const frame = (value: unknown, flags = 0) => {
+                const bytes = Buffer.from(JSON.stringify(value));
+                const header = Buffer.alloc(5);
+                header[0] = flags;
+                header.writeUInt32BE(bytes.length, 1);
+                return Buffer.concat([header, bytes]);
+            };
+            const fetchE2b = vi.fn<typeof fetch>(async (url, init) => {
+                const location = new URL(String(url));
+                if (location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes' && init?.method === 'POST') {
+                    expect(new Headers(init.headers).get('x-api-key')).toBe('test-only-held-wake-token');
+                    return Response.json({ sandboxID: sandboxId });
+                }
+                if (location.origin === 'https://api.e2b.app' && location.pathname === `/sandboxes/${sandboxId}`) {
+                    return Response.json({ sandboxID: sandboxId, state: 'running', envdAccessToken: 'guest-token',
+                        endAt: new Date(Date.now() + 300_000).toISOString(), metadata: { 'happier-managed-id': machine.id } });
+                }
+                if (location.pathname === '/process.Process/Start') {
+                    const command = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
+                    expect(command.process).toMatchObject({ cmd: 'happier',
+                        args: ['machine', 'installation-public-key', '--format=installation'] });
+                    const retainedAllocation = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
+                    expect(retainedAllocation).toMatchObject({ allocation: 'bound', resource: null });
+                    expect(JSON.stringify(retainedAllocation.launch)).not.toContain(sandboxId);
+                    return new Response(Buffer.concat([
+                        frame({ event: { start: { pid: 1 } } }),
+                        frame({ event: { data: { stdout: encodeBase64(Buffer.from(JSON.stringify(guestInstallation))) } } }),
+                        frame({ event: { end: { exited: true, exitCode: 0 } } }), frame({}, 2),
+                    ]));
+                }
+                throw new Error(`Unexpected hosted provision request: ${location.href}`);
             });
-            openedCopyKey.fill(0);
-            if (!report) throw new Error('Expected an encrypted native report');
-            const correlation = { homeId, requestId: queued.run.id, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
-            expect(await submitManagedAcquire(correlation)).toMatchObject({ submitted: true });
-            await reportManagedAcquire({ ...correlation, presetContent: report.content,
-                result: projectManagedOpaquePresetAcquireResultV1(nativeResult),
-            }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(presetContent.content) });
+            const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: fetchE2b });
+            const provisionInput = { managed: machine, presetContent, signal: new AbortController().signal };
+            await expect(provision({ ...provisionInput, job: replacementJob })).rejects
+                .toMatchObject({ code: 'automation_rearm_required' });
+            expect(fetchE2b).not.toHaveBeenCalled();
+            const provisioned = await provision({ ...provisionInput, job });
+            expect(provisioned.hostedInstallation).toEqual(guestInstallation);
+            const { nativeResource } = provisioned;
             expect(await db.managedMachine.findUnique({ where: { id: machine.id } })).toMatchObject({
                 allocation: 'bound', resource: null,
             });
-            const { machineId, ...guestInstallation } = verifiedInstallation;
             const enroll = (pinnedJob = job, guest = guestInstallation, resource = nativeResource) => {
                 const enrollment = {
                     job: pinnedJob, managedId: machine.id, nativeResource: resource,
@@ -892,7 +908,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const unarmed = await queueRun();
             if (unarmed.kind !== 'admitted') throw new Error(`Expected fresh admitted Run, got ${unarmed.kind}`);
             expect(await start(unarmed.run.id)).toEqual({ status: 'unarmed' });
-            await expect(issue(unarmed.run.id, 'hosted_escrow')).rejects
+            await expect(issue(unarmed.run.id)).rejects
                 .toMatchObject({ code: 'automation_rearm_required' });
             expect(await db.managedMachine.findUnique({
                 where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: unarmed.run.id } },
@@ -911,7 +927,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(renewed.statusCode, renewed.body).toBe(200);
             const renewedRun = await queueRun();
             if (renewedRun.kind !== 'admitted') throw new Error(`Expected the replacement arm Run, got ${renewedRun.kind}`);
-            await expect(issue(renewedRun.run.id, 'hosted_escrow')).resolves.toMatchObject({
+            await expect(issue(renewedRun.run.id)).resolves.toMatchObject({
                 hostedEscrowArmingGrantId: renewedScope.armingGrantId,
             });
             await expect(enroll()).rejects.toMatchObject({ code: 'automation_rearm_required' });

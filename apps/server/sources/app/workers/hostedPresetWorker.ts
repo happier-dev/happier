@@ -42,6 +42,7 @@ import {
     findAndClaimStoppedHostedPresetMachineInTx,
     findReusableHostedPresetMachineCandidateInTx,
     issueHostedPresetControllerJobCapabilityInTx,
+    openHostedPresetSandboxEscrowInTx,
     readHostedPresetAutomationRunJobsInTx,
     readHostedPresetReadyPlacementInTx,
     type HostedPresetControllerJobCapability,
@@ -1044,12 +1045,22 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
     const request = options.fetch ?? fetch;
     return async ({ job, managed, presetContent, signal }) => {
         const baseUrl = env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL?.trim();
+        if (baseUrl && job.hostedEscrowArmingGrantId) throw new ManagedMachineError('provider_unavailable');
         if (!baseUrl) {
-            const content = ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent?.content);
-            const launch = content.success && content.data.t === 'plain' ? content.data.v.launch : undefined;
+            const escrow = job.hostedEscrowArmingGrantId ? await inReadSnapshot(async tx => {
+                const row = await tx.managedMachine.findUnique({ where: { id: managed.id } });
+                const pinned = row && row.intentRevision === managed.intentRevision
+                    ? await openHostedPresetSandboxEscrowInTx(tx, job, row) : null;
+                if (!pinned) throw new ManagedMachineError('automation_rearm_required');
+                return pinned;
+            }) : null;
+            const snapshot = escrow?.presetContent ?? presetContent;
+            const content = ManagedMachinePresetStoredContentV1Schema.safeParse(snapshot?.content);
+            const opened = escrow?.opened ?? (content.data?.t === 'plain' ? content.data.v : undefined);
+            const launch = opened?.launch;
             const ref = 'bootstrapCredentialRef' in managed ? managed.bootstrapCredentialRef : undefined;
-            if (!isManagedOpaquePresetMachineV1(managed) || !presetContent || content.data?.t !== 'plain'
-                || !launch || !isJsonObject(launch.choices) || ref?.resourceRevision === undefined) {
+            if (!isManagedOpaquePresetMachineV1(managed) || !snapshot || !content.success
+                || !opened || !launch || !isJsonObject(launch.choices) || ref?.resourceRevision === undefined) {
                 throw new ManagedMachineError('provider_unavailable');
             }
             const { resourceId } = ref;
@@ -1061,28 +1072,36 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             const { PLUGIN: plugin } = provider;
             // Legacy hosted aliases resolve through the bundled target. Retain its
             // canonical identity with the provider's qualified native result.
-            const opened = { ...content.data.v, launch: { ...launch, provider: {
+            const normalized = { ...opened, launch: { ...launch, provider: {
                 pluginId: plugin.manifest.id, localId: target.localId,
             } } };
-            const normalizedContent = ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: opened });
+            const normalizedContent = content.data.t === 'plain'
+                ? ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalized }) : content.data;
             const correlation = { homeId: job.homeId, requestId: job.requestId, managedId: managed.id,
                 expectedIntentRevision: managed.intentRevision };
             signal.throwIfAborted();
             if (managed.allocation === 'unsubmitted' && !(await submitManagedAcquire(correlation)).submitted) {
                 throw new ManagedMachineError('intent_changed');
             }
-            let expectedPresetContentDigest = digestManagedControllerPresetContentV1(presetContent.content);
-            return await runManagedMachineProviderSandboxProvision({
+            let expectedPresetContentDigest = digestManagedControllerPresetContentV1(snapshot.content);
+            const provisioned = await runManagedMachineProviderSandboxProvision({
                 plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
                 choices: launch.choices, signal, fetch: request, requestId: job.requestId,
                 ...policy,
+                ...(escrow ? { requireRestrictedInstallation: true } : {}),
                 retainedResult: opened.nativeResult,
                 recoverUnreportedSubmission: managed.allocation === 'may-exist' && opened.nativeResult === undefined,
                 async reportResult(nativeResult) {
-                    const prepared = prepareManagedOpaquePresetReportV1({
-                        machine: managed, content: normalizedContent, recipients: presetContent.recipients,
-                        opened, accountId: job.requesterAccountId, randomBytes, nativeResult,
-                    });
+                    const dataKey = escrow ? decodeBase64(escrow.copyDataKey) : undefined;
+                    let prepared: ReturnType<typeof prepareManagedOpaquePresetReportV1>;
+                    try {
+                        prepared = prepareManagedOpaquePresetReportV1({
+                            machine: managed, content: normalizedContent, recipients: snapshot.recipients,
+                            opened: normalized, accountId: job.requesterAccountId, randomBytes, nativeResult, dataKey,
+                        });
+                    } finally {
+                        dataKey?.fill(0);
+                    }
                     if (!prepared) throw new ManagedMachineError('invalid_request');
                     await reportManagedAcquire({ ...correlation, presetContent: prepared.content,
                         result: projectManagedOpaquePresetAcquireResultV1(nativeResult) }, { expectedPresetContentDigest });
@@ -1103,6 +1122,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                 },
                 bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, { resourceId, resourceRevision }),
             });
+            const { installation, ...enrollment } = provisioned;
+            return installation ? { ...enrollment, hostedInstallation: installation } : enrollment;
         }
         const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();
         const response = await request(`${baseUrl.replace(/\/$/, '')}/v1/hosted-presets/provision`, {
@@ -1360,13 +1381,14 @@ export function startHostedPresetWorker(options: Readonly<{
                 requestId: candidate.runId, presetId: candidate.presetId,
             }));
             if (signal.aborted) return;
-            const reusableCandidate = await inReadSnapshot(tx => findReusableHostedPresetMachineCandidateInTx(tx, {
-                homeId,
-                requesterAccountId: candidate.requesterAccountId,
-                presetId: candidate.presetId,
-                runId: candidate.runId,
-                now: clockNow(),
-            }));
+            const reusableCandidate = job.hostedEscrowArmingGrantId ? null
+                : await inReadSnapshot(tx => findReusableHostedPresetMachineCandidateInTx(tx, {
+                    homeId,
+                    requesterAccountId: candidate.requesterAccountId,
+                    presetId: candidate.presetId,
+                    runId: candidate.runId,
+                    now: clockNow(),
+                }));
             if (signal.aborted) return;
             if (reusableCandidate) {
                 if (reusableCandidate.fundingSource === 'happier_compute_pool') {

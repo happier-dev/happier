@@ -42,6 +42,7 @@ import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
 import { issueHostedRestrictedInstallationBindingInTx, openHostedArmedWorkflowPresetCopyInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { resolveMachinePresetForAcquireInTx } from './machinePresetService';
+import { readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
 import {
     ManagedMachineError,
     invalidateManagedMachineInTx,
@@ -51,6 +52,7 @@ import {
     readManagedJsonEqualityOperand,
     readManagedOpaquePresetContent,
     sameManagedInput,
+    type StoredManagedMachine,
 } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
@@ -114,7 +116,6 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     requesterAccountId: string;
     requestId: string;
     presetId: string;
-    issuerMode?: 'hosted_escrow';
 }>): Promise<HostedPresetControllerJobCapability> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
@@ -126,8 +127,15 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     if (!account || account.status !== 'active') {
         throw new ManagedMachineError('permission_denied');
     }
+    const hostedPreset = await tx.managedMachinePreset.findFirst({
+        where: {
+            id: input.presetId, homeId: input.homeId, custodianAccountId: input.requesterAccountId,
+            teamId: null, controllerMachineId: null, controllerInstallationId: null, archivedAt: null,
+        },
+        select: { launch: true },
+    });
     let hostedEscrowArmingGrantId: string | undefined;
-    if (input.issuerMode === 'hosted_escrow') {
+    if (hostedPreset && readAdmittedOpaquePresetLaunch(hostedPreset.launch).contentEncryptionMode === 'e2ee') {
         const grant = await readCurrentHostedArmedWorkflowGrantInTx(tx, {
             accountId: input.requesterAccountId, runId: input.requestId, homeId: input.homeId, presetId: input.presetId,
         });
@@ -211,6 +219,31 @@ export function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<
         .update(`hosted_preset_acquire_v1:${input.homeId}:${input.requesterAccountId}:${input.requestId}:${input.presetId}`);
     if (input.hostedEscrowArmingGrantId) hash.update(`:hosted_escrow:${input.hostedEscrowArmingGrantId}`);
     return hash.digest('hex');
+}
+
+/** Opens the exact allocation snapshot with the current arm's copy key. */
+export async function openHostedPresetSandboxEscrowInTx(tx: Tx, job: HostedPresetControllerJobCapability, managed: StoredManagedMachine) {
+    const armingGrantId = job.hostedEscrowArmingGrantId;
+    if (!armingGrantId || job.homeId !== managed.homeId || job.requesterAccountId !== managed.custodianAccountId
+        || job.requestId !== managed.admittedActionRequestId || job.presetId !== managed.presetId
+        || managed.controllerMachineId !== null || managed.controllerInstallationId !== null
+        || managed.creationState !== 'active' || managed.archivedAt !== null
+        || readManagedAcquisitionDigest(readManagedAdmissionState(managed.admittedInput))
+            !== computeHostedPresetAcquireRequestEnvelopeDigest(job)) return null;
+    const presetContent = readManagedOpaquePresetContent(managed);
+    const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent.content);
+    const recipientEnvelope = presetContent.recipients[0]?.envelope;
+    if (retained.data?.t !== 'encrypted' || !recipientEnvelope) return null;
+    const copy = await openHostedArmedWorkflowPresetCopyInTx(tx, {
+        accountId: job.requesterAccountId, runId: job.requestId, homeId: job.homeId, presetId: job.presetId, armingGrantId,
+    });
+    if (!copy) return null;
+    const opened = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+        presetId: job.presetId,
+        projection: { content: retained.data, recipientEnvelope },
+        openDataKey: async () => decodeBase64(copy.copyDataKey),
+    });
+    return opened ? { opened, presetContent, copyDataKey: copy.copyDataKey } : null;
 }
 
 /**
@@ -612,30 +645,15 @@ export async function readHostedPresetPlacementPinInTx(tx: Tx, input: Readonly<{
     ) {
         return null;
     }
-    const { content, recipients } = readManagedOpaquePresetContent(managed);
-    const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
     let nativeResource: unknown;
     if (input.escrowJob) {
-        const job = input.escrowJob;
-        const armingGrantId = job.hostedEscrowArmingGrantId;
-        if (!armingGrantId || job.homeId !== managed.homeId || job.requesterAccountId !== managed.custodianAccountId
-            || job.requestId !== run.id || job.presetId !== placement.presetId || retained.data?.t !== 'encrypted'
-            || readManagedAcquisitionDigest(readManagedAdmissionState(managed.admittedInput))
-                !== computeHostedPresetAcquireRequestEnvelopeDigest(job)) return null;
-        const recipientEnvelope = recipients[0]?.envelope;
-        if (!recipientEnvelope) return null;
-        const copy = await openHostedArmedWorkflowPresetCopyInTx(tx, {
-            accountId: job.requesterAccountId, runId: job.requestId, homeId: job.homeId, presetId: job.presetId, armingGrantId,
-        });
-        if (!copy) return null;
-        const opened = await openManagedMachinePresetRecipientProjectionWithDataKeyV1({
-            presetId: job.presetId,
-            projection: { content: retained.data, recipientEnvelope },
-            openDataKey: async () => decodeBase64(copy.copyDataKey),
-        });
+        const escrow = await openHostedPresetSandboxEscrowInTx(tx, input.escrowJob, managed);
+        const opened = escrow?.opened;
         if (opened?.nativeResult?.kind !== 'bound') return null;
         nativeResource = opened.nativeResult.resource.value;
     } else {
+        const { content } = readManagedOpaquePresetContent(managed);
+        const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
         nativeResource = retained.data?.t === 'plain' && retained.data.v.nativeResult?.kind === 'bound'
             ? retained.data.v.nativeResult.resource.value
             : managed.resource;
