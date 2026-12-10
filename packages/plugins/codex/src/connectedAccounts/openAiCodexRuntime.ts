@@ -240,8 +240,12 @@ async function readHealth(
   credentials: ConnectedAccountCredentialReader,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<PluginConnectedAccountHealthResult> {
-  const accessToken = await readCredential(credentials, ACCESS_TOKEN_KEY, options);
-  const expiresAt = readCredentialExpiresAtMs(accessToken, await readCredential(credentials, EXPIRES_AT_MS_KEY, options));
+  const [accessToken, expiresAtValue, idToken] = await Promise.all([
+    readCredential(credentials, ACCESS_TOKEN_KEY, options),
+    readCredential(credentials, EXPIRES_AT_MS_KEY, options),
+    readCredential(credentials, ID_TOKEN_KEY, options),
+  ]);
+  const expiresAt = readCredentialExpiresAtMs(accessToken, expiresAtValue);
   if (!accessToken) {
     return {
       status: 'unavailable',
@@ -251,7 +255,7 @@ async function readHealth(
       ),
     };
   }
-  const identity = readOpenAiIdentityFromIdToken(await readCredential(credentials, ID_TOKEN_KEY, options));
+  const identity = readOpenAiIdentityFromIdToken(idToken);
   const displayName = identity.name ?? identity.email ?? 'ChatGPT';
   if (expiresAt !== null && expiresAt <= Date.now()) {
     return {
@@ -279,8 +283,11 @@ async function readCurrentAccessMaterial(
   credentials: ConnectedAccountCredentialReader,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<Readonly<{ accessToken: string; expiresAt: number | null }>> {
-  const accessToken = await readCredential(credentials, ACCESS_TOKEN_KEY, options);
-  const expiresAt = readCredentialExpiresAtMs(accessToken, await readCredential(credentials, EXPIRES_AT_MS_KEY, options));
+  const [accessToken, expiresAtValue] = await Promise.all([
+    readCredential(credentials, ACCESS_TOKEN_KEY, options),
+    readCredential(credentials, EXPIRES_AT_MS_KEY, options),
+  ]);
+  const expiresAt = readCredentialExpiresAtMs(accessToken, expiresAtValue);
   if (
     !accessToken
     || (expiresAt !== null && expiresAt <= Date.now())
@@ -330,21 +337,11 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
             now: Date.now(),
             signal,
           });
-          await context.attemptCredentials.set(
-            DEVICE_AUTH_ID_KEY,
-            authorization.deviceAuthId,
-            options,
-          );
-          await context.attemptCredentials.set(
-            DEVICE_USER_CODE_KEY,
-            authorization.userCode,
-            options,
-          );
-          await context.attemptCredentials.set(
-            DEVICE_POLL_INTERVAL_MS_KEY,
-            String(authorization.pollIntervalMs),
-            options,
-          );
+          await Promise.all([
+            context.attemptCredentials.set(DEVICE_AUTH_ID_KEY, authorization.deviceAuthId, options),
+            context.attemptCredentials.set(DEVICE_USER_CODE_KEY, authorization.userCode, options),
+            context.attemptCredentials.set(DEVICE_POLL_INTERVAL_MS_KEY, String(authorization.pollIntervalMs), options),
+          ]);
           return {
             status: 'awaitingDeviceAuthorization',
             verificationUri: authorization.verificationUrl,
@@ -354,21 +351,12 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
           };
         },
         async poll(context, options) {
-          const deviceAuthId = await readCredential(
-            context.attemptCredentials,
-            DEVICE_AUTH_ID_KEY,
-            options,
-          );
-          const userCode = await readCredential(
-            context.attemptCredentials,
-            DEVICE_USER_CODE_KEY,
-            options,
-          );
-          const pollIntervalMs = Number(await readCredential(
-            context.attemptCredentials,
-            DEVICE_POLL_INTERVAL_MS_KEY,
-            options,
-          ));
+          const [deviceAuthId, userCode, pollIntervalValue] = await Promise.all([
+            readCredential(context.attemptCredentials, DEVICE_AUTH_ID_KEY, options),
+            readCredential(context.attemptCredentials, DEVICE_USER_CODE_KEY, options),
+            readCredential(context.attemptCredentials, DEVICE_POLL_INTERVAL_MS_KEY, options),
+          ]);
+          const pollIntervalMs = Number(pollIntervalValue);
           if (!deviceAuthId || !userCode || !Number.isFinite(pollIntervalMs)) {
             return {
               status: 'unavailable',
@@ -412,12 +400,10 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
         ),
       };
     }
-    const idToken = await readCredential(context.credentials, ID_TOKEN_KEY, options);
-    const providerAccountId = await readCredential(
-      context.credentials,
-      PROVIDER_ACCOUNT_ID_KEY,
-      options,
-    );
+    const [idToken, providerAccountId] = await Promise.all([
+      readCredential(context.credentials, ID_TOKEN_KEY, options),
+      readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
+    ]);
     const exchanged = await exchangeTokens({
       body: new URLSearchParams({
         grant_type: 'refresh_token',
@@ -447,15 +433,13 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
   },
   async quota(context, options) {
     const signal = options?.signal ?? context.signal;
-    const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
+    const [accessToken, providerAccountId] = await Promise.all([
+      readCredential(context.credentials, ACCESS_TOKEN_KEY, options),
+      readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
+    ]);
     if (!accessToken) {
       throw new Error('OpenAI Codex connected-account credentials are unavailable');
     }
-    const providerAccountId = await readCredential(
-      context.credentials,
-      PROVIDER_ACCOUNT_ID_KEY,
-      options,
-    );
     const response = await context.services.http.request({
       url: OPENAI_CODEX_DEFAULT_USAGE_URL,
       method: 'GET',

@@ -287,15 +287,13 @@ async function completeManualConnection(
   const confirmation = await confirmSentryIdentity({ token, origin }, context, options);
   if (confirmation.status !== 'confirmed') return confirmation;
 
-  await context.attemptCredentials.set(SENTRY_TOKEN_CREDENTIAL_KEY, token, options);
   // Stored with the credential it qualifies, so the two can never drift apart:
   // a later configuration edit changes where this account points, but not what
   // this token was ever proven against.
-  await context.attemptCredentials.set(
-    SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY,
-    confirmation.origin,
-    options,
-  );
+  await Promise.all([
+    context.attemptCredentials.set(SENTRY_TOKEN_CREDENTIAL_KEY, token, options),
+    context.attemptCredentials.set(SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY, confirmation.origin, options),
+  ]);
   return {
     status: 'connected' as const,
     displayName: connectionDisplayName(confirmation.origin),

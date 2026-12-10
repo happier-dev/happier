@@ -96,14 +96,19 @@ export function createAntigravityQuotaReader(): QuotaReader {
   let versionAdmitted = false;
   return async (context, options) => {
     const signal = options?.signal ?? context.signal;
-    const accessToken = text(await context.credentials.get('accessToken', { signal }));
+    const [rawAccessToken, rawExpiry, rawEmail] = await Promise.all([
+      context.credentials.get('accessToken', { signal }),
+      context.credentials.get('expiresAtMs', { signal }),
+      context.credentials.get('providerEmail', { signal }),
+    ]);
+    const accessToken = text(rawAccessToken);
     // A usage read needs only the fresh access token; agy 1.5.18 accepts an empty refresh token,
     // so the refresh token never leaves credential custody for the throwaway profile.
     if (!accessToken) {
       throw new QuotaFetchError('missing_antigravity_oauth_credentials', { quotaFetchErrorCode: 'missing_auth' });
     }
-    const expiry = Number(await context.credentials.get('expiresAtMs', { signal }));
-    const email = text(await context.credentials.get('providerEmail', { signal }));
+    const expiry = Number(rawExpiry);
+    const email = text(rawEmail);
     const home = await createHappierTempDir({ purpose: 'happier-agy-usage' });
     try {
       const geminiDir = join(home, '.gemini');

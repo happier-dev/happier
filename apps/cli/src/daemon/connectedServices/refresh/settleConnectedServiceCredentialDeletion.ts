@@ -34,8 +34,11 @@ export async function settleConnectedServiceCredentialDeletion(params: Readonly<
     targetsBySessionId.set(sessionId, targets);
   }
 
-  for (const [sessionId, targets] of targetsBySessionId) {
-    const result = await params.stopSession(sessionId);
+  const entries = [...targetsBySessionId.entries()];
+  const results = await Promise.all(entries.map(([sessionId]) => params.stopSession(sessionId)));
+  for (let i = 0; i < entries.length; i += 1) {
+    const [, targets] = entries[i]!;
+    const result = results[i]!;
     const exactTargetsAbsent = targets.every((target) => !params.isCredentialTargetPresent({
       target,
       binding: params.binding,

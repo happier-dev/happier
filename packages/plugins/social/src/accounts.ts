@@ -194,8 +194,10 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                     const secret = field(await context.configuration.getSecret('clientSecret', { signal }), 'reconnect_required');
                     const authorizationUrl = buildOAuthAuthorizationCodeUrl(config.authorizationUrl, input, { clientId, scopes: [...config.scopes] });
                     if (!authorizationUrl) throw refusal('reconnect_required');
-                    await context.attemptCredentials.set('oauthClientId', clientId, { signal });
-                    await context.attemptCredentials.set('oauthClientSecret', secret, { signal });
+                    await Promise.all([
+                        context.attemptCredentials.set('oauthClientId', clientId, { signal }),
+                        context.attemptCredentials.set('oauthClientSecret', secret, { signal }),
+                    ]);
                     return { status: 'awaitingOAuthRedirect', authorizationUrl, issuer: new URL(config.authorizationUrl).origin };
                 } catch (error) { return authFailure(error, signal); }
             },

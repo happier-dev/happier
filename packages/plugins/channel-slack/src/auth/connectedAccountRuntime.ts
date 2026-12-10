@@ -35,12 +35,12 @@ async function confirmCredentials(
 ): Promise<ProbeResult> {
   const signal = options?.signal ?? context.signal;
   const api = createSlackApi({ credentials, http: context.services.http });
-  const identity = await api.getIdentity({ signal });
+  const [identity, connection] = await Promise.all([
+    api.getIdentity({ signal }),
+    credentials.appToken !== undefined ? api.openConnection({ signal }) : null,
+  ]);
   if ('kind' in identity) return probeFailure(identity);
-  if (credentials.appToken !== undefined) {
-    const connection = await api.openConnection({ signal });
-    if ('kind' in connection) return probeFailure(connection);
-  }
+  if (connection !== null && 'kind' in connection) return probeFailure(connection);
   // For Socket Mode, the hello verifier proves the tokens belong to the same
   // app during provider setup and worker startup.
   return { status: 'confirmed', identity };
@@ -76,8 +76,10 @@ async function completeCredentials(
   }
   const result = await confirmCredentials(credentials, context, options);
   if (result.status !== 'confirmed') return result;
-  await context.attemptCredentials.set(BOT_TOKEN_KEY, credentials.botToken, options);
-  if (credentials.appToken !== undefined) await context.attemptCredentials.set(APP_TOKEN_KEY, credentials.appToken, options);
+  await Promise.all([
+    context.attemptCredentials.set(BOT_TOKEN_KEY, credentials.botToken, options),
+    ...(credentials.appToken !== undefined ? [context.attemptCredentials.set(APP_TOKEN_KEY, credentials.appToken, options)] : []),
+  ]);
   const identity = result.identity;
   return {
     status: 'connected', accountId: `team:${identity.teamId}:app:${identity.appId}:bot:${identity.botUserId}`,

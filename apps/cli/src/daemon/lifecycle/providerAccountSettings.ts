@@ -75,27 +75,38 @@ export function createProviderAccountSettingsController(params: Readonly<{
             sourceEnvironment: params.processEnv,
             homeDir: resolveHomeDirFromEnvironment(params.processEnv),
           }) }];
-          for (const root of await readMaterializedRoots()) {
+          const [materializedRoots, homeSelections] = await Promise.all([
+            readMaterializedRoots(),
+            readHomeSelections(),
+          ]);
+          const statDir = (directory: string) => lstat(directory).catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+            throw error;
+          });
+          const materializedProbes = Promise.all(materializedRoots.map(async root => {
             const directory = join(root.path, declaration.id);
-            const observed = await lstat(directory).catch((error: unknown) => {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-              throw error;
-            });
-            if (observed?.isDirectory()) targets.push({ id: root.name, directory });
-          }
-          for (const selection of await readHomeSelections()) {
+            const observed = await statDir(directory);
+            return observed?.isDirectory() ? { id: root.name, directory } : null;
+          }));
+          let selectionTargets: readonly ({ id: string; directory: string } | null)[] = [];
+          if (homeSelections.length > 0) {
             // Only Claude declares Account settings today, and it names its materialized home. An Agent
             // without one fails this Agent's report as before rather than silently skipping its homes.
             const materializedDirectoryName = nativeHome.materializedDirectoryName;
             if (!materializedDirectoryName) throw new Error('Agent Account settings materialized home is undeclared');
-            const directory = join(selection.directory, declaration.id, materializedDirectoryName);
-            const observed = await lstat(directory).catch((error: unknown) => {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-              throw error;
-            });
-            if (observed?.isDirectory()) targets.push({
-              id: `${selection.serviceDirectoryName}:${selection.kind}:${selection.selectionId}`, directory,
-            });
+            selectionTargets = await Promise.all(homeSelections.map(async selection => {
+              const directory = join(selection.directory, declaration.id, materializedDirectoryName);
+              const observed = await statDir(directory);
+              return observed?.isDirectory()
+                ? { id: `${selection.serviceDirectoryName}:${selection.kind}:${selection.selectionId}`, directory }
+                : null;
+            }));
+          }
+          for (const target of await materializedProbes) {
+            if (target) targets.push(target);
+          }
+          for (const target of selectionTargets) {
+            if (target) targets.push(target);
           }
           if (!isCurrentAccount()) return;
           reports[declaration.id] = await entry.applyAccountSettings(targets);

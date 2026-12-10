@@ -49,7 +49,7 @@ export async function publishInstalledAccountExecutables(
                 if (!archive) throw new Error('Installed Account executable failed digest verification');
                 const archiveBody = encodePluginUiArtifactArchiveBodyV1(archive.body);
                 await runWithServerHttpBaseUrl(binding.serverUrl, async () => {
-                    for (const slot of missing) {
+                    await Promise.all(missing.map(async (slot) => {
                         // Each classified link owns a separate generic Artifact and content key.
                         const artifact = await prepareEnvelope({ header: archive.header, body: archiveBody, signal: binding.signal });
                         try {
@@ -65,7 +65,7 @@ export async function publishInstalledAccountExecutables(
                                 code: readAxiosResponseErrorCode(error),
                             });
                         }
-                    }
+                    }));
                 });
             } catch (error) {
                 binding.signal?.throwIfAborted();

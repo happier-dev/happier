@@ -103,29 +103,36 @@ export async function rehydrateConnectedServiceRuntimeIdentityForSessionReport(
     credentials: input.credentials,
     sessionId,
   });
-  let recordedExactIdentity = false;
-  for (const target of targets) {
-    let result: Awaited<
-      ReturnType<typeof transport.readConnectedServiceRuntimeIdentity>
-    >;
+  const probed = await Promise.all(targets.map(async (target) => {
     try {
-      result = await transport.readConnectedServiceRuntimeIdentity({
-        serviceId: target.serviceId,
-        reason: 'diagnostic',
-        requireExactProof: true,
-        expected: target.expected,
-      });
+      return {
+        target,
+        result: await transport.readConnectedServiceRuntimeIdentity({
+          serviceId: target.serviceId,
+          reason: 'diagnostic',
+          requireExactProof: true,
+          expected: target.expected,
+        }),
+      };
     } catch (error) {
+      return { target, error };
+    }
+  }));
+  let recordedExactIdentity = false;
+  for (const entry of probed) {
+    const { target } = entry;
+    if ('error' in entry) {
       logger.debug(
         '[DAEMON RUN] Connected-service runtime identity reconnect probe failed (non-fatal)',
         {
           sessionId,
           serviceId: target.serviceId,
-          error: serializeAxiosErrorForLog(error),
+          error: serializeAxiosErrorForLog(entry.error),
         },
       );
       continue;
     }
+    const { result } = entry;
     if (!result.ok) continue;
 
     const response: SessionConnectedServiceAuthReadRuntimeIdentityResponseV1 =

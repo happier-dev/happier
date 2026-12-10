@@ -17,10 +17,13 @@ function malformed(): never {
 export const readCursorQuota: Quota = async (context, options) => {
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
-  if (await context.credentials.get('credentialKind', options) !== 'oauth') {
+  const [credentialKind, token] = await Promise.all([
+    context.credentials.get('credentialKind', options),
+    context.credentials.get('accessToken', options),
+  ]);
+  if (credentialKind !== 'oauth') {
     throw new QuotaFetchError('Cursor usage requires subscription sign-in', { quotaFetchErrorCode: 'missing_auth' });
   }
-  const token = await context.credentials.get('accessToken', options);
   if (!token) throw new QuotaFetchError('Cursor subscription credentials are unavailable', { quotaFetchErrorCode: 'missing_auth' });
   let response;
   try {

@@ -455,9 +455,12 @@ async function readHealth(
       ),
     };
   }
-  const expiresAt = Number(await readCredential(credentials, EXPIRES_AT_MS_KEY, options));
-  const scopes = await readScopes(credentials, options);
-  const providerEmail = await readCredential(credentials, PROVIDER_EMAIL_KEY, options);
+  const [expiresAtValue, scopes, providerEmail] = await Promise.all([
+    readCredential(credentials, EXPIRES_AT_MS_KEY, options),
+    readScopes(credentials, options),
+    readCredential(credentials, PROVIDER_EMAIL_KEY, options),
+  ]);
+  const expiresAt = Number(expiresAtValue);
   if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now()) {
     return {
       status: 'expired',
@@ -691,8 +694,11 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
     }
     const payload = await (await createRuntimeQuotaClient(context, signal)).readUsage({ accessToken, now: Date.now(), signal });
     const limits = parseClaudeSubscriptionConnectedAccountQuotaLimits(payload);
-    const planLabel = resolveClaudeSubscriptionPlanLabelFromMetadata(await readPlanMetadata(context.credentials, options));
-    const providerOrganizationId = await readCredential(context.credentials, ORGANIZATION_UUID_KEY, options);
+    const [planMetadata, providerOrganizationId] = await Promise.all([
+      readPlanMetadata(context.credentials, options),
+      readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
+    ]);
+    const planLabel = resolveClaudeSubscriptionPlanLabelFromMetadata(planMetadata);
     return { observedAtMs: Date.now(), limits, ...(planLabel ? { planLabel } : {}),
       ...(providerOrganizationId ? { providerOrganizationId } : {}) };
   },
@@ -725,10 +731,16 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
     if (!accessToken) throw unavailableCredentials('OAuth');
       const scopes = await readScopes(context.credentials, options);
       if (!scopes.includes('user:inference') || !scopes.includes('user:sessions:claude_code')) return { status: 'not_available' };
-      const status = await (await createRuntimeQuotaClient(context, options?.signal ?? context.signal)).consume({ ...request, accessToken, now: Date.now(),
-        signal: options?.signal ?? context.signal,
-        expectedProviderAccountId: await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options) || null,
-        expectedProviderOrganizationId: await readCredential(context.credentials, ORGANIZATION_UUID_KEY, options) || null });
+      const signal = options?.signal ?? context.signal;
+      const [quotaClient, providerAccountId, organizationUuid] = await Promise.all([
+        createRuntimeQuotaClient(context, signal),
+        readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
+        readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
+      ]);
+      const status = await quotaClient.consume({ ...request, accessToken, now: Date.now(),
+        signal,
+        expectedProviderAccountId: providerAccountId || null,
+        expectedProviderOrganizationId: organizationUuid || null });
       return { status };
     },
   },

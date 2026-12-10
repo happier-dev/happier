@@ -68,8 +68,13 @@ const materialize: NonNullable<ConnectedAccountPortableRuntime['materialize']> =
 const testConnection: NonNullable<ConnectedAccountPortableRuntime['testConnection']> = async (context, options) => {
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
-  const oauth = await context.credentials.get('credentialKind', { signal }) === 'oauth';
-  const token = await context.credentials.get(oauth ? 'accessToken' : API_KEY_CREDENTIAL_KEY, { signal });
+  const [credentialKind, accessToken, apiKey] = await Promise.all([
+    context.credentials.get('credentialKind', { signal }),
+    context.credentials.get('accessToken', { signal }),
+    context.credentials.get(API_KEY_CREDENTIAL_KEY, { signal }),
+  ]);
+  const oauth = credentialKind === 'oauth';
+  const token = oauth ? accessToken : apiKey;
   if (!token) return { status: 'needsReauth', code: 'cursor_credentials_unavailable', reason: 'Reconnect Cursor to test its connection.' };
   // CLI API keys first acquire tokens at /auth/exchange_user_api_key; a test must not do that.
   if (!oauth) return { status: 'unsupported', code: 'cursor_api_key_test_unsupported', reason: 'Cursor API-key checks require a sign-in token exchange. A read-only connection check is not available for this mode.' };

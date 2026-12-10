@@ -144,8 +144,10 @@ export const museConnectedAccountRuntime: ConnectedAccountRuntime = {
               return { status: 'unavailable' as const, diagnostic: diagnostic('device_grant_response_invalid', 'device_authorization_response') };
             }
             const pollIntervalMs = (typeof body.interval === 'number' ? body.interval : 5) * 1000;
-            await context.attemptCredentials.set('deviceCode', body.device_code, options);
-            await context.attemptCredentials.set('devicePollIntervalMs', String(pollIntervalMs), options);
+            await Promise.all([
+              context.attemptCredentials.set('deviceCode', body.device_code, options),
+              context.attemptCredentials.set('devicePollIntervalMs', String(pollIntervalMs), options),
+            ]);
             return { status: 'awaitingDeviceAuthorization' as const, verificationUri: body.verification_uri,
               ...(nonBlank(body.verification_uri_complete) ? { verificationUriComplete: body.verification_uri_complete } : {}),
               userCode: body.user_code, expiresAtMs: Date.now() + body.expires_in * 1000, pollIntervalMs };
@@ -155,9 +157,11 @@ export const museConnectedAccountRuntime: ConnectedAccountRuntime = {
           ? { status: 'unavailable', diagnostic: diagnostic('device_grant_response_invalid', 'unexpected_begin_pending') } : result;
       },
       async poll(context, options) {
-        if (await read(context.attemptCredentials, 'credentialMode', options)) return museAccountConnectedResult(context.attemptCredentials, options);
-        if (await read(context.attemptCredentials, 'mintStarted', options)) return { status: 'outcomeUnknown', diagnostic: diagnostic('connected_account_authentication_outcome_unknown', 'key_mint_interrupted') };
-        const [deviceCode, interval] = await Promise.all(['deviceCode', 'devicePollIntervalMs'].map(key => read(context.attemptCredentials, key, options)));
+        const [credentialMode, mintStarted, deviceCode, interval] = await Promise.all(
+          ['credentialMode', 'mintStarted', 'deviceCode', 'devicePollIntervalMs'].map(key => read(context.attemptCredentials, key, options)),
+        );
+        if (credentialMode) return museAccountConnectedResult(context.attemptCredentials, options);
+        if (mintStarted) return { status: 'outcomeUnknown', diagnostic: diagnostic('connected_account_authentication_outcome_unknown', 'key_mint_interrupted') };
         if (!deviceCode || !interval) return { status: 'unavailable', diagnostic: diagnostic('device_grant_response_invalid', 'device_attempt_unavailable') };
         const result = await requestDeviceGrantStep({ http: context.services.http, url: 'https://auth.meta.com/oidc/device/token/',
           fields: { client_id: CLIENT_ID, grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: deviceCode },

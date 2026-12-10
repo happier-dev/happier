@@ -129,11 +129,11 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
             receiver = null;
         }
         for (const partition of assigned) knownPartitions.add(partition);
-        for (const partition of knownPartitions) {
-            if (assigned.has(partition)) continue;
+        const stalePartitions = [...knownPartitions].filter(partition => !assigned.has(partition));
+        await Promise.all(stalePartitions.map(async partition => {
             await runtime.clear(partition);
             knownPartitions.delete(partition);
-        }
+        }));
         if (assigned.size === 0 && lease) {
             if (recoveringRetainedStore) await options.onRetainedStoreReconciled?.(runtime);
             const idleLease = lease;

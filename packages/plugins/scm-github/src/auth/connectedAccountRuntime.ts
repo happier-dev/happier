@@ -82,8 +82,10 @@ async function readHealth(
       ),
     };
   }
-  const credentialKind = await context.credentials.get('credentialKind', options);
-  const storedExpiry = await context.credentials.get('expiresAtMs', options);
+  const [credentialKind, storedExpiry] = await Promise.all([
+    context.credentials.get('credentialKind', options),
+    context.credentials.get('expiresAtMs', options),
+  ]);
   const expiresAt = storedExpiry ? Number(storedExpiry) : undefined;
   return {
     status: 'connected',

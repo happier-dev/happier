@@ -133,12 +133,10 @@ export function createMachineRoleActivationRuntime(params: Readonly<{
     params.rpcHandlerManager?.setInactiveRoleNamespaces(SPLIT_MACHINE_ROLE_IDS
       .filter(roleId => !active.has(roleId))
       .flatMap(roleId => MACHINE_ROLE_RPC_NAMESPACES[roleId].map(prefix => [prefix, roleId] as const)));
-    for (const roleId of ownedRoleIds()) {
-      if (!active.has(roleId) && activeRoles.delete(roleId)) await deactivate(roleId, 'inactive');
-    }
-    for (const roleId of ownedRoleIds()) {
-      if (active.has(roleId) && !activeRoles.has(roleId)) await activateTracked(roleId);
-    }
+    const toDeactivate = ownedRoleIds().filter(roleId => !active.has(roleId) && activeRoles.delete(roleId));
+    await Promise.all(toDeactivate.map(roleId => deactivate(roleId, 'inactive')));
+    const toActivate = ownedRoleIds().filter(roleId => active.has(roleId) && !activeRoles.has(roleId));
+    await Promise.all(toActivate.map(roleId => activateTracked(roleId)));
   });
   const activateTracked = async (roleId: SplitMachineRoleId) => {
     activeRoles.add(roleId);
@@ -197,10 +195,9 @@ export function createMachineRoleActivationRuntime(params: Readonly<{
       unsubscribe?.();
       unsubscribe = null;
       return serialize(async () => {
-        for (const roleId of [...activeRoles]) {
-          activeRoles.delete(roleId);
-          await deactivate(roleId, 'shutdown');
-        }
+        const toStop = [...activeRoles];
+        activeRoles.clear();
+        await Promise.all(toStop.map(roleId => deactivate(roleId, 'shutdown')));
       });
     },
   };
